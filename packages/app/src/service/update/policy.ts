@@ -55,6 +55,8 @@ export interface UpdatePaths {
   readonly policyLockPath: string;
   /** Cross-process single-flight for `update check`. */
   readonly checkLockPath: string;
+  /** Last outbound check attempt (written under the check lock before any upstream work). */
+  readonly attemptPath: string;
 }
 
 export function updatePaths(homeDir: string): UpdatePaths {
@@ -69,6 +71,7 @@ export function updatePaths(homeDir: string): UpdatePaths {
     statusPath: join(directory, "status.json"),
     policyLockPath: join(directory, ".policy.lock"),
     checkLockPath: join(directory, ".check.lock"),
+    attemptPath: join(directory, "attempt.json"),
   };
 }
 

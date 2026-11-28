@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import process from "node:process";
 
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
@@ -28,7 +28,12 @@ import {
 } from "./policy.js";
 import type { UpdatePaths, UpdatePolicy, UpdatePolicyRead } from "./policy.js";
 import { publicErrorMessage } from "./public-messages.js";
-import { readUpdateStatusCache, writeUpdateStatusCache } from "./status-cache.js";
+import {
+  readUpdateAttemptRecord,
+  readUpdateStatusCache,
+  writeUpdateAttemptRecord,
+  writeUpdateStatusCache,
+} from "./status-cache.js";
 import type { UpdateCacheEntry } from "./status-cache.js";
 import {
   projectAvailability,
@@ -450,23 +455,24 @@ function cancelled(env: HostUpdateEnvironment): boolean {
   return env.signal?.aborted === true;
 }
 
-/** Most recent attempt across every channel: the minimum interval is host-wide. */
-function lastAttemptMs(cache: Readonly<Record<string, UpdateCacheEntry | undefined>>): number | undefined {
-  let latest: number | undefined;
-  for (const entry of Object.values(cache)) {
-    const at = entry === undefined ? Number.NaN : Date.parse(entry.lastAttemptAt);
-    if (Number.isFinite(at) && (latest === undefined || at > latest)) latest = at;
-  }
-  return latest;
+/** Clock skew tolerated before a recorded attempt time counts as "in the future" and is ignored. */
+const ATTEMPT_CLOCK_SKEW_MS = 5_000;
+
+/** True when this check will contact an upstream (git fetch, registry or release metadata). */
+function contactsUpstream(env: HostUpdateEnvironment, install: DetectedInstall, channel: UpdateChannel, trust: TrustInputs): boolean {
+  if (install.kind === "existing-checkout") return env.git !== undefined && trust.upstream?.kind === "approved";
+  if (install.kind === "npm-install") return channel === "stable";
+  return false;
 }
 
 async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger: HostUpdateCheckTrigger): Promise<OperationError | null> {
-  const requestedAt = env.now();
   try {
     await ensurePrivateUpdatesDirectory(paths);
   } catch {
     return operationError("state_unavailable", "The update state directory could not be created or is not owner-private.", env.now());
   }
+  // Read before queueing on the lock: a different attempt under the lock means a peer ran meanwhile.
+  const queuedAttempt = await readUpdateAttemptRecord(paths);
   try {
     return await withUpdateLock(paths.checkLockPath, "The update check", async () => {
       const install = await detectInstall(env.packageRoot, env.git);
@@ -475,10 +481,11 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
       const cache = await readUpdateStatusCache(paths);
       const previous = cache[enrollment.channel];
       const key = installKey(install);
-      const reusable = previous !== undefined && previous.installKey === key && previous.buildKey === buildKey(install)
-        && previous.trustKey === trust.key && Date.parse(previous.lastAttemptAt) > requestedAt.getTime();
-      // Another process finished a check for exactly these inputs after we asked.
-      if (reusable) {
+      const inputsKey = digest([trust.key, buildKey(install)]);
+      const attempt = await readUpdateAttemptRecord(paths);
+      // A peer finished an attempt for exactly these inputs while we waited for the lock.
+      if (attempt !== undefined && attempt.attemptId !== queuedAttempt?.attemptId && attempt.inputsKey === inputsKey
+        && previous !== undefined && previous.installKey === key && previous.buildKey === buildKey(install) && previous.trustKey === trust.key) {
         return previous.lastError === null ? null : { error: projectError(previous.lastError), detail: previous.lastError.message };
       }
       // Re-evaluated under the lock: a scheduled check queued behind another
@@ -486,12 +493,24 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
       if (trigger === "scheduled" && (install.kind === "unsupported" || !autoCheckEnabled(enrollment))) {
         return { ...operationError("internal", "Auto-check is disabled.", env.now()), skipped: "auto_check_disabled" };
       }
-      const last = lastAttemptMs(cache);
-      const sinceLast = last === undefined ? Number.POSITIVE_INFINITY : env.now().getTime() - last;
-      if (sinceLast >= 0 && sinceLast < (env.minCheckIntervalMs ?? MIN_CHECK_INTERVAL_MS)) {
-        return operationError("recently_checked", "Another check attempt finished inside the minimum interval; nothing was fetched.", env.now());
+      // Cooldown: only after an outbound attempt for the same inputs; a future timestamp is ignored.
+      const sinceAttempt = attempt === undefined || attempt.inputsKey !== inputsKey ? undefined
+        : env.now().getTime() - Date.parse(attempt.startedAt);
+      if (sinceAttempt !== undefined && sinceAttempt >= -ATTEMPT_CLOCK_SKEW_MS
+        && sinceAttempt < (env.minCheckIntervalMs ?? MIN_CHECK_INTERVAL_MS)) {
+        return operationError("recently_checked", "An outbound check for the same inputs ran inside the minimum interval; nothing was fetched.", env.now());
       }
       if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
+      const usable = enrollment.state !== "invalid" && enrollment.state !== "mismatch";
+      if (usable && contactsUpstream(env, install, enrollment.channel, trust)) {
+        try {
+          await writeUpdateAttemptRecord(paths, {
+            attemptId: randomUUID(), startedAt: env.now().toISOString(), inputsKey, outbound: true,
+          });
+        } catch {
+          return operationError("state_unavailable", "The update attempt could not be recorded; nothing was fetched.", env.now());
+        }
+      }
 
       let entry: UpdateCacheEntry;
       let failure: OperationError | null = null;

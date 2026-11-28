@@ -66,6 +66,42 @@ export async function readUpdateStatusCache(paths: UpdatePaths): Promise<UpdateS
   return cache;
 }
 
+const ATTEMPT_SCHEMA = "mono-agent.update-attempt.v1";
+const MAX_ATTEMPT_BYTES = 4 * 1024;
+
+/**
+ * The last outbound check attempt, written under the check lock before any
+ * upstream request. One record drives pacing (cooldown for the same inputs),
+ * peer reuse (a changed `attemptId` while queued means a peer finished) and
+ * survives a failed cache write.
+ */
+export interface UpdateAttemptRecord {
+  readonly attemptId: string;
+  readonly startedAt: string;
+  /** Channel plus trust and build inputs. */
+  readonly inputsKey: string;
+  readonly outbound: true;
+}
+
+export async function readUpdateAttemptRecord(paths: UpdatePaths): Promise<UpdateAttemptRecord | undefined> {
+  let value: unknown;
+  try {
+    await verifyUpdateStateChain(paths);
+    value = JSON.parse(await readBoundedOwnerOnlyFile(paths.attemptPath, MAX_ATTEMPT_BYTES, "Update attempt record")) as unknown;
+  } catch {
+    return undefined;
+  }
+  if (!isObject(value) || value.schema !== ATTEMPT_SCHEMA || typeof value.attemptId !== "string" || value.attemptId.length === 0
+    || !isInstant(value.startedAt) || typeof value.inputsKey !== "string" || value.outbound !== true) {
+    return undefined;
+  }
+  return { attemptId: value.attemptId, startedAt: value.startedAt, inputsKey: value.inputsKey, outbound: true };
+}
+
+export async function writeUpdateAttemptRecord(paths: UpdatePaths, record: UpdateAttemptRecord): Promise<void> {
+  await writeJsonAtomic(paths.attemptPath, { schema: ATTEMPT_SCHEMA, ...record }, true, MAX_ATTEMPT_BYTES);
+}
+
 export async function writeUpdateStatusCache(paths: UpdatePaths, cache: UpdateStatusCache): Promise<void> {
   await writeJsonAtomic(paths.statusPath, { schema: STATUS_CACHE_SCHEMA, entries: cache }, true, MAX_CACHE_BYTES);
 }

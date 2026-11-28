@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
+import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { ensurePrivateUpdatesDirectory, updatePaths, withUpdateLock } from "../service/update/policy.js";
 import {
   checkoutSnapshot,
@@ -292,22 +292,83 @@ describe("update check — transport and history hardening", () => {
     expect((await readHostUpdateStatus(f.env())).status).toMatchObject({ staleReason: null, target: { ref: "main" }, availability: { state: "available" } });
   });
 
-  it("reuses another process's result only for identical trust inputs", async () => {
+  it("reuses a peer's attempt detected by its attempt id, not by timestamps", async () => {
     const f = fixture();
-    const base = Date.parse("2026-11-28T12:00:00.000Z");
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     f.writePolicy();
-    // "Another process" completes a check at t+10s.
-    expect((await runHostUpdateCheck(f.env({ now: () => new Date(base + 10_000) }))).error).toBeNull();
+    const frozen = new Date("2026-11-28T12:00:00.000Z");
     const calls: string[][] = [];
-    const env = f.env({ now: () => new Date(base) });
-    // This process asked at t, before that check finished: reuse, no fetch.
-    await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
-    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
-    // Different trust inputs: the newer result is not reused.
+    const env = f.env({ now: () => frozen, minCheckIntervalMs: 60_000 });
+    const git = recordingGit(env.git!, calls);
+    const paths = updatePaths(f.home);
+    await ensurePrivateUpdatesDirectory(paths);
+    let runs: Promise<Awaited<ReturnType<typeof runHostUpdateCheck>>[]> | undefined;
+    await withUpdateLock(paths.checkLockPath, "test holder", async () => {
+      // Both queue before either attempt is recorded; whichever runs second sees a new attempt id.
+      runs = Promise.all([
+        runHostUpdateCheck({ ...env, git }, { trigger: "manual" }),
+        runHostUpdateCheck({ ...env, git }, { trigger: "scheduled" }),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    const outcomes = await runs!;
+    expect(outcomes.map((outcome) => outcome.error)).toEqual([null, null]);
+    expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(1);
+    // Different trust inputs: neither reused nor paced.
     f.writePolicy({ registry: "https://registry.example.invalid" });
-    await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
-    expect(calls.some((args) => args.includes("fetch"))).toBe(true);
+    expect((await runHostUpdateCheck({ ...env, git })).error).toBeNull();
+    expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(2);
+  });
+
+  it("paces after an outbound attempt even when the cache write failed", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const calls: string[][] = [];
+    const env = f.env({ minCheckIntervalMs: 60_000 });
+    const git = recordingGit(env.git!, calls);
+    const paths = updatePaths(f.home);
+    await ensurePrivateUpdatesDirectory(paths);
+    // A directory where the cache file belongs makes the atomic write fail.
+    mkdirSync(paths.statusPath, { mode: 0o700 });
+    expect((await runHostUpdateCheck({ ...env, git })).error?.code).toBe("state_unavailable");
+    expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(1);
+    expect((await runHostUpdateCheck({ ...env, git })).error?.code).toBe("recently_checked");
+    expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(1);
+  });
+
+  it("ignores an attempt time far in the future once the clock is restored", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    let now = Date.parse("2026-11-29T12:00:00.000Z");
+    const env = f.env({ now: () => new Date(now), minCheckIntervalMs: 60_000 });
+    expect((await runHostUpdateCheck(env)).error).toBeNull();
+    now = Date.parse("2026-11-28T12:00:00.000Z");
+    expect((await runHostUpdateCheck(env)).error).toBeNull();
+  });
+
+  it("never paces a channel switch or an attempt without upstream work", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const env = f.env({ minCheckIntervalMs: 60_000, metadata: fakeMetadata({ latest: STARTING_VERSION }) });
+    expect((await runHostUpdateCheck(env)).error).toBeNull();
+    f.writePolicy({ channel: "stable" });
+    f.git(f.work, "tag", `v${STARTING_VERSION}`);
+    f.git(f.work, "push", "-q", "origin", `v${STARTING_VERSION}`);
+    expect((await runHostUpdateCheck(env)).error?.code).not.toBe("recently_checked");
+    // Nightly on an npm install makes no upstream request, so it never starts a cooldown.
+    const npmRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+    mkdirSync(join(npmRoot, "dist"), { recursive: true });
+    writeFileSync(join(npmRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`);
+    writeFileSync(join(npmRoot, "dist", "cli.js"), "");
+    const npmHome = join(f.root, "home", "npm");
+    mkdirSync(npmHome, { recursive: true });
+    const npmEnv = f.env({ homeDir: npmHome, packageRoot: npmRoot, minCheckIntervalMs: 60_000 });
+    await changeUpdatePolicy(npmEnv, { channel: "nightly" });
+    expect((await runHostUpdateCheck(npmEnv)).error).toBeNull();
+    expect((await runHostUpdateCheck(npmEnv)).error).toBeNull();
   });
 });
 
