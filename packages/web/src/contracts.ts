@@ -1493,3 +1493,111 @@ export interface WebUsageAnalytics extends WebUsageAnalyticsQuery {
     readonly costPartial: boolean;
   };
 }
+
+/*
+ * Host update view (`GET /api/v1/host/update`). The console host injects an
+ * adapter that maps its read-only update snapshot onto these DTOs; the web
+ * package never imports the app. Every field is HTTP-safe: no absolute paths,
+ * no git or transport output, and fixed messages keyed by code. Commit
+ * subjects and release notes are untrusted plain text: render them as text.
+ */
+export type WebHostUpdateChannel = "stable" | "nightly";
+export type WebHostUpdateSourceKind = "existing-checkout" | "updater-managed-clone" | "npm-install" | "unsupported";
+export type WebHostUpdateBuild =
+  | { readonly state: "attested"; readonly commit: string; readonly sourceState: "clean" | "dirty"; readonly completedAt: string }
+  | { readonly state: "unattested"; readonly reason: "missing" | "malformed" | "unsafe" | "building" }
+  | { readonly state: "not-applicable" };
+export type WebHostUpdateRelation = "equal" | "behind" | "ahead" | "diverged" | "dirty" | "unattested" | "unknown";
+export type WebHostUpdateAvailability =
+  | { readonly state: "up-to-date" }
+  | { readonly state: "available" }
+  | { readonly state: "not-available" | "unknown"; readonly reason: string; readonly message: string };
+export interface WebHostUpdateTarget {
+  readonly channel: WebHostUpdateChannel;
+  /** `main` (nightly) or `v<version>` (stable). */
+  readonly ref: string;
+  readonly commit?: string;
+  readonly version?: string;
+}
+export type WebHostUpdateChanges =
+  | { readonly kind: "none" }
+  | {
+    readonly kind: "commits"; readonly from: string; readonly to: string; readonly total: number;
+    readonly commits: readonly { readonly commit: string; readonly subject: string }[]; readonly truncated: boolean;
+  }
+  | {
+    readonly kind: "release-notes"; readonly version: string; readonly source: "changelog-at-tag" | "github-release";
+    readonly text: string; readonly truncated: boolean;
+  }
+  | { readonly kind: "unavailable"; readonly code: string; readonly reason: string };
+export type WebHostUpdateRunningBuild =
+  | { readonly state: "unknown"; readonly reason: "build_identity_unavailable" | "not_running" | "no_live_source" | "ambiguous_source" }
+  | {
+    readonly state: "known"; readonly version: string; readonly commit?: string; readonly sourceState?: "clean" | "dirty";
+    readonly matchesInstall: boolean | null; readonly matchesTarget: boolean | null;
+  };
+export interface WebHostUpdateService {
+  /** Opaque, stable id; never a launchd label or path. */
+  readonly id: string;
+  readonly kind: "agent" | "web-console";
+  readonly displayName: string;
+  readonly ownership: "owned" | "managed-elsewhere" | "unknown";
+  readonly ownershipEvidence: "loaded" | "on-disk" | "none";
+  readonly ownershipReason: string;
+  readonly loaded: boolean | null;
+  readonly runningBuild: WebHostUpdateRunningBuild;
+  readonly needsRestart: boolean;
+}
+export interface WebHostUpdateError { readonly code: string; readonly message: string; readonly at: string }
+export interface WebHostUpdateStatus {
+  readonly channel: WebHostUpdateChannel;
+  readonly channelSource: "policy" | "default";
+  readonly enrollment: "enrolled" | "default" | "mismatch" | "invalid";
+  readonly install: {
+    readonly sourceKind: WebHostUpdateSourceKind; readonly packageVersion: string | null; readonly build: WebHostUpdateBuild;
+  };
+  readonly target: WebHostUpdateTarget | null;
+  readonly relation: WebHostUpdateRelation | null;
+  readonly availability: WebHostUpdateAvailability | null;
+  readonly changes: WebHostUpdateChanges | null;
+  readonly rollout: {
+    readonly targetBuilt: boolean | null;
+    readonly restart: {
+      readonly state: "no_target" | "target_not_built" | "restart_pending" | "on_target" | "unknown";
+      readonly ownedRunning: number; readonly onTarget: number; readonly needsRestart: number; readonly unknown: number;
+    };
+  };
+  readonly inventory: "launchd" | "unsupported";
+  readonly services: readonly WebHostUpdateService[];
+  readonly lastCheckedAt: string | null;
+  readonly lastAttemptAt: string | null;
+  readonly stale: boolean;
+  readonly staleReason: "never_checked" | "check_failed" | "install_changed" | "inputs_changed" | "policy_unusable" | null;
+  readonly error: WebHostUpdateError | null;
+  readonly autoCheck: boolean;
+  /** Recorded host choice for the later console apply; changed only with `mono-agent update console-apply`. */
+  readonly allowConsoleApply: boolean;
+  /** Always unavailable in this version; reasons explain why. */
+  readonly apply: { readonly available: false; readonly reasons: readonly { readonly code: string; readonly message: string }[] };
+}
+export type WebHostUpdate =
+  /** `not_managed`: foreground/standalone console or a platform without the update view. */
+  | { readonly state: "unsupported"; readonly reason: "not_managed" | "controller_unrecorded" }
+  | { readonly state: "ready"; readonly status: WebHostUpdateStatus };
+export interface WebHostUpdateView {
+  readonly update: WebHostUpdate;
+  /** A manual or scheduled check is in flight. */
+  readonly checking: boolean;
+}
+export interface WebHostUpdateCheckResult extends WebHostUpdateView {
+  /** This refresh's error (fixed public text); the cached one is `update.status.error`. */
+  readonly checkError: WebHostUpdateError | null;
+}
+/** Injected by the console host. Must be single-flight and HTTP-safe. */
+export interface WebHostUpdateAdapter {
+  /** Cached status: no network and no fetch. */
+  status(): Promise<WebHostUpdate>;
+  /** Explicit refresh, shared with any in-flight scheduled check. */
+  check(): Promise<{ readonly update: WebHostUpdate; readonly checkError: WebHostUpdateError | null }>;
+  checking(): boolean;
+}

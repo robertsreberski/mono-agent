@@ -385,7 +385,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
         }
       },
       "required": [
@@ -551,7 +551,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -575,7 +575,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -739,6 +739,12 @@
       ],
       "additionalProperties": false
     },
+    "ApiHostUpdate": {
+      "$ref": "#/definitions/WebHostUpdateView"
+    },
+    "ApiHostUpdateCheck": {
+      "$ref": "#/definitions/WebHostUpdateCheckResult"
+    },
     "ApiJob": {
       "type": "object",
       "properties": {
@@ -780,7 +786,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
         }
       },
       "required": [
@@ -1292,7 +1298,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
         }
       },
       "required": [
@@ -2448,7 +2454,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "anyOf": [
         {
           "type": "object",
@@ -2603,7 +2609,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "type": "object",
       "properties": {
         "type": {
@@ -2651,7 +2657,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "type": "object",
       "properties": {
         "type": {
@@ -5478,7 +5484,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "anyOf": [
         {
           "type": "object",
@@ -5529,7 +5535,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-7940-src_api-contract.ts-0-7941>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "anyOf": [
         {
           "type": "object",
@@ -6080,6 +6086,791 @@
         "gone"
       ],
       "description": "`open`/`closed` follow the channel's own lifecycle messages; `gone` means a send proved the conversation no longer exists (Telegram sends no deletion update). A gone conversation keeps its project, context and web chats."
+    },
+    "WebHostUpdate": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unsupported"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "not_managed",
+                "controller_unrecorded"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "ready"
+            },
+            "status": {
+              "$ref": "#/definitions/WebHostUpdateStatus"
+            }
+          },
+          "required": [
+            "state",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateAvailability": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "up-to-date"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "available"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "not-available",
+                "unknown"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateBuild": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "attested"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "sourceState": {
+              "type": "string",
+              "enum": [
+                "clean",
+                "dirty"
+              ]
+            },
+            "completedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "commit",
+            "sourceState",
+            "completedAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unattested"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "missing",
+                "malformed",
+                "unsafe",
+                "building"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "not-applicable"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateChanges": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commits"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "total": {
+              "type": "number"
+            },
+            "commits": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "commit": {
+                    "type": "string"
+                  },
+                  "subject": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "commit",
+                  "subject"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to",
+            "total",
+            "commits",
+            "truncated"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "release-notes"
+            },
+            "version": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "changelog-at-tag",
+                "github-release"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "source",
+            "text",
+            "truncated"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateChannel": {
+      "type": "string",
+      "enum": [
+        "stable",
+        "nightly"
+      ]
+    },
+    "WebHostUpdateCheckResult": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "$ref": "#/definitions/WebHostUpdate"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "A manual or scheduled check is in flight."
+        },
+        "checkError": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "This refresh's error (fixed public text); the cached one is `update.status.error`."
+        }
+      },
+      "required": [
+        "checkError",
+        "checking",
+        "update"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateRelation": {
+      "type": "string",
+      "enum": [
+        "equal",
+        "behind",
+        "ahead",
+        "diverged",
+        "dirty",
+        "unattested",
+        "unknown"
+      ]
+    },
+    "WebHostUpdateRunningBuild": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unknown"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "build_identity_unavailable",
+                "not_running",
+                "no_live_source",
+                "ambiguous_source"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "known"
+            },
+            "version": {
+              "type": "string"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "sourceState": {
+              "type": "string",
+              "enum": [
+                "clean",
+                "dirty"
+              ]
+            },
+            "matchesInstall": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "matchesTarget": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "version",
+            "matchesInstall",
+            "matchesTarget"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateService": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Opaque, stable id; never a launchd label or path."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "web-console"
+          ]
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "ownership": {
+          "type": "string",
+          "enum": [
+            "owned",
+            "managed-elsewhere",
+            "unknown"
+          ]
+        },
+        "ownershipEvidence": {
+          "type": "string",
+          "enum": [
+            "loaded",
+            "on-disk",
+            "none"
+          ]
+        },
+        "ownershipReason": {
+          "type": "string"
+        },
+        "loaded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "runningBuild": {
+          "$ref": "#/definitions/WebHostUpdateRunningBuild"
+        },
+        "needsRestart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "displayName",
+        "ownership",
+        "ownershipEvidence",
+        "ownershipReason",
+        "loaded",
+        "runningBuild",
+        "needsRestart"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateSourceKind": {
+      "type": "string",
+      "enum": [
+        "existing-checkout",
+        "updater-managed-clone",
+        "npm-install",
+        "unsupported"
+      ]
+    },
+    "WebHostUpdateStatus": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/definitions/WebHostUpdateChannel"
+        },
+        "channelSource": {
+          "type": "string",
+          "enum": [
+            "policy",
+            "default"
+          ]
+        },
+        "enrollment": {
+          "type": "string",
+          "enum": [
+            "enrolled",
+            "default",
+            "mismatch",
+            "invalid"
+          ]
+        },
+        "install": {
+          "type": "object",
+          "properties": {
+            "sourceKind": {
+              "$ref": "#/definitions/WebHostUpdateSourceKind"
+            },
+            "packageVersion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "build": {
+              "$ref": "#/definitions/WebHostUpdateBuild"
+            }
+          },
+          "required": [
+            "sourceKind",
+            "packageVersion",
+            "build"
+          ],
+          "additionalProperties": false
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateRelation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availability": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateAvailability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rollout": {
+          "type": "object",
+          "properties": {
+            "targetBuilt": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "restart": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "no_target",
+                    "target_not_built",
+                    "restart_pending",
+                    "on_target",
+                    "unknown"
+                  ]
+                },
+                "ownedRunning": {
+                  "type": "number"
+                },
+                "onTarget": {
+                  "type": "number"
+                },
+                "needsRestart": {
+                  "type": "number"
+                },
+                "unknown": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "state",
+                "ownedRunning",
+                "onTarget",
+                "needsRestart",
+                "unknown"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "targetBuilt",
+            "restart"
+          ],
+          "additionalProperties": false
+        },
+        "inventory": {
+          "type": "string",
+          "enum": [
+            "launchd",
+            "unsupported"
+          ]
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebHostUpdateService"
+          }
+        },
+        "lastCheckedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastAttemptAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "staleReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "never_checked",
+            "check_failed",
+            "install_changed",
+            "inputs_changed",
+            "policy_unusable",
+            null
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "autoCheck": {
+          "type": "boolean"
+        },
+        "allowConsoleApply": {
+          "type": "boolean",
+          "description": "Recorded host choice for the later console apply; changed only with `mono-agent update console-apply`."
+        },
+        "apply": {
+          "type": "object",
+          "properties": {
+            "available": {
+              "type": "boolean",
+              "const": false
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "available",
+            "reasons"
+          ],
+          "additionalProperties": false,
+          "description": "Always unavailable in this version; reasons explain why."
+        }
+      },
+      "required": [
+        "channel",
+        "channelSource",
+        "enrollment",
+        "install",
+        "target",
+        "relation",
+        "availability",
+        "changes",
+        "rollout",
+        "inventory",
+        "services",
+        "lastCheckedAt",
+        "lastAttemptAt",
+        "stale",
+        "staleReason",
+        "error",
+        "autoCheck",
+        "allowConsoleApply",
+        "apply"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateTarget": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/definitions/WebHostUpdateChannel"
+        },
+        "ref": {
+          "type": "string",
+          "description": "`main` (nightly) or `v<version>` (stable)."
+        },
+        "commit": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateView": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "$ref": "#/definitions/WebHostUpdate"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "A manual or scheduled check is in flight."
+        }
+      },
+      "required": [
+        "update",
+        "checking"
+      ],
+      "additionalProperties": false
     },
     "WebJobActivity": {
       "type": "object",

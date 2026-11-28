@@ -4,7 +4,7 @@ import { voiceFormat, WEB_VOICE_LIMITS } from "./transcription.js";
 import { readVoiceUpload } from "./voice-upload.js";
 import { browserCostWire } from "./cost-wire.js";
 import { type BuildIdentity, parseBuildIdentity, isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
-import type { CreateWebTagInput, PatchWebTagInput } from "./contracts.js";
+import type { CreateWebTagInput, PatchWebTagInput, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateView } from "./contracts.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { randomUUID } from "node:crypto";
@@ -131,6 +131,8 @@ const WEB_THEME_MANIFEST_COLORS: Readonly<
 
 export interface StartWebServerOptions extends CreateWebServiceOptions {
   readonly build?: BuildIdentity;
+  /** Host update view, injected by the managed console host. Absent: `unsupported`. */
+  readonly hostUpdate?: WebHostUpdateAdapter;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -470,6 +472,42 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       }
       void trackOperation(service.providerUsage(pathParam(req.params.id), provider), activeOperations)
         .then((snapshot) => res.json(snapshot)).catch(next);
+    } catch (error) { next(error); }
+  });
+
+  // Host update view. Reads are cached host state (no network, no git fetch);
+  // only the explicit POST refreshes. Same exact-origin rules as restart.
+  const hostUpdate = options.hostUpdate;
+  app.use("/api/v1/host/update", (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    next();
+  });
+  app.get("/api/v1/host/update", (req, res, next) => {
+    try {
+      sameOriginRead(req);
+      if (hostUpdate === undefined) {
+        res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false } satisfies WebHostUpdateView);
+        return;
+      }
+      void trackOperation(hostUpdate.status(), activeOperations)
+        .then((update) => res.json({ update, checking: hostUpdate.checking() } satisfies WebHostUpdateView))
+        .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update status is unavailable.", 503)));
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/host/update/check", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      if (req.body === null || typeof req.body !== "object" || Array.isArray(req.body)
+        || Object.keys(req.body as object).length !== 0) {
+        throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
+      }
+      if (hostUpdate === undefined) {
+        res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false, checkError: null } satisfies WebHostUpdateCheckResult);
+        return;
+      }
+      void trackOperation(hostUpdate.check(), activeOperations)
+        .then((outcome) => res.json({ update: outcome.update, checking: false, checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
+        .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update check could not run.", 503)));
     } catch (error) { next(error); }
   });
 
