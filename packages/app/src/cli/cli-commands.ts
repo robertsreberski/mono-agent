@@ -279,6 +279,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         env: process.env,
       });
     }
+    case "update": {
+      const { runUpdateCommand } = await import("./commands/update-command.js");
+      return await runUpdateCommand(args.positionals);
+    }
     case "install-skill":
       return await runInstallSkill(args);
     case "continuations": {
@@ -354,7 +358,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 }
 
 export function shouldLoadCommandDotenv(command: ParsedCliArgs["command"]): boolean {
-  return command !== "preflight" && command !== "web" && command !== "bridge";
+  return command !== "preflight" && command !== "web" && command !== "bridge" && command !== "update";
 }
 
 /**
