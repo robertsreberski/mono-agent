@@ -1,19 +1,28 @@
 import { createHash } from "node:crypto";
+import { parseBuildIdentity } from "@mono-agent/contracts";
+import type { BuildIdentity } from "@mono-agent/contracts";
 import { readdir, realpath } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 import {
   deriveLaunchdLabel,
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
   launchdMaintenanceEntrypointPathForCli,
   parseLaunchdManagedWorkerDefinition,
+  parseLaunchdServicePid,
   serviceTarget,
   WEB_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { runBoundedProcess } from "./bounded-process.js";
-import type { UpdateInventory, UpdateServiceDetail, UpdateServiceEntry, UpdateServiceOwnership } from "./types.js";
+import type {
+  UpdateInventory,
+  UpdateRunningBuild,
+  UpdateServiceDetail,
+  UpdateServiceEntry,
+  UpdateServiceOwnership,
+} from "./types.js";
 import { sanitizeUntrustedText } from "./untrusted-text.js";
 
 /**
@@ -38,10 +47,27 @@ export interface UpdateInventoryDeps {
   readonly listDirectory?: (path: string) => Promise<readonly string[]>;
   readonly canonicalPath?: (path: string) => Promise<string>;
   /**
-   * The web console's recorded controller CLI. Absent until the console
-   * records it in its service record; ownership stays unknown meanwhile.
+   * The managed web service record's controller CLI and published runtime
+   * CLI. A legacy record without them keeps the console's ownership unknown.
    */
-  readonly webControllerCli?: () => Promise<string | undefined>;
+  readonly webRecord?: () => Promise<WebRecordBinding | undefined>;
+  /** Live trace-source manifests (local registry read; no network). */
+  readonly traceSources?: () => Promise<readonly RunningSource[]>;
+  /** Set inside the console process: its own PID and build identity. */
+  readonly consoleProcess?: { readonly pid: number; readonly build: BuildIdentity | undefined };
+}
+
+export interface WebRecordBinding {
+  readonly controllerCli?: string;
+  readonly runtimeCli?: string;
+}
+
+/** The fields of a trace-source list item the binding needs. */
+export interface RunningSource {
+  readonly pid?: number;
+  readonly configPath?: string;
+  readonly health: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 const AGENT_LABEL = /^com\.mono-agent\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/u;
@@ -49,7 +75,7 @@ const HELPER_LABEL = /^com\.mono-agent-maintenance\.([a-z0-9](?:[a-z0-9-]*[a-z0-
 const MAX_PLISTS = 256;
 const MAX_PRINT_BYTES = 256 * 1024;
 const PRINT_TIMEOUT_MS = 10_000;
-const WEB_UNKNOWN_REASON = "unknown (restart the console once with the new CLI to record it)";
+const WEB_UNKNOWN_REASON = "unknown (restart the console once with this CLI to record it)";
 
 interface HelperDefinition {
   readonly entryPath: string;
@@ -110,6 +136,12 @@ export async function collectUpdateInventory(installCliPath: string, deps: Updat
     ownCli = installCliPath;
   }
 
+  let sources: readonly RunningSource[] | undefined;
+  try {
+    sources = await deps.traceSources?.();
+  } catch {
+    sources = undefined;
+  }
   const services: UpdateServiceEntry[] = [];
   const details: UpdateServiceDetail[] = [];
   for (const suffix of [...agents].sort()) {
@@ -131,7 +163,8 @@ export async function collectUpdateInventory(installCliPath: string, deps: Updat
       ownershipEvidence: assessed.ownership === "unknown" ? "none" : assessed.evidence,
       ownershipReason: assessed.reason,
       loaded: main.state === "unreadable" ? null : main.state === "loaded",
-      runningBuild: { state: "unknown", reason: "build_identity_unavailable" },
+      runningBuild: agentRunningBuild(main, assessed.helper?.configPath, sources),
+      needsRestart: false,
     });
     const helper = assessed.helper;
     details.push({
@@ -146,27 +179,30 @@ export async function collectUpdateInventory(installCliPath: string, deps: Updat
 
   if (labels.includes(WEB_LAUNCHD_LABEL)) {
     const id = serviceId(WEB_LAUNCHD_LABEL);
-    const recorded = await deps.webControllerCli?.().catch(() => undefined);
-    const classified = recorded === undefined
-      ? { ownership: "unknown" as const, reason: WEB_UNKNOWN_REASON }
-      : await classifyController(recorded, ownCli, canonicalPath);
+    let record: WebRecordBinding | undefined;
+    try {
+      record = await deps.webRecord?.();
+    } catch {
+      record = undefined;
+    }
     const state = await printState(deps, WEB_LAUNCHD_LABEL);
+    const assessed = await assessWebConsole(record, state, ownCli, canonicalPath);
     services.push({
       id,
       kind: "web-console",
       displayName: "Web console",
-      ownership: classified.ownership,
-      // Phase B must cross-check the loaded web definition before upgrading this to "loaded".
-      ownershipEvidence: classified.ownership === "unknown" ? "none" : "on-disk",
-      ownershipReason: classified.reason,
+      ownership: assessed.ownership,
+      ownershipEvidence: assessed.ownership === "unknown" ? "none" : assessed.evidence,
+      ownershipReason: assessed.reason,
       loaded: state.state === "unreadable" ? null : state.state === "loaded",
-      runningBuild: { state: "unknown", reason: "build_identity_unavailable" },
+      runningBuild: consoleRunningBuild(state, deps.consoleProcess),
+      needsRestart: false,
     });
     details.push({
       id,
       label: WEB_LAUNCHD_LABEL,
       plistPath: join(launchAgentsDir, `${WEB_LAUNCHD_LABEL}.plist`),
-      ...(recorded === undefined ? {} : { controllerCliPath: recorded }),
+      ...(record?.controllerCli === undefined ? {} : { controllerCliPath: record.controllerCli }),
     });
   }
   return { platform: "launchd", services, details };
@@ -240,6 +276,79 @@ function sameHelper(left: HelperDefinition, right: HelperDefinition): boolean {
     && left.entryPath === right.entryPath && left.launchProof === right.launchProof && left.agentCwd === right.agentCwd;
 }
 
+/**
+ * The console is owned when its record names this install's CLI and every
+ * loaded definition runs exactly the runtime CLI that record published.
+ */
+async function assessWebConsole(
+  record: WebRecordBinding | undefined,
+  state: PrintState,
+  ownCli: string,
+  canonicalPath: (path: string) => Promise<string>,
+): Promise<AgentAssessment> {
+  const unknown = (reason: string): AgentAssessment => ({ ownership: "unknown", evidence: "on-disk", reason });
+  if (record?.controllerCli === undefined || record.runtimeCli === undefined) return unknown(WEB_UNKNOWN_REASON);
+  if (state.state === "unreadable") return unknown("launchd state could not be read");
+  if (state.state === "loaded") {
+    const loadedCli = state.output === undefined ? undefined : loadedWebCli(state.output);
+    if (loadedCli === undefined) return unknown("the loaded console definition could not be read");
+    if (loadedCli !== record.runtimeCli) {
+      return unknown("the loaded console differs from its service record; restart the console once to reconcile");
+    }
+  }
+  const classified = await classifyController(record.controllerCli, ownCli, canonicalPath);
+  if (classified.ownership === "unknown") return unknown(classified.reason);
+  const live = state.state === "loaded";
+  return {
+    ownership: classified.ownership,
+    evidence: live ? "loaded" : "on-disk",
+    reason: live ? `${classified.reason} (verified against the loaded definition)` : `${classified.reason} (recorded on disk; not loaded)`,
+  };
+}
+
+/** Runtime CLI of the loaded `web run` worker (buildWebLaunchdProgramArguments shape). */
+function loadedWebCli(output: string): string | undefined {
+  const args = loadedArguments(output);
+  if (args === undefined || args[0] !== "/usr/bin/env" || args[1] !== "-i") return undefined;
+  const web = args.indexOf("web");
+  if (web < 4 || args[web + 1] !== "run") return undefined;
+  const cli = args[web - 1]!;
+  return isAbsolute(cli) ? cli : undefined;
+}
+
+function agentRunningBuild(main: PrintState, configPath: string | undefined, sources: readonly RunningSource[] | undefined): UpdateRunningBuild {
+  if (main.state !== "loaded") return { state: "unknown", reason: main.state === "not-loaded" ? "not_running" : "build_identity_unavailable" };
+  const pid = main.output === undefined ? undefined : parseLaunchdServicePid(main.output);
+  if (pid === undefined) return { state: "unknown", reason: "not_running" };
+  if (sources === undefined || configPath === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
+  // Bound to the live launchd PID and the same config: a stale manifest, a
+  // reused PID from another agent or a stopped generation never matches.
+  const matches = sources.filter((source) => source.health === "running" && source.pid === pid
+    && source.configPath !== undefined && resolve(source.configPath) === resolve(configPath));
+  if (matches.length === 0) return { state: "unknown", reason: "no_live_source" };
+  if (matches.length > 1) return { state: "unknown", reason: "ambiguous_source" };
+  return knownBuild(parseBuildIdentity(matches[0]!.metadata?.build));
+}
+
+function consoleRunningBuild(state: PrintState, own: UpdateInventoryDeps["consoleProcess"]): UpdateRunningBuild {
+  if (state.state === "not-loaded") return { state: "unknown", reason: "not_running" };
+  if (state.state !== "loaded" || own === undefined || state.output === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
+  // Only this console process can vouch for its build, and only when it is the loaded one.
+  return parseLaunchdServicePid(state.output) === own.pid ? knownBuild(own.build) : { state: "unknown", reason: "build_identity_unavailable" };
+}
+
+function knownBuild(build: BuildIdentity | undefined): UpdateRunningBuild {
+  if (build === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
+  return {
+    state: "known",
+    version: build.version,
+    ...(build.commit === undefined ? {} : { commit: build.commit }),
+    ...(build.sourceState === undefined ? {} : { sourceState: build.sourceState }),
+    matchesInstall: null,
+    matchesTarget: null,
+  };
+}
+
 /** Stable, path-free id for HTTP consumers. */
 function serviceId(label: string): string {
   return `svc_${createHash("sha256").update(`mono-agent.update-service.v1\0${label}`).digest("hex").slice(0, 16)}`;
@@ -306,6 +415,12 @@ async function readHelper(
 
 /** Parse the cached helper definition from `launchctl print` (same producer shape). */
 function parseLoadedHelper(output: string): HelperDefinition | undefined {
+  const args = loadedArguments(output);
+  return args === undefined ? undefined : parseHelperArguments(args);
+}
+
+/** The single `arguments` block of a `launchctl print` whose program is /usr/bin/env. */
+function loadedArguments(output: string): string[] | undefined {
   const lines = output.split("\n");
   const programs = lines.filter((line) => line.startsWith("\tprogram = "));
   if (programs.length !== 1 || programs[0] !== "\tprogram = /usr/bin/env") return undefined;
@@ -318,7 +433,7 @@ function parseLoadedHelper(output: string): HelperDefinition | undefined {
     if (!line.startsWith("\t\t") || line.length === 2) return undefined;
     args.push(line.slice(2));
   }
-  return parseHelperArguments(args);
+  return args;
 }
 
 /** Strict parse of buildLaunchdMaintenanceProgramArguments output. */

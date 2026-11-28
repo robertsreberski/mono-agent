@@ -357,7 +357,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     signature: "mono-agent update [status] [--json]\n" +
       "                  update check [--json]\n" +
       "                  update channel <stable|nightly> [--json]\n" +
-      "                  update console-apply <enable|disable> [--json]",
+      "                  update console-apply <enable|disable> [--json]\n" +
+      "                  update auto-check <enable|disable> [--json]",
     lines: [
       "Read-only update check for the install that runs this CLI (source checkout or npm package).",
       "status reads local state only: channel, built commit or version, the last check and the",
@@ -366,6 +367,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "stable is the npm `latest` release and its v<version> tag. A downgrade is never offered.",
       "check only fetches into private refs; it never changes the checkout, builds, installs or restarts.",
       "channel selects what to check; console-apply records whether the console may later apply updates.",
+      "auto-check (default on) lets the managed console check shortly after start and about every 6 hours.",
+      "status also shows each service's running build and which owned services need a restart.",
     ],
   },
   {

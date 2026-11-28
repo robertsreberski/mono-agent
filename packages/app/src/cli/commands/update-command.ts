@@ -14,13 +14,14 @@ export const UPDATE_USAGE = `Usage: mono-agent update [status] [--json]
        mono-agent update check [--json]
        mono-agent update channel <stable|nightly> [--json]
        mono-agent update console-apply <enable|disable> [--json]
+       mono-agent update auto-check <enable|disable> [--json]
 `;
 
 type UpdateInvocation =
   | { readonly action: "help" }
   | { readonly action: "status" | "check"; readonly json: boolean }
   | { readonly action: "channel"; readonly channel: UpdateChannel; readonly json: boolean }
-  | { readonly action: "console-apply"; readonly enabled: boolean; readonly json: boolean };
+  | { readonly action: "console-apply" | "auto-check"; readonly enabled: boolean; readonly json: boolean };
 
 export function parseUpdateArgs(argv: readonly string[]): UpdateInvocation {
   const positionals: string[] = [];
@@ -43,8 +44,8 @@ export function parseUpdateArgs(argv: readonly string[]): UpdateInvocation {
     }
     return { action, channel: value as UpdateChannel, json };
   }
-  if (action === "console-apply") {
-    if (value !== "enable" && value !== "disable") throw new Error("`update console-apply` requires enable or disable.");
+  if (action === "console-apply" || action === "auto-check") {
+    if (value !== "enable" && value !== "disable") throw new Error(`\`update ${action}\` requires enable or disable.`);
     return { action, enabled: value === "enable", json };
   }
   throw new Error(`Unknown update subcommand \`${action}\`.`);
@@ -91,11 +92,14 @@ export async function runUpdateCommand(
       return outcome.error === null ? 0 : 1;
     }
     case "channel":
-    case "console-apply": {
+    case "console-apply":
+    case "auto-check": {
       try {
         const change = await changeUpdatePolicy(
           env,
-          invocation.action === "channel" ? { channel: invocation.channel } : { allowConsoleApply: invocation.enabled },
+          invocation.action === "channel" ? { channel: invocation.channel }
+            : invocation.action === "auto-check" ? { autoCheck: invocation.enabled }
+              : { allowConsoleApply: invocation.enabled },
         );
         const policy = change.policy;
         if (invocation.json) {
@@ -105,6 +109,7 @@ export async function runUpdateCommand(
             channel: policy.channel,
             sourceKind: policy.sourceKind,
             allowConsoleApply: policy.allowConsoleApply,
+            autoCheck: policy.autoCheck !== false,
             enrolled: change.enrolled,
           })}\n`);
         } else if (invocation.action === "channel") {
@@ -113,6 +118,10 @@ export async function runUpdateCommand(
             + (policy.sourceKind === "npm-install" && policy.channel === "nightly"
               ? "Nightly requires a source checkout (coming with managed clone support).\n" : "")
             + "Nothing was fetched, installed or restarted. Run `mono-agent update check` to refresh.\n");
+        } else if (invocation.action === "auto-check") {
+          write(`Background update checks by the managed console: ${policy.autoCheck !== false ? "enabled" : "disabled"}.\n`
+            + "When enabled, the console checks shortly after it starts and then about every 6 hours; each check makes\n"
+            + "outbound requests to the trusted git upstream and the npm registry. Nothing is installed or restarted.\n");
         } else {
           write(`Console-triggered apply: ${policy.allowConsoleApply ? "enabled" : "disabled"}.\n`
             + "Applying updates is not available in this version; this only records the host's choice.\n");
@@ -162,9 +171,12 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     lines.push(`Target: ${name}${target.commit === undefined ? "" : ` ${target.commit}`}${withheld}`);
   }
   if (status.availability !== null) lines.push(`Status: ${availabilityLine(status)}`);
-  if (status.rollout.targetBuilt === true) {
-    lines.push("Rollout: the target is built in this install; running services' builds are not reported yet.");
-  }
+  const rollout = status.rollout.restart;
+  if (rollout.state === "target_not_built") lines.push("Rollout: the target is not built in this install yet.");
+  else if (rollout.state === "restart_pending") {
+    lines.push(`Rollout: the target is built; ${String(rollout.needsRestart)} owned service${rollout.needsRestart === 1 ? "" : "s"} still run${rollout.needsRestart === 1 ? "s" : ""} an older build and need${rollout.needsRestart === 1 ? "s" : ""} a restart.`);
+  } else if (rollout.state === "on_target") lines.push("Rollout: every owned running service runs the target.");
+  else if (rollout.state === "unknown") lines.push(`Rollout: the target is built; ${String(rollout.unknown)} owned service build${rollout.unknown === 1 ? " is" : "s are"} unknown.`);
   const changes = status.changes;
   if (changes?.kind === "commits") {
     lines.push(`Changes (${changes.from.slice(0, 12)}..${changes.to.slice(0, 12)}, ${String(changes.total)} commit${changes.total === 1 ? "" : "s"}):`);
@@ -187,9 +199,11 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     const loaded = service.loaded === null ? "load state unknown" : service.loaded ? "loaded" : "not loaded";
     lines.push(`  ${service.displayName} [${service.ownership}${service.ownershipEvidence === "loaded" ? ", live"
       : service.ownershipEvidence === "on-disk" ? ", on disk" : ""}] ${loaded} — ${service.ownershipReason}`);
+    lines.push(`      running: ${runningLine(service.runningBuild)}${service.needsRestart ? " — needs restart" : ""}`);
     if (serviceDetail?.controllerCliPath !== undefined) lines.push(`      controller: ${serviceDetail.controllerCliPath}`);
   }
   lines.push(`Console apply: ${status.allowConsoleApply ? "enabled" : "disabled"}`);
+  lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
   lines.push(`Apply: unavailable — ${status.apply.reasons[0]?.message ?? "not available"}`);
   return terminalSafe(`${lines.join("\n")}\n`);
 }
@@ -199,6 +213,18 @@ function terminalSafe(text: string): string {
   return text
     .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/gu, "")
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "");
+}
+
+function runningLine(build: HostUpdateReport["status"]["services"][number]["runningBuild"]): string {
+  if (build.state === "unknown") {
+    return build.reason === "not_running" ? "not running" : build.reason === "no_live_source" ? "unknown (no live trace source for this process)"
+      : build.reason === "ambiguous_source" ? "unknown (several trace sources claim this process)" : "unknown";
+  }
+  const identity = [build.version, build.commit?.slice(0, 12), build.sourceState === "dirty" ? "modified" : undefined]
+    .filter((part) => part !== undefined).join(" · ");
+  const compared = build.matchesTarget === true ? "on target" : build.matchesInstall === true ? "matches this install"
+    : build.matchesInstall === false ? "differs from this install" : "not comparable";
+  return `${identity} (${compared})`;
 }
 
 function availabilityLine(status: HostUpdateReport["status"]): string {

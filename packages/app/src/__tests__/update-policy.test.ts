@@ -189,6 +189,8 @@ describe("update CLI", () => {
     expect(parseUpdateArgs(["check", "--json"])).toEqual({ action: "check", json: true });
     expect(parseUpdateArgs(["channel", "stable"])).toEqual({ action: "channel", channel: "stable", json: false });
     expect(parseUpdateArgs(["console-apply", "enable"])).toEqual({ action: "console-apply", enabled: true, json: false });
+    expect(parseUpdateArgs(["auto-check", "disable", "--json"])).toEqual({ action: "auto-check", enabled: false, json: true });
+    expect(() => parseUpdateArgs(["auto-check", "sometimes"])).toThrow();
     expect(() => parseUpdateArgs(["channel", "beta"])).toThrow();
     expect(() => parseUpdateArgs(["apply"])).toThrow();
     expect(() => parseUpdateArgs(["status", "--path", "/tmp"])).toThrow();
@@ -219,6 +221,19 @@ describe("update CLI", () => {
     expect(output.join("")).toContain("Install: npm package");
     expect(output.join("")).toContain("evildir");
     expect(output.join("")).not.toContain("\u001b");
+  });
+
+  it("toggles background checks in the policy only", async () => {
+    const f = fixture();
+    const output: string[] = [];
+    expect(await runUpdateCommand(["auto-check", "disable"], f.env(), (text) => { output.push(text); })).toBe(0);
+    expect(output.join("")).toContain("outbound requests to the trusted git upstream and the npm registry");
+    expect((await readHostUpdateStatus(f.env())).status.autoCheck).toBe(false);
+    expect(JSON.parse(readFileSync(policyPath(f), "utf8"))).toMatchObject({ autoCheck: false });
+    await changeUpdatePolicy(f.env(), { channel: "stable" });
+    expect((await readHostUpdateStatus(f.env())).status).toMatchObject({ autoCheck: false, channel: "stable" });
+    expect(await runUpdateCommand(["auto-check", "enable", "--json"], f.env(), () => undefined)).toBe(0);
+    expect((await readHostUpdateStatus(f.env())).status.autoCheck).toBe(true);
   });
 
   it("prints status, channel changes and usage errors", async () => {

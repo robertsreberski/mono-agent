@@ -1,3 +1,4 @@
+import { readServiceRecord } from "../service/web/record.js";
 import type { ManagedBackgroundRuntimeInput } from "../service/managed-runtime/types.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -1462,7 +1463,11 @@ describe("runWebCommand", () => {
     expect(plist).toContain("<string>MONO_AGENT_WEB_PUSH_SUBJECT=mailto:owner@example.test</string>");
     expect(plist).toContain("<string>--theme</string>");
     expect(plist).toContain("<string>terracotta</string>");
-    expect(JSON.parse(await readFile(paths.recordPath, "utf8"))).toMatchObject({ theme: "terracotta" });
+    const record = JSON.parse(await readFile(paths.recordPath, "utf8")) as Record<string, unknown>;
+    expect(record).toMatchObject({ theme: "terracotta", runtimeCli: "/managed/dist/cli.js" });
+    // The canonical controller CLI lets `mono-agent update` prove which install owns the console.
+    expect(record.controllerCli).toMatch(/\/dist\/cli\.js$|\/src\/cli\.js$/u);
+    expect((await readServiceRecord(paths.recordPath)).kind).toBe("valid");
   });
 
   it("preserves the recorded theme when restart does not override it", async () => {

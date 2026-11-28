@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 
 import { invalidWebConsoleName, isWebTheme } from "./web-service-definition.js";
 import { WEB_SERVICE_SCHEMA } from "./types.js";
@@ -23,6 +24,7 @@ export async function readServiceRecord(path: string): Promise<WebServiceRecordR
     || (value.theme !== undefined && !isWebTheme(value.theme))
     || (value.name !== undefined
       && (typeof value.name !== "string" || invalidWebConsoleName(value.name) !== undefined))
+    || !optionalAbsolutePath(value.controllerCli) || !optionalAbsolutePath(value.runtimeCli)
     || typeof value.updatedAt !== "string") {
     return { kind: "invalid", detail: "the web service record has an invalid schema; repair or remove ~/.mono-agent/web/service.json" };
   }
@@ -36,6 +38,10 @@ export async function readOptionalText(path: string): Promise<string | undefined
     if (isRecord(error) && error.code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+function optionalAbsolutePath(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && isAbsolute(value) && !/[\u0000-\u001f\u007f]/u.test(value));
 }
 
 export function isRecord(value: unknown): value is Record<string, any> {

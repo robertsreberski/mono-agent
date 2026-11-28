@@ -30,6 +30,8 @@ export interface UpdatePolicy {
   readonly channel: UpdateChannel;
   /** Gate for a future console-triggered apply; only the CLI toggles it. */
   readonly allowConsoleApply: boolean;
+  /** Scheduled background checks by the managed console; absent means enabled. */
+  readonly autoCheck?: boolean;
   /** Owner-edited override of the trusted upstream URL set. */
   readonly trustedUpstreams?: readonly string[];
   /** Owner-edited HTTPS npm registry override. */
@@ -71,7 +73,7 @@ export function updatePaths(homeDir: string): UpdatePaths {
 }
 
 const POLICY_KEYS = new Set([
-  "schema", "sourceKind", "packageRoot", "checkoutPath", "channel", "allowConsoleApply", "trustedUpstreams", "registry", "updatedAt",
+  "schema", "sourceKind", "packageRoot", "checkoutPath", "channel", "allowConsoleApply", "autoCheck", "trustedUpstreams", "registry", "updatedAt",
 ]);
 
 export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
@@ -83,6 +85,7 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
   if (!(UPDATE_SOURCE_KINDS as readonly unknown[]).includes(record.sourceKind)) return "the policy source kind is invalid";
   if (!(UPDATE_CHANNELS as readonly unknown[]).includes(record.channel)) return "the policy channel is invalid";
   if (typeof record.allowConsoleApply !== "boolean") return "allowConsoleApply must be a boolean";
+  if (record.autoCheck !== undefined && typeof record.autoCheck !== "boolean") return "autoCheck must be a boolean";
   if (typeof record.updatedAt !== "string" || !Number.isFinite(Date.parse(record.updatedAt))) {
     return "updatedAt must be an ISO timestamp";
   }
@@ -120,6 +123,7 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
     ...(record.checkoutPath === undefined ? {} : { checkoutPath: record.checkoutPath as string }),
     channel: record.channel as UpdateChannel,
     allowConsoleApply: record.allowConsoleApply,
+    ...(record.autoCheck === undefined ? {} : { autoCheck: record.autoCheck }),
     ...(record.trustedUpstreams === undefined ? {} : { trustedUpstreams: [...(record.trustedUpstreams as string[])] }),
     ...(record.registry === undefined ? {} : { registry: record.registry as string }),
     updatedAt: record.updatedAt,

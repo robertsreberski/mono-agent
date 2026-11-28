@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import process from "node:process";
 
+import { listTraceSources } from "@mono-agent/observability";
+
+import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
+import { readServiceRecord } from "../web/record.js";
+import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
@@ -37,7 +42,12 @@ import {
 import { HOST_UPDATE_STATUS_SCHEMA } from "./types.js";
 import type {
   HostUpdateReport,
+  HostUpdateStatus,
+  InstallSummary,
   UpdateApplyAvailability,
+  UpdateRollout,
+  UpdateServiceEntry,
+  UpdateTarget,
   UpdateChannel,
   UpdateCheckError,
   UpdateCheckErrorCode,
@@ -68,7 +78,7 @@ export interface HostUpdateEnvironment {
   /** Read-only `launchctl print` runner. */
   readonly launchctl: LaunchctlRunner;
   readonly now: () => Date;
-  /** Read-only inventory seams (plist reads, directory listing, web controller CLI). */
+  /** Read-only inventory seams (plist reads, listing, web record, trace sources, console process). */
   readonly inventory?: Omit<UpdateInventoryDeps, "platform" | "homeDir" | "uid" | "launchctl">;
   /** Cross-process check wait before reporting `busy`. */
   readonly checkLockWaitMs?: number;
@@ -86,6 +96,25 @@ export async function defaultHostUpdateEnvironment(): Promise<HostUpdateEnvironm
     metadata: createHttpsMetadataFetcher(),
     launchctl: createLaunchctlPrinter(),
     now: () => new Date(),
+    inventory: defaultInventorySources(homeDir, process.env),
+  };
+}
+
+/** Local reads only: the web service record and the machine-wide trace registry. */
+export function defaultInventorySources(
+  homeDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): NonNullable<HostUpdateEnvironment["inventory"]> {
+  return {
+    webRecord: async () => {
+      const read = await readServiceRecord(managedWebPaths(homeDir).recordPath);
+      if (read.kind !== "valid") return undefined;
+      return {
+        ...(read.record.controllerCli === undefined ? {} : { controllerCli: read.record.controllerCli }),
+        ...(read.record.runtimeCli === undefined ? {} : { runtimeCli: read.record.runtimeCli }),
+      };
+    },
+    traceSources: async () => (await listTraceSources({ registryDir: resolveGlobalTraceRegistryDir({ ...env }) })).sources,
   };
 }
 
@@ -208,6 +237,9 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
   const allowConsoleApply = enrollment.state === "enrolled" && enrollment.policy!.allowConsoleApply;
   const target = result === null ? null : projectTarget(result.target);
   const availability = comparable ? projectAvailability(result.availability, target?.ref ?? null) : null;
+  const targetBuilt = comparable && target !== null ? result.targetBuilt === true : null;
+  const summary = projectInstall(installSummary(install));
+  const services = inventory.services.map((service) => compareRunning(service, summary, comparable ? target : null));
 
   return {
     status: {
@@ -216,23 +248,21 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
       channel: enrollment.channel,
       channelSource: enrollment.channelSource,
       enrollment: enrollment.state,
-      install: projectInstall(installSummary(install)),
+      install: summary,
       target,
       relation: comparable ? projectRelation(result.relation) : null,
       availability,
       changes: comparable && availability !== null ? projectChanges(result.changes, availability, target?.ref ?? null) : null,
-      rollout: {
-        targetBuilt: comparable && target !== null ? result.targetBuilt === true : null,
-        restart: { state: "unknown", reason: "build_identity_unavailable" },
-      },
+      rollout: rolloutFor(targetBuilt, services),
       inventory: inventory.platform,
-      services: inventory.services,
+      services,
       lastCheckedAt: entry?.checkedAt ?? null,
       lastAttemptAt: entry?.lastAttemptAt ?? null,
       stale: staleReason !== null,
       staleReason,
       error: entry?.lastError === null || entry?.lastError === undefined ? null : projectError(entry.lastError),
       allowConsoleApply,
+      autoCheck: autoCheckEnabled(enrollment),
       apply: applyAvailability(allowConsoleApply),
     },
     detail: {
@@ -247,6 +277,71 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
       services: inventory.details,
     },
   };
+}
+
+/** Absent policy: enabled by default. An unusable policy never authorizes background network. */
+function autoCheckEnabled(enrollment: Enrollment): boolean {
+  if (enrollment.state === "default") return true;
+  return enrollment.state === "enrolled" && enrollment.policy!.autoCheck !== false;
+}
+
+/** Background-check gate for the managed console, read fresh on every tick. */
+export async function hostUpdateAutoCheckEnabled(env: HostUpdateEnvironment): Promise<boolean> {
+  const install = await detectInstall(env.packageRoot, env.git);
+  if (install.kind === "unsupported") return false;
+  return autoCheckEnabled(enrollmentFor(await readUpdatePolicy(updatePaths(env.homeDir)), install));
+}
+
+/**
+ * Compare a running build with this install and the target: by full commit
+ * plus source state when the running build records one, by version
+ * otherwise. A dirty running build never equals a clean one.
+ */
+export function compareRunning(service: UpdateServiceEntry, install: InstallSummary, target: UpdateTarget | null): UpdateServiceEntry {
+  const running = service.runningBuild;
+  if (running.state !== "known") return { ...service, needsRestart: false };
+  let matchesInstall: boolean | null = null;
+  const build = install.build;
+  if (build.state === "attested") {
+    if (running.commit !== undefined) {
+      matchesInstall = running.commit !== build.commit ? false
+        : build.sourceState === "clean" && running.sourceState === "clean" ? true
+          : build.sourceState === "clean" ? false : null;
+    }
+  } else if (build.state === "not-applicable" && install.packageVersion !== null) {
+    matchesInstall = running.version === install.packageVersion;
+  }
+  let matchesTarget: boolean | null = null;
+  if (target !== null) {
+    if (target.commit !== undefined && running.commit !== undefined) {
+      matchesTarget = running.commit === target.commit && running.sourceState === "clean";
+    } else if (target.version !== undefined) {
+      matchesTarget = running.version === target.version && running.sourceState !== "dirty";
+    }
+  }
+  return {
+    ...service,
+    runningBuild: { ...running, matchesInstall, matchesTarget },
+    needsRestart: service.ownership === "owned" && service.loaded === true && matchesInstall === false,
+  };
+}
+
+export function rolloutFor(targetBuilt: boolean | null, services: readonly UpdateServiceEntry[]): UpdateRollout {
+  const owned = services.filter((service) => service.ownership === "owned" && service.loaded === true);
+  let onTarget = 0;
+  let needsRestart = 0;
+  let unknown = 0;
+  for (const service of owned) {
+    const running = service.runningBuild;
+    if (running.state !== "known" || running.matchesTarget === null) unknown += 1;
+    else if (running.matchesTarget) onTarget += 1;
+    else needsRestart += 1;
+  }
+  const counts = { ownedRunning: owned.length, onTarget, needsRestart, unknown };
+  if (targetBuilt === null) return { targetBuilt, restart: { state: "no_target", ...counts } };
+  if (!targetBuilt) return { targetBuilt, restart: { state: "target_not_built", ...counts } };
+  const state = needsRestart > 0 ? "restart_pending" : unknown > 0 ? "unknown" : "on_target";
+  return { targetBuilt, restart: { state, ...counts } };
 }
 
 export interface HostUpdateCheckOutcome {
@@ -382,7 +477,7 @@ export interface UpdatePolicyChange {
 /** `update channel` / `update console-apply`: policy only; never fetches, network or services. */
 export async function changeUpdatePolicy(
   env: HostUpdateEnvironment,
-  change: { readonly channel?: UpdateChannel; readonly allowConsoleApply?: boolean },
+  change: { readonly channel?: UpdateChannel; readonly allowConsoleApply?: boolean; readonly autoCheck?: boolean },
 ): Promise<UpdatePolicyChange> {
   const install = await detectInstall(env.packageRoot, env.git);
   if (install.kind === "unsupported") {
@@ -408,6 +503,7 @@ export async function changeUpdatePolicy(
       channel: change.channel ?? same?.channel ?? defaultChannelFor(install),
       // Re-enrolling another (or an unbound) install never inherits its console-apply grant.
       allowConsoleApply: change.allowConsoleApply ?? same?.allowConsoleApply ?? false,
+      ...((change.autoCheck ?? same?.autoCheck) === undefined ? {} : { autoCheck: (change.autoCheck ?? same?.autoCheck)! }),
       ...(prior?.trustedUpstreams === undefined ? {} : { trustedUpstreams: prior.trustedUpstreams }),
       ...(prior?.registry === undefined ? {} : { registry: prior.registry }),
       updatedAt: env.now().toISOString(),

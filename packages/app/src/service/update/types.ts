@@ -142,11 +142,26 @@ export interface UpdateCheckError {
 export type UpdateServiceOwnership = "owned" | "managed-elsewhere" | "unknown";
 
 /**
- * Per-service running build. Phase A cannot read running identities, so the
- * slot is always unknown; the console adapter fills a known variant later.
+ * Build of the process a service is running right now, bound to the loaded
+ * launchd PID (agents: the live trace-source manifest with that PID and the
+ * same config path; the console: its own process identity). Never derived
+ * from a checkout HEAD.
  */
 export type UpdateRunningBuild =
-  | { readonly state: "unknown"; readonly reason: "build_identity_unavailable" };
+  | {
+    readonly state: "unknown";
+    readonly reason: "build_identity_unavailable" | "not_running" | "no_live_source" | "ambiguous_source";
+  }
+  | {
+    readonly state: "known";
+    readonly version: string;
+    readonly commit?: string;
+    readonly sourceState?: "clean" | "dirty";
+    /** Running build equals this install's build; null when it cannot be decided. */
+    readonly matchesInstall: boolean | null;
+    /** Running build equals the channel target; null without a comparable target. */
+    readonly matchesTarget: boolean | null;
+  };
 
 export interface UpdateServiceEntry {
   /** Stable opaque id derived from the launchd label. */
@@ -164,6 +179,8 @@ export interface UpdateServiceEntry {
   /** Null when launchd state could not be read. */
   readonly loaded: boolean | null;
   readonly runningBuild: UpdateRunningBuild;
+  /** Owned, running, and not on this install's current build. */
+  readonly needsRestart: boolean;
 }
 
 /** CLI-only service detail. Never expose over HTTP. */
@@ -183,10 +200,21 @@ export interface UpdateInventory {
 }
 
 export interface UpdateRollout {
-  /** Whether this install's build is the target; null before a target is known. */
+  /** Whether this install's build is the target; null before a comparable target is known. */
   readonly targetBuilt: boolean | null;
-  /** Whether running services still need a restart onto the built target. */
-  readonly restart: { readonly state: "unknown"; readonly reason: "build_identity_unavailable" };
+  /**
+   * `no_target`: nothing to roll out yet; `target_not_built`: the install
+   * itself is not on the target; `restart_pending`: built, but owned running
+   * services still run another build; `on_target`: every owned running service
+   * runs the target; `unknown`: some owned running build cannot be compared.
+   */
+  readonly restart: {
+    readonly state: "no_target" | "target_not_built" | "restart_pending" | "on_target" | "unknown";
+    readonly ownedRunning: number;
+    readonly onTarget: number;
+    readonly needsRestart: number;
+    readonly unknown: number;
+  };
 }
 
 export interface UpdateApplyAvailability {
@@ -226,6 +254,8 @@ export interface HostUpdateStatus {
   readonly staleReason: UpdateStaleReason | null;
   readonly error: UpdateCheckError | null;
   readonly allowConsoleApply: boolean;
+  /** Scheduled background checks by the managed console (policy `autoCheck`). */
+  readonly autoCheck: boolean;
   readonly apply: UpdateApplyAvailability;
 }
 

@@ -68,7 +68,10 @@ describe("update check — nightly on a source checkout", () => {
     expect(status.relation).toBe("equal");
     expect(status.availability).toEqual({ state: "up-to-date" });
     expect(status.changes).toEqual({ kind: "none" });
-    expect(status.rollout).toEqual({ targetBuilt: true, restart: { state: "unknown", reason: "build_identity_unavailable" } });
+    expect(status.rollout).toEqual({
+      targetBuilt: true,
+      restart: { state: "on_target", ownedRunning: 0, onTarget: 0, needsRestart: 0, unknown: 0 },
+    });
   });
 
   it("reports an unpublished local build as ahead", async () => {
