@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import { checkHostUpdateNow, loadHostUpdate, useHostUpdate } from "../../host-update";
+import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
 import type { HostUpdateService, HostUpdateStatus } from "../../types";
 import { Icon } from "../Icon";
@@ -76,7 +76,12 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
       <div className="settings-pane host-update-pane">
         <div className="sr-only" role="status" aria-atomic="true">{checking ? "Checking for updates." : host.checkFeedback?.message ?? ""}</div>
         {update === undefined
-          ? <p className="host-update-note">{host.loadError ? "The update status could not be loaded." : "Loading update status…"}</p>
+          ? host.unavailable
+            ? <p className="host-update-note is-warning" data-state="unavailable">
+              Update status is unavailable right now.{" "}
+              <button type="button" className="settings-button host-update-refresh" onClick={() => { void retryHostUpdate(); }}>Retry</button>
+            </p>
+            : <p className="host-update-note">{host.loadError ? "The update status could not be loaded." : "Loading update status…"}</p>
           : update.state === "ready"
             ? <>
               {serverChecking && unconfirmed && <p className="host-update-note is-warning" data-state="unconfirmed">

@@ -121,3 +121,23 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     } finally { vi.useRealTimers(); }
   },
 );
+
+it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
+  "shows the recoverable unavailable state at %ipx after the startup retries", async (width, height, layout) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.spyOn(api, "hostUpdate").mockImplementation(async () => { throw Object.assign(new Error("Service unavailable"), { status: 503 }); });
+      render(<UpdatesPreview layout={layout} />);
+      for (let round = 0; round < 8; round += 1) await vi.advanceTimersByTimeAsync(5_100);
+      expect(await screen.findByText(/Update status is unavailable right now/u)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(document.querySelector(".host-update-indicator")).toBeNull();
+      const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
+      expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
+      if (screenshots) await page.screenshot({ path: `${screenshots}/updates-unavailable-${width}.png` });
+    } finally { vi.useRealTimers(); }
+  },
+);

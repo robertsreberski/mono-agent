@@ -189,4 +189,20 @@ describe("host update routes", () => {
       expect(check.headers.get("cache-control")).toContain("no-store");
     } finally { await server.stop(); }
   });
+
+  it("reports a check that is still running when this POST's check finished", async () => {
+    const ready: WebHostUpdate = { state: "ready", status };
+    const adapter: WebHostUpdateAdapter = {
+      status: async () => ready,
+      check: async () => ({ update: ready, checkError: null }),
+      // A scheduled check is still in flight on the host.
+      checking: () => true,
+    };
+    const { server, origin, url } = await serve(adapter);
+    try {
+      const response = await fetch(`${url}/check`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ update: ready, checking: true, checkError: null });
+    } finally { await server.stop(); }
+  });
 });

@@ -158,6 +158,60 @@ describe("console Updates screen", () => {
     expect(screen.getByRole("button", { name: "Update available. Open updates" })).toBeVisible();
   });
 
+  it("stops the 503 retries after six attempts and offers Retry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const unavailable = () => Object.assign(new Error("Service unavailable"), { status: 503 });
+    apiMock.hostUpdate.mockImplementation(async () => { throw unavailable(); });
+    render(<><HostUpdateIndicator /><HostUpdatesScreen layout="split" onClose={() => undefined} /></>);
+    await waitFor(() => expect(apiMock.hostUpdate).toHaveBeenCalled());
+    for (let round = 0; round < 8; round += 1) await act(async () => { await vi.advanceTimersByTimeAsync(5_100); });
+    expect(apiMock.hostUpdate).toHaveBeenCalledTimes(7);
+    expect(await screen.findByText(/Update status is unavailable right now/u)).toBeVisible();
+    expect(screen.queryByText("Loading update status…")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open updates/u })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(apiMock.hostUpdate).toHaveBeenCalledTimes(7);
+    apiMock.hostUpdate.mockResolvedValue(view(upToDate));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Up to date" })).toBeVisible();
+    expect(apiMock.hostUpdate).toHaveBeenCalledTimes(8);
+  });
+
+  it("never runs the 503 retry timer without subscribers or while hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMock.hostUpdate.mockImplementation(async () => { throw Object.assign(new Error("Service unavailable"), { status: 503 }); });
+    const { loadHostUpdate } = await import("../../host-update");
+    await loadHostUpdate({ force: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(apiMock.hostUpdate).toHaveBeenCalledTimes(1);
+    // A subscriber appears while the document is hidden: still paused.
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
+      await waitFor(() => expect(apiMock.hostUpdate).toHaveBeenCalledTimes(2));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(apiMock.hostUpdate).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue("visible");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(5_100); });
+      expect(apiMock.hostUpdate.mock.calls.length).toBeGreaterThan(2);
+    } finally { visibility.mockRestore(); }
+  });
+
+  it("keeps following a check that is still running after this browser's check returned", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMock.hostUpdate.mockResolvedValueOnce(view(availableNightly)).mockResolvedValue(view(upToDate));
+    apiMock.checkHostUpdate.mockResolvedValue({ update: { state: "ready", status: availableNightly }, checking: true, checkError: null });
+    render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    // The host still reports a (scheduled) check: Check now stays disabled and the view polls.
+    expect(await screen.findByRole("button", { name: "Checking…" })).toBeDisabled();
+    const reads = apiMock.hostUpdate.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    expect(apiMock.hostUpdate.mock.calls.length).toBeGreaterThan(reads);
+    expect(await screen.findByRole("heading", { name: "Up to date" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
+  });
+
   it("recovers after a dropped check with a fresh read and says the outcome is unknown", async () => {
     let staleRead!: (value: unknown) => void;
     apiMock.hostUpdate.mockResolvedValueOnce(view(availableNightly))

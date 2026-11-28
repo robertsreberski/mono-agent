@@ -36,9 +36,13 @@ export interface HostUpdateState {
   readonly checkFeedback: { readonly tone: "ok" | "warning"; readonly message: string } | null;
   /** The managed console answered 503: it is still verifying itself; reads retry shortly. */
   readonly starting: boolean;
+  /** The 503 persisted through the bounded retries; only an explicit Retry (or the slow header poll) reads again. */
+  readonly unavailable: boolean;
 }
 
-const initial: HostUpdateState = { view: null, loading: false, loadError: false, requesting: false, checkFeedback: null, starting: false };
+const initial: HostUpdateState = {
+  view: null, loading: false, loadError: false, requesting: false, checkFeedback: null, starting: false, unavailable: false,
+};
 let state: HostUpdateState = initial;
 let lastLoadAt = 0;
 let loading: Promise<void> | undefined;
@@ -57,7 +61,14 @@ function set(patch: Partial<HostUpdateState>): void {
 
 export function useHostUpdate(): HostUpdateState {
   return useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    (listener) => {
+      listeners.add(listener);
+      resumeStartingRetry();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) pauseStartingRetry();
+      };
+    },
     () => state,
     () => state,
   );
@@ -80,8 +91,51 @@ const isStarting = (error: unknown): boolean => statusOf(error) === 503;
 /** One stalled read never blocks the loop. */
 const READ_TIMEOUT_MS = 15_000;
 const STARTING_RETRY_MS = 5_000;
+/** Fast retries for a console that is still loading; afterwards the state is `unavailable`. */
+const MAX_STARTING_RETRIES = 6;
 let loadingIssued = 0;
 let startingRetry: ReturnType<typeof setTimeout> | undefined;
+let startingRetries = 0;
+/** A fast retry is owed but waits for a subscriber and a visible document. */
+let startingRetryOwed = false;
+let visibilityListening = false;
+
+const documentVisible = (): boolean => typeof document === "undefined" || document.visibilityState !== "hidden";
+
+function scheduleStartingRetry(): void {
+  startingRetryOwed = true;
+  if (startingRetry !== undefined || listeners.size === 0 || !documentVisible()) return;
+  startingRetry = setTimeout(() => {
+    startingRetry = undefined;
+    if (listeners.size === 0 || !documentVisible()) return;
+    startingRetryOwed = false;
+    void loadHostUpdate({ force: true });
+  }, STARTING_RETRY_MS);
+}
+
+function pauseStartingRetry(): void {
+  if (startingRetry === undefined) return;
+  clearTimeout(startingRetry);
+  startingRetry = undefined;
+}
+
+function resumeStartingRetry(): void {
+  if (!visibilityListening && typeof document !== "undefined") {
+    visibilityListening = true;
+    document.addEventListener("visibilitychange", () => {
+      if (documentVisible()) resumeStartingRetry();
+      else pauseStartingRetry();
+    });
+  }
+  if (startingRetryOwed && state.starting) scheduleStartingRetry();
+}
+
+/** The Updates screen's Retry: a fresh round of bounded retries. */
+export function retryHostUpdate(): Promise<void> {
+  startingRetries = 0;
+  set({ unavailable: false, loadError: false });
+  return loadHostUpdate({ force: true });
+}
 
 /** Read the cached host status; throttled unless `force`. */
 export function loadHostUpdate(options: { readonly force?: boolean } = {}): Promise<void> {
@@ -96,7 +150,9 @@ export function loadHostUpdate(options: { readonly force?: boolean } = {}): Prom
     .then((value: unknown) => {
       if (issued <= barrier) { set({ loading: false }); return; }
       lastLoadAt = Date.now();
-      set({ view: displayOf(value), loading: false, loadError: false, starting: false });
+      startingRetries = 0;
+      startingRetryOwed = false;
+      set({ view: displayOf(value), loading: false, loadError: false, starting: false, unavailable: false });
     })
     .catch((error: unknown) => {
       if (issued <= barrier) { set({ loading: false }); return; }
@@ -106,11 +162,16 @@ export function loadHostUpdate(options: { readonly force?: boolean } = {}): Prom
         return;
       }
       if (isStarting(error)) {
-        // Still loading on the host: stay silent and retry shortly.
-        set({ loading: false, loadError: false, starting: true });
-        if (startingRetry === undefined) {
-          startingRetry = setTimeout(() => { startingRetry = undefined; void loadHostUpdate({ force: true }); }, STARTING_RETRY_MS);
+        if (state.unavailable || startingRetries >= MAX_STARTING_RETRIES) {
+          // Bounded: stop the fast loop; the screen offers Retry, the header stays silent.
+          startingRetryOwed = false;
+          set({ loading: false, loadError: false, starting: false, unavailable: true });
+          return;
         }
+        // Still loading on the host: stay silent and retry shortly (only while watched and visible).
+        startingRetries += 1;
+        set({ loading: false, loadError: false, starting: true });
+        scheduleStartingRetry();
         return;
       }
       set({ loading: false, loadError: true, starting: false });
@@ -130,7 +191,8 @@ export async function checkHostUpdateNow(): Promise<void> {
     const checkError = typeof result === "object" && result !== null ? parseCheckError((result as { checkError?: unknown }).checkError) : undefined;
     lastLoadAt = Date.now();
     set({
-      view: { update: view.update, checking: false },
+      // Keep the host's in-flight state: another (scheduled) check may still be running.
+      view: { update: view.update, checking: view.checking },
       requesting: false,
       loadError: false,
       checkFeedback: view.update.state !== "ready" || checkError === undefined ? null
@@ -179,6 +241,8 @@ export function resetHostUpdateState(): void {
   loadingIssued = 0;
   if (startingRetry !== undefined) clearTimeout(startingRetry);
   startingRetry = undefined;
+  startingRetries = 0;
+  startingRetryOwed = false;
   sequence = 0;
   barrier = 0;
   for (const listener of listeners) listener();

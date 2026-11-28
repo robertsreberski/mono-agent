@@ -529,7 +529,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         return;
       }
       void trackOperation(Promise.resolve().then(async () => await hostUpdate.check()), activeOperations)
-        .then((outcome) => res.json({ update: outcome.update, checking: false, checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
+        // Another (for example scheduled) check may still be running after this one finished.
+        .then((outcome) => res.json({ update: outcome.update, checking: hostUpdate.checking(), checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
         .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update check could not run.", 503)));
     } catch (error) { next(error); }
   });
