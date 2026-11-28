@@ -130,6 +130,8 @@ export type UpdateCheckErrorCode =
   | "stable_tag_mismatch"
   | "state_unavailable"
   | "busy"
+  | "recently_checked"
+  | "cancelled"
   | "internal";
 
 /** In `.status` the message is the fixed public text for the code. */

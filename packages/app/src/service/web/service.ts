@@ -500,6 +500,7 @@ export async function startWebBackground(
       // Lets `mono-agent update` prove which install controls this console.
       controllerCli: await realpath(currentCliPath).catch(() => currentCliPath),
       runtimeCli: runtime.cliPath,
+      runtimeNode: runtime.nodePath,
       updatedAt: new Date((deps.now ?? Date.now)()).toISOString(),
     };
     const plist = buildWebPlistXml({

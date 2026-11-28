@@ -14,7 +14,8 @@ import {
   WEB_LAUNCHD_LABEL,
 } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner, MaintenancePlistInput } from "../service/launchd/launchd.js";
-import { collectUpdateInventory, createLaunchctlPrinter } from "../service/update/inventory.js";
+import { collectUpdateInventory, createLaunchctlPrinter, servingConsoleMatchesRecord } from "../service/update/inventory.js";
+import { readTrustedTraceSources } from "../service/update/trace-evidence.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -226,44 +227,127 @@ describe("update inventory", () => {
     expect(service).toMatchObject({ ownership: "unknown", loaded: null, ownershipReason: expect.stringContaining("could not be read") });
   });
 
-  it("classifies the web console from its record and the loaded definition", async () => {
+  it("classifies the web console from its record and the exact loaded definition", async () => {
     const h = host();
     writeFileSync(join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
     const runtimeCli = join(h.home, ".mono-agent", "runtimes", "agent-app", "0.27.1", "web", "dist", "cli.js");
-    const webPrint = (cli: string) => printOutput(WEB_LAUNCHD_LABEL, join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), join(h.home, ".mono-agent", "web"),
-      buildWebLaunchdProgramArguments({
-        label: WEB_LAUNCHD_LABEL, nodePath: "/usr/local/bin/node", cliPath: cli, cwd: join(h.home, ".mono-agent", "web"),
-        host: "127.0.0.1", port: 5050, theme: "evergreen", stdoutPath: "/dev/null", stderrPath: "/dev/null", environment: { PATH: "/usr/bin:/bin" },
-      }));
-    const webOf = async (record: Parameters<typeof collectUpdateInventory>[1]["webRecord"], consoleProcess?: { pid: number; build: { version: string; commit: string; sourceState: "clean" } }) =>
-      (await inventoryOf(h, { ...(record === undefined ? {} : { webRecord: record }), ...(consoleProcess === undefined ? {} : { consoleProcess }) })).services[0]!;
+    const runtimeNode = "/usr/local/bin/node";
+    const webArgs = (patch: Partial<Parameters<typeof buildWebLaunchdProgramArguments>[0]> = {}) => buildWebLaunchdProgramArguments({
+      label: WEB_LAUNCHD_LABEL, nodePath: runtimeNode, cliPath: runtimeCli, cwd: join(h.home, ".mono-agent", "web"),
+      host: "127.0.0.1", port: 5050, theme: "evergreen", stdoutPath: "/dev/null", stderrPath: "/dev/null", environment: { PATH: "/usr/bin:/bin" },
+      ...patch,
+    });
+    const webPrint = (args: readonly string[]) =>
+      printOutput(WEB_LAUNCHD_LABEL, join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), join(h.home, ".mono-agent", "web"), args);
+    const record = (patch: Record<string, unknown> = {}) => async () =>
+      ({ host: "127.0.0.1", port: 5050, theme: "evergreen", controllerCli: h.ownCli, runtimeCli, runtimeNode, ...patch });
+    const webOf = async (binding: Parameters<typeof collectUpdateInventory>[1]["webRecord"], consoleProcess?: { pid: number; build: { version: string; commit: string; sourceState: "clean" } }) =>
+      (await inventoryOf(h, { ...(binding === undefined ? {} : { webRecord: binding }), ...(consoleProcess === undefined ? {} : { consoleProcess }) })).services[0]!;
 
     // Not loaded: recorded on disk only.
-    expect(await webOf(async () => ({ controllerCli: h.foreignCli, runtimeCli }))).toMatchObject({
+    expect(await webOf(record({ controllerCli: h.foreignCli }))).toMatchObject({
       kind: "web-console", ownership: "managed-elsewhere", ownershipEvidence: "on-disk", loaded: false,
       runningBuild: { state: "unknown", reason: "not_running" },
     });
-    // Legacy record without the controller CLI.
+    // Legacy records without the controller CLI or the runtime node.
     expect(await webOf(async () => ({}))).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringContaining("restart the console once with this CLI") });
-    // Loaded, agreeing with the record, and reporting its own build.
-    h.printed.set(WEB_LAUNCHD_LABEL, webPrint(runtimeCli));
+    expect(await webOf(record({ runtimeNode: undefined }))).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringContaining("restart the console once with this CLI") });
+    // Loaded, agreeing exactly with the record, and reporting its own build.
+    h.printed.set(WEB_LAUNCHD_LABEL, webPrint(webArgs()));
     const build = { version: "0.27.1", commit: "c".repeat(40), sourceState: "clean" as const };
-    expect(await webOf(async () => ({ controllerCli: h.ownCli, runtimeCli }), { pid: 4242, build })).toMatchObject({
+    expect(await webOf(record(), { pid: 4242, build })).toMatchObject({
       ownership: "owned", ownershipEvidence: "loaded", loaded: true,
       runningBuild: { state: "known", version: "0.27.1", commit: "c".repeat(40), sourceState: "clean" },
     });
     // Another process claims the console's build: not bound to the loaded PID.
-    expect((await webOf(async () => ({ controllerCli: h.ownCli, runtimeCli }), { pid: 1, build })).runningBuild)
-      .toEqual({ state: "unknown", reason: "build_identity_unavailable" });
-    // Loaded definition from another install's runtime.
-    h.printed.set(WEB_LAUNCHD_LABEL, webPrint(join(h.root, "other-runtime", "dist", "cli.js")));
-    expect(await webOf(async () => ({ controllerCli: h.ownCli, runtimeCli }))).toMatchObject({
-      ownership: "unknown", ownershipReason: expect.stringContaining("loaded console differs"),
-    });
+    expect((await webOf(record(), { pid: 1, build })).runningBuild).toEqual({ state: "unknown", reason: "build_identity_unavailable" });
+
+    const differs = { ownership: "unknown", ownershipReason: expect.stringContaining("loaded console differs") };
+    const unreadable = { ownership: "unknown", ownershipReason: expect.stringContaining("could not be read") };
+    // Another install's runtime, another node executable, other options.
+    for (const args of [
+      webArgs({ cliPath: join(h.root, "other-runtime", "dist", "cli.js") }),
+      webArgs({ nodePath: join(h.root, "other-node", "bin", "node") }),
+      webArgs({ port: 5051 }),
+      webArgs({ host: "0.0.0.0" }),
+      webArgs({ name: "Atlas desk" }),
+    ]) {
+      h.printed.set(WEB_LAUNCHD_LABEL, webPrint(args));
+      expect(await webOf(record())).toMatchObject(differs);
+    }
+    // Anything outside the exact managed grammar is unverifiable.
+    const exact = webArgs();
+    const web = exact.indexOf("web");
+    for (const args of [
+      [...exact, "--extra", "value"],
+      [...exact, "--port", "5050"],
+      [...exact.slice(0, web), "--inspect", ...exact.slice(web)],
+      ["/bin/sh", "-c", `${runtimeNode} ${runtimeCli} web run`],
+      [...exact.slice(0, web - 1), "web", "run", ...exact.slice(web + 2)],
+      exact.filter((argument, index) => !(argument === "--theme" || exact[index - 1] === "--theme")),
+      ["/usr/bin/env", "-i", "PATH=/usr/bin", "node", runtimeCli, "web", "run", "--host", "127.0.0.1", "--port", "5050", "--theme", "evergreen"],
+    ]) {
+      h.printed.set(WEB_LAUNCHD_LABEL, webPrint(args));
+      expect(await webOf(record())).toMatchObject(unreadable);
+    }
     h.printed.set(WEB_LAUNCHD_LABEL, "state = running\n");
-    expect(await webOf(async () => ({ controllerCli: h.ownCli, runtimeCli }))).toMatchObject({
-      ownership: "unknown", ownershipReason: expect.stringContaining("could not be read"),
+    expect(await webOf(record())).toMatchObject(unreadable);
+  });
+
+  it("verifies the serving console against its record before deriving an install", async () => {
+    const h = host();
+    const runtimeCli = join(h.root, "runtime", "dist", "cli.js");
+    const runtimeNode = join(h.root, "runtime-node", "node");
+    for (const path of [runtimeCli, runtimeNode]) {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "");
+    }
+    const binding = { host: "127.0.0.1", port: 5050, theme: "evergreen", controllerCli: h.ownCli, runtimeCli, runtimeNode };
+    h.printed.set(WEB_LAUNCHD_LABEL, printOutput(WEB_LAUNCHD_LABEL, "/dev/null", h.home, buildWebLaunchdProgramArguments({
+      label: WEB_LAUNCHD_LABEL, nodePath: runtimeNode, cliPath: runtimeCli, cwd: h.home, host: "127.0.0.1", port: 5050,
+      theme: "evergreen", stdoutPath: "/dev/null", stderrPath: "/dev/null", environment: {},
+    })));
+    const verify = async (self: { pid: number; node: string; cli: string | undefined }, record = binding) =>
+      await servingConsoleMatchesRecord({ launchctl: h.launchctl, uid: 501, record, self });
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe(true);
+    expect(await verify({ pid: 1, node: runtimeNode, cli: runtimeCli })).toBe(false);
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: h.ownCli })).toBe(false);
+    expect(await verify({ pid: 4242, node: h.ownCli, cli: runtimeCli })).toBe(false);
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: undefined })).toBe(false);
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli }, { ...binding, port: 5051 })).toBe(false);
+    h.printed.delete(WEB_LAUNCHD_LABEL);
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe(false);
+  });
+
+  it("reports loaded evidence only when both the helper and the worker are loaded", async () => {
+    const h = host();
+    const atlas = h.addAgent("atlas");
+    const beacon = h.addAgent("beacon");
+    h.load(atlas);
+    h.load(beacon);
+    h.printed.delete(atlas.helperLabel);
+    h.printed.delete(beacon.label);
+    const byName = Object.fromEntries((await inventoryOf(h)).services.map((service) => [service.displayName, service]));
+    expect(byName.atlas).toMatchObject({ ownership: "owned", ownershipEvidence: "on-disk", loaded: true });
+    expect(byName.atlas!.ownershipReason).toContain("recovery helper is not loaded");
+    expect(byName.beacon).toMatchObject({ ownership: "owned", ownershipEvidence: "on-disk", loaded: false });
+    expect(byName.beacon!.ownershipReason).toContain("the agent is not loaded");
+  });
+
+  it("stops printing at the overall inventory budget", async () => {
+    const h = host();
+    for (const name of ["atlas", "beacon", "comet"]) h.load(h.addAgent(name));
+    let now = 0;
+    const slow: LaunchctlRunner = async (args) => {
+      now += 400;
+      return await h.launchctl(args);
+    };
+    const inventory = await collectUpdateInventory(h.ownCli, {
+      platform: "darwin", homeDir: h.home, uid: 501, launchctl: slow, budgetMs: 1_000, clock: () => now,
     });
+    expect(inventory.services).toHaveLength(3);
+    expect(h.launchctlCalls.length).toBeLessThanOrEqual(3);
+    expect(inventory.services.at(-1)).toMatchObject({ ownership: "unknown", loaded: null });
   });
 
   it("binds an agent's running build to the live trace source with the loaded PID and config", async () => {
@@ -282,6 +366,37 @@ describe("update inventory", () => {
     expect(await running([{ ...source, metadata: { build: { version: "not-a-version" } } }])).toEqual({ state: "unknown", reason: "build_identity_unavailable" });
     h.printed.delete(atlas.label);
     expect(await running([source])).toEqual({ state: "unknown", reason: "not_running" });
+  });
+
+  it("accepts running-build evidence only from owner-private, bounded trace manifests", async () => {
+    const h = host();
+    const registry = join(h.root, "trace-sources");
+    mkdirSync(registry, { mode: 0o700 });
+    chmodSync(registry, 0o700);
+    const uid = process.getuid?.() ?? 0;
+    const manifest = (sourceId: string) => `${JSON.stringify({
+      schema: "agent-runtime.trace-source.v1", sourceId, label: sourceId, artifactDir: join(h.root, "artifacts", sourceId),
+      pid: 4242, status: "running", startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      configPath: join(h.root, "agents", sourceId, "mono-agent.config.json"), metadata: { build: { version: "0.27.1" } },
+    })}\n`;
+    const write = (name: string, contents: string, mode = 0o600): void => {
+      writeFileSync(join(registry, name), contents, { mode });
+      chmodSync(join(registry, name), mode);
+    };
+    write("atlas.json", manifest("atlas"));
+    write("beacon.json", manifest("beacon"), 0o622);
+    write("comet.json", `${manifest("comet").slice(0, -2)}, "padding": "${"x".repeat(70 * 1024)}"}\n`);
+    write("delta-target.txt", manifest("delta"));
+    symlinkSync(join(registry, "delta-target.txt"), join(registry, "delta.json"));
+    const ids = async () => (await readTrustedTraceSources(registry, uid))?.map((source) => (source as { sourceId?: string }).sourceId);
+    expect(await ids()).toEqual(["atlas"]);
+    expect(await readTrustedTraceSources(registry, uid + 1)).toBeUndefined();
+    chmodSync(registry, 0o777);
+    expect(await readTrustedTraceSources(registry, uid)).toBeUndefined();
+    chmodSync(registry, 0o700);
+    for (let index = 0; index < 520; index += 1) writeFileSync(join(registry, `filler-${String(index)}.tmp`), "");
+    expect(await readTrustedTraceSources(registry, uid)).toBeUndefined();
+    expect(await readTrustedTraceSources(join(h.root, "missing"), uid)).toBeUndefined();
   });
 
   it("reports an empty unsupported roster off macOS", async () => {

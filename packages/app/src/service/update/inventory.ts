@@ -52,14 +52,32 @@ export interface UpdateInventoryDeps {
    */
   readonly webRecord?: () => Promise<WebRecordBinding | undefined>;
   /** Live trace-source manifests (local registry read; no network). */
-  readonly traceSources?: () => Promise<readonly RunningSource[]>;
+  readonly traceSources?: () => Promise<readonly RunningSource[] | undefined>;
   /** Set inside the console process: its own PID and build identity. */
   readonly consoleProcess?: { readonly pid: number; readonly build: BuildIdentity | undefined };
+  /** Overall launchctl budget for one inventory; services past it read as unreadable (unknown). */
+  readonly budgetMs?: number;
+  readonly clock?: () => number;
 }
 
 export interface WebRecordBinding {
+  readonly host?: string;
+  readonly port?: number;
+  readonly theme?: string;
+  readonly name?: string;
   readonly controllerCli?: string;
   readonly runtimeCli?: string;
+  readonly runtimeNode?: string;
+}
+
+/** Exact `buildWebLaunchdProgramArguments` shape of a loaded managed console. */
+export interface ManagedWebArguments {
+  readonly node: string;
+  readonly cli: string;
+  readonly host: string;
+  readonly port: number;
+  readonly theme: string;
+  readonly name?: string;
 }
 
 /** The fields of a trace-source list item the binding needs. */
@@ -75,6 +93,7 @@ const HELPER_LABEL = /^com\.mono-agent-maintenance\.([a-z0-9](?:[a-z0-9-]*[a-z0-
 const MAX_PLISTS = 256;
 const MAX_PRINT_BYTES = 256 * 1024;
 const PRINT_TIMEOUT_MS = 10_000;
+const INVENTORY_BUDGET_MS = 20_000;
 const WEB_UNKNOWN_REASON = "unknown (restart the console once with this CLI to record it)";
 
 interface HelperDefinition {
@@ -107,8 +126,17 @@ export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS): LaunchctlR
   };
 }
 
-export async function collectUpdateInventory(installCliPath: string, deps: UpdateInventoryDeps): Promise<UpdateInventory> {
-  if (deps.platform !== "darwin") return { platform: "unsupported", services: [], details: [] };
+export async function collectUpdateInventory(installCliPath: string, input: UpdateInventoryDeps): Promise<UpdateInventory> {
+  if (input.platform !== "darwin") return { platform: "unsupported", services: [], details: [] };
+  const clock = input.clock ?? Date.now;
+  const deadline = clock() + (input.budgetMs ?? INVENTORY_BUDGET_MS);
+  const deps: UpdateInventoryDeps = {
+    ...input,
+    launchctl: async (args) => {
+      if (clock() >= deadline) throw new Error("The inventory time budget is spent.");
+      return await input.launchctl(args);
+    },
+  };
   const listDirectory = deps.listDirectory ?? (async (path: string) => await readdir(path));
   const readPlist = deps.readPlist ?? readOwnerPrivateLaunchdPlist;
   const canonicalPath = deps.canonicalPath ?? realpath;
@@ -260,13 +288,17 @@ async function assessAgent(input: {
       return unknown("the loaded agent definition differs from its recovery helper; restart the agent once to reconcile", helper);
     }
   }
-  const live = input.main.state === "loaded" || helperState.state === "loaded";
+  // "loaded" evidence needs BOTH loaded definitions to agree with the record.
+  const live = input.main.state === "loaded" && helperState.state === "loaded";
   const classified = await classifyController(helper.controllerCliPath, input.ownCli, input.canonicalPath);
   if (classified.ownership === "unknown") return unknown(classified.reason, helper);
+  const diskOnly = input.main.state === "loaded"
+    ? "recorded on disk; the recovery helper is not loaded"
+    : helperState.state === "loaded" ? "recorded on disk; the agent is not loaded" : "recorded on disk; not loaded";
   return {
     ownership: classified.ownership,
     evidence: live ? "loaded" : "on-disk",
-    reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (recorded on disk; not loaded)`,
+    reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (${diskOnly})`,
     helper,
   };
 }
@@ -287,12 +319,14 @@ async function assessWebConsole(
   canonicalPath: (path: string) => Promise<string>,
 ): Promise<AgentAssessment> {
   const unknown = (reason: string): AgentAssessment => ({ ownership: "unknown", evidence: "on-disk", reason });
-  if (record?.controllerCli === undefined || record.runtimeCli === undefined) return unknown(WEB_UNKNOWN_REASON);
+  if (record?.controllerCli === undefined || record.runtimeCli === undefined || record.runtimeNode === undefined) {
+    return unknown(WEB_UNKNOWN_REASON);
+  }
   if (state.state === "unreadable") return unknown("launchd state could not be read");
   if (state.state === "loaded") {
-    const loadedCli = state.output === undefined ? undefined : loadedWebCli(state.output);
-    if (loadedCli === undefined) return unknown("the loaded console definition could not be read");
-    if (loadedCli !== record.runtimeCli) {
+    const loaded = state.output === undefined ? undefined : parseLoadedManagedWeb(state.output);
+    if (loaded === undefined) return unknown("the loaded console definition could not be read");
+    if (!webDefinitionMatchesRecord(loaded, record)) {
       return unknown("the loaded console differs from its service record; restart the console once to reconcile");
     }
   }
@@ -306,14 +340,81 @@ async function assessWebConsole(
   };
 }
 
-/** Runtime CLI of the loaded `web run` worker (buildWebLaunchdProgramArguments shape). */
-function loadedWebCli(output: string): string | undefined {
+const WEB_OPTIONS = new Set(["--host", "--port", "--theme", "--name"]);
+const ENVIRONMENT_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+
+/**
+ * Strict parse of `buildWebLaunchdProgramArguments`: `/usr/bin/env -i`,
+ * environment assignments, the node executable, the runtime CLI, `web run`
+ * and only the known options, each at most once. Anything else is undefined.
+ */
+export function parseManagedWebArguments(args: readonly string[]): ManagedWebArguments | undefined {
+  if (args[0] !== "/usr/bin/env" || args[1] !== "-i") return undefined;
+  if (args.some((argument) => argument.length === 0 || /[\u0000-\u001f\u007f]/u.test(argument))) return undefined;
+  let index = 2;
+  while (index < args.length && ENVIRONMENT_ASSIGNMENT.test(args[index]!)) index += 1;
+  const node = args[index];
+  const cli = args[index + 1];
+  if (node === undefined || cli === undefined || !isAbsolute(node) || !isAbsolute(cli)) return undefined;
+  if (args[index + 2] !== "web" || args[index + 3] !== "run") return undefined;
+  const options = new Map<string, string>();
+  for (let flag = index + 4; flag < args.length; flag += 2) {
+    const name = args[flag]!;
+    const value = args[flag + 1];
+    if (!WEB_OPTIONS.has(name) || value === undefined || value.startsWith("--") || options.has(name)) return undefined;
+    options.set(name, value);
+  }
+  const host = options.get("--host");
+  const port = options.get("--port");
+  const theme = options.get("--theme");
+  if (host === undefined || port === undefined || theme === undefined || !/^[1-9][0-9]{0,4}$/u.test(port) || Number(port) > 65_535) {
+    return undefined;
+  }
+  const name = options.get("--name");
+  return { node, cli, host, port: Number(port), theme, ...(name === undefined ? {} : { name }) };
+}
+
+/** The loaded managed console definition, when `launchctl print` shows exactly that grammar. */
+export function parseLoadedManagedWeb(output: string): ManagedWebArguments | undefined {
   const args = loadedArguments(output);
-  if (args === undefined || args[0] !== "/usr/bin/env" || args[1] !== "-i") return undefined;
-  const web = args.indexOf("web");
-  if (web < 4 || args[web + 1] !== "run") return undefined;
-  const cli = args[web - 1]!;
-  return isAbsolute(cli) ? cli : undefined;
+  return args === undefined ? undefined : parseManagedWebArguments(args);
+}
+
+/**
+ * The console adapter's own install derivation: the loaded managed console is
+ * this very process (PID), its definition has the exact managed grammar and
+ * matches the record, and this process runs that node and runtime CLI.
+ */
+export async function servingConsoleMatchesRecord(input: {
+  readonly launchctl: LaunchctlRunner;
+  readonly uid: number;
+  readonly record: WebRecordBinding;
+  readonly self: { readonly pid: number; readonly node: string; readonly cli: string | undefined };
+  readonly canonicalPath?: (path: string) => Promise<string>;
+}): Promise<boolean> {
+  const canonicalPath = input.canonicalPath ?? realpath;
+  const state = await printState(input, WEB_LAUNCHD_LABEL);
+  if (state.state !== "loaded" || state.output === undefined) return false;
+  if (parseLaunchdServicePid(state.output) !== input.self.pid) return false;
+  const loaded = parseLoadedManagedWeb(state.output);
+  if (loaded === undefined || !webDefinitionMatchesRecord(loaded, input.record) || input.self.cli === undefined) return false;
+  try {
+    const [loadedNode, loadedCli, ownNode, ownCli] = await Promise.all([
+      canonicalPath(loaded.node), canonicalPath(loaded.cli), canonicalPath(input.self.node), canonicalPath(input.self.cli),
+    ]);
+    return loadedNode === ownNode && loadedCli === ownCli;
+  } catch {
+    return false;
+  }
+}
+
+/** The loaded executable, runtime CLI and options are exactly what the record published. */
+export function webDefinitionMatchesRecord(loaded: ManagedWebArguments, record: WebRecordBinding): boolean {
+  return record.runtimeNode !== undefined && record.runtimeCli !== undefined
+    && loaded.node === record.runtimeNode && loaded.cli === record.runtimeCli
+    && loaded.host === record.host && loaded.port === record.port
+    && (record.theme === undefined || loaded.theme === record.theme)
+    && loaded.name === record.name;
 }
 
 function agentRunningBuild(main: PrintState, configPath: string | undefined, sources: readonly RunningSource[] | undefined): UpdateRunningBuild {
@@ -375,7 +476,7 @@ async function classifyController(
     : { ownership: "managed-elsewhere", reason: "controlled by a different mono-agent install" };
 }
 
-async function printState(deps: UpdateInventoryDeps, label: string): Promise<PrintState> {
+async function printState(deps: Pick<UpdateInventoryDeps, "launchctl" | "uid">, label: string): Promise<PrintState> {
   try {
     const printed = await deps.launchctl(["print", serviceTarget(label, deps.uid)]);
     if (printed.code === 0) {

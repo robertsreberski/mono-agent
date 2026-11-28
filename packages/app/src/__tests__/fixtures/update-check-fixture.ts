@@ -153,6 +153,8 @@ export function createUpdateFixture(): UpdateFixture {
         metadata: fakeMetadata({}),
         launchctl: async () => { throw new Error("launchctl must not be called on a non-darwin fixture"); },
         now: () => new Date(),
+        // Tests run sequential checks; the default host-wide interval is covered explicitly.
+        minCheckIntervalMs: 0,
         ...overrides,
       };
     },

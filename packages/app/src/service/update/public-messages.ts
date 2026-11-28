@@ -25,6 +25,8 @@ const ERROR_MESSAGES: Readonly<Record<UpdateCheckErrorCode, string>> = {
   stable_tag_mismatch: "The latest stable release tag does not carry the published release version.",
   state_unavailable: "The update state directory is unavailable or not owner-private.",
   busy: "Another update check is still running; retry shortly.",
+  recently_checked: "Checked moments ago; showing the latest result.",
+  cancelled: "The update check was cancelled.",
   internal: "The update check failed unexpectedly.",
 };
 

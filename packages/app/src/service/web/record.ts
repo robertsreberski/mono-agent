@@ -25,6 +25,7 @@ export async function readServiceRecord(path: string): Promise<WebServiceRecordR
     || (value.name !== undefined
       && (typeof value.name !== "string" || invalidWebConsoleName(value.name) !== undefined))
     || !optionalAbsolutePath(value.controllerCli) || !optionalAbsolutePath(value.runtimeCli)
+    || !optionalAbsolutePath(value.runtimeNode)
     || typeof value.updatedAt !== "string") {
     return { kind: "invalid", detail: "the web service record has an invalid schema; repair or remove ~/.mono-agent/web/service.json" };
   }

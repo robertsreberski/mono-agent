@@ -123,6 +123,8 @@ export interface WebServiceRecord {
    */
   readonly controllerCli?: string;
   readonly runtimeCli?: string;
+  /** The node executable written into the plist beside `runtimeCli`. */
+  readonly runtimeNode?: string;
   readonly updatedAt: string;
 }
 

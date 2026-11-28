@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -285,9 +285,11 @@ describe("update check — transport and history hardening", () => {
     expect((await runHostUpdateCheck(f.env())).report.status.availability).toEqual({ state: "available" });
     f.writePolicy({ trustedUpstreams: [f.upstream, "https://git.example.invalid/mirror/mono-agent.git"] });
     const status = (await readHostUpdateStatus(f.env())).status;
-    expect(status).toMatchObject({ stale: true, staleReason: "inputs_changed", availability: null, relation: null, changes: null });
-    expect(status.target?.ref).toBe("main");
-    expect(status.rollout.targetBuilt).toBeNull();
+    // The target computed for other inputs is withheld too; the private cache keeps it.
+    expect(status).toMatchObject({ stale: true, staleReason: "inputs_changed", target: null, availability: null, relation: null, changes: null });
+    expect(status.rollout).toMatchObject({ targetBuilt: null, restart: { state: "no_target" } });
+    f.writePolicy();
+    expect((await readHostUpdateStatus(f.env())).status).toMatchObject({ staleReason: null, target: { ref: "main" }, availability: { state: "available" } });
   });
 
   it("reuses another process's result only for identical trust inputs", async () => {
@@ -306,6 +308,99 @@ describe("update check — transport and history hardening", () => {
     f.writePolicy({ registry: "https://registry.example.invalid" });
     await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
     expect(calls.some((args) => args.includes("fetch"))).toBe(true);
+  });
+});
+
+describe("update check — triggers, interval and failures", () => {
+  it("enforces a host-wide minimum interval between attempts after success", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    let now = Date.parse("2026-11-28T12:00:00.000Z");
+    const calls: string[][] = [];
+    const base = f.env({ now: () => new Date(now), minCheckIntervalMs: undefined as never });
+    const { minCheckIntervalMs: _ignored, ...withDefault } = base;
+    const env = { ...withDefault, git: recordingGit(base.git!, calls) };
+    expect((await runHostUpdateCheck(env)).error).toBeNull();
+    const fetches = (): number => calls.filter((args) => args.includes("fetch")).length;
+    expect(fetches()).toBe(1);
+    now += 30_000;
+    const recent = await runHostUpdateCheck(env);
+    expect(recent.error).toMatchObject({ code: "recently_checked", message: "Checked moments ago; showing the latest result." });
+    expect(recent.report.status).toMatchObject({ stale: false, error: null, availability: { state: "up-to-date" } });
+    expect(fetches()).toBe(1);
+    now += 31_000;
+    expect((await runHostUpdateCheck(env)).error).toBeNull();
+    expect(fetches()).toBe(2);
+  });
+
+  it("counts failed attempts toward the minimum interval", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    let now = Date.parse("2026-11-28T12:00:00.000Z");
+    const counts: FakeMetadataCalls = { latest: 0, notes: 0 };
+    const env = f.env({ now: () => new Date(now), minCheckIntervalMs: 60_000, metadata: fakeMetadata({ calls: counts }) });
+    expect((await runHostUpdateCheck(env)).error?.code).toBe("registry_failed");
+    now += 10_000;
+    const second = await runHostUpdateCheck(env);
+    expect(second.error?.code).toBe("recently_checked");
+    expect(second.report.status.error?.code).toBe("registry_failed");
+    expect(counts.latest).toBe(1);
+  });
+
+  it("re-reads autoCheck under the lock for scheduled checks; manual checks ignore it", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ autoCheck: false });
+    const calls: string[][] = [];
+    const env = f.env();
+    const scheduled = await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) }, { trigger: "scheduled" });
+    expect(scheduled).toMatchObject({ skipped: "auto_check_disabled", error: null });
+    expect(scheduled.report.status.staleReason).toBe("never_checked");
+    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+    // Disabled while queued behind another process's lock: still skipped once the lock frees.
+    f.writePolicy({ autoCheck: true });
+    const paths = updatePaths(f.home);
+    await ensurePrivateUpdatesDirectory(paths);
+    let queued: Promise<unknown> | undefined;
+    await withUpdateLock(paths.checkLockPath, "test holder", async () => {
+      queued = runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) }, { trigger: "scheduled" });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      f.writePolicy({ autoCheck: false });
+    });
+    expect(await queued).toMatchObject({ skipped: "auto_check_disabled" });
+    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+    expect((await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) }, { trigger: "manual" })).error).toBeNull();
+    expect(calls.some((args) => args.includes("fetch"))).toBe(true);
+  });
+
+  it("keeps the last good result when a real local upstream disappears with unchanged inputs", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    f.publish("feat: newer");
+    const good = await runHostUpdateCheck(f.env());
+    expect(good.report.status).toMatchObject({ availability: { state: "available" }, stale: false });
+    rmSync(f.upstream, { recursive: true, force: true });
+    const failed = await runHostUpdateCheck(f.env());
+    expect(failed.error).toMatchObject({ code: "fetch_failed", message: "Fetching from the trusted upstream failed." });
+    expect(failed.report.status).toMatchObject({
+      stale: true, staleReason: "check_failed", availability: { state: "available" }, target: { ref: "main" },
+      error: { code: "fetch_failed", message: "Fetching from the trusted upstream failed." },
+      lastCheckedAt: good.report.status.lastCheckedAt,
+    });
+    expect(JSON.stringify(failed.report.status)).not.toContain(f.root);
+  });
+
+  it("cancels a check before publishing when its signal aborts", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(runHostUpdateCheck({ ...f.env(), signal: controller.signal })).rejects.toThrow(/cancelled/u);
+    expect((await readHostUpdateStatus(f.env())).status.staleReason).toBe("never_checked");
   });
 });
 
@@ -346,6 +441,8 @@ describe("update check — stable on a source checkout", () => {
     expect(status.relation).toBe("ahead");
     expect(status.availability).toMatchObject({ state: "not-available", reason: "stable_behind_installed" });
     expect(status.availability?.state === "not-available" ? status.availability.message : "").toContain("behind the installed build");
+    // Nothing is offered, so the rollout stays neutral instead of "target not built".
+    expect(status.rollout).toMatchObject({ targetBuilt: null, restart: { state: "no_target" } });
   });
 
   it("fails with stable_tag_missing when the latest release has no upstream tag", async () => {

@@ -1464,7 +1464,7 @@ describe("runWebCommand", () => {
     expect(plist).toContain("<string>--theme</string>");
     expect(plist).toContain("<string>terracotta</string>");
     const record = JSON.parse(await readFile(paths.recordPath, "utf8")) as Record<string, unknown>;
-    expect(record).toMatchObject({ theme: "terracotta", runtimeCli: "/managed/dist/cli.js" });
+    expect(record).toMatchObject({ theme: "terracotta", runtimeCli: "/managed/dist/cli.js", runtimeNode: expect.stringMatching(/^\//u) });
     // The canonical controller CLI lets `mono-agent update` prove which install owns the console.
     expect(record.controllerCli).toMatch(/\/dist\/cli\.js$|\/src\/cli\.js$/u);
     expect((await readServiceRecord(paths.recordPath)).kind).toBe("valid");

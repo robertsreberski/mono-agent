@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
 import process from "node:process";
 
-import { listTraceSources } from "@mono-agent/observability";
-
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { readServiceRecord } from "../web/record.js";
@@ -15,7 +13,8 @@ import type { GitRunner } from "./git.js";
 import { defaultPackageRoot, detectInstall, installSummary } from "./install.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
-import type { UpdateInventoryDeps } from "./inventory.js";
+import type { UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
+import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
 import {
@@ -82,21 +81,29 @@ export interface HostUpdateEnvironment {
   readonly inventory?: Omit<UpdateInventoryDeps, "platform" | "homeDir" | "uid" | "launchctl">;
   /** Cross-process check wait before reporting `busy`. */
   readonly checkLockWaitMs?: number;
+  /** Host-wide minimum interval between check attempts (success or failure). */
+  readonly minCheckIntervalMs?: number;
+  /** Cancels lock waits and result publication; the git runner and fetcher carry the same signal. */
+  readonly signal?: AbortSignal;
 }
 
-export async function defaultHostUpdateEnvironment(): Promise<HostUpdateEnvironment> {
+export const MIN_CHECK_INTERVAL_MS = 60_000;
+
+export async function defaultHostUpdateEnvironment(signal?: AbortSignal): Promise<HostUpdateEnvironment> {
   const homeDir = accountHomeDirectory();
   const executable = await resolveGitExecutable();
+  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
   return {
     homeDir,
     packageRoot: defaultPackageRoot(),
     platform: process.platform,
-    uid: typeof process.getuid === "function" ? process.getuid() : -1,
-    git: executable === undefined ? undefined : createGitRunner(executable, gitChildEnvironment(process.env, homeDir)),
-    metadata: createHttpsMetadataFetcher(),
+    uid,
+    git: executable === undefined ? undefined : createGitRunner(executable, gitChildEnvironment(process.env, homeDir), signal),
+    metadata: createHttpsMetadataFetcher(undefined, undefined, signal),
     launchctl: createLaunchctlPrinter(),
     now: () => new Date(),
-    inventory: defaultInventorySources(homeDir, process.env),
+    inventory: defaultInventorySources(homeDir, process.env, uid),
+    ...(signal === undefined ? {} : { signal }),
   };
 }
 
@@ -104,17 +111,27 @@ export async function defaultHostUpdateEnvironment(): Promise<HostUpdateEnvironm
 export function defaultInventorySources(
   homeDir: string,
   env: Readonly<Record<string, string | undefined>>,
+  uid: number,
 ): NonNullable<HostUpdateEnvironment["inventory"]> {
   return {
-    webRecord: async () => {
-      const read = await readServiceRecord(managedWebPaths(homeDir).recordPath);
-      if (read.kind !== "valid") return undefined;
-      return {
-        ...(read.record.controllerCli === undefined ? {} : { controllerCli: read.record.controllerCli }),
-        ...(read.record.runtimeCli === undefined ? {} : { runtimeCli: read.record.runtimeCli }),
-      };
-    },
-    traceSources: async () => (await listTraceSources({ registryDir: resolveGlobalTraceRegistryDir({ ...env }) })).sources,
+    webRecord: async () => await readWebRecordBinding(homeDir),
+    traceSources: async () => await readTrustedTraceSources(resolveGlobalTraceRegistryDir({ ...env }), uid),
+  };
+}
+
+/** The managed web record's controller/runtime binding (absent fields stay absent). */
+export async function readWebRecordBinding(homeDir: string): Promise<WebRecordBinding | undefined> {
+  const read = await readServiceRecord(managedWebPaths(homeDir).recordPath);
+  if (read.kind !== "valid") return undefined;
+  const record = read.record;
+  return {
+    host: record.host,
+    port: record.port,
+    ...(record.theme === undefined ? {} : { theme: record.theme }),
+    ...(record.name === undefined ? {} : { name: record.name }),
+    ...(record.controllerCli === undefined ? {} : { controllerCli: record.controllerCli }),
+    ...(record.runtimeCli === undefined ? {} : { runtimeCli: record.runtimeCli }),
+    ...(record.runtimeNode === undefined ? {} : { runtimeNode: record.runtimeNode }),
   };
 }
 
@@ -235,9 +252,14 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
   const comparable = result !== null && staleReason !== "policy_unusable" && staleReason !== "install_changed"
     && staleReason !== "inputs_changed";
   const allowConsoleApply = enrollment.state === "enrolled" && enrollment.policy!.allowConsoleApply;
-  const target = result === null ? null : projectTarget(result.target);
+  // A target computed for other inputs is withheld with the comparison; the
+  // private cache keeps it for when the inputs match again.
+  const target = comparable ? projectTarget(result.target) : null;
   const availability = comparable ? projectAvailability(result.availability, target?.ref ?? null) : null;
-  const targetBuilt = comparable && target !== null ? result.targetBuilt === true : null;
+  // Rollout only tracks a target this install was offered or already runs;
+  // ahead, no-downgrade, unknown and withheld comparisons stay neutral.
+  const tracksTarget = availability?.state === "available" || availability?.state === "up-to-date";
+  const targetBuilt = tracksTarget && target !== null ? result!.targetBuilt === true : null;
   const summary = projectInstall(installSummary(install));
   const services = inventory.services.map((service) => compareRunning(service, summary, comparable ? target : null));
 
@@ -303,19 +325,17 @@ export function compareRunning(service: UpdateServiceEntry, install: InstallSumm
   let matchesInstall: boolean | null = null;
   const build = install.build;
   if (build.state === "attested") {
-    if (running.commit !== undefined) {
-      matchesInstall = running.commit !== build.commit ? false
-        : build.sourceState === "clean" && running.sourceState === "clean" ? true
-          : build.sourceState === "clean" ? false : null;
-    }
+    matchesInstall = sameSourceBuild(running, build.commit, build.sourceState);
   } else if (build.state === "not-applicable" && install.packageVersion !== null) {
     matchesInstall = running.version === install.packageVersion;
   }
   let matchesTarget: boolean | null = null;
   if (target !== null) {
-    if (target.commit !== undefined && running.commit !== undefined) {
-      matchesTarget = running.commit === target.commit && running.sourceState === "clean";
+    if (target.commit !== undefined) {
+      // A source target needs a comparable commit and source state; version-only evidence is insufficient.
+      matchesTarget = sameSourceBuild(running, target.commit, "clean");
     } else if (target.version !== undefined) {
+      // npm targets only: versions are the identity.
       matchesTarget = running.version === target.version && running.sourceState !== "dirty";
     }
   }
@@ -324,6 +344,18 @@ export function compareRunning(service: UpdateServiceEntry, install: InstallSumm
     runningBuild: { ...running, matchesInstall, matchesTarget },
     needsRestart: service.ownership === "owned" && service.loaded === true && matchesInstall === false,
   };
+}
+
+/** Commit plus source state; a missing commit or state at the same commit is insufficient evidence (null). */
+function sameSourceBuild(
+  running: { readonly commit?: string; readonly sourceState?: "clean" | "dirty" },
+  commit: string,
+  sourceState: "clean" | "dirty",
+): boolean | null {
+  if (running.commit === undefined) return null;
+  if (running.commit !== commit) return false;
+  if (running.sourceState === undefined || sourceState === "dirty") return null;
+  return running.sourceState === "clean";
 }
 
 export function rolloutFor(targetBuilt: boolean | null, services: readonly UpdateServiceEntry[]): UpdateRollout {
@@ -346,15 +378,32 @@ export function rolloutFor(targetBuilt: boolean | null, services: readonly Updat
 
 export interface HostUpdateCheckOutcome {
   readonly report: HostUpdateReport;
-  /** This operation's error (public message); null when this refresh succeeded. */
+  /**
+   * This operation's error (public message); null when this refresh succeeded.
+   * `recently_checked` means no upstream work was done because another attempt
+   * finished inside the host-wide minimum interval.
+   */
   readonly error: UpdateCheckError | null;
   /** CLI-only diagnostic for `error` (may name paths or git output). */
   readonly errorDetail: string | null;
+  /** Set when a scheduled check found auto-check disabled under the lock and did nothing. */
+  readonly skipped?: "auto_check_disabled";
+}
+
+/** Scheduled checks honour `autoCheck` (re-read under the lock); manual checks ignore it. */
+export type HostUpdateCheckTrigger = "manual" | "scheduled";
+
+export class HostUpdateCheckCancelled extends Error {
+  constructor() {
+    super("The update check was cancelled.");
+    this.name = "HostUpdateCheckCancelled";
+  }
 }
 
 interface OperationError {
   readonly error: UpdateCheckError;
   readonly detail: string;
+  readonly skipped?: "auto_check_disabled";
 }
 
 const inflightChecks = new Map<string, Promise<HostUpdateCheckOutcome>>();
@@ -364,23 +413,32 @@ const inflightChecks = new Map<string, Promise<HostUpdateCheckOutcome>>();
  * process's concurrent run is waited out and its fresh result reused when it
  * was computed for the same install, build and trust inputs.
  */
-export async function runHostUpdateCheck(env: HostUpdateEnvironment): Promise<HostUpdateCheckOutcome> {
+export async function runHostUpdateCheck(
+  env: HostUpdateEnvironment,
+  options: { readonly trigger?: HostUpdateCheckTrigger } = {},
+): Promise<HostUpdateCheckOutcome> {
   const paths = updatePaths(env.homeDir);
-  const existing = inflightChecks.get(paths.statusPath);
+  const trigger = options.trigger ?? "manual";
+  const key = `${paths.statusPath}\0${trigger}`;
+  const existing = inflightChecks.get(key);
   if (existing !== undefined) return await existing;
   const run = (async (): Promise<HostUpdateCheckOutcome> => {
-    const failure = await checkOnce(env, paths);
+    const failure = await checkOnce(env, paths, trigger);
+    if (cancelled(env)) throw new HostUpdateCheckCancelled();
+    if (failure?.skipped !== undefined) {
+      return { report: await readHostUpdateStatus(env), error: null, errorDetail: null, skipped: failure.skipped };
+    }
     return {
       report: await readHostUpdateStatus(env),
       error: failure?.error ?? null,
       errorDetail: failure === null ? null : diagnostic(failure.detail),
     };
   })();
-  inflightChecks.set(paths.statusPath, run);
+  inflightChecks.set(key, run);
   try {
     return await run;
   } finally {
-    inflightChecks.delete(paths.statusPath);
+    inflightChecks.delete(key);
   }
 }
 
@@ -388,7 +446,21 @@ function operationError(code: UpdateCheckErrorCode, detail: string, at: Date): O
   return { error: { code, message: publicErrorMessage(code), at: at.toISOString() }, detail };
 }
 
-async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths): Promise<OperationError | null> {
+function cancelled(env: HostUpdateEnvironment): boolean {
+  return env.signal?.aborted === true;
+}
+
+/** Most recent attempt across every channel: the minimum interval is host-wide. */
+function lastAttemptMs(cache: Readonly<Record<string, UpdateCacheEntry | undefined>>): number | undefined {
+  let latest: number | undefined;
+  for (const entry of Object.values(cache)) {
+    const at = entry === undefined ? Number.NaN : Date.parse(entry.lastAttemptAt);
+    if (Number.isFinite(at) && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
+}
+
+async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger: HostUpdateCheckTrigger): Promise<OperationError | null> {
   const requestedAt = env.now();
   try {
     await ensurePrivateUpdatesDirectory(paths);
@@ -409,6 +481,17 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths): Promis
       if (reusable) {
         return previous.lastError === null ? null : { error: projectError(previous.lastError), detail: previous.lastError.message };
       }
+      // Re-evaluated under the lock: a scheduled check queued behind another
+      // process never runs after the owner disabled auto-check.
+      if (trigger === "scheduled" && (install.kind === "unsupported" || !autoCheckEnabled(enrollment))) {
+        return { ...operationError("internal", "Auto-check is disabled.", env.now()), skipped: "auto_check_disabled" };
+      }
+      const last = lastAttemptMs(cache);
+      const sinceLast = last === undefined ? Number.POSITIVE_INFINITY : env.now().getTime() - last;
+      if (sinceLast >= 0 && sinceLast < (env.minCheckIntervalMs ?? MIN_CHECK_INTERVAL_MS)) {
+        return operationError("recently_checked", "Another check attempt finished inside the minimum interval; nothing was fetched.", env.now());
+      }
+      if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
 
       let entry: UpdateCacheEntry;
       let failure: OperationError | null = null;
@@ -433,6 +516,8 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths): Promis
           installKey: key, buildKey: buildKey(install), trustKey: trust.key, checkedAt, result, lastAttemptAt: checkedAt, lastError: null,
         };
       } catch (error) {
+        // Never publish a result for a check whose owner went away.
+        if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
         const at = env.now();
         failure = error instanceof UpdateCheckFailure
           ? operationError(error.code, error.detail, at)
@@ -449,14 +534,16 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths): Promis
           lastError: { code: failure.error.code, message: failure.detail, at: at.toISOString() },
         };
       }
+      if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
       try {
         await writeUpdateStatusCache(paths, { ...cache, [enrollment.channel]: entry });
       } catch {
         return operationError("state_unavailable", "The update check could not record its result.", env.now());
       }
       return failure;
-    }, env.checkLockWaitMs ?? 180_000);
+    }, env.checkLockWaitMs ?? 180_000, env.signal);
   } catch (error) {
+    if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
     return error instanceof UpdateLockBusyError
       ? operationError("busy", "Another update check is still running.", env.now())
       : operationError("internal", "The update check failed unexpectedly.", env.now());
