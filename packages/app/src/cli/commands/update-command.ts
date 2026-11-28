@@ -55,23 +55,21 @@ export function parseUpdateArgs(argv: readonly string[]): UpdateInvocation {
 /**
  * Git children run in their own process groups (so a deadline can end the
  * whole transport), which also detaches them from the terminal's Ctrl-C.
- * Forward SIGINT/SIGTERM and exit to those groups while a check runs.
+ * Forward SIGINT/SIGTERM to those groups while a check runs; the exit sweep
+ * itself is registered by bounded-process on first spawn.
  */
 async function withChildGroupForwarding<T>(operation: () => Promise<T>): Promise<T> {
   const onSignal = (signal: NodeJS.Signals): void => {
     terminateActiveProcessGroups();
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
-  const onExit = (): void => { terminateActiveProcessGroups(); };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  process.once("exit", onExit);
   try {
     return await operation();
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
-    process.removeListener("exit", onExit);
   }
 }
 

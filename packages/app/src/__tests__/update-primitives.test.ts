@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runBoundedProcess } from "../service/update/bounded-process.js";
+import { runBoundedProcess, terminateActiveProcessGroups } from "../service/update/bounded-process.js";
 import { createGitRunner, gitChildEnvironment } from "../service/update/git.js";
 
 import { extractChangelogSection } from "../service/update/changelog-section.js";
@@ -98,6 +98,16 @@ describe("update primitives", () => {
       const local = await git(["ls-remote", `file://${root}`], { cwd: root });
       expect(local.stderr).toMatch(/transport 'file' not allowed/u);
       expect((await git(["ls-remote", `file://${root}`], { cwd: root, transport: { kind: "file", disableCredentials: false } })).code).toBe(0);
+      // A local-path upstream is the `file` transport too.
+      expect((await git(["ls-remote", root], { cwd: root, transport: { kind: "file", disableCredentials: false } })).code).toBe(0);
+      expect((await git(["ls-remote", root], { cwd: root, transport: { kind: "https", disableCredentials: true } })).code).not.toBe(0);
+      // An arbitrary, unlisted remote-helper name the checkout enables stays closed.
+      execFileSync("/usr/bin/git", ["-C", root, "config", "protocol.examplehelper.allow", "always"], { env: { PATH: "/usr/bin:/bin", HOME: root } });
+      const helper = await git(["ls-remote", "examplehelper::anything"], { cwd: root, transport: { kind: "https", disableCredentials: true } });
+      expect(helper.code).not.toBe(0);
+      expect(helper.stderr).toMatch(/transport 'examplehelper' not allowed/u);
+      // Local commands still work with an empty allowlist.
+      expect((await git(["rev-parse", "--git-dir"], { cwd: root })).code).toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -142,7 +152,16 @@ describe("update primitives", () => {
       });
       expect(result.truncated).toBe(true);
     });
+    // A same-group helper with redirected stdio that outlives a leader which exits normally.
+    const outlived = await descendantOf(async (script) => {
+      const result = await runBoundedProcess("/bin/sh", ["-c", script.replace("; /bin/sleep 30", "")], {
+        env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000, maxOutputBytes: 1024,
+      });
+      expect(result).toMatchObject({ code: 0, timedOut: false });
+    });
+    await expect.poll(() => alive(outlived), { timeout: 500 }).toBe(false);
     for (const pid of [timed, cancelled, flooded]) await expect.poll(() => alive(pid), { timeout: 2_000 }).toBe(false);
+    expect(process.listeners("exit")).toContain(terminateActiveProcessGroups);
     const pre = new AbortController();
     pre.abort();
     expect((await runBoundedProcess("/bin/sleep", ["5"], { env: {}, timeoutMs: 10_000, maxOutputBytes: 10, signal: pre.signal })).code).toBe(130);

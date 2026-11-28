@@ -6,10 +6,12 @@ import process from "node:process";
  * cancellation. Each child leads its own process group: on deadline, overflow
  * or abort the whole group (git plus any transport helper or ssh it started)
  * is SIGKILLed and the pipes are destroyed, so the promise always settles and
- * no descendant survives. Because the group is detached from the terminal's
- * foreground group, callers that can be interrupted (the CLI) forward
- * SIGINT/SIGTERM/exit with `terminateActiveProcessGroups`; the console adapter
- * aborts its signal on stop.
+ * no descendant survives. When the group leader exits, the rest of its group
+ * is killed synchronously right there (a helper that outlived git never
+ * survives the call). The first spawn registers a synchronous
+ * `process.on("exit")` sweep, so every entry point is covered; entry points
+ * that handle SIGINT/SIGTERM (the CLI) call `terminateActiveProcessGroups`,
+ * and the console adapter aborts its signal on stop.
  */
 
 export interface BoundedProcessResult {
@@ -31,6 +33,7 @@ export interface BoundedProcessOptions {
 }
 
 const activeGroups = new Set<number>();
+let exitSweepRegistered = false;
 
 function killGroup(pid: number | undefined): void {
   if (pid === undefined) return;
@@ -80,6 +83,10 @@ export function runBoundedProcess(
     });
     const group = child.pid;
     if (group !== undefined) activeGroups.add(group);
+    if (!exitSweepRegistered) {
+      exitSweepRegistered = true;
+      process.on("exit", terminateActiveProcessGroups);
+    }
     const onAbort = (): void => {
       stderr.push(Buffer.from("cancelled"));
       exitCode = 130;
@@ -136,11 +143,11 @@ export function runBoundedProcess(
     });
     child.on("exit", (code) => {
       exitCode = code ?? 124;
-      // A descendant still holding the pipes is part of the group: end it too.
-      graceTimer = setTimeout(() => {
-        killGroup(group);
-        settle(exitCode ?? 124);
-      }, PIPE_GRACE_MS);
+      // The leader is gone: end the rest of its group synchronously, before its
+      // pgid could ever be reused, and forget it. No later signal targets it.
+      killGroup(group);
+      if (group !== undefined) activeGroups.delete(group);
+      graceTimer = setTimeout(() => settle(exitCode ?? 124), PIPE_GRACE_MS);
     });
     child.on("close", (code) => settle(code ?? exitCode ?? 124));
   });
