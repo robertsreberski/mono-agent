@@ -375,6 +375,8 @@ function makeHarness(opts: {
       installRoot: "/home/u/.mono-agent/runtimes/agent-app/verified",
       packageVersion: "0.8.0",
       cliSha256: "a".repeat(64),
+      sourceClosureSha256: "a".repeat(64),
+      nodeAbi: process.versions.modules,
       provenanceDetail: "verified runtime",
     })),
     ...(opts.resolveManagedRuntimePackages === undefined
@@ -1825,6 +1827,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -1910,6 +1914,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2005,6 +2011,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2084,6 +2092,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
     });
@@ -2149,6 +2159,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/current",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "current runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2191,6 +2203,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/current",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "current runtime",
       }),
       ensureManagedRuntime: async (input) => {

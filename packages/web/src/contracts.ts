@@ -3,6 +3,7 @@ export type WebCapabilitySetupSnapshot = CapabilitySetupSnapshot;
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
   type AgentReplyMcpAppPart,
+  type BuildIdentity,
   type AgentReplyPartFailure,
   type CronOperatorHealth,
   type CronOperatorJob,
@@ -174,6 +175,8 @@ export interface WebAgentRestartOperation {
 }
 
 export interface WebAgentSummary {
+  /** Live build identity from the matching process generation. */
+  readonly build?: BuildIdentity;
   readonly sourceId: string;
   /**
    * Opaque token for the agent PROCESS this summary describes: stable while
@@ -1117,6 +1120,8 @@ export interface WebChannelConfigView {
 }
 
 export interface WebConsoleIdentity {
+  /** Build of the running console server, not its service worker. */
+  readonly build?: BuildIdentity;
   /** Machine hostname; the default display name and the LAN identity operators recognise. */
   readonly hostName: string;
   /** Operator-chosen console label (`mono-agent web --name`), falling back to `hostName`. */

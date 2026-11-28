@@ -62,7 +62,9 @@ import {
   hostForUrl,
   isLoopbackHost,
   listen,
+  type BuildIdentity,
   MAX_INFO_BODY_BYTES,
+  parseBuildIdentity,
   normalizeOptionalString,
   parseCronOperatorOverview,
   parseCronOperatorRunDetail,
@@ -214,6 +216,7 @@ export type TuiModelCatalogProvider = (request: TuiModelCatalogRequest) => TuiMo
 
 /** Static facts surfaced by GET /v1/info so the TUI can label the session. */
 export interface TuiAdapterInfo {
+  readonly build?: BuildIdentity;
   readonly label?: string;
   readonly model?: string;
   /**
@@ -406,6 +409,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
   const infoPath = `${basePath}/v1/info`;
+  const startedAt = new Date(performance.timeOrigin).toISOString();
   const modelsPath = `${basePath}/v1/models`;
   const turnsPath = `${basePath}/v1/turns`;
   const cancelPath = `${basePath}/v1/conversations/:conversationId/cancel`;
@@ -451,6 +455,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         });
     void Promise.all([resolveInfo(options.info), cronInfo, describeRestartSupport(options.restart)])
       .then(([info, cronState, restartSupport]) => {
+        const build = parseBuildIdentity(info?.build);
         sendBoundedInfo(res, {
           schema: TUI_WIRE_SCHEMA,
           pid: process.pid,
@@ -515,6 +520,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                   },
                 }),
           },
+          ...(build === undefined ? {} : { build, startedAt }),
           ...(info?.label === undefined ? {} : { label: info.label }),
           ...(info?.model === undefined ? {} : { model: info.model }),
           ...(info?.effort === undefined ? {} : { effort: info.effort }),
@@ -2608,6 +2614,8 @@ function normalizeModelCatalogRequest(req: Request): TuiModelCatalogRequest {
  * they are the liveness and negotiation half of the response.
  */
 const INFO_SHED_ORDER = [
+  "build",
+  "startedAt",
   "modelOptions",
   "models",
   "providers",

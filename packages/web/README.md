@@ -20,7 +20,8 @@ Catalog responsibility: Serves the always-on browser operator console for persis
 User Stop also marks a running `AskUser` question as interrupted; answer in a new message.
 
 - Discover local agents through the shared trace-source registry and probe their
-  loopback operator endpoints.
+  loopback operator endpoints. Agent settings shows the live generation's
+  build identity alongside the host-injected console server build, when known.
 - Publish a separate sanitized ACP import contract with canonical agent-owned
   workspace and compatibility metadata, never operator credentials or paths.
 - Render the host's `degraded_native_context` runtime warning in the existing

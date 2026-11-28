@@ -57,13 +57,44 @@ export function AgentSection({ agent, runningCount, restart }: { readonly agent:
   </>;
 }
 
-export function AgentAbout({ agent }: { readonly agent: AgentSummary }) {
+type Build = AgentSummary["build"];
+
+export function BuildRow({ label, build, differs = false }: {
+  readonly label: string; readonly build: Build; readonly differs?: boolean;
+}) {
+  const detail = build === undefined ? "Unknown build" : [
+    build.version,
+    build.commit?.slice(0, 8) ?? build.closureId?.slice(0, 8) ?? "commit unknown",
+    ...(build.sourceState === "dirty" ? ["modified"] : []),
+  ].join(" · ");
+  return <div className="settings-row settings-agent-fact-row">
+    <span className="settings-row-copy"><b className="settings-row-title">{label}</b></span>
+    <span className="settings-row-value settings-build-value"><span title={build?.commit ?? build?.closureId}>{detail}</span>
+      {differs && <span className="settings-row-note">Differs from console</span>}
+    </span>
+  </div>;
+}
+
+function buildsDiffer(agent: Build, console: Build): boolean {
+  if (agent === undefined || console === undefined) return false;
+  if (agent.version !== console.version) return true;
+  return (agent.commit !== undefined && console.commit !== undefined && agent.commit !== console.commit)
+    || (agent.sourceState !== undefined && console.sourceState !== undefined && agent.sourceState !== console.sourceState)
+    || (agent.closureId !== undefined && console.closureId !== undefined && agent.closureId !== console.closureId)
+    || (agent.nodeAbi !== undefined && console.nodeAbi !== undefined && agent.nodeAbi !== console.nodeAbi);
+}
+
+export function AgentAbout({ agent, consoleBuild }: { readonly agent: AgentSummary; readonly consoleBuild: Build }) {
   const capabilities = [
     [agent.supportsAttachments, "Attachments"], [agent.supportsManualCompaction, "Manual compaction"],
     [agent.cron?.read, "Automations"], [agent.supportsProviderAuth, "Provider sign-in"],
     [agent.supportsProviderUsage, "Usage limits"], [agent.restart?.supported, "Console restart"],
   ] as const;
-  return <>
-    <div className="settings-group"><div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Source</b></span><code className="settings-row-value">{agent.sourceId}</code></div><div className="settings-row"><span className="settings-row-copy"><b className="settings-row-title">Supports</b></span><span className="settings-chips">{capabilities.filter(([available]) => available === true).map(([, label]) => <span className="settings-chip" key={label}>{label}</span>)}</span></div></div>
-  </>;
+  const agentBuild = agent.status === "offline" ? undefined : agent.build;
+  return <div className="settings-group">
+    <BuildRow label="Agent build" build={agentBuild} differs={buildsDiffer(agentBuild, consoleBuild)} />
+    <BuildRow label="Console build" build={consoleBuild} />
+    <div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Source</b></span><code className="settings-row-value">{agent.sourceId}</code></div>
+    <div className="settings-row"><span className="settings-row-copy"><b className="settings-row-title">Supports</b></span><span className="settings-chips">{capabilities.filter(([available]) => available === true).map(([, label]) => <span className="settings-chip" key={label}>{label}</span>)}</span></div>
+  </div>;
 }

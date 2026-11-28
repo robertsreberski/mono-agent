@@ -459,6 +459,8 @@ export async function verifyManagedRuntimeLaunch(
     installRoot,
     packageVersion: identity.packageVersion,
     cliSha256: identity.cliSha256,
+    sourceClosureSha256: identity.sourceClosureSha256,
+    nodeAbi: identity.nodeAbi,
     provenanceDetail: `Runtime provenance: managed closure ${closureId} (`
       + `${PACKAGE_NAME} ${identity.packageVersion}; ${identity.platform}-${identity.arch}; `
       + `Node ABI ${identity.nodeAbi}; installed ${marker.installedAt}).`,

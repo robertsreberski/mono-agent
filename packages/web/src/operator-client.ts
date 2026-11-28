@@ -17,7 +17,9 @@ import {
   parseProviderAuthSessionSnapshot,
   parseProviderAuthStatusSnapshot,
   parseProviderAuthCheckSessionSnapshot,
+  type BuildIdentity,
   MAX_INFO_BODY_BYTES,
+  parseBuildIdentity,
   MAX_INFO_PROVIDER_ID_BYTES,
   MAX_INFO_PROVIDER_ITEMS,
   MAX_INFO_PROVIDER_LABEL_BYTES,
@@ -152,6 +154,8 @@ export type OperatorRestartResponse =
   | { readonly kind: "refused"; readonly reason: string };
 
 export interface OperatorInfo {
+  readonly build?: BuildIdentity;
+  readonly startedAt?: string;
   /** Always fail closed on older or malformed producers. */
   readonly restart: OperatorRestartSupport;
   readonly supportsCapabilitySetup?: true;
@@ -283,6 +287,11 @@ export class OperatorClient {
     if (body.schema !== OPERATOR_WIRE_SCHEMA) {
       throw new WebConsoleError("unsupported_operator_schema", `Agent operator schema ${body.schema} is not supported.`, 502);
     }
+    const build = parseBuildIdentity(body.build);
+    const startedAt = typeof body.startedAt === "string"
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(body.startedAt)
+      ? body.startedAt
+      : undefined;
     const models = stringArray(body.models);
     const modelOptions = parseModelOptions(body.modelOptions);
     const providers = parseProviders(body.providers);
@@ -294,6 +303,8 @@ export class OperatorClient {
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
     return {
       schema: body.schema,
+      ...(build === undefined ? {} : { build }),
+      ...(startedAt === undefined ? {} : { startedAt }),
       ...(Number.isSafeInteger(body.pid) && (body.pid as number) > 0 ? { pid: body.pid as number } : {}),
       restart: !Number.isSafeInteger(body.pid) || (body.pid as number) <= 0
         ? { supported: false, reason: "Agent restart needs a verified process identity." }

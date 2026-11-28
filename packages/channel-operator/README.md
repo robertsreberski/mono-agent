@@ -59,6 +59,13 @@ and incoming Authorization headers on ordinary operator routes are ignored;
 existing files are not rewritten. ProcessJobs retains its independent bearer;
 continuation, interaction and notification scoped secrets are unchanged.
 
+### Running build identity
+
+Hosts can provide optional `info.build` for their running code. The adapter
+validates the bounded shared contract and, when present, pairs it with the
+process's `pid` and `startedAt` on `/v1/info`. Invalid or oversized build values
+are omitted without changing the schema version or liveness response.
+
 ### Read-only capability discovery
 
 An optional host-injected `CapabilitySetupService` advertises

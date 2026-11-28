@@ -1,3 +1,4 @@
+import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { webHealthcheck } from "./health.js";
 import { formatManagedRuntimeProgress } from "../managed-runtime/managed-runtime-progress.js";
 import { spawn } from "node:child_process";
@@ -100,7 +101,9 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   let handle: WebServerHandle;
   try {
     const startServer = deps.startServer ?? defaultStartWebServer;
+    const build = await processBuildIdentity();
     handle = await startServer({
+      ...(build === undefined ? {} : { build }),
       host,
       port,
       theme,

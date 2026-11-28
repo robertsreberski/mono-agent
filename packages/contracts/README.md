@@ -365,6 +365,7 @@ AgentToolEnvironment
 AgentUpkeepAccounting
 BoundedHttpResponseWriter
 BufferedMessageStream
+BuildIdentity
 ChannelAskAnswer
 ChannelAskOption
 ChannelAskQuestion
@@ -435,6 +436,7 @@ MAX_CRON_OPERATOR_SUMMARY_REPLY_PART_OUTCOMES
 MAX_CRON_OPERATOR_SUMMARY_TEXT_BYTES
 MAX_CRON_OPERATOR_TIMEZONE_BYTES
 MAX_INFO_BODY_BYTES
+MAX_INFO_BUILD_BYTES
 MAX_INFO_PROVIDER_ID_BYTES
 MAX_INFO_PROVIDER_ITEMS
 MAX_INFO_PROVIDER_LABEL_BYTES
@@ -572,6 +574,7 @@ normalizeProcessJobSubagentUsage
 normalizeTrailing
 parseAgentStreamFrame
 parseAgentUpkeepAccounting
+parseBuildIdentity
 parseCronOperatorJob
 parseCronOperatorOverview
 parseCronOperatorRunDetail

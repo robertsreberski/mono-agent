@@ -28,6 +28,15 @@ The read/status commands accept `--json` for scripting: `preflight`, `validate`,
 
 `--json` is rejected with a usage error (`2`) on the lifecycle/interactive commands (`init`, `auth`, `start`, `stop`, `restart`, `logs`, `tui`, `web`) and on `sandbox setup`/`sandbox check` and `install-skill` without `--project --check`, rather than being silently ignored.
 
+## Running build identity
+
+`GET {basePath}/v1/info` can include `build` (package `version`, optional full
+Git `commit` and `sourceState`, and optional verified managed runtime `closureId`
+and `nodeAbi`). It also returns `startedAt` with build metadata so a console can
+match the observation to the registry's process generation. The build object
+is bounded to 512 bytes. Missing or invalid build metadata does not make the
+agent unavailable. `mono-agent --version` continues to print the package version.
+
 ## Console-initiated supervised agent restart
 
 The browser's selected-agent Restart action and an agent's web-only

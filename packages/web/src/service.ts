@@ -933,6 +933,16 @@ export class WebService {
    */
   private decorateProjectedCapabilities(agent: WebAgentSummary): WebAgentSummary {
     const connection = this.connections.get(agent.sourceId);
+    // Registry and endpoint can briefly name different generations, including
+    // a PID reused after restart. Never attach that endpoint's build to this row.
+    const build = agent.status !== "offline"
+      && connection !== undefined
+      && agent.generation === connection.processGeneration
+      && connection.pid !== undefined
+      && connection.info.pid === connection.pid
+      && connection.info.startedAt === connection.startedAt
+      ? connection.info.build
+      : undefined;
     const providerAuth = connection?.info.supportsProviderAuth === true;
     const providerAuthChecks = connection?.info.supportsProviderAuthChecks === true;
     const capabilitySetup = connection?.info.supportsCapabilitySetup === true;
@@ -944,6 +954,7 @@ export class WebService {
         : connection.info.restart;
     return {
       ...agent,
+      ...(build === undefined ? {} : { build }),
       restart,
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
@@ -966,6 +977,7 @@ export class WebService {
     const projected = this.decorateProjectedCapabilities(agent);
     return [
       JSON.stringify(projected.restart),
+      JSON.stringify(projected.build),
       projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",

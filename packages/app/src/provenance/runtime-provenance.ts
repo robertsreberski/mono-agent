@@ -31,7 +31,7 @@ const MARKER_COMMON_KEYS = [
   "installedAt",
 ] as const;
 
-interface RuntimeMarker {
+export interface RuntimeMarker {
   readonly schema: "mono-agent.managed-runtime.v4" | "mono-agent.managed-runtime.v5";
   readonly packageName: typeof MANAGED_RUNTIME_MARKER_PACKAGE;
   readonly closureManifestSha256: string;
@@ -53,17 +53,31 @@ interface DirectoryProof {
 }
 
 /**
- * Describe the code producing this report. Marker contents are operator-facing
- * only after the managed layout, private ancestry, package, CLI, and closure
- * manifest all agree; every missing or unsafe shape fails closed to dev mode.
+ * Describe the code producing this report. Missing or unsafe provenance fails
+ * closed to the existing unmanaged detail.
  */
 export async function runtimeProvenanceDetail(
+  packageRoot?: string,
+  deps?: ManagedRuntimeProvenanceVerificationDeps,
+): Promise<string> {
+  return formatRuntimeProvenance(await verifyRuntimeProvenance(packageRoot, deps));
+}
+
+export function formatRuntimeProvenance(marker: RuntimeMarker | undefined): string {
+  if (marker === undefined) return UNMANAGED_DETAIL;
+  return `Runtime provenance: managed closure ${marker.cliSha256}-${marker.sourceClosureSha256} (`
+    + `${PACKAGE_NAME} ${marker.packageVersion}; ${marker.platform}-${marker.arch}; `
+    + `Node ABI ${marker.nodeAbi}; installed ${marker.installedAt}).`;
+}
+
+/** Use managed metadata only when the layout, marker, package and closure all agree. */
+export async function verifyRuntimeProvenance(
   packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."),
   deps: ManagedRuntimeProvenanceVerificationDeps = {},
-): Promise<string> {
+): Promise<RuntimeMarker | undefined> {
   try {
     const layout = managedLayout(resolve(packageRoot));
-    if (layout === undefined) return UNMANAGED_DETAIL;
+    if (layout === undefined) return undefined;
 
     const privateProofs = await captureDirectoryProofs(layout.privateDirectories, true);
     const packageProofs = await captureDirectoryProofs([
@@ -72,12 +86,12 @@ export async function runtimeProvenanceDetail(
       layout.packageRoot,
       join(layout.packageRoot, "dist"),
     ], false);
-    if (await realpath(layout.packageRoot) !== layout.packageRoot) return UNMANAGED_DETAIL;
+    if (await realpath(layout.packageRoot) !== layout.packageRoot) return undefined;
 
     const marker = runtimeMarkerFromJson(
       JSON.parse((await readStableFile(layout.markerPath, MARKER_MAX_BYTES, true)).toString("utf8")) as unknown,
     );
-    if (marker === undefined) return UNMANAGED_DETAIL;
+    if (marker === undefined) return undefined;
 
     const installedVersion = appPackageVersion();
     const closureId = `${marker.cliSha256}-${marker.sourceClosureSha256}`;
@@ -91,7 +105,7 @@ export async function runtimeProvenanceDetail(
       || basename(layout.versionAbiRoot) !== `${marker.platform}-${marker.arch}-abi-${marker.nodeAbi}`
       || basename(layout.versionRoot) !== marker.packageVersion
     ) {
-      return UNMANAGED_DETAIL;
+      return undefined;
     }
 
     if (!await verifyManagedRuntimeClosureForProvenance({
@@ -105,14 +119,12 @@ export async function runtimeProvenanceDetail(
       platform: marker.platform,
       arch: marker.arch,
       installedAt: marker.installedAt,
-    }, deps)) return UNMANAGED_DETAIL;
+    }, deps)) return undefined;
 
     await verifyDirectoryProofs([...privateProofs, ...packageProofs]);
-    return `Runtime provenance: managed closure ${closureId} (`
-      + `${PACKAGE_NAME} ${marker.packageVersion}; ${marker.platform}-${marker.arch}; `
-      + `Node ABI ${marker.nodeAbi}; installed ${marker.installedAt}).`;
+    return marker;
   } catch {
-    return UNMANAGED_DETAIL;
+    return undefined;
   }
 }
 
