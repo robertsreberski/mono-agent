@@ -116,8 +116,11 @@ with the host's cached read-only update status; it never triggers network work.
 Both routes reject any query string; the GET rejects a body. `POST
 /api/v1/host/update/check` (exact origin, `Content-Type: application/json`,
 body exactly `{}`) runs one single-flight refresh and returns the same view
-plus `checkError` for this refresh; `recently_checked` means the host checked
-within the last minute and returned the latest result without upstream work.
+plus `checkError` for this refresh; `recently_checked` means the host made an
+outbound check for the same inputs within the last minute and returned the
+latest result without upstream work. Right after the managed console starts,
+both routes answer the fixed `host_update_unavailable` 503 until its first
+snapshot exists; treat it as loading and retry shortly.
 Messages are fixed texts keyed by `code`; commit subjects and release notes are
 untrusted plain text. Validate the envelope and treat an unknown `state`,
 `reason` or enum value as "not available in this client version" rather than

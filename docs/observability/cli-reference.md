@@ -92,14 +92,20 @@ mono-agent update auto-check enable
   stops a queued check too. What a check contacts depends on the install and
   channel: nightly on a checkout fetches from the trusted git upstream; stable
   on a checkout reads the npm registry and fetches the release tag from the git
-  upstream; an npm install reads the npm registry and the GitHub release
-  metadata for notes. A failure only marks the last result stale.
-- **Pacing.** Check attempts (successful or failed, from the CLI or any
-  console) are at least 60 seconds apart host-wide. A check inside that window
-  does no upstream work, reports `recently_checked`, and shows the latest
-  result. Fetches never prune, never follow tags, ignore configured refmaps,
-  and allow only the approved endpoint's transport. Git children run in their
-  own process group; Ctrl-C ends the whole group.
+  upstream; stable on an npm install reads the npm registry and requests the
+  GitHub release notes only when an update is offered; nightly on an npm
+  install makes no upstream request. A failure only marks the last result
+  stale.
+- **Pacing.** Before any upstream request, a check records an owner-private
+  attempt record under the check lock; within 60 seconds of an outbound
+  attempt for the same channel, trust and build inputs, another check (from
+  the CLI or any console, successful or failed) does no upstream work, reports
+  `recently_checked`, and shows the latest result. Switching channel, checks
+  that need no upstream request and attempt times in the future never hold a
+  check back. Fetches never prune, never follow tags, ignore configured refmaps,
+  and allow only the approved endpoint's transport (`GIT_ALLOW_PROTOCOL`). Git
+  children run in their own process group, which ends with its leader and on
+  Ctrl-C.
 
 `status` exits `0`; `check` exits `1` when the refresh failed (the last known
 result stays visible, marked stale) and `0` for `recently_checked`; usage

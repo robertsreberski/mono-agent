@@ -257,8 +257,14 @@ install. The update icon appears in the dashboard header only when an update is
 available or at least one owned service needs a restart, and opens the same
 view. **Check now** asks the host to refresh; the button is disabled while a
 check runs, including a scheduled check, which the open view follows until it
-settles. A repeat check within a minute of the last attempt shows the latest
-result instead of contacting the upstream again.
+settles; if the host has not confirmed the end of its check after about two
+minutes, the view says the status is not confirmed, re-reads slowly and offers
+**Refresh status**. A repeat check within a minute of an outbound check for
+the same channel and settings shows the latest result instead of contacting
+the upstream again; switching channel, or a check that needed no upstream
+request, is never held back. Right after the console starts, while it verifies
+itself and builds its first snapshot, the view shows "Loading" and retries
+shortly; the header icon stays hidden until then.
 
 The console serves cached host state from memory (`GET /api/v1/host/update`,
 no network and no git or launchd calls per request) and only checks on **Check
@@ -267,8 +273,9 @@ and then about every 6 hours, unless `mono-agent update auto-check disable`
 turned it off. What a check contacts depends on the install and channel:
 nightly on a source checkout fetches from the trusted git upstream; stable on a
 source checkout reads the npm registry and fetches the release tag from the git
-upstream; an npm install reads the npm registry and the GitHub release metadata
-for release notes. Applying updates is a later CLI feature; channel,
+upstream; stable on an npm install reads the npm registry and requests the
+GitHub release notes only when an update is offered; nightly on an npm install
+makes no upstream request. Applying updates is a later CLI feature; channel,
 console-apply and background checks change only with `mono-agent update …` on
 the host. A foreground `web run`, a console on another platform, a console
 started before this version (until one `mono-agent web restart`), or a console
