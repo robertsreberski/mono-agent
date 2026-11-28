@@ -113,11 +113,16 @@ prefixes; the API version and `push.serviceWorkerVersion` are not build identity
 `GET /api/v1/host/update` (claimed origin) returns `{ update, checking }`, where
 `update` is `{ state: "unsupported", reason }` or `{ state: "ready", status }`
 with the host's cached read-only update status; it never triggers network work.
-`POST /api/v1/host/update/check` (exact origin, body `{}`) runs one
-single-flight refresh and returns the same view plus `checkError` for this
-refresh. Messages are fixed texts keyed by `code`; commit subjects and release
-notes are untrusted plain text. `apply.available` is always `false` in this
-version.
+Both routes reject any query string; the GET rejects a body. `POST
+/api/v1/host/update/check` (exact origin, `Content-Type: application/json`,
+body exactly `{}`) runs one single-flight refresh and returns the same view
+plus `checkError` for this refresh; `recently_checked` means the host checked
+within the last minute and returned the latest result without upstream work.
+Messages are fixed texts keyed by `code`; commit subjects and release notes are
+untrusted plain text. Validate the envelope and treat an unknown `state`,
+`reason` or enum value as "not available in this client version" rather than
+failing; an older server answers 404. `apply.available` is always `false` in
+this version.
 Follow page cursors rather than
 assuming bootstrap contains all conversations. Read the selected thread and its
 message pages; reconcile individual messages through their message GET route.

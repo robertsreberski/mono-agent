@@ -74,21 +74,36 @@ mono-agent update auto-check enable
 - **Services.** On macOS the roster lists each managed agent and the web
   console as `owned` (controlled by this install's CLI, with the on-disk and
   loaded launchd definitions agreeing), `managed-elsewhere`, or `unknown`. It
-  also shows each service's running build and marks owned services that still
-  run an older build than the install as needing a restart. A console started
-  before this version shows `unknown` until it is restarted once with
-  `mono-agent web restart`.
+  also shows each service's running build as matching or differing from the
+  install (a build is only compared by full commit and clean/dirty state when
+  the install or target has a commit) and marks owned services whose running
+  build differs from the install as needing a restart. `loaded` evidence means
+  both the agent and its recovery helper are loaded and agree with the plist on
+  disk. Running builds come only from owner-private trace manifests bound to
+  the loaded PID. A console started before this version shows `unknown` until
+  it is restarted once with `mono-agent web restart`.
 - **Policy.** `channel`, `console-apply` (recorded for a later console apply,
   off by default), and `auto-check` write one owner-private policy file under
   `~/.mono-agent/updates/`. The policy is bound to one install; another install
   reports a mismatch until it is re-enrolled with `update channel`.
 - **Background checks.** With `auto-check` enabled (the default), the managed
-  web console checks shortly after it starts and then about every 6 hours.
-  Each check makes outbound requests to the trusted git upstream and the npm
-  registry; a failure only marks the last result stale.
+  web console checks shortly after it starts and then about every 6 hours; a
+  scheduled check re-reads `auto-check` under the check lock, so disabling it
+  stops a queued check too. What a check contacts depends on the install and
+  channel: nightly on a checkout fetches from the trusted git upstream; stable
+  on a checkout reads the npm registry and fetches the release tag from the git
+  upstream; an npm install reads the npm registry and the GitHub release
+  metadata for notes. A failure only marks the last result stale.
+- **Pacing.** Check attempts (successful or failed, from the CLI or any
+  console) are at least 60 seconds apart host-wide. A check inside that window
+  does no upstream work, reports `recently_checked`, and shows the latest
+  result. Fetches never prune, never follow tags, ignore configured refmaps,
+  and allow only the approved endpoint's transport. Git children run in their
+  own process group; Ctrl-C ends the whole group.
 
 `status` exits `0`; `check` exits `1` when the refresh failed (the last known
-result stays visible, marked stale); usage errors exit `2`. `--json` prints
+result stays visible, marked stale) and `0` for `recently_checked`; usage
+errors exit `2`. `--json` prints
 the same snapshot the console shows plus a CLI-only `detail` with local paths.
 
 ## Console-initiated supervised agent restart

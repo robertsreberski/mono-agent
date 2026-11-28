@@ -245,26 +245,36 @@ colors. Theme choice is explicit rather than inferred from the hostname.
 
 ## Console updates
 
-Settings → **Console updates** opens a host-level, read-only view of what the
-managed console's install offers: channel and source, installed build, target,
-last check, what changed (nightly commit subjects or stable release notes,
-shown as plain text), and the managed services grouped as this install /
-managed elsewhere / unknown, each with its running build and a **Needs
-restart** mark when an owned service still runs an older build. When an update
-is available or owned services wait for a restart, an update icon appears in
-the dashboard header and opens the same view. **Check now** asks the host to
-refresh; the button is disabled while a check runs.
+Settings → **Console updates** (or **Console updates** in the command
+palette, which works even when no agent is discovered or selected) opens a
+host-level, read-only view of what the managed console's install offers:
+channel and source, installed build, target, last check, what changed (nightly
+commit subjects or stable release notes, shown as plain text), and the managed
+services grouped as this install / managed elsewhere / unknown. Each service
+shows its running build as matching or differing from the install, and a
+**Needs restart** mark when an owned service runs a build that differs from the
+install. The update icon appears in the dashboard header only when an update is
+available or at least one owned service needs a restart, and opens the same
+view. **Check now** asks the host to refresh; the button is disabled while a
+check runs, including a scheduled check, which the open view follows until it
+settles. A repeat check within a minute of the last attempt shows the latest
+result instead of contacting the upstream again.
 
-The console reads cached host state (`GET /api/v1/host/update`, no network)
-and only checks on **Check now** or on its background schedule: shortly after
-the managed console starts and then about every 6 hours, unless
-`mono-agent update auto-check disable` turned it off. Each check makes outbound
-requests to the trusted git upstream and the npm registry. Applying updates is
-a later CLI feature; channel, console-apply and background checks change only
-with `mono-agent update …` on the host. A foreground `web run`, a console on
-another platform, or a console started before this version (until one
-`mono-agent web restart`) reports that the view is unavailable. See the
-[`update` command](/observability/cli-reference/#update).
+The console serves cached host state from memory (`GET /api/v1/host/update`,
+no network and no git or launchd calls per request) and only checks on **Check
+now** or on its background schedule: shortly after the managed console starts
+and then about every 6 hours, unless `mono-agent update auto-check disable`
+turned it off. What a check contacts depends on the install and channel:
+nightly on a source checkout fetches from the trusted git upstream; stable on a
+source checkout reads the npm registry and fetches the release tag from the git
+upstream; an npm install reads the npm registry and the GitHub release metadata
+for release notes. Applying updates is a later CLI feature; channel,
+console-apply and background checks change only with `mono-agent update …` on
+the host. A foreground `web run`, a console on another platform, a console
+started before this version (until one `mono-agent web restart`), or a console
+whose loaded definition no longer matches its service record reports that the
+view is unavailable; an older console server reports that updates are not
+supported. See the [`update` command](/observability/cli-reference/#update).
 
 ## Security boundary: trusted network, no login
 
