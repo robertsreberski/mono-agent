@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
+import process from "node:process";
 
 /**
- * Shell-free child execution with a hard deadline and output caps. The
- * promise always settles by the deadline: on timeout or overflow the child is
- * SIGKILLed and its pipes are destroyed, so a descendant that inherited and
- * keeps a pipe open (a git transport helper, ssh) cannot hold the caller; it
- * receives EOF/SIGPIPE on its next write. Children stay in the caller's
- * process group so an interrupted CLI never leaves a detached fetch behind.
+ * Shell-free child execution with a hard deadline, output caps and
+ * cancellation. Each child leads its own process group: on deadline, overflow
+ * or abort the whole group (git plus any transport helper or ssh it started)
+ * is SIGKILLed and the pipes are destroyed, so the promise always settles and
+ * no descendant survives. Because the group is detached from the terminal's
+ * foreground group, callers that can be interrupted (the CLI) forward
+ * SIGINT/SIGTERM/exit with `terminateActiveProcessGroups`; the console adapter
+ * aborts its signal on stop.
  */
 
 export interface BoundedProcessResult {
@@ -23,6 +26,25 @@ export interface BoundedProcessOptions {
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
   readonly maxStderrBytes?: number;
+  /** Abort kills the process group and settles with code 130. */
+  readonly signal?: AbortSignal;
+}
+
+const activeGroups = new Set<number>();
+
+function killGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // The group is already gone.
+  }
+}
+
+/** Kill every process group this module still runs (CLI signal/exit forwarding). */
+export function terminateActiveProcessGroups(): void {
+  for (const pid of [...activeGroups]) killGroup(pid);
+  activeGroups.clear();
 }
 
 /** Grace for pipes after the child itself exited (descendants may hold them). */
@@ -45,17 +67,32 @@ export function runBoundedProcess(
     let settled = false;
     let graceTimer: NodeJS.Timeout | undefined;
 
+    if (options.signal?.aborted === true) {
+      resolvePromise({ code: 130, stdout: "", stderr: "cancelled", timedOut: false, truncated: false });
+      return;
+    }
     const child = spawn(executable, [...args], {
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       env: { ...options.env },
       shell: false,
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const group = child.pid;
+    if (group !== undefined) activeGroups.add(group);
+    const onAbort = (): void => {
+      stderr.push(Buffer.from("cancelled"));
+      exitCode = 130;
+      abort();
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     const settle = (code: number): void => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
       if (graceTimer !== undefined) clearTimeout(graceTimer);
+      options.signal?.removeEventListener("abort", onAbort);
+      if (group !== undefined) activeGroups.delete(group);
       child.stdout?.destroy();
       child.stderr?.destroy();
       resolvePromise({
@@ -67,11 +104,7 @@ export function runBoundedProcess(
       });
     };
     const abort = (): void => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Already gone.
-      }
+      killGroup(group);
       settle(exitCode ?? 124);
     };
     const deadline = setTimeout(() => {
@@ -103,7 +136,11 @@ export function runBoundedProcess(
     });
     child.on("exit", (code) => {
       exitCode = code ?? 124;
-      graceTimer = setTimeout(() => settle(exitCode ?? 124), PIPE_GRACE_MS);
+      // A descendant still holding the pipes is part of the group: end it too.
+      graceTimer = setTimeout(() => {
+        killGroup(group);
+        settle(exitCode ?? 124);
+      }, PIPE_GRACE_MS);
     });
     child.on("close", (code) => settle(code ?? exitCode ?? 124));
   });

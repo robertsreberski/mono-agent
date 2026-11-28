@@ -7,6 +7,7 @@ import {
   runHostUpdateCheck,
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
+import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
 import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
 
@@ -51,6 +52,29 @@ export function parseUpdateArgs(argv: readonly string[]): UpdateInvocation {
   throw new Error(`Unknown update subcommand \`${action}\`.`);
 }
 
+/**
+ * Git children run in their own process groups (so a deadline can end the
+ * whole transport), which also detaches them from the terminal's Ctrl-C.
+ * Forward SIGINT/SIGTERM and exit to those groups while a check runs.
+ */
+async function withChildGroupForwarding<T>(operation: () => Promise<T>): Promise<T> {
+  const onSignal = (signal: NodeJS.Signals): void => {
+    terminateActiveProcessGroups();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  const onExit = (): void => { terminateActiveProcessGroups(); };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  process.once("exit", onExit);
+  try {
+    return await operation();
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    process.removeListener("exit", onExit);
+  }
+}
+
 export async function runUpdateCommand(
   argv: readonly string[],
   environment?: HostUpdateEnvironment,
@@ -77,19 +101,23 @@ export async function runUpdateCommand(
       return 0;
     }
     case "check": {
-      const outcome = await runHostUpdateCheck(env);
+      const outcome = await withChildGroupForwarding(async () => await runHostUpdateCheck(env, { trigger: "manual" }));
+      // Inside the host-wide minimum interval nothing was fetched; the latest result is current.
+      const recent = outcome.error?.code === "recently_checked";
+      const failed = outcome.error !== null && !recent;
       // The current operation's error is reported separately from the cached status error.
       const checkError = outcome.error === null ? null : {
         code: outcome.error.code,
         message: outcome.error.message,
-        ...(outcome.errorDetail === null ? {} : { detail: outcome.errorDetail }),
+        ...(outcome.errorDetail === null || recent ? {} : { detail: outcome.errorDetail }),
       };
+      const headline = outcome.error === null ? "Update check complete."
+        : recent ? outcome.error.message
+          : `Update check failed: ${outcome.error.message}${outcome.errorDetail === null ? "" : ` (${outcome.errorDetail})`}`;
       write(invocation.json
-        ? `${JSON.stringify({ ok: outcome.error === null, operation: "check", checkError, ...outcome.report })}\n`
-        : terminalSafe(`${outcome.error === null ? "Update check complete." : `Update check failed: ${outcome.error.message}`
-          + (outcome.errorDetail === null ? "" : ` (${outcome.errorDetail})`)}\n`)
-          + renderUpdateReport(outcome.report));
-      return outcome.error === null ? 0 : 1;
+        ? `${JSON.stringify({ ok: !failed, operation: "check", checkError, ...outcome.report })}\n`
+        : terminalSafe(`${headline}\n`) + renderUpdateReport(outcome.report));
+      return failed ? 1 : 0;
     }
     case "channel":
     case "console-apply":

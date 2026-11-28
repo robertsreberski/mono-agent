@@ -119,7 +119,7 @@ export function gitChildEnvironment(source: Readonly<Record<string, string | und
   return env;
 }
 
-export function createGitRunner(executable: string, env: Readonly<Record<string, string>>): GitRunner {
+export function createGitRunner(executable: string, env: Readonly<Record<string, string>>, signal?: AbortSignal): GitRunner {
   if (!isAbsolute(executable)) throw new Error("The git executable must be an absolute path.");
   return async (args, options) => await runBoundedProcess(
     executable,
@@ -129,6 +129,7 @@ export function createGitRunner(executable: string, env: Readonly<Record<string,
       env,
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+      ...(signal === undefined ? {} : { signal }),
     },
   );
 }

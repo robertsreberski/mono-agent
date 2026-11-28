@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -101,6 +101,51 @@ describe("update primitives", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("kills the whole process group on deadline, overflow and cancellation", async () => {
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const descendantOf = async (run: (script: string) => Promise<unknown>): Promise<number> => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-group-")));
+      try {
+        const pidFile = join(root, "pid");
+        await run(`/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $! > ${pidFile}; /bin/sleep 30`);
+        const pid = Number(readFileSync(pidFile, "utf8").trim());
+        expect(Number.isInteger(pid) && pid > 0).toBe(true);
+        return pid;
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const timed = await descendantOf(async (script) => {
+      const result = await runBoundedProcess("/bin/sh", ["-c", script], { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 300, maxOutputBytes: 1024 });
+      expect(result.timedOut).toBe(true);
+    });
+    const controller = new AbortController();
+    const cancelled = await descendantOf(async (script) => {
+      setTimeout(() => controller.abort(), 300);
+      const result = await runBoundedProcess("/bin/sh", ["-c", script], {
+        env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000, maxOutputBytes: 1024, signal: controller.signal,
+      });
+      expect(result.code).toBe(130);
+    });
+    const flooded = await descendantOf(async (script) => {
+      const result = await runBoundedProcess("/bin/sh", ["-c", `${script.replace("; /bin/sleep 30", "")}; sleep 0.2; /usr/bin/yes`], {
+        env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000, maxOutputBytes: 1024,
+      });
+      expect(result.truncated).toBe(true);
+    });
+    for (const pid of [timed, cancelled, flooded]) await expect.poll(() => alive(pid), { timeout: 2_000 }).toBe(false);
+    const pre = new AbortController();
+    pre.abort();
+    expect((await runBoundedProcess("/bin/sleep", ["5"], { env: {}, timeoutMs: 10_000, maxOutputBytes: 10, signal: pre.signal })).code).toBe(130);
   });
 
   it("settles by its deadline even when a descendant keeps the pipe open", async () => {

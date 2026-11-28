@@ -201,8 +201,14 @@ export async function withUpdateLock<T>(
   label: string,
   operation: () => Promise<T>,
   waitTimeoutMs = POLICY_LOCK_WAIT_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
   const lock = await acquireOwnerPrivateLock({
+    ...(signal === undefined ? {} : {
+      // A cancelled waiter stops polling at once instead of outliving its owner.
+      beforeIteration: () => { signal.throwIfAborted(); },
+      sleep: async (ms: number) => await abortableSleep(ms, signal),
+    }),
     path,
     label,
     schemaTag: "mono-agent.update-lock.v1",
@@ -232,6 +238,21 @@ export async function mutateUpdatePolicy(
     if (typeof validated === "string") throw new Error(`Refusing to write an invalid update policy: ${validated}.`);
     await writeJsonAtomic(paths.policyPath, validated, true, MAX_POLICY_BYTES);
     return validated;
+  });
+}
+
+async function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
