@@ -55,7 +55,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
   const consoleBuild = store.bootstrap?.console?.build;
-  if (agent === null) return <div className="settings-screen" data-modal-surface="settings"><p>{consoleHandoffTarget(window.location.href) ? "Waiting for the requested agent to be discovered. No other agent has been selected." : "This agent is no longer available."}</p><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" onClick={onClose}>Close</button></div>;
+  if (agent === null) return <div className="settings-screen" data-modal-surface="settings"><p>{consoleHandoffTarget(window.location.href) ? "Waiting for the requested agent to be discovered. No other agent has been selected." : "This agent is no longer available."}</p><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "updates" } }))}>Console updates</button><button type="button" onClick={onClose}>Close</button></div>;
   const providerKey = `${agent.sourceId}:${agent.generation ?? "unknown"}`;
   return <>
     <RestartOwnerBridge key={agent.sourceId} agent={agent} onChange={onRestartChange} />

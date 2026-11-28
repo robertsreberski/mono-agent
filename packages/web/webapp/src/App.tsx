@@ -211,6 +211,13 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
         run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings")),
       },
       {
+        // Console-wide: reachable even when no agent is discovered or selected.
+        id: "console-updates",
+        label: "Console updates",
+        icon: "download",
+        run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "updates" } })),
+      },
+      {
         id: "rename",
         label: "Rename conversation",
         icon: "threads",

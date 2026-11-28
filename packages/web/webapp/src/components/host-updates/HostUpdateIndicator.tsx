@@ -8,8 +8,9 @@ const REFRESH_MS = 10 * 60_000;
 
 /**
  * Unobtrusive header entry to the console-wide Updates view. Rendered only
- * while the host offers an update or owned services wait for a restart, so
- * the header is unchanged otherwise. Reads cached host status only.
+ * while the host offers an update or an owned service needs a restart, so
+ * the header is unchanged otherwise. Reads cached host status only; an
+ * unrecognized or unsupported response renders nothing.
  */
 export function HostUpdateIndicator() {
   const host = useHostUpdate();

@@ -16,16 +16,17 @@
 .host-update-fact { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .host-update-fact dt { color: var(--text-muted); font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .host-update-fact dd { margin: 0; color: var(--text); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.host-update-section { display: flex; flex-direction: column; gap: 8px; }
+.host-update-section { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .host-update-commits, .host-update-services { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .host-update-commits li { min-width: 0; display: flex; gap: 8px; font-size: 12.5px; line-height: 1.4; }
 .host-update-commits code { flex: none; color: var(--text-muted); font-size: 11.5px; }
 .host-update-commits span { min-width: 0; overflow-wrap: anywhere; }
 .host-update-notes { max-height: 320px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.host-update-group { display: flex; flex-direction: column; gap: 6px; }
+.host-update-group { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .host-update-group-title { margin: 4px 0 0; color: var(--text-muted); font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
 .host-update-service { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; }
-.host-update-service-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; }
+.host-update-service-head { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; }
+.host-update-service-head b { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .host-update-service-state { color: var(--text-muted); font-size: 11px; }
 .host-update-badge { padding: 1px 7px; border-radius: 999px; color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); font-size: 10.5px; font-weight: 700; }
 .host-update-service-build { color: var(--text-soft); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

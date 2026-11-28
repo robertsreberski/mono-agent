@@ -1,13 +1,14 @@
 import { useEffect, useRef } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, useHostUpdate } from "../../host-update";
+import type { HostUpdateDisplay } from "../../host-update";
 import type { HostUpdateService, HostUpdateStatus } from "../../types";
 import { Icon } from "../Icon";
 import "./host-updates.css";
 
 /**
  * Console-wide (host-level) update view. Read-only: it shows what the host's
- * install offers and which services still run an older build. Commit
+ * install offers and which services run a build that differs from it. Commit
  * subjects and release notes are untrusted plain text and render as text.
  */
 export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split" | "stacked"; readonly onClose: () => void }) {
@@ -24,6 +25,21 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
   }, [onClose]);
   const update = host.view?.update;
   const checking = host.requesting || host.view?.checking === true;
+  const serverChecking = host.view?.checking === true && !host.requesting;
+  // A scheduled check (or another tab's) is running: poll the cached status until it settles.
+  useEffect(() => {
+    if (!serverChecking) return;
+    let polls = 0;
+    let timer: number | undefined;
+    const poll = (): void => {
+      timer = window.setTimeout(() => {
+        polls += 1;
+        void loadHostUpdate({ force: true }).finally(() => { if (polls < MAX_CHECKING_POLLS) poll(); });
+      }, CHECKING_POLL_MS);
+    };
+    poll();
+    return () => { if (timer !== undefined) window.clearTimeout(timer); polls = MAX_CHECKING_POLLS; };
+  }, [serverChecking]);
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
     <header className="settings-header">
       {layout === "stacked" && <button type="button" className="project-back settings-back" aria-label="Back from updates" onClick={onClose}><Icon name="chevron-left" size={18} /></button>}
@@ -35,16 +51,37 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
         <div className="sr-only" role="status" aria-atomic="true">{checking ? "Checking for updates." : host.checkFeedback?.message ?? ""}</div>
         {update === undefined
           ? <p className="host-update-note">{host.loadError ? "The update status could not be loaded." : "Loading update status…"}</p>
-          : update.state === "unsupported"
-            ? <p className="host-update-note">{update.reason === "controller_unrecorded"
-              ? "This console has not recorded which install controls it yet. Run `mono-agent web restart` on the host once, then reopen this view."
-              : "Updates are reported by the managed console on macOS. Run `mono-agent update status` on the host instead."}</p>
-            : <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback} />}
+          : update.state === "ready"
+            ? <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback} />
+            : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
         {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
         <p className="host-update-note">Read-only. Applying updates is done from the CLI in a later version. Change the channel, console apply and background checks with <code>mono-agent update …</code> on the host.</p>
       </div>
     </main>
   </div>;
+}
+
+const CHECKING_POLL_MS = 3_000;
+/** Bounded fallback: stop polling after about two minutes if the host never settles. */
+const MAX_CHECKING_POLLS = 40;
+
+function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "ready" }>): string {
+  if (update.state === "server_unsupported") {
+    return "Updates are not supported by this console server. Update and restart the console on the host, or run `mono-agent update status` there.";
+  }
+  if (update.state === "unsupported") {
+    switch (update.reason as string) {
+      case "controller_unrecorded":
+        return "This console has not recorded which install controls it yet. Run `mono-agent web restart` on the host once, then reopen this view.";
+      case "controller_unverified":
+        return "This console could not verify which install controls it. Run `mono-agent web restart` on the host once, then reopen this view.";
+      case "not_managed":
+        return "Updates are reported by the managed console on macOS. Run `mono-agent update status` on the host instead.";
+      default:
+        break;
+    }
+  }
+  return "Update status is not available in this console version. Run `mono-agent update status` on the host instead.";
 }
 
 function ReadyView({ status, checking, feedback }: {
@@ -144,7 +181,7 @@ function headlineFor(status: HostUpdateStatus, checking: boolean): { readonly ti
   const availability = status.availability;
   if (availability === null) {
     if (status.staleReason === "install_changed" || status.staleReason === "inputs_changed") {
-      return { title: "Check again", detail: "This install or its update settings changed since the last check.", tone: "neutral" };
+      return { title: "Check needed", detail: "A check is needed for the current install and update settings.", tone: "neutral" };
     }
     return status.lastCheckedAt === null && status.staleReason !== "check_failed"
       ? { title: "Not checked yet", detail: status.autoCheck ? "The console checks shortly after it starts, or check now." : "Check now to see what this install's channel offers.", tone: "neutral" }
@@ -162,7 +199,7 @@ function headlineFor(status: HostUpdateStatus, checking: boolean): { readonly ti
   if (availability.state === "up-to-date") {
     const restart = status.rollout.restart;
     if (restart.state === "restart_pending") {
-      return { title: "Built — restart pending", detail: `${restart.needsRestart} service${restart.needsRestart === 1 ? " still runs" : "s still run"} an older build.`, tone: "available" };
+      return { title: "Built — restart pending", detail: `${restart.needsRestart} service${restart.needsRestart === 1 ? " still runs" : "s still run"} a different build.`, tone: "available" };
     }
     return { title: "Up to date", detail: restart.state === "unknown" ? "Some running builds could not be compared." : undefined, tone: "ok" };
   }
@@ -188,7 +225,10 @@ function installLabel(status: HostUpdateStatus): string {
 
 function targetLabel(status: HostUpdateStatus): string {
   const target = status.target;
-  if (target === null) return "Not known yet";
+  if (target === null) {
+    return status.staleReason === "inputs_changed" || status.staleReason === "install_changed" || status.staleReason === "policy_unusable"
+      ? "Check needed for the current settings" : "Not known yet";
+  }
   const name = target.channel === "nightly" ? "main" : target.ref;
   return `${name}${target.commit === undefined ? "" : ` · ${target.commit.slice(0, 8)}`}${status.availability === null ? " (last known)" : ""}`;
 }
@@ -200,7 +240,7 @@ function runningLabel(service: HostUpdateService): string {
   }
   const identity = [build.version, build.commit?.slice(0, 8), build.sourceState === "dirty" ? "modified" : undefined].filter(Boolean).join(" · ");
   const compared = build.matchesTarget === true ? "on target" : build.matchesInstall === true ? "matches install"
-    : build.matchesInstall === false ? "older than install" : "not comparable";
+    : build.matchesInstall === false ? "differs from install" : "not comparable";
   return `Running ${identity} (${compared})`;
 }
 

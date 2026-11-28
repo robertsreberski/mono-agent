@@ -10,8 +10,6 @@ import type {
   AgentSkillRegistry,
   AgentSummary,
   RestartOperation,
-  HostUpdateView,
-  HostUpdateCheckResult,
   AskAnswer,
   AskSnapshot,
   AskSubmissionResult,
@@ -857,10 +855,11 @@ export const api = {
     },
   ),
 
-  hostUpdate: (signal?: AbortSignal) => request<HostUpdateView>("/api/v1/host/update",
+  // Validated by host-update-validate before use: an older or newer server may answer another shape.
+  hostUpdate: (signal?: AbortSignal) => request<unknown>("/api/v1/host/update",
     { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) }),
 
-  checkHostUpdate: (signal?: AbortSignal) => request<HostUpdateCheckResult>("/api/v1/host/update/check",
+  checkHostUpdate: (signal?: AbortSignal) => request<unknown>("/api/v1/host/update/check",
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
       ...(signal === undefined ? {} : { signal }) }),
 

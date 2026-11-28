@@ -39,7 +39,7 @@ const cases: readonly (readonly [string, HostUpdateStatus, string])[] = [
 
 it.each(cases.flatMap(([name, status, title]) => ([[390, 844, "stacked"], [1280, 900, "split"]] as const)
   .map(([width, height, layout]) => [name, status, title, width, height, layout] as const)))(
-  "lays out the %s Updates view at %ipx without horizontal overflow", async (name, status, title, width, height, layout) => {
+  "lays out the %s Updates view without horizontal overflow (case %#)", async (name, status, title, width, height, layout) => {
     await page.viewport(width, height);
     await commands.emulateColorScheme("light");
     await commands.emulateReducedMotion("reduce");
@@ -63,3 +63,40 @@ it.each(cases.flatMap(([name, status, title]) => ([[390, 844, "stacked"], [1280,
     if (screenshots) await page.screenshot({ path: `${screenshots}/updates-${name}-${width}.png` });
   },
 );
+
+it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
+  "explains an unrecorded controller at %ipx", async (width, height, layout) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    vi.spyOn(api, "hostUpdate").mockResolvedValue({ update: { state: "unsupported", reason: "controller_unrecorded" }, checking: false });
+    render(<UpdatesPreview layout={layout} />);
+    expect(await screen.findByText(/has not recorded which install controls it yet/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
+    expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
+    if (screenshots) await page.screenshot({ path: `${screenshots}/updates-controller-unrecorded-${width}.png` });
+  },
+);
+
+it("wraps a long unbroken service name and commit subject at 390px", async () => {
+  await page.viewport(390, 844);
+  await commands.emulateReducedMotion("reduce");
+  const long = "atlas-".repeat(4) + "x".repeat(120);
+  const subject = `feat(web):${"averyveryverylongunbrokensubjectword".repeat(6)}`;
+  const status: HostUpdateStatus = {
+    ...availableNightly,
+    changes: availableNightly.changes?.kind === "commits"
+      ? { ...availableNightly.changes, commits: [{ commit: "b".repeat(40), subject }] } : availableNightly.changes,
+    services: [{ ...availableNightly.services[0]!, displayName: long, ownershipReason: `controlled by ${"y".repeat(150)}` }],
+  };
+  vi.spyOn(api, "hostUpdate").mockResolvedValue(view(status));
+  render(<UpdatesPreview layout="stacked" />);
+  await screen.findByRole("heading", { name: "Update available" });
+  const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
+  expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  for (const element of document.querySelectorAll<HTMLElement>(".host-update-service, .host-update-commits li")) {
+    expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(390);
+  }
+});

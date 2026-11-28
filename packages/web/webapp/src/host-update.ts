@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { api } from "./api";
+import { parseCheckError, parseHostUpdateView } from "./host-update-validate";
 import type { HostUpdateView } from "./types";
 
 /**
@@ -8,9 +9,25 @@ import type { HostUpdateView } from "./types";
  * network fetch on the host); only `checkHostUpdateNow` asks the host to
  * refresh. One shared store so the header indicator and the Updates screen
  * never issue duplicate requests.
+ *
+ * Every response is validated before it reaches the store: a malformed or
+ * future envelope becomes `unrecognized` and a 404 from an older server
+ * becomes `server_unsupported`, so nothing downstream ever throws on shape.
+ * A request barrier keeps a read issued before (or during) a manual check
+ * from replacing that check's result when it resolves late.
  */
+export type HostUpdateDisplay =
+  | HostUpdateView["update"]
+  | { readonly state: "unrecognized" }
+  | { readonly state: "server_unsupported" };
+
+export interface HostUpdateDisplayView {
+  readonly update: HostUpdateDisplay;
+  readonly checking: boolean;
+}
+
 export interface HostUpdateState {
-  readonly view: HostUpdateView | null;
+  readonly view: HostUpdateDisplayView | null;
   readonly loading: boolean;
   readonly loadError: boolean;
   /** A check requested from this browser is in flight. */
@@ -23,8 +40,13 @@ const initial: HostUpdateState = { view: null, loading: false, loadError: false,
 let state: HostUpdateState = initial;
 let lastLoadAt = 0;
 let loading: Promise<void> | undefined;
+/** Monotonic request sequence; a read publishes only when issued after the latest check started and finished. */
+let sequence = 0;
+let barrier = 0;
 const listeners = new Set<() => void>();
 const READ_THROTTLE_MS = 60_000;
+const UNRECOGNIZED: HostUpdateDisplayView = { update: { state: "unrecognized" }, checking: false };
+const SERVER_UNSUPPORTED: HostUpdateDisplayView = { update: { state: "server_unsupported" }, checking: false };
 
 function set(patch: Partial<HostUpdateState>): void {
   state = { ...state, ...patch };
@@ -39,43 +61,74 @@ export function useHostUpdate(): HostUpdateState {
   );
 }
 
+function displayOf(value: unknown): HostUpdateDisplayView {
+  return parseHostUpdateView(value) ?? UNRECOGNIZED;
+}
+
+/** An `ApiError` 404: an older console server without the host update routes. */
+const isNotFound = (error: unknown): boolean =>
+  error instanceof Error && (error as { readonly status?: unknown }).status === 404;
+
 /** Read the cached host status; throttled unless `force`. */
 export function loadHostUpdate(options: { readonly force?: boolean } = {}): Promise<void> {
   if (loading !== undefined) return loading;
   if (options.force !== true && state.view !== null && Date.now() - lastLoadAt < READ_THROTTLE_MS) return Promise.resolve();
+  const issued = ++sequence;
   set({ loading: true });
   // Deferred so a missing or throwing client still settles as a load error.
   loading = Promise.resolve().then(() => api.hostUpdate())
-    .then((view) => { lastLoadAt = Date.now(); set({ view, loading: false, loadError: false }); })
-    .catch(() => { set({ loading: false, loadError: true }); })
+    .then((value: unknown) => {
+      if (issued <= barrier) { set({ loading: false }); return; }
+      lastLoadAt = Date.now();
+      set({ view: displayOf(value), loading: false, loadError: false });
+    })
+    .catch((error: unknown) => {
+      if (issued <= barrier) { set({ loading: false }); return; }
+      if (isNotFound(error)) {
+        lastLoadAt = Date.now();
+        set({ view: SERVER_UNSUPPORTED, loading: false, loadError: false });
+        return;
+      }
+      set({ loading: false, loadError: true });
+    })
     .finally(() => { loading = undefined; });
   return loading;
 }
 
 export async function checkHostUpdateNow(): Promise<void> {
   if (state.requesting) return;
+  barrier = ++sequence;
   set({ requesting: true, checkFeedback: null });
   try {
-    const result = await api.checkHostUpdate();
+    const result: unknown = await api.checkHostUpdate();
+    const view = displayOf(result);
+    const checkError = typeof result === "object" && result !== null ? parseCheckError((result as { checkError?: unknown }).checkError) : undefined;
     lastLoadAt = Date.now();
     set({
-      view: { update: result.update, checking: false },
+      view: { update: view.update, checking: false },
       requesting: false,
       loadError: false,
-      checkFeedback: result.checkError === null
-        ? { tone: "ok", message: "Update check finished." }
-        : { tone: "warning", message: `Update check failed: ${result.checkError.message}` },
+      checkFeedback: view.update.state !== "ready" || checkError === undefined ? null
+        : checkError === null ? { tone: "ok", message: "Update check finished." }
+          : checkError.code === "recently_checked" ? { tone: "ok", message: checkError.message }
+            : { tone: "warning", message: `Update check failed: ${checkError.message}` },
     });
-  } catch {
-    set({ requesting: false, checkFeedback: { tone: "warning", message: "The update check could not be started. Try again shortly." } });
+  } catch (error) {
+    set(isNotFound(error)
+      ? { view: SERVER_UNSUPPORTED, requesting: false, checkFeedback: null }
+      : { requesting: false, checkFeedback: { tone: "warning", message: "The update check could not be started. Try again shortly." } });
+  } finally {
+    // Reads issued while the check ran may carry its in-flight state: never let them land afterwards.
+    barrier = ++sequence;
   }
 }
 
-/** True when the header should offer the Updates screen. */
-export function hostUpdateNeedsAttention(view: HostUpdateView | null): boolean {
+/** True when the header should offer the Updates screen: an update is offered or an owned service needs a restart. */
+export function hostUpdateNeedsAttention(view: HostUpdateDisplayView | null): boolean {
   if (view?.update.state !== "ready") return false;
   const status = view.update.status;
-  return status.availability?.state === "available" || status.rollout.restart.state === "restart_pending";
+  return status.availability?.state === "available"
+    || status.services.some((service) => service.ownership === "owned" && service.needsRestart);
 }
 
 /** Test seam: forget cached state between tests. */
@@ -83,5 +136,7 @@ export function resetHostUpdateState(): void {
   state = initial;
   lastLoadAt = 0;
   loading = undefined;
+  sequence = 0;
+  barrier = 0;
   for (const listener of listeners) listener();
 }
