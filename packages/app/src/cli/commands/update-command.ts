@@ -202,7 +202,7 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   const rollout = status.rollout.restart;
   if (rollout.state === "target_not_built") lines.push("Rollout: the target is not built in this install yet.");
   else if (rollout.state === "restart_pending") {
-    lines.push(`Rollout: the target is built; ${String(rollout.needsRestart)} owned service${rollout.needsRestart === 1 ? "" : "s"} still run${rollout.needsRestart === 1 ? "s" : ""} an older build and need${rollout.needsRestart === 1 ? "s" : ""} a restart.`);
+    lines.push(`Rollout: the target is built; ${String(rollout.needsRestart)} owned service${rollout.needsRestart === 1 ? "" : "s"} still run${rollout.needsRestart === 1 ? "s" : ""} a different build and need${rollout.needsRestart === 1 ? "s" : ""} a restart.`);
   } else if (rollout.state === "on_target") lines.push("Rollout: every owned running service runs the target.");
   else if (rollout.state === "unknown") lines.push(`Rollout: the target is built; ${String(rollout.unknown)} owned service build${rollout.unknown === 1 ? " is" : "s are"} unknown.`);
   const changes = status.changes;

@@ -210,6 +210,18 @@ describe("update CLI", () => {
     expect(parsed).toMatchObject({ ok: false, checkError: { code: "busy" }, status: { error: null } });
   });
 
+  it("reports a check inside the minimum interval as recently_checked with exit 0", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const env = f.env({ minCheckIntervalMs: 60_000 });
+    expect(await runUpdateCommand(["check"], env, () => undefined)).toBe(0);
+    const output: string[] = [];
+    expect(await runUpdateCommand(["check", "--json"], env, (text) => { output.push(text); })).toBe(0);
+    const parsed = JSON.parse(output.join("")) as { ok: boolean; checkError: { code: string } };
+    expect(parsed).toMatchObject({ ok: true, checkError: { code: "recently_checked" } });
+  });
+
   it("strips terminal controls from human output", async () => {
     const f = fixture();
     const evil = join(f.root, "evil\u001b[2Jdir");
