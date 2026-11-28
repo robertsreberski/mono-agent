@@ -11,7 +11,8 @@ import { defaultBackgroundDeps } from "../service/background/deps.js";
 import { deriveLaunchdLabel, deriveLaunchdMaintenanceLabel, INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND } from "../service/launchd/launchd.js";
 import { checkoutBlockers, updateMaintenanceFixture } from "./fixtures/update-maintenance-source-fixture.js";
 
-it("wires the authenticated helper's real source probe, private CLI, and per-tick diagnostic into reconciliation", async () => {
+// The real maintenance command proves its durable snapshot with macOS-only ACL tooling.
+it.skipIf(process.platform !== "darwin")("wires the authenticated helper's real source probe, private CLI, and per-tick diagnostic into reconciliation", async () => {
   const f = await updateMaintenanceFixture();
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
