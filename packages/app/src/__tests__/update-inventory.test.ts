@@ -6,17 +6,26 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MANAGED_BACKGROUND_WORKER_ENV } from "../service/background/background-environment.js";
 import {
   buildLaunchdMaintenancePlistXml,
+  buildLaunchdMaintenanceProgramArguments,
   buildLaunchdProgramArguments,
   deriveLaunchdLabel,
+  launchdMaintenanceEntrypointPathForCli,
   WEB_LAUNCHD_LABEL,
 } from "../service/launchd/launchd.js";
-import type { LaunchctlRunner } from "../service/launchd/launchd.js";
-import { collectUpdateInventory } from "../service/update/inventory.js";
+import type { LaunchctlRunner, MaintenancePlistInput } from "../service/launchd/launchd.js";
+import { collectUpdateInventory, createLaunchctlPrinter } from "../service/update/inventory.js";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+interface Agent {
+  readonly label: string;
+  readonly helperLabel: string;
+  readonly helper: MaintenancePlistInput;
+  readonly mainCli: string;
+}
 
 interface Host {
   readonly root: string;
@@ -25,11 +34,27 @@ interface Host {
   readonly ownCli: string;
   readonly foreignCli: string;
   readonly launchctlCalls: string[][];
-  readonly loaded: Set<string>;
-  /** Exact `launchctl print` output per label, for loaded definitions. */
+  /** Exact `launchctl print` output per loaded label. */
   readonly printed: Map<string, string>;
   readonly launchctl: LaunchctlRunner;
-  addAgent(name: string, options?: { readonly controllerCli?: string; readonly helper?: "valid" | "malformed" | "none" }): string;
+  addAgent(name: string, options?: { readonly controllerCli?: string; readonly helper?: "valid" | "malformed" | "none" }): Agent;
+  /** Load the agent and its helper with definitions; overrides model another install's loaded state. */
+  load(agent: Agent, overrides?: { readonly helperControllerCli?: string; readonly mainConfigPath?: string; readonly mainOutput?: string }): void;
+}
+
+function printOutput(label: string, plistPath: string, cwd: string, args: readonly string[], extra: readonly string[] = []): string {
+  return [
+    `${label} = {`,
+    `\tpath = ${plistPath}`,
+    "\tprogram = /usr/bin/env",
+    `\tworking directory = ${cwd}`,
+    ...extra,
+    "\targuments = {",
+    ...args.map((argument) => `\t\t${argument}`),
+    "\t}",
+    "\tpid = 4242",
+    "}",
+  ].join("\n");
 }
 
 function host(): Host {
@@ -45,7 +70,6 @@ function host(): Host {
     writeFileSync(cli, "#!/usr/bin/env node\n");
   }
   const launchctlCalls: string[][] = [];
-  const loaded = new Set<string>();
   const printed = new Map<string, string>();
   const writePrivate = (path: string, contents: string): void => {
     writeFileSync(path, contents, { mode: 0o600 });
@@ -58,12 +82,12 @@ function host(): Host {
     ownCli,
     foreignCli,
     launchctlCalls,
-    loaded,
     printed,
     launchctl: async (args) => {
       launchctlCalls.push([...args]);
       const label = args[1]?.split("/").at(-1) ?? "";
-      return loaded.has(label) ? { code: 0, stdout: printed.get(label) ?? "state = running\n", stderr: "" } : { code: 113, stdout: "", stderr: "Could not find service" };
+      const output = printed.get(label);
+      return output === undefined ? { code: 113, stdout: "", stderr: "Could not find service" } : { code: 0, stdout: output, stderr: "" };
     },
     addAgent(name, options = {}) {
       const agentDir = join(root, "agents", name);
@@ -74,25 +98,53 @@ function host(): Host {
       writePrivate(join(launchAgents, `${label}.plist`), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>\n");
       const helperLabel = `com.mono-agent-maintenance.${suffix}`;
       const helperPath = join(launchAgents, `${helperLabel}.plist`);
+      const mainCli = join(home, ".mono-agent", "runtimes", "agent-app", "0.27.1", name, "dist", "cli.js");
+      const helper: MaintenancePlistInput = {
+        label: helperLabel,
+        nodePath: "/usr/local/bin/node",
+        cliPath: launchdMaintenanceEntrypointPathForCli(mainCli),
+        configPath,
+        cwd: join(home, ".mono-agent"),
+        controllerCliPath: options.controllerCli ?? ownCli,
+        agentCwd: agentDir,
+        agentPath: "/usr/bin:/bin",
+        expectedManagedRuntimeLaunch: "proof_abc123",
+        environment: { PATH: "/usr/bin:/bin" },
+        calendarMinute: 7,
+      };
       if (options.helper === "malformed") writePrivate(helperPath, "<plist><dict><key>Label</key><string>");
-      else if (options.helper !== "none") {
-        writePrivate(helperPath, buildLaunchdMaintenancePlistXml({
-          label: helperLabel,
-          nodePath: "/usr/local/bin/node",
-          cliPath: join(home, ".mono-agent", "runtimes", "agent-app", "0.27.1", "closure", "dist", "launchd-maintenance-entry.js"),
-          configPath,
-          cwd: join(home, ".mono-agent"),
-          controllerCliPath: options.controllerCli ?? ownCli,
-          agentCwd: agentDir,
-          agentPath: "/usr/bin:/bin",
-          expectedManagedRuntimeLaunch: "proof_abc123",
-          environment: { PATH: "/usr/bin:/bin" },
-          calendarMinute: 7,
-        }));
-      }
-      return label;
+      else if (options.helper !== "none") writePrivate(helperPath, buildLaunchdMaintenancePlistXml(helper));
+      return { label, helperLabel, helper, mainCli };
+    },
+    load(agent, overrides = {}) {
+      const helperArgs = buildLaunchdMaintenanceProgramArguments({
+        ...agent.helper,
+        ...(overrides.helperControllerCli === undefined ? {} : { controllerCliPath: overrides.helperControllerCli }),
+      });
+      printed.set(agent.helperLabel, printOutput(agent.helperLabel, join(launchAgents, `${agent.helperLabel}.plist`), agent.helper.cwd, helperArgs));
+      const logs = join(home, ".mono-agent", "logs");
+      const mainArgs = buildLaunchdProgramArguments({
+        label: agent.label,
+        nodePath: "/usr/local/bin/node",
+        cliPath: agent.mainCli,
+        configPath: overrides.mainConfigPath ?? agent.helper.configPath,
+        cwd: agent.helper.agentCwd,
+        expectedBackgroundSnapshot: "snapshot_abc",
+        expectedManagedRuntimeLaunch: agent.helper.expectedManagedRuntimeLaunch,
+        stdoutPath: join(logs, "out.log"),
+        stderrPath: join(logs, "err.log"),
+        environment: { [MANAGED_BACKGROUND_WORKER_ENV]: "1", PATH: "/usr/bin:/bin" },
+      });
+      printed.set(agent.label, overrides.mainOutput ?? printOutput(
+        agent.label, join(launchAgents, `${agent.label}.plist`), agent.helper.agentCwd, mainArgs,
+        [`\tstdout path = ${join(logs, "out.log")}`, `\tstderr path = ${join(logs, "err.log")}`],
+      ));
     },
   };
+}
+
+async function inventoryOf(h: Host, extra: { readonly webControllerCli?: () => Promise<string | undefined> } = {}) {
+  return await collectUpdateInventory(h.ownCli, { platform: "darwin", homeDir: h.home, uid: 501, launchctl: h.launchctl, ...extra });
 }
 
 describe("update inventory", () => {
@@ -101,27 +153,27 @@ describe("update inventory", () => {
     const ownAlias = join(h.root, "alias-checkout");
     symlinkSync(join(h.root, "checkout"), ownAlias);
     const atlas = h.addAgent("atlas", { controllerCli: join(ownAlias, "packages", "app", "dist", "cli.js") });
-    h.addAgent("beacon", { controllerCli: h.foreignCli });
+    const beacon = h.addAgent("beacon", { controllerCli: h.foreignCli });
     h.addAgent("comet");
     const delta = h.addAgent("delta", { helper: "malformed" });
     h.addAgent("echo", { helper: "none" });
     h.addAgent("fable", { controllerCli: join(h.root, "removed-install", "dist", "cli.js") });
     writeFileSync(join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
     writeFileSync(join(h.launchAgents, "com.example.unrelated.plist"), "<plist/>\n", { mode: 0o600 });
-    h.loaded.add(atlas);
-    h.loaded.add(delta);
-    h.loaded.add(WEB_LAUNCHD_LABEL);
+    h.load(atlas);
+    h.load(beacon);
+    h.load(delta);
+    h.printed.set(WEB_LAUNCHD_LABEL, "state = running\n");
 
-    const inventory = await collectUpdateInventory(h.ownCli, {
-      platform: "darwin", homeDir: h.home, uid: 501, launchctl: h.launchctl,
-    });
+    const inventory = await inventoryOf(h);
     expect(inventory.platform).toBe("launchd");
     const byName = Object.fromEntries(inventory.services.map((service) => [service.displayName, service]));
     expect(Object.keys(byName).sort()).toEqual(["Web console", "atlas", "beacon", "comet", "delta", "echo", "fable"]);
-    expect(byName.atlas).toMatchObject({ kind: "agent", ownership: "owned", loaded: true });
-    expect(byName.beacon).toMatchObject({ ownership: "managed-elsewhere", loaded: false });
-    expect(byName.comet).toMatchObject({ ownership: "owned", loaded: false });
-    expect(byName.delta).toMatchObject({ ownership: "unknown", loaded: true, ownershipReason: expect.stringContaining("malformed") });
+    expect(byName.atlas).toMatchObject({ kind: "agent", ownership: "owned", ownershipEvidence: "loaded", loaded: true });
+    expect(byName.beacon).toMatchObject({ ownership: "managed-elsewhere", ownershipEvidence: "loaded", loaded: true });
+    expect(byName.comet).toMatchObject({ ownership: "owned", ownershipEvidence: "on-disk", loaded: false });
+    expect(byName.comet!.ownershipReason).toContain("recorded on disk; not loaded");
+    expect(byName.delta).toMatchObject({ ownership: "unknown", ownershipEvidence: "none", loaded: true, ownershipReason: expect.stringContaining("malformed") });
     expect(byName.echo).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringContaining("no recovery helper") });
     expect(byName.fable).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringContaining("no longer exists") });
     expect(byName["Web console"]).toMatchObject({
@@ -136,55 +188,47 @@ describe("update inventory", () => {
     }
     expect(JSON.stringify(inventory.services)).not.toContain(h.root);
     const atlasDetail = inventory.details.find((detail) => detail.id === byName.atlas!.id);
-    expect(atlasDetail).toMatchObject({ label: atlas, configPath: join(h.root, "agents", "atlas", "mono-agent.config.json") });
+    expect(atlasDetail).toMatchObject({ label: atlas.label, configPath: join(h.root, "agents", "atlas", "mono-agent.config.json") });
     // Read-only: launchctl is only ever asked to print.
     expect(h.launchctlCalls.every((args) => args[0] === "print")).toBe(true);
   });
 
-  it("does not claim a service whose loaded definition differs from the plist on disk", async () => {
+  it("does not claim a stale on-disk helper while another install's helper is loaded", async () => {
     const h = host();
-    const label = h.addAgent("atlas");
-    const staleConfig = join(h.root, "agents", "atlas-old", "mono-agent.config.json");
-    const args = buildLaunchdProgramArguments({
-      label,
-      nodePath: "/usr/local/bin/node",
-      cliPath: join(h.home, ".mono-agent", "runtimes", "agent-app", "closure", "dist", "cli.js"),
-      configPath: staleConfig,
-      cwd: join(h.root, "agents", "atlas-old"),
-      expectedBackgroundSnapshot: "snapshot_abc",
-      expectedManagedRuntimeLaunch: "proof_abc",
-      stdoutPath: join(h.home, ".mono-agent", "logs", "out.log"),
-      stderrPath: join(h.home, ".mono-agent", "logs", "err.log"),
-      environment: { [MANAGED_BACKGROUND_WORKER_ENV]: "1", PATH: "/usr/bin:/bin" },
-    });
-    h.printed.set(label, [
-      `${label} = {`,
-      `\tpath = ${join(h.launchAgents, `${label}.plist`)}`,
-      "\tprogram = /usr/bin/env",
-      `\tworking directory = ${join(h.root, "agents", "atlas-old")}`,
-      `\tstdout path = ${join(h.home, ".mono-agent", "logs", "out.log")}`,
-      `\tstderr path = ${join(h.home, ".mono-agent", "logs", "err.log")}`,
-      "\targuments = {",
-      ...args.map((argument) => `\t\t${argument}`),
-      "\t}",
-      "\tpid = 4242",
-      "}",
-    ].join("\n"));
-    h.loaded.add(label);
-    const inventory = await collectUpdateInventory(h.ownCli, {
-      platform: "darwin", homeDir: h.home, uid: 501, launchctl: h.launchctl,
-    });
-    expect(inventory.services).toEqual([expect.objectContaining({
-      displayName: "atlas", ownership: "unknown", loaded: true, ownershipReason: expect.stringContaining("loaded definition differs"),
-    })]);
+    const atlas = h.addAgent("atlas");
+    h.load(atlas, { helperControllerCli: h.foreignCli });
+    const [service] = (await inventoryOf(h)).services;
+    expect(service).toMatchObject({ ownership: "unknown", ownershipEvidence: "none", loaded: true });
+    expect(service!.ownershipReason).toContain("loaded recovery helper differs");
+  });
+
+  it("does not claim a service whose loaded agent definition is unparseable or differs", async () => {
+    const h = host();
+    const atlas = h.addAgent("atlas");
+    const comet = h.addAgent("comet");
+    h.load(atlas, { mainOutput: "com.mono-agent.atlas = {\n\tstate = running\n}\n" });
+    h.load(comet, { mainConfigPath: join(h.root, "agents", "comet-old", "mono-agent.config.json") });
+    const byName = Object.fromEntries((await inventoryOf(h)).services.map((service) => [service.displayName, service]));
+    expect(byName.atlas).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringContaining("could not be read") });
+    expect(byName.comet).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringContaining("loaded agent definition differs") });
+  });
+
+  it("treats unreadable launchd state and oversized output as unknown", async () => {
+    const h = host();
+    const atlas = h.addAgent("atlas");
+    h.load(atlas);
+    h.printed.set(atlas.label, `${h.printed.get(atlas.label)!}\n${"x".repeat(300 * 1024)}`);
+    let [service] = (await inventoryOf(h)).services;
+    expect(service).toMatchObject({ ownership: "unknown", loaded: true });
+    const failing: LaunchctlRunner = async () => ({ code: 5, stdout: "", stderr: "" });
+    [service] = (await collectUpdateInventory(h.ownCli, { platform: "darwin", homeDir: h.home, uid: 501, launchctl: failing })).services;
+    expect(service).toMatchObject({ ownership: "unknown", loaded: null, ownershipReason: expect.stringContaining("could not be read") });
   });
 
   it("fills web-console ownership once its controller CLI is recorded", async () => {
     const h = host();
     writeFileSync(join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
-    const inventory = await collectUpdateInventory(h.ownCli, {
-      platform: "darwin", homeDir: h.home, uid: 501, launchctl: h.launchctl, webControllerCli: async () => h.foreignCli,
-    });
+    const inventory = await inventoryOf(h, { webControllerCli: async () => h.foreignCli });
     expect(inventory.services).toEqual([expect.objectContaining({ kind: "web-console", ownership: "managed-elsewhere", loaded: false })]);
   });
 
@@ -196,5 +240,11 @@ describe("update inventory", () => {
     });
     expect(inventory).toEqual({ platform: "unsupported", services: [], details: [] });
     expect(h.launchctlCalls).toEqual([]);
+  });
+
+  it("the production printer refuses every verb except print", async () => {
+    const printer = createLaunchctlPrinter(1_000);
+    await expect(printer(["bootout", "gui/501/com.mono-agent.atlas"])).rejects.toThrow(/only run/u);
+    await expect(printer(["print", "gui/501/x;rm"])).rejects.toThrow(/only run/u);
   });
 });

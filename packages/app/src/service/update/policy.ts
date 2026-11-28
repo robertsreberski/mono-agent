@@ -1,10 +1,12 @@
-import { chmod, lstat, mkdir } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, mkdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 
 import { acquireOwnerPrivateLock } from "../../durable-state/owner-private-lock.js";
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
-import { normalizeRemoteUrl } from "./upstream.js";
+import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
+import { isSupportedRemote } from "./upstream.js";
 import { UPDATE_CHANNELS, UPDATE_SOURCE_KINDS } from "./types.js";
 import type { UpdateChannel, UpdateSourceKind } from "./types.js";
 
@@ -17,6 +19,12 @@ const POLICY_LOCK_WAIT_MS = 10_000;
 export interface UpdatePolicy {
   readonly schema: typeof UPDATE_POLICY_SCHEMA;
   readonly sourceKind: UpdateSourceKind;
+  /**
+   * Canonical (realpath) package root of the enrolled install. Every source
+   * kind is bound to it: a policy without it, or naming another install,
+   * never authorizes anything for this one.
+   */
+  readonly packageRoot?: string;
   /** Canonical checkout root; present exactly for checkout source kinds. */
   readonly checkoutPath?: string;
   readonly channel: UpdateChannel;
@@ -35,6 +43,9 @@ export type UpdatePolicyRead =
   | { readonly kind: "invalid"; readonly detail: string };
 
 export interface UpdatePaths {
+  readonly home: string;
+  /** `~/.mono-agent`, shared with other mono-agent state. */
+  readonly stateRoot: string;
   readonly directory: string;
   readonly policyPath: string;
   readonly statusPath: string;
@@ -45,8 +56,12 @@ export interface UpdatePaths {
 }
 
 export function updatePaths(homeDir: string): UpdatePaths {
-  const directory = resolve(homeDir, ".mono-agent", "updates");
+  const home = resolve(homeDir);
+  const stateRoot = join(home, ".mono-agent");
+  const directory = join(stateRoot, "updates");
   return {
+    home,
+    stateRoot,
     directory,
     policyPath: join(directory, "policy.json"),
     statusPath: join(directory, "status.json"),
@@ -56,7 +71,7 @@ export function updatePaths(homeDir: string): UpdatePaths {
 }
 
 const POLICY_KEYS = new Set([
-  "schema", "sourceKind", "checkoutPath", "channel", "allowConsoleApply", "trustedUpstreams", "registry", "updatedAt",
+  "schema", "sourceKind", "packageRoot", "checkoutPath", "channel", "allowConsoleApply", "trustedUpstreams", "registry", "updatedAt",
 ]);
 
 export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
@@ -74,15 +89,16 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
   const sourceKind = record.sourceKind as UpdateSourceKind;
   const needsPath = sourceKind !== "npm-install";
   if (needsPath !== (record.checkoutPath !== undefined)) return "checkoutPath must be present exactly for checkout sources";
-  if (record.checkoutPath !== undefined
-    && (typeof record.checkoutPath !== "string" || !isAbsolute(record.checkoutPath)
-      || /[\u0000-\u001f\u007f]/u.test(record.checkoutPath))) {
-    return "checkoutPath must be an absolute path";
+  for (const key of ["checkoutPath", "packageRoot"] as const) {
+    const value = record[key];
+    if (value !== undefined && (typeof value !== "string" || !isAbsolute(value) || /[\u0000-\u001f\u007f]/u.test(value))) {
+      return `${key} must be an absolute path`;
+    }
   }
   if (record.trustedUpstreams !== undefined) {
     const upstreams = record.trustedUpstreams;
     if (!Array.isArray(upstreams) || upstreams.length === 0 || upstreams.length > MAX_TRUSTED_UPSTREAMS
-      || !upstreams.every((entry) => typeof entry === "string" && normalizeRemoteUrl(entry) !== undefined)) {
+      || !upstreams.every((entry) => typeof entry === "string" && isSupportedRemote(entry))) {
       return "trustedUpstreams must list 1-8 supported remote URLs without credentials";
     }
   }
@@ -100,6 +116,7 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
   return {
     schema: UPDATE_POLICY_SCHEMA,
     sourceKind,
+    ...(record.packageRoot === undefined ? {} : { packageRoot: record.packageRoot as string }),
     ...(record.checkoutPath === undefined ? {} : { checkoutPath: record.checkoutPath as string }),
     channel: record.channel as UpdateChannel,
     allowConsoleApply: record.allowConsoleApply,
@@ -112,11 +129,11 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
 export async function readUpdatePolicy(paths: UpdatePaths): Promise<UpdatePolicyRead> {
   let text: string;
   try {
-    await assertPrivateDirectory(paths.directory);
+    await verifyUpdateStateChain(paths);
     text = await readBoundedOwnerOnlyFile(paths.policyPath, MAX_POLICY_BYTES, "Update policy");
   } catch (error) {
     if (isErrno(error, "ENOENT")) return { kind: "absent" };
-    return { kind: "invalid", detail: "the update policy is unreadable or not owner-private" };
+    return { kind: "invalid", detail: "the update policy or its directory is unreadable or not owner-private" };
   }
   let value: unknown;
   try {
@@ -128,24 +145,42 @@ export async function readUpdatePolicy(paths: UpdatePaths): Promise<UpdatePolicy
   return typeof parsed === "string" ? { kind: "invalid", detail: parsed } : { kind: "valid", policy: parsed };
 }
 
-/** Create or repair the owner-only 0700 updates directory. */
-export async function ensurePrivateUpdatesDirectory(paths: UpdatePaths): Promise<void> {
-  await mkdir(paths.directory, { recursive: true, mode: 0o700 });
-  const details = await lstat(paths.directory);
-  if (!details.isDirectory() || details.isSymbolicLink()) {
-    throw new Error("The update state path is not a real directory.");
-  }
-  if (typeof process.getuid === "function" && details.uid !== process.getuid()) {
-    throw new Error("The update state directory is not owned by the current user.");
-  }
-  if ((details.mode & 0o077) !== 0) await chmod(paths.directory, 0o700);
+/**
+ * Read-only proof of the state chain before any policy, cache or lock file is
+ * trusted: the home and `~/.mono-agent` are real (non-symlink) directories
+ * owned by this user and not group/world-writable; `updates` is owner-only.
+ * Throws ENOENT-coded errors for a missing component, anything else is unsafe.
+ */
+export async function verifyUpdateStateChain(paths: UpdatePaths): Promise<void> {
+  assertTraversable(await lstat(paths.home), "home");
+  assertTraversable(await lstat(paths.stateRoot), "state root");
+  const directory = await lstat(paths.directory);
+  assertTraversable(directory, "update state directory");
+  if ((directory.mode & 0o077) !== 0) throw new Error("The update state directory is not owner-only.");
 }
 
-async function assertPrivateDirectory(path: string): Promise<void> {
-  const details = await lstat(path);
-  if (!details.isDirectory() || details.isSymbolicLink() || (details.mode & 0o077) !== 0
-    || (typeof process.getuid === "function" && details.uid !== process.getuid())) {
-    throw new Error("The update state directory is not owner-private.");
+/**
+ * Create the chain without ever chmod-repairing by path: `~/.mono-agent` is
+ * only created (0700) when missing and otherwise must already be safe; the
+ * leaf is created and secured through a no-follow directory handle.
+ */
+export async function ensurePrivateUpdatesDirectory(paths: UpdatePaths): Promise<void> {
+  assertTraversable(await lstat(paths.home), "home");
+  try {
+    await mkdir(paths.stateRoot, { mode: 0o700 });
+  } catch (error) {
+    if (!isErrno(error, "EEXIST")) throw error;
+  }
+  assertTraversable(await lstat(paths.stateRoot), "state root");
+  await ensureOwnerPrivateLaunchdDirectory(paths.directory);
+  await verifyUpdateStateChain(paths);
+}
+
+function assertTraversable(details: Stats, label: string): void {
+  if (!details.isDirectory() || details.isSymbolicLink()
+    || (typeof process.getuid === "function" && details.uid !== process.getuid())
+    || (details.mode & 0o022) !== 0) {
+    throw new Error(`The update ${label} is not a private directory owned by this user.`);
   }
 }
 

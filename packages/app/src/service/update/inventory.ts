@@ -5,19 +5,28 @@ import { isAbsolute, join } from "node:path";
 import {
   deriveLaunchdLabel,
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
+  launchdMaintenanceEntrypointPathForCli,
   parseLaunchdManagedWorkerDefinition,
   serviceTarget,
   WEB_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
+import { runBoundedProcess } from "./bounded-process.js";
 import type { UpdateInventory, UpdateServiceDetail, UpdateServiceEntry, UpdateServiceOwnership } from "./types.js";
+import { sanitizeUntrustedText } from "./untrusted-text.js";
 
 /**
- * Read-only launchd roster for the update view. Ownership is proven only by
- * the canonical controller CLI recorded in each agent's private recovery
- * helper: never by version, name or path prefix. The only launchctl verb
- * used is `print`.
+ * Read-only launchd roster for the update view.
+ *
+ * `owned` will later authorize restarting a service, so it is proven, never
+ * inferred: the canonical controller CLI recorded in the agent's private
+ * recovery helper plist must equal this install's CLI, and every LOADED
+ * definition must agree with that plist — the loaded helper (controller CLI,
+ * config, entry, launch proof) and the loaded worker (config, managed-runtime
+ * entry, launch proof). Anything missing, stale, mismatched or unparseable is
+ * `unknown`. Never matched by version, name or path prefix; the only
+ * launchctl verb used is `print`.
  */
 
 export interface UpdateInventoryDeps {
@@ -38,12 +47,38 @@ export interface UpdateInventoryDeps {
 const AGENT_LABEL = /^com\.mono-agent\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/u;
 const HELPER_LABEL = /^com\.mono-agent-maintenance\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/u;
 const MAX_PLISTS = 256;
+const MAX_PRINT_BYTES = 256 * 1024;
+const PRINT_TIMEOUT_MS = 10_000;
 const WEB_UNKNOWN_REASON = "unknown (restart the console once with the new CLI to record it)";
 
 interface HelperDefinition {
+  readonly entryPath: string;
   readonly configPath: string;
   readonly controllerCliPath: string;
   readonly agentCwd: string;
+  readonly launchProof: string;
+}
+
+type PrintState =
+  | { readonly state: "loaded"; readonly output: string | undefined }
+  | { readonly state: "not-loaded" }
+  | { readonly state: "unreadable" };
+
+/** Print-only, output-capped launchctl reader for the inventory. */
+export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS): LaunchctlRunner {
+  return async (args) => {
+    if (args.length !== 2 || args[0] !== "print" || !/^gui\/\d+\/[A-Za-z0-9.-]+$/u.test(args[1] ?? "")) {
+      throw new Error("The update inventory may only run `launchctl print <service>`.");
+    }
+    const printed = await runBoundedProcess("/bin/launchctl", args, {
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
+      timeoutMs,
+      maxOutputBytes: MAX_PRINT_BYTES,
+    });
+    if (printed.timedOut) return { code: 124, stdout: "", stderr: "" };
+    // A truncated definition is reported loaded-but-unreadable, never parsed.
+    return { code: printed.code, stdout: printed.truncated ? "" : printed.stdout, stderr: "" };
+  };
 }
 
 export async function collectUpdateInventory(installCliPath: string, deps: UpdateInventoryDeps): Promise<UpdateInventory> {
@@ -80,47 +115,29 @@ export async function collectUpdateInventory(installCliPath: string, deps: Updat
   for (const suffix of [...agents].sort()) {
     const label = `com.mono-agent.${suffix}`;
     const helperLabel = `com.mono-agent-maintenance.${suffix}`;
-    const plistPath = join(launchAgentsDir, `${label}.plist`);
-    const helperPath = join(launchAgentsDir, `${helperLabel}.plist`);
     const id = serviceId(label);
-    const hasMain = labels.includes(label);
-    const hasHelper = labels.includes(helperLabel);
-    const loaded = await loadedState(deps, label);
-
-    let ownership: UpdateServiceOwnership = "unknown";
-    let reason: string;
-    let helper: HelperDefinition | undefined;
-    if (!hasHelper) {
-      reason = "no recovery helper records this agent's controller CLI";
-    } else {
-      helper = await readHelper(readPlist, helperPath, helperLabel);
-      if (helper === undefined) {
-        reason = "the recovery helper plist is unreadable or malformed";
-      } else if (deriveLaunchdLabel(helper.configPath) !== label) {
-        reason = "the recovery helper does not belong to this agent";
-        helper = undefined;
-      } else {
-        ({ ownership, reason } = await classifyController(helper.controllerCliPath, ownCli, canonicalPath));
-        if (loaded.definitionConfigPath !== undefined && loaded.definitionConfigPath !== helper.configPath) {
-          ownership = "unknown";
-          reason = "the loaded definition differs from the plist on disk; restart the agent once to reconcile";
-        }
-      }
-    }
-    if (!hasMain) reason = `${reason}; the agent LaunchAgent plist is missing`;
+    const main = await printState(deps, label);
+    const assessed = await assessAgent({
+      deps, readPlist, canonicalPath, ownCli, label, helperLabel, main,
+      helperPath: join(launchAgentsDir, `${helperLabel}.plist`),
+      hasMain: labels.includes(label),
+      hasHelper: labels.includes(helperLabel),
+    });
     services.push({
       id,
       kind: "agent",
-      displayName: suffix.replace(/-[0-9a-f]{8}$/u, "") || "agent",
-      ownership,
-      ownershipReason: reason,
-      loaded: loaded.loaded,
+      displayName: displayText(suffix.replace(/-[0-9a-f]{8}$/u, "")) || "agent",
+      ownership: assessed.ownership,
+      ownershipEvidence: assessed.ownership === "unknown" ? "none" : assessed.evidence,
+      ownershipReason: assessed.reason,
+      loaded: main.state === "unreadable" ? null : main.state === "loaded",
       runningBuild: { state: "unknown", reason: "build_identity_unavailable" },
     });
+    const helper = assessed.helper;
     details.push({
       id,
       label,
-      plistPath,
+      plistPath: join(launchAgentsDir, `${label}.plist`),
       ...(helper === undefined
         ? {}
         : { controllerCliPath: helper.controllerCliPath, configPath: helper.configPath, cwd: helper.agentCwd }),
@@ -133,13 +150,16 @@ export async function collectUpdateInventory(installCliPath: string, deps: Updat
     const classified = recorded === undefined
       ? { ownership: "unknown" as const, reason: WEB_UNKNOWN_REASON }
       : await classifyController(recorded, ownCli, canonicalPath);
+    const state = await printState(deps, WEB_LAUNCHD_LABEL);
     services.push({
       id,
       kind: "web-console",
       displayName: "Web console",
       ownership: classified.ownership,
+      // Phase B must cross-check the loaded web definition before upgrading this to "loaded".
+      ownershipEvidence: classified.ownership === "unknown" ? "none" : "on-disk",
       ownershipReason: classified.reason,
-      loaded: (await loadedState(deps, WEB_LAUNCHD_LABEL)).loaded,
+      loaded: state.state === "unreadable" ? null : state.state === "loaded",
       runningBuild: { state: "unknown", reason: "build_identity_unavailable" },
     });
     details.push({
@@ -152,9 +172,81 @@ export async function collectUpdateInventory(installCliPath: string, deps: Updat
   return { platform: "launchd", services, details };
 }
 
+interface AgentAssessment {
+  readonly ownership: UpdateServiceOwnership;
+  readonly evidence: "loaded" | "on-disk";
+  readonly reason: string;
+  readonly helper?: HelperDefinition;
+}
+
+async function assessAgent(input: {
+  readonly deps: UpdateInventoryDeps;
+  readonly readPlist: (path: string) => Promise<{ readonly contents: string }>;
+  readonly canonicalPath: (path: string) => Promise<string>;
+  readonly ownCli: string;
+  readonly label: string;
+  readonly helperLabel: string;
+  readonly helperPath: string;
+  readonly hasMain: boolean;
+  readonly hasHelper: boolean;
+  readonly main: PrintState;
+}): Promise<AgentAssessment> {
+  const unknown = (reason: string, helper?: HelperDefinition): AgentAssessment =>
+    ({ ownership: "unknown", evidence: "on-disk", reason, ...(helper === undefined ? {} : { helper }) });
+  if (!input.hasHelper) return unknown("no recovery helper records this agent's controller CLI");
+  const helper = await readHelper(input.readPlist, input.helperPath, input.helperLabel);
+  if (helper === undefined) return unknown("the recovery helper plist is unreadable or malformed");
+  if (deriveLaunchdLabel(helper.configPath) !== input.label) return unknown("the recovery helper does not belong to this agent");
+  if (!input.hasMain) return unknown("the agent LaunchAgent plist is missing", helper);
+
+  const helperState = await printState(input.deps, input.helperLabel);
+  if (input.main.state === "unreadable" || helperState.state === "unreadable") {
+    return unknown("launchd state could not be read", helper);
+  }
+  if (helperState.state === "loaded") {
+    const loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
+    if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper);
+    if (!sameHelper(loadedHelper, helper)) {
+      return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper);
+    }
+  }
+  if (input.main.state === "loaded") {
+    const definition = input.main.output === undefined ? undefined : parseLaunchdManagedWorkerDefinition(input.main.output);
+    if (definition === undefined) return unknown("the loaded agent definition could not be read", helper);
+    let entryPath: string | undefined;
+    try {
+      entryPath = launchdMaintenanceEntrypointPathForCli(definition.cliPath);
+    } catch {
+      entryPath = undefined;
+    }
+    if (definition.configPath !== helper.configPath || entryPath !== helper.entryPath
+      || definition.expectedManagedRuntimeLaunch !== helper.launchProof) {
+      return unknown("the loaded agent definition differs from its recovery helper; restart the agent once to reconcile", helper);
+    }
+  }
+  const live = input.main.state === "loaded" || helperState.state === "loaded";
+  const classified = await classifyController(helper.controllerCliPath, input.ownCli, input.canonicalPath);
+  if (classified.ownership === "unknown") return unknown(classified.reason, helper);
+  return {
+    ownership: classified.ownership,
+    evidence: live ? "loaded" : "on-disk",
+    reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (recorded on disk; not loaded)`,
+    helper,
+  };
+}
+
+function sameHelper(left: HelperDefinition, right: HelperDefinition): boolean {
+  return left.controllerCliPath === right.controllerCliPath && left.configPath === right.configPath
+    && left.entryPath === right.entryPath && left.launchProof === right.launchProof && left.agentCwd === right.agentCwd;
+}
+
 /** Stable, path-free id for HTTP consumers. */
 function serviceId(label: string): string {
   return `svc_${createHash("sha256").update(`mono-agent.update-service.v1\0${label}`).digest("hex").slice(0, 16)}`;
+}
+
+function displayText(value: string): string {
+  return sanitizeUntrustedText(value, { maxBytes: 80, multiline: false }).text;
 }
 
 async function classifyController(
@@ -174,20 +266,16 @@ async function classifyController(
     : { ownership: "managed-elsewhere", reason: "controlled by a different mono-agent install" };
 }
 
-async function loadedState(
-  deps: UpdateInventoryDeps,
-  label: string,
-): Promise<{ readonly loaded: boolean | null; readonly definitionConfigPath?: string }> {
+async function printState(deps: UpdateInventoryDeps, label: string): Promise<PrintState> {
   try {
     const printed = await deps.launchctl(["print", serviceTarget(label, deps.uid)]);
     if (printed.code === 0) {
-      const definition = parseLaunchdManagedWorkerDefinition(printed.stdout);
-      return { loaded: true, ...(definition === undefined ? {} : { definitionConfigPath: definition.configPath }) };
+      return { state: "loaded", output: Buffer.byteLength(printed.stdout, "utf8") > MAX_PRINT_BYTES ? undefined : printed.stdout };
     }
     // launchctl exits 113 for a service that is not bootstrapped.
-    return { loaded: printed.code === 113 ? false : null };
+    return printed.code === 113 ? { state: "not-loaded" } : { state: "unreadable" };
   } catch {
-    return { loaded: null };
+    return { state: "unreadable" };
   }
 }
 
@@ -202,11 +290,6 @@ async function readHelper(
   } catch {
     return undefined;
   }
-  return parseHelperPlist(contents, label);
-}
-
-/** Strict parse of the helper plist shape written by buildLaunchdMaintenancePlistXml. */
-function parseHelperPlist(contents: string, label: string): HelperDefinition | undefined {
   const plistLabel = /<key>Label<\/key>\s*<string>([^<]*)<\/string>/u.exec(contents)?.[1];
   if (plistLabel === undefined || unescapeXml(plistLabel) !== label) return undefined;
   const block = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/u.exec(contents)?.[1];
@@ -218,8 +301,33 @@ function parseHelperPlist(contents: string, label: string): HelperDefinition | u
     if (value === undefined) return undefined;
     args.push(unescapeXml(value));
   }
+  return parseHelperArguments(args);
+}
+
+/** Parse the cached helper definition from `launchctl print` (same producer shape). */
+function parseLoadedHelper(output: string): HelperDefinition | undefined {
+  const lines = output.split("\n");
+  const programs = lines.filter((line) => line.startsWith("\tprogram = "));
+  if (programs.length !== 1 || programs[0] !== "\tprogram = /usr/bin/env") return undefined;
+  const starts = lines.map((line, index) => line === "\targuments = {" ? index : -1).filter((index) => index >= 0);
+  if (starts.length !== 1) return undefined;
+  const end = lines.indexOf("\t}", starts[0]! + 1);
+  if (end <= starts[0]! + 1) return undefined;
+  const args: string[] = [];
+  for (const line of lines.slice(starts[0]! + 1, end)) {
+    if (!line.startsWith("\t\t") || line.length === 2) return undefined;
+    args.push(line.slice(2));
+  }
+  return parseHelperArguments(args);
+}
+
+/** Strict parse of buildLaunchdMaintenanceProgramArguments output. */
+function parseHelperArguments(args: readonly string[]): HelperDefinition | undefined {
+  if (args[0] !== "/usr/bin/env" || args[1] !== "-i") return undefined;
+  if (args.some((argument) => argument.length === 0 || /[\u0000-\u001f\u007f]/u.test(argument))) return undefined;
   const command = args.indexOf(INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND);
-  if (command < 0) return undefined;
+  if (command < 4 || args.indexOf(INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND, command + 1) >= 0) return undefined;
+  const entryPath = args[command - 1]!;
   const flags = ["--config", "--controller-cli", "--agent-cwd", "--agent-path", "--expected-managed-runtime-launch"];
   const values: string[] = [];
   let index = command + 1;
@@ -230,11 +338,12 @@ function parseHelperPlist(contents: string, label: string): HelperDefinition | u
   }
   if (args[index] === "--env-file") index += 2;
   if (index !== args.length) return undefined;
-  const [configPath, controllerCliPath, agentCwd] = values as [string, string, string];
-  if (![configPath, controllerCliPath, agentCwd].every((path) => isAbsolute(path) && !/[\u0000-\u001f\u007f]/u.test(path))) {
+  const [configPath, controllerCliPath, agentCwd, , launchProof] = values as [string, string, string, string, string];
+  if (![entryPath, configPath, controllerCliPath, agentCwd].every((path) => isAbsolute(path))
+    || !/^[A-Za-z0-9_-]+$/u.test(launchProof)) {
     return undefined;
   }
-  return { configPath, controllerCliPath, agentCwd };
+  return { entryPath, configPath, controllerCliPath, agentCwd, launchProof };
 }
 
 function unescapeXml(value: string): string {

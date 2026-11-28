@@ -3,6 +3,7 @@ import type { GitRunner, GitRunResult } from "./git.js";
 import type { DetectedInstall } from "./install.js";
 import { installSummary } from "./install.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
+import { availabilityMessage, changesUnavailableMessage } from "./public-messages.js";
 import { compareSemver, isExactSemver } from "./semver.js";
 import type {
   BuildAttestation,
@@ -14,18 +15,22 @@ import type {
   UpdateCommit,
   UpdateRelation,
   UpdateTarget,
+  UpdateUnavailableReason,
 } from "./types.js";
 import { sanitizeUntrustedText } from "./untrusted-text.js";
-import { APP_PACKAGE_NAME, describeRemote, githubRepositoryOf, isTrustedRemote } from "./upstream.js";
+import { APP_PACKAGE_NAME, describeRemote, githubRepositoryOf, matchTrustedRemote } from "./upstream.js";
+import type { ApprovedEndpoint } from "./upstream.js";
 
 /**
  * The read-only target resolution behind `mono-agent update check`.
  *
  * Git writes are confined to private refs under `refs/mono-agent-update/` and
- * the objects they need. Fetches name the verified origin URL rather than the
- * remote (so no remote-tracking ref is opportunistically updated), never
- * follow tags and never write FETCH_HEAD; HEAD, branches, tags, the index and
- * the worktree are untouched.
+ * the objects they need. Fetches target the approved trusted-set endpoint
+ * (never the raw origin string, never the remote name, so no remote-tracking
+ * ref is opportunistically updated), never follow tags and never write
+ * FETCH_HEAD; HEAD, branches, tags, the index and the worktree are untouched.
+ * Ancestry runs without replace refs, grafts or lazy fetches, and a shallow
+ * or incomplete history is reported as unknown rather than as an answer.
  */
 
 export const UPDATE_PRIVATE_REF_PREFIX = "refs/mono-agent-update/";
@@ -38,13 +43,49 @@ const MAX_SUBJECT_BYTES = 200;
 const MAX_COMMIT_LISTING_BYTES = 16 * 1024;
 const MAX_NOTES_BYTES = 32 * 1024;
 const MAX_CHANGELOG_BYTES = 8 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_ERROR_DETAIL_BYTES = 300;
 
+/** `detail` is CLI-only diagnostics; `.status` shows the fixed text for `code`. */
 export class UpdateCheckFailure extends Error {
-  constructor(readonly code: UpdateCheckErrorCode, message: string) {
-    super(message);
+  constructor(readonly code: UpdateCheckErrorCode, readonly detail: string) {
+    super(detail);
     this.name = "UpdateCheckFailure";
   }
+}
+
+export type UpstreamResolution =
+  | { readonly kind: "approved"; readonly endpoint: ApprovedEndpoint }
+  | { readonly kind: "refused"; readonly detail: string };
+
+/**
+ * Local-only: match the checkout's origin against the trusted set, then
+ * prove the checkout's config does not rewrite the approved endpoint
+ * (`url.*.insteadOf`); `ls-remote --get-url` expands without connecting.
+ */
+export async function resolveApprovedUpstream(
+  git: GitRunner,
+  root: string,
+  trusted: readonly string[],
+): Promise<UpstreamResolution> {
+  // The raw configured value (exactly one), before any insteadOf expansion.
+  const remote = await git(["config", "--get-all", "remote.origin.url"], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 4_096 });
+  const values = remote.code === 0 ? remote.stdout.replace(/\n$/u, "").split("\n") : [];
+  if (values.length !== 1 || values[0]!.length === 0) {
+    return { kind: "refused", detail: values.length > 1 ? "The checkout's origin has several URLs." : "The checkout has no origin remote." };
+  }
+  const origin = values[0]!;
+  const endpoint = matchTrustedRemote(origin, trusted);
+  if (endpoint === undefined) {
+    return { kind: "refused", detail: `The checkout's origin (${describeRemote(origin)}) is not a trusted mono-agent upstream.` };
+  }
+  const expanded = await git(["ls-remote", "--get-url", "--end-of-options", endpoint.url], {
+    cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 4_096,
+  });
+  if (expanded.code !== 0 || expanded.stdout.replace(/\n$/u, "") !== endpoint.url) {
+    return { kind: "refused", detail: "The checkout's git config rewrites the approved upstream (url.*.insteadOf)." };
+  }
+  return { kind: "approved", endpoint };
 }
 
 export interface UpdateCheckContext {
@@ -54,6 +95,8 @@ export interface UpdateCheckContext {
   readonly registry: string;
   readonly git: GitRunner | undefined;
   readonly metadata: UpdateMetadataFetcher;
+  /** Precomputed origin resolution, so the cached trust key matches what was fetched. */
+  readonly upstream?: UpstreamResolution;
 }
 
 export async function computeUpdateCheck(context: UpdateCheckContext): Promise<UpdateCheckResult> {
@@ -66,34 +109,31 @@ export async function computeUpdateCheck(context: UpdateCheckContext): Promise<U
 async function checkCheckout(context: UpdateCheckContext, root: string): Promise<UpdateCheckResult> {
   const git = context.git;
   if (git === undefined) throw new UpdateCheckFailure("git_unavailable", "No trusted git executable was found.");
-  const remote = await git(["remote", "get-url", "origin"], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 4_096 });
-  const originUrl = remote.code === 0 ? remote.stdout.trim() : "";
-  if (originUrl.length === 0) {
-    throw new UpdateCheckFailure("upstream_untrusted", "The checkout has no origin remote; refusing to check an unknown upstream.");
-  }
-  if (!isTrustedRemote(originUrl, context.trustedUpstreams)) {
-    throw new UpdateCheckFailure(
-      "upstream_untrusted",
-      `The checkout's origin (${describeRemote(originUrl)}) is not a trusted mono-agent upstream; refusing to fetch.`,
-    );
-  }
-  await fetchPrivateRef(git, root, originUrl, "refs/heads/main", MAIN_REF, "origin/main");
+  const upstream = context.upstream ?? await resolveApprovedUpstream(git, root, context.trustedUpstreams);
+  if (upstream.kind === "refused") throw new UpdateCheckFailure("upstream_untrusted", `${upstream.detail} Nothing was fetched.`);
+  const endpoint = upstream.endpoint;
+  await fetchPrivateRef(git, root, endpoint, "refs/heads/main", MAIN_REF, "origin/main");
   const mainCommit = await resolveCommit(git, root, MAIN_REF, "origin/main");
+  const shallow = await isShallow(git, root);
   const built = context.install.build;
 
   if (context.channel === "nightly") {
-    const relation = await commitRelation(git, root, built, mainCommit);
-    const availability = availabilityFor(relation, "nightly", "origin/main");
-    const changes = relation === "behind" && built.state === "attested"
+    const comparison = shallow ? { relation: "unknown" as const, unknown: "history_incomplete" as const }
+      : await commitRelation(git, root, built, mainCommit);
+    const availability = availabilityFor(comparison, "main");
+    const changes = comparison.relation === "behind" && built.state === "attested"
       ? await commitListing(git, root, built.commit, mainCommit)
-      : relation === "equal" ? { kind: "none" } as const : unavailableChanges(availability);
-    return result(context, { channel: "nightly", ref: "main", commit: mainCommit }, relation, availability, changes);
+      : comparison.relation === "equal" ? { kind: "none" } as const : unavailableChanges(availability);
+    return result(context, { channel: "nightly", ref: "main", commit: mainCommit }, comparison.relation, availability, changes);
   }
 
   const version = await latestStableVersion(context);
   const tag = `v${version}`;
-  await fetchPrivateRef(git, root, originUrl, `refs/tags/${tag}`, STABLE_REF, tag);
+  await fetchPrivateRef(git, root, endpoint, `refs/tags/${tag}`, STABLE_REF, tag);
   const tagCommit = await resolveCommit(git, root, STABLE_REF, tag);
+  if (shallow) {
+    throw new UpdateCheckFailure("target_unresolved", `The checkout's history is shallow, so ${tag} cannot be verified on main.`);
+  }
   const onMain = await isAncestor(git, root, tagCommit, mainCommit);
   if (onMain !== true) {
     throw new UpdateCheckFailure(
@@ -103,21 +143,34 @@ async function checkCheckout(context: UpdateCheckContext, root: string): Promise
         : `Could not prove that ${tag} is on the trusted main history.`,
     );
   }
-  const relation = await commitRelation(git, root, built, tagCommit);
-  const availability = availabilityFor(relation, "stable", tag);
+  // The tag must carry the published version (npm `latest` alone does not
+  // prove what the tag builds).
+  const tagVersion = await packageVersionAt(git, root, STABLE_REF);
+  if (tagVersion !== version) {
+    throw new UpdateCheckFailure("stable_tag_mismatch", `The upstream tag ${tag} does not declare @mono-agent/app ${version}.`);
+  }
+  let comparison = await commitRelation(git, root, built, tagCommit);
+  if (comparison.relation === "behind" && built.state === "attested") {
+    // Never offer a lower release version, even if the tag commit descends.
+    const builtVersion = await packageVersionAt(git, root, built.commit);
+    if (builtVersion === undefined) comparison = { relation: "unknown", unknown: "history_incomplete" };
+    else if (compareSemver(version, builtVersion) < 0) comparison = { relation: "behind", downgrade: true };
+  }
+  const availability = availabilityFor(comparison, tag);
   const changes = availability.state === "available"
     ? await changelogNotes(git, root, version, tag)
-    : relation === "equal" ? { kind: "none" } as const : unavailableChanges(availability);
-  return result(context, { channel: "stable", ref: tag, commit: tagCommit, version }, relation, availability, changes);
+    : comparison.relation === "equal" ? { kind: "none" } as const : unavailableChanges(availability);
+  return result(context, { channel: "stable", ref: tag, commit: tagCommit, version }, comparison.relation, availability, changes);
 }
 
+/**
+ * npm hosts: the registry's `latest` is that install's source of truth (npm
+ * is what installed it), so no git corroboration is required; the exact
+ * SemVer comparison still never offers a downgrade.
+ */
 async function checkNpmInstall(context: UpdateCheckContext): Promise<UpdateCheckResult> {
   if (context.channel === "nightly") {
-    const availability: UpdateAvailability = {
-      state: "not-available",
-      reason: "requires_source_checkout",
-      message: "Nightly requires a source checkout (coming with managed clone support).",
-    };
+    const availability = notOffered("not-available", "requires_source_checkout", null);
     return result(context, null, "unknown", availability, unavailableChanges(availability));
   }
   const installed = context.install.packageVersion;
@@ -128,7 +181,7 @@ async function checkNpmInstall(context: UpdateCheckContext): Promise<UpdateCheck
   const tag = `v${version}`;
   const order = compareSemver(installed, version);
   const relation: UpdateRelation = order === 0 ? "equal" : order < 0 ? "behind" : "ahead";
-  const availability = availabilityFor(relation, "stable", tag);
+  const availability = availabilityFor({ relation }, tag);
   let changes: UpdateChanges;
   if (availability.state === "available") changes = await githubNotes(context, version, tag);
   else changes = relation === "equal" ? { kind: "none" } : unavailableChanges(availability);
@@ -166,85 +219,96 @@ async function latestStableVersion(context: UpdateCheckContext): Promise<string>
   return value;
 }
 
-function availabilityFor(relation: UpdateRelation, channel: UpdateChannel, targetName: string): UpdateAvailability {
-  switch (relation) {
+interface Comparison {
+  readonly relation: UpdateRelation;
+  readonly unknown?: "build_commit_unknown" | "history_incomplete";
+  /** Commit-wise behind, but the target release version is lower. */
+  readonly downgrade?: boolean;
+}
+
+function notOffered(
+  state: "not-available" | "unknown",
+  reason: UpdateUnavailableReason,
+  ref: string | null,
+): UpdateAvailability {
+  return { state, reason, message: availabilityMessage(reason, ref) };
+}
+
+function availabilityFor(comparison: Comparison, ref: string): UpdateAvailability {
+  const stable = ref !== "main";
+  switch (comparison.relation) {
     case "equal":
       return { state: "up-to-date" };
     case "behind":
-      return { state: "available" };
+      return comparison.downgrade === true ? notOffered("not-available", "stable_behind_installed", ref) : { state: "available" };
     case "ahead":
-      return channel === "stable"
-        ? {
-          state: "not-available",
-          reason: "stable_behind_installed",
-          message: `Stable ${targetName} is behind the installed build; downgrades are never offered.`,
-        }
-        : { state: "not-available", reason: "installed_ahead", message: `The installed build is ahead of ${targetName}.` };
+      return notOffered("not-available", stable ? "stable_behind_installed" : "installed_ahead", ref);
     case "diverged":
-      return {
-        state: "not-available",
-        reason: "diverged",
-        message: channel === "stable"
-          ? `The installed build is not contained in stable ${targetName}; downgrades are never offered.`
-          : `The installed build has diverged from ${targetName}.`,
-      };
+      return notOffered("not-available", "diverged", ref);
     case "dirty":
-      return {
-        state: "unknown",
-        reason: "dirty_build",
-        message: "The installed build came from uncommitted changes; rebuild a clean checkout to compare it.",
-      };
+      return notOffered("unknown", "dirty_build", ref);
     case "unattested":
-      return {
-        state: "unknown",
-        reason: "unattested_build",
-        message: "The checkout has no valid build provenance marker; run `pnpm run build` to attest it.",
-      };
+      return notOffered("unknown", "unattested_build", ref);
     case "unknown":
-      return {
-        state: "unknown",
-        reason: "build_commit_unknown",
-        message: "The built commit is not present in this checkout, so it cannot be compared.",
-      };
+      return notOffered("unknown", comparison.unknown ?? "build_commit_unknown", ref);
   }
 }
 
 function unavailableChanges(availability: UpdateAvailability): UpdateChanges {
   return {
     kind: "unavailable",
+    code: "not_offered",
     reason: availability.state === "not-available" || availability.state === "unknown"
       ? availability.message
       : "Changes are unavailable.",
   };
 }
 
-async function commitRelation(
-  git: GitRunner,
-  root: string,
-  built: BuildAttestation,
-  target: string,
-): Promise<UpdateRelation> {
-  if (built.state !== "attested") return "unattested";
-  if (built.sourceState === "dirty") return "dirty";
+async function commitRelation(git: GitRunner, root: string, built: BuildAttestation, target: string): Promise<Comparison> {
+  if (built.state !== "attested") return { relation: "unattested" };
+  if (built.sourceState === "dirty") return { relation: "dirty" };
   const present = await git(["cat-file", "-e", `${built.commit}^{commit}`], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS });
-  if (present.code !== 0) return "unknown";
-  if (built.commit === target) return "equal";
+  if (present.code !== 0) return { relation: "unknown", unknown: "build_commit_unknown" };
+  if (built.commit === target) return { relation: "equal" };
   const forward = await isAncestor(git, root, built.commit, target);
-  if (forward === true) return "behind";
+  if (forward === true) return { relation: "behind" };
   const backward = await isAncestor(git, root, target, built.commit);
-  if (backward === true) return "ahead";
-  return forward === false && backward === false ? "diverged" : "unknown";
+  if (backward === true) return { relation: "ahead" };
+  // Only two definitive "no" answers on complete history mean diverged.
+  return forward === false && backward === false
+    ? { relation: "diverged" }
+    : { relation: "unknown", unknown: "history_incomplete" };
+}
+
+async function isShallow(git: GitRunner, root: string): Promise<boolean> {
+  const answer = await git(["rev-parse", "--is-shallow-repository"], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 });
+  // Anything but a definitive "false" is treated as incomplete history.
+  return answer.code !== 0 || answer.stdout.trim() !== "false";
 }
 
 async function isAncestor(git: GitRunner, root: string, ancestor: string, descendant: string): Promise<boolean | undefined> {
   const outcome = await git(["merge-base", "--is-ancestor", ancestor, descendant], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS });
-  return outcome.code === 0 ? true : outcome.code === 1 && !outcome.timedOut ? false : undefined;
+  if (outcome.timedOut) return undefined;
+  return outcome.code === 0 ? true : outcome.code === 1 ? false : undefined;
+}
+
+async function packageVersionAt(git: GitRunner, root: string, revision: string): Promise<string | undefined> {
+  const shown = await git(["show", "--no-color", "--end-of-options", `${revision}:packages/app/package.json`], {
+    cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: MAX_MANIFEST_BYTES,
+  });
+  if (shown.code !== 0 || shown.truncated) return undefined;
+  try {
+    const manifest = JSON.parse(shown.stdout) as { readonly name?: unknown; readonly version?: unknown };
+    return manifest.name === APP_PACKAGE_NAME && isExactSemver(manifest.version) ? manifest.version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchPrivateRef(
   git: GitRunner,
   root: string,
-  url: string,
+  endpoint: ApprovedEndpoint,
   source: string,
   destination: string,
   display: string,
@@ -257,9 +321,14 @@ async function fetchPrivateRef(
     "--no-recurse-submodules",
     "--no-show-forced-updates",
     "--end-of-options",
-    url,
+    endpoint.url,
     `+${source}:${destination}`,
-  ], { cwd: root, timeoutMs: FETCH_TIMEOUT_MS, maxOutputBytes: 64 * 1024 });
+  ], {
+    cwd: root,
+    timeoutMs: FETCH_TIMEOUT_MS,
+    maxOutputBytes: 64 * 1024,
+    transport: { kind: endpoint.transport, disableCredentials: endpoint.publicDefault },
+  });
   if (fetched.code === 0) return;
   if (source.startsWith("refs/tags/") && /couldn't find remote ref/iu.test(fetched.stderr)) {
     throw new UpdateCheckFailure("stable_tag_missing", `The upstream has no ${display} tag for the npm \`latest\` release.`);
@@ -280,17 +349,14 @@ async function resolveCommit(git: GitRunner, root: string, ref: string, display:
 
 async function commitListing(git: GitRunner, root: string, from: string, to: string): Promise<UpdateChanges> {
   const range = `${from}..${to}`;
+  const unreadable: UpdateChanges = { kind: "unavailable", code: "range_unreadable", reason: changesUnavailableMessage("range_unreadable", null) };
   const counted = await git(["rev-list", "--count", range], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 });
   const total = Number(counted.stdout.trim());
-  if (counted.code !== 0 || !Number.isSafeInteger(total) || total < 0) {
-    return { kind: "unavailable", reason: "The commit range could not be counted." };
-  }
+  if (counted.code !== 0 || !Number.isSafeInteger(total) || total < 0) return unreadable;
   const listed = await git([
     "log", "-z", "--no-decorate", "--no-color", `--max-count=${String(MAX_LISTED_COMMITS)}`, "--format=%H%x1f%s", range,
   ], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 512 * 1024 });
-  if (listed.code !== 0 && !listed.truncated) {
-    return { kind: "unavailable", reason: "The commit subjects could not be read." };
-  }
+  if (listed.code !== 0 && !listed.truncated) return unreadable;
   const commits: UpdateCommit[] = [];
   let bytes = 0;
   let truncated = listed.truncated || total > MAX_LISTED_COMMITS;
@@ -316,11 +382,11 @@ async function changelogNotes(git: GitRunner, root: string, version: string, tag
     cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: MAX_CHANGELOG_BYTES,
   });
   if (shown.code !== 0 || shown.truncated) {
-    return { kind: "unavailable", reason: `Release notes are unavailable: CHANGELOG.md could not be read at ${tag}.` };
+    return { kind: "unavailable", code: "notes_unreadable", reason: changesUnavailableMessage("notes_unreadable", tag) };
   }
   const section = extractChangelogSection(shown.stdout, version);
   if (section === undefined || section.trim().length === 0) {
-    return { kind: "unavailable", reason: `Release notes are unavailable: CHANGELOG.md at ${tag} has no ${version} section.` };
+    return { kind: "unavailable", code: "notes_section_missing", reason: changesUnavailableMessage("notes_section_missing", tag) };
   }
   const notes = sanitizeUntrustedText(section, { maxBytes: MAX_NOTES_BYTES, multiline: true });
   return { kind: "release-notes", version, source: "changelog-at-tag", text: notes.text, truncated: notes.truncated };
@@ -329,17 +395,17 @@ async function changelogNotes(git: GitRunner, root: string, version: string, tag
 async function githubNotes(context: UpdateCheckContext, version: string, tag: string): Promise<UpdateChanges> {
   const repository = githubRepositoryOf(context.trustedUpstreams);
   if (repository === undefined) {
-    return { kind: "unavailable", reason: `Release notes for ${tag} are unavailable: no trusted GitHub upstream is configured.` };
+    return { kind: "unavailable", code: "notes_source_missing", reason: changesUnavailableMessage("notes_source_missing", tag) };
   }
   let body: string | undefined;
   try {
     body = await context.metadata.releaseNotes({ repository, tag });
   } catch {
-    return { kind: "unavailable", reason: `Release notes for ${tag} are unavailable: the GitHub release could not be reached.` };
+    return { kind: "unavailable", code: "notes_unreachable", reason: changesUnavailableMessage("notes_unreachable", tag) };
   }
   const notes = body === undefined ? undefined : sanitizeUntrustedText(body, { maxBytes: MAX_NOTES_BYTES, multiline: true });
   if (notes === undefined || notes.text.length === 0) {
-    return { kind: "unavailable", reason: `Release notes for ${tag} are unavailable: the GitHub release has no notes.` };
+    return { kind: "unavailable", code: "notes_absent", reason: changesUnavailableMessage("notes_absent", tag) };
   }
   return { kind: "release-notes", version, source: "github-release", text: notes.text, truncated: notes.truncated };
 }
@@ -355,9 +421,6 @@ function errorDetail(error: unknown): string {
 }
 
 function boundedDetail(text: string): string {
-  const detail = sanitizeUntrustedText(text.replace(/(?:\/[^\s/]+){2,}/gu, "<path>"), {
-    maxBytes: MAX_ERROR_DETAIL_BYTES,
-    multiline: false,
-  }).text.replace(/\.$/u, "");
+  const detail = sanitizeUntrustedText(text, { maxBytes: MAX_ERROR_DETAIL_BYTES, multiline: false }).text.replace(/\.$/u, "");
   return detail.length === 0 ? "unknown error" : detail;
 }

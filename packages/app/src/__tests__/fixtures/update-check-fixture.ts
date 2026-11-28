@@ -133,6 +133,7 @@ export function createUpdateFixture(): UpdateFixture {
       writeFileSync(path, `${JSON.stringify({
         schema: "mono-agent.update-policy.v1",
         sourceKind: "existing-checkout",
+        packageRoot,
         checkoutPath: checkout,
         channel: "nightly",
         allowConsoleApply: false,

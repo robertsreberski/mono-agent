@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -6,7 +6,7 @@ import { renderHelp, renderHelpTopic } from "../cli/cli-help.js";
 import { parseCliArgs } from "../cli/cli-args.js";
 import { parseUpdateArgs, runUpdateCommand } from "../cli/commands/update-command.js";
 import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
-import { parseUpdatePolicy } from "../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, parseUpdatePolicy, updatePaths, withUpdateLock } from "../service/update/policy.js";
 import { checkoutSnapshot, createUpdateFixture, fakeMetadata, recordingGit } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -47,6 +47,7 @@ describe("update policy", () => {
     expect(stored).toMatchObject({
       schema: "mono-agent.update-policy.v1",
       sourceKind: "existing-checkout",
+      packageRoot: f.packageRoot,
       checkoutPath: f.checkout,
       channel: "stable",
       allowConsoleApply: false,
@@ -65,7 +66,12 @@ describe("update policy", () => {
 
   it("preserves owner overrides and resets console apply when another install re-enrolls", async () => {
     const f = fixture();
-    f.writePolicy({ checkoutPath: "/home/morgan/src/other-checkout", allowConsoleApply: true, registry: "https://registry.example.invalid" });
+    f.writePolicy({
+      checkoutPath: "/home/morgan/src/other-checkout",
+      packageRoot: "/home/morgan/src/other-checkout/packages/app",
+      allowConsoleApply: true,
+      registry: "https://registry.example.invalid",
+    });
     let status = (await readHostUpdateStatus(f.env())).status;
     expect(status).toMatchObject({ enrollment: "mismatch", channelSource: "default", allowConsoleApply: false });
     const outcome = await runHostUpdateCheck(f.env());
@@ -101,6 +107,58 @@ describe("update policy", () => {
     })).toMatch(/credentials/u);
   });
 
+  it("binds npm enrollment to one canonical install", async () => {
+    const f = fixture();
+    const npmRoot = (prefix: string): string => {
+      const root = join(f.root, prefix, "lib", "node_modules", "@mono-agent", "app");
+      mkdirSync(join(root, "dist"), { recursive: true });
+      writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: "0.27.1" })}\n`);
+      writeFileSync(join(root, "dist", "cli.js"), "");
+      return root;
+    };
+    const first = f.env({ packageRoot: npmRoot("prefix-a") });
+    const second = f.env({ packageRoot: npmRoot("prefix-b") });
+    await changeUpdatePolicy(first, { allowConsoleApply: true });
+    expect((await readHostUpdateStatus(first)).status).toMatchObject({ enrollment: "enrolled", allowConsoleApply: true });
+    expect((await readHostUpdateStatus(second)).status).toMatchObject({ enrollment: "mismatch", allowConsoleApply: false });
+    const changed = await changeUpdatePolicy(second, { channel: "stable" });
+    expect(changed).toMatchObject({ enrolled: true, policy: { sourceKind: "npm-install", packageRoot: second.packageRoot, allowConsoleApply: false } });
+    expect((await readHostUpdateStatus(first)).status).toMatchObject({ enrollment: "mismatch", allowConsoleApply: false });
+  });
+
+  it("treats a policy without an install binding as a mismatch", async () => {
+    const f = fixture();
+    f.writePolicy({ packageRoot: undefined, allowConsoleApply: true });
+    const status = (await readHostUpdateStatus(f.env())).status;
+    expect(status).toMatchObject({ enrollment: "mismatch", allowConsoleApply: false });
+    const changed = await changeUpdatePolicy(f.env(), { channel: "nightly" });
+    expect(changed.policy).toMatchObject({ packageRoot: f.packageRoot, allowConsoleApply: false });
+  });
+
+  it("reports a policy with malformed remote encodings as invalid instead of throwing", async () => {
+    const f = fixture();
+    f.writePolicy({ trustedUpstreams: ["https://github.com/robertsreberski/mono-agent%zz"] });
+    expect((await readHostUpdateStatus(f.env())).status.enrollment).toBe("invalid");
+  });
+
+  it("refuses an unsafe state directory chain and never repairs it by path", async () => {
+    const f = fixture();
+    f.writePolicy();
+    const stateRoot = join(f.home, ".mono-agent");
+    chmodSync(stateRoot, 0o777);
+    expect((await readHostUpdateStatus(f.env())).status.enrollment).toBe("invalid");
+    const failed = await runHostUpdateCheck(f.env());
+    expect(failed.error).toMatchObject({ code: "state_unavailable" });
+    expect(lstatSync(stateRoot).mode & 0o777).toBe(0o777);
+    chmodSync(stateRoot, 0o700);
+
+    const updates = join(stateRoot, "updates");
+    renameSync(updates, join(f.root, "real-updates"));
+    symlinkSync(join(f.root, "real-updates"), updates);
+    expect((await readHostUpdateStatus(f.env())).status.enrollment).toBe("invalid");
+    expect((await runHostUpdateCheck(f.env())).error).toMatchObject({ code: "state_unavailable" });
+  });
+
   it("switching channel never fetches or changes the checkout", async () => {
     const f = fixture();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
@@ -134,6 +192,33 @@ describe("update CLI", () => {
     expect(() => parseUpdateArgs(["channel", "beta"])).toThrow();
     expect(() => parseUpdateArgs(["apply"])).toThrow();
     expect(() => parseUpdateArgs(["status", "--path", "/tmp"])).toThrow();
+  });
+
+  it("reports the current check's error separately from the cached status error", async () => {
+    const f = fixture();
+    const paths = updatePaths(f.home);
+    await ensurePrivateUpdatesDirectory(paths);
+    const output: string[] = [];
+    let code = -1;
+    await withUpdateLock(paths.checkLockPath, "Another update check", async () => {
+      code = await runUpdateCommand(["check", "--json"], { ...f.env(), checkLockWaitMs: 100 }, (text) => { output.push(text); });
+    });
+    expect(code).toBe(1);
+    const parsed = JSON.parse(output.join("")) as { ok: boolean; checkError: { code: string }; status: { error: unknown } };
+    expect(parsed).toMatchObject({ ok: false, checkError: { code: "busy" }, status: { error: null } });
+  });
+
+  it("strips terminal controls from human output", async () => {
+    const f = fixture();
+    const evil = join(f.root, "evil\u001b[2Jdir");
+    const packageRoot = join(evil, "node_modules", "@mono-agent", "app");
+    mkdirSync(join(packageRoot, "dist"), { recursive: true });
+    writeFileSync(join(packageRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: "0.27.1" })}\n`);
+    const output: string[] = [];
+    await runUpdateCommand(["status"], f.env({ packageRoot }), (text) => { output.push(text); });
+    expect(output.join("")).toContain("Install: npm package");
+    expect(output.join("")).toContain("evildir");
+    expect(output.join("")).not.toContain("\u001b");
   });
 
   it("prints status, channel changes and usage errors", async () => {

@@ -21,7 +21,8 @@ export type BuildAttestation =
     readonly sourceState: "clean" | "dirty";
     readonly completedAt: string;
   }
-  | { readonly state: "unattested"; readonly reason: "missing" | "malformed" | "unsafe" }
+  /** `building`: a provenance build holds `.mono-agent-build.lock`. */
+  | { readonly state: "unattested"; readonly reason: "missing" | "malformed" | "unsafe" | "building" }
   /** npm installs are identified by their package version, not a commit. */
   | { readonly state: "not-applicable" };
 
@@ -42,6 +43,8 @@ export type UpdateUnavailableReason =
   | "dirty_build"
   | "unattested_build"
   | "build_commit_unknown"
+  /** Shallow history or missing objects: ancestry cannot be decided. */
+  | "history_incomplete"
   | "requires_source_checkout";
 
 export type UpdateAvailability =
@@ -89,7 +92,16 @@ export type UpdateChanges =
     readonly truncated: boolean;
   }
   /** Explicitly unknown: never a claim that nothing changed. */
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | { readonly kind: "unavailable"; readonly code: UpdateChangesUnavailableCode; readonly reason: string };
+
+export type UpdateChangesUnavailableCode =
+  | "not_offered"
+  | "range_unreadable"
+  | "notes_unreadable"
+  | "notes_section_missing"
+  | "notes_source_missing"
+  | "notes_unreachable"
+  | "notes_absent";
 
 /** Result of one successful check, cached until the next one. */
 export interface UpdateCheckResult {
@@ -115,9 +127,12 @@ export type UpdateCheckErrorCode =
   | "registry_invalid"
   | "stable_tag_missing"
   | "stable_tag_not_on_main"
+  | "stable_tag_mismatch"
+  | "state_unavailable"
   | "busy"
   | "internal";
 
+/** In `.status` the message is the fixed public text for the code. */
 export interface UpdateCheckError {
   readonly code: UpdateCheckErrorCode;
   readonly message: string;
@@ -139,6 +154,12 @@ export interface UpdateServiceEntry {
   readonly kind: "agent" | "web-console";
   readonly displayName: string;
   readonly ownership: UpdateServiceOwnership;
+  /**
+   * `loaded`: every loaded launchd definition was read and agrees with the
+   * on-disk helper; `on-disk`: nothing is loaded, so only the plists were
+   * read; `none`: ownership could not be established.
+   */
+  readonly ownershipEvidence: "loaded" | "on-disk" | "none";
   readonly ownershipReason: string;
   /** Null when launchd state could not be read. */
   readonly loaded: boolean | null;
@@ -175,7 +196,13 @@ export interface UpdateApplyAvailability {
 
 export const HOST_UPDATE_STATUS_SCHEMA = "mono-agent.host-update-status.v1";
 
-export type UpdateStaleReason = "never_checked" | "check_failed" | "install_changed";
+/**
+ * `install_changed`: rebuilt since; `inputs_changed`: channel, approved
+ * upstream, registry or install identity differ from the check's;
+ * `policy_unusable`: the policy is invalid or enrolls another install. In
+ * these three cases the cached comparison is withheld (target shown as stale).
+ */
+export type UpdateStaleReason = "never_checked" | "check_failed" | "install_changed" | "inputs_changed" | "policy_unusable";
 
 /** Typed read-only snapshot for the CLI and the console adapter. */
 export interface HostUpdateStatus {
@@ -211,6 +238,8 @@ export interface HostUpdateDetail {
   readonly statusPath: string;
   readonly unsupportedReason?: string;
   readonly enrollmentDetail?: string;
+  /** Diagnostic text of the cached error (may name paths or git output). */
+  readonly lastErrorDetail?: string;
   readonly services: readonly UpdateServiceDetail[];
 }
 

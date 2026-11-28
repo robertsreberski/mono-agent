@@ -94,14 +94,17 @@ export function installSummary(install: DetectedInstall): InstallSummary {
  * key set and canonical serialization. Any other state is unattested.
  */
 async function readBuildAttestation(repoRoot: string): Promise<BuildAttestation> {
-  if (await pathPresent(join(repoRoot, BUILD_LOCK_FILENAME))) return { state: "unattested", reason: "unsafe" };
+  const lockPath = join(repoRoot, BUILD_LOCK_FILENAME);
+  if (await pathPresent(lockPath)) return { state: "unattested", reason: "building" };
   const markerPath = join(repoRoot, BUILD_MARKER_FILENAME);
   let handle;
   try {
-    handle = await open(markerPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    // Non-blocking, no-follow open: a FIFO or symlink can neither hang nor redirect the read.
+    handle = await open(markerPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch (error) {
     return { state: "unattested", reason: (error as { code?: unknown }).code === "ENOENT" ? "missing" : "unsafe" };
   }
+  let text: string;
   try {
     const before = await handle.stat({ bigint: true });
     const uid = typeof process.getuid === "function" ? BigInt(process.getuid()) : undefined;
@@ -109,18 +112,31 @@ async function readBuildAttestation(repoRoot: string): Promise<BuildAttestation>
       || (before.mode & 0o077n) !== 0n || (uid !== undefined && before.uid !== uid)) {
       return { state: "unattested", reason: "unsafe" };
     }
-    const text = await handle.readFile("utf8");
-    const after = await lstat(markerPath, { bigint: true });
-    if (after.ino !== before.ino || after.dev !== before.dev || after.size !== before.size
-      || after.mtimeNs !== before.mtimeNs) {
+    // Bounded descriptor read of exactly the stat'ed size.
+    const size = Number(before.size);
+    const bytes = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+      if (bytesRead === 0) return { state: "unattested", reason: "unsafe" };
+      offset += bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    const current = await lstat(markerPath, { bigint: true });
+    if (!current.isFile() || [after, current].some((details) => details.ino !== before.ino || details.dev !== before.dev
+      || details.size !== before.size || details.mtimeNs !== before.mtimeNs || details.ctimeNs !== before.ctimeNs
+      || details.nlink !== 1n)) {
       return { state: "unattested", reason: "unsafe" };
     }
-    return parseBuildMarkerText(text) ?? { state: "unattested", reason: "malformed" };
+    text = bytes.toString("utf8");
   } catch {
     return { state: "unattested", reason: "unsafe" };
   } finally {
     await handle.close().catch(() => undefined);
   }
+  // A build that started while we read can publish a new marker any moment.
+  if (await pathPresent(lockPath)) return { state: "unattested", reason: "building" };
+  return parseBuildMarkerText(text) ?? { state: "unattested", reason: "malformed" };
 }
 
 const MARKER_KEYS = [

@@ -1,28 +1,53 @@
 import { describe, expect, it } from "vitest";
 
+import { runBoundedProcess } from "../service/update/bounded-process.js";
+
 import { extractChangelogSection } from "../service/update/changelog-section.js";
 import { compareSemver, isExactSemver } from "../service/update/semver.js";
 import { sanitizeUntrustedText } from "../service/update/untrusted-text.js";
-import { DEFAULT_TRUSTED_UPSTREAMS, githubRepositoryOf, isTrustedRemote, normalizeRemoteUrl } from "../service/update/upstream.js";
+import { DEFAULT_TRUSTED_UPSTREAMS, githubRepositoryOf, isSupportedRemote, matchTrustedRemote } from "../service/update/upstream.js";
 
 describe("update primitives", () => {
-  it("matches only the trusted upstream remotes", () => {
-    for (const remote of [
-      "https://github.com/robertsreberski/mono-agent.git",
-      "https://github.com/RobertSreberski/mono-agent",
-      "git@github.com:robertsreberski/mono-agent.git",
-      "ssh://git@github.com/robertsreberski/mono-agent",
-    ]) expect(isTrustedRemote(remote, DEFAULT_TRUSTED_UPSTREAMS)).toBe(true);
+  it("matches origins structurally and approves the trusted entry, not the raw origin", () => {
+    const https = DEFAULT_TRUSTED_UPSTREAMS[0];
+    const scp = DEFAULT_TRUSTED_UPSTREAMS[1];
+    expect(matchTrustedRemote("https://github.com/RobertSreberski/Mono-Agent", DEFAULT_TRUSTED_UPSTREAMS)?.url).toBe(https);
+    expect(matchTrustedRemote("https://github.com/robertsreberski/mono-agent.git", DEFAULT_TRUSTED_UPSTREAMS))
+      .toEqual({ url: https, transport: "https", publicDefault: true });
+    expect(matchTrustedRemote("git@github.com:robertsreberski/mono-agent", DEFAULT_TRUSTED_UPSTREAMS)?.url).toBe(scp);
+    expect(matchTrustedRemote("ssh://git@github.com:22/robertsreberski/mono-agent.git", DEFAULT_TRUSTED_UPSTREAMS)?.transport).toBe("ssh");
     for (const remote of [
       "https://github.com/someone-else/mono-agent.git",
       "https://token:x@github.com/robertsreberski/mono-agent.git",
+      "https://user@github.com/robertsreberski/mono-agent.git",
       "https://github.com.example.invalid/robertsreberski/mono-agent.git",
+      "https://github.com/robertsreberski/mono-agent%2Egit",
+      "https://github.com/robertsreberski/mono-agent%zz",
+      "https://github.com/robertsreberski/../robertsreberski/mono-agent.git",
+      "https://github.com//robertsreberski/mono-agent.git",
       "-oProxyCommand=evil",
       "http://github.com/robertsreberski/mono-agent.git",
-    ]) expect(isTrustedRemote(remote, DEFAULT_TRUSTED_UPSTREAMS)).toBe(false);
-    expect(normalizeRemoteUrl("/home/morgan/upstream.git")).toBe("file:///home/morgan/upstream");
+      "ext::sh -c evil",
+      "",
+    ]) expect(matchTrustedRemote(remote, DEFAULT_TRUSTED_UPSTREAMS)).toBeUndefined();
+  });
+
+  it("applies case and .git aliases only to github.com and keeps local paths literal", () => {
+    const team = ["https://git.example.invalid/Team/Repo.git"];
+    expect(matchTrustedRemote("https://git.example.invalid/Team/Repo.git", team)?.url).toBe(team[0]);
+    expect(matchTrustedRemote("https://GIT.example.invalid/Team/Repo.git", team)?.url).toBe(team[0]);
+    expect(matchTrustedRemote("https://git.example.invalid/team/repo.git", team)).toBeUndefined();
+    expect(matchTrustedRemote("https://git.example.invalid/Team/Repo", team)).toBeUndefined();
+    const scp = ["git@git.example.invalid:srv/repo.git"];
+    expect(matchTrustedRemote("git@git.example.invalid:/srv/repo.git", scp)).toBeUndefined();
+    expect(matchTrustedRemote("ssh://git@git.example.invalid/srv/repo.git", scp)).toBeUndefined();
+    const local = ["/home/morgan/upstream.git"];
+    expect(matchTrustedRemote("/home/morgan/upstream", local)).toBeUndefined();
+    expect(matchTrustedRemote("/home/morgan/Upstream.git", local)).toBeUndefined();
+    expect(matchTrustedRemote("file:///home/morgan/upstream.git", local)).toEqual({ url: local[0], transport: "file", publicDefault: false });
+    expect(isSupportedRemote("https://example.invalid/a%zz")).toBe(false);
     expect(githubRepositoryOf(DEFAULT_TRUSTED_UPSTREAMS)).toBe("robertsreberski/mono-agent");
-    expect(githubRepositoryOf(["/home/morgan/upstream.git"])).toBeUndefined();
+    expect(githubRepositoryOf(local)).toBeUndefined();
   });
 
   it("compares exact SemVer, including prereleases", () => {
@@ -49,5 +74,19 @@ describe("update primitives", () => {
     expect(sanitizeUntrustedText("line\r\nnext\n\n\n\nend", { maxBytes: 100, multiline: true }).text).toBe("line\nnext\n\nend");
     const capped = sanitizeUntrustedText("é".repeat(10), { maxBytes: 5, multiline: false });
     expect(capped).toEqual({ text: "éé", truncated: true });
+  });
+
+  it("settles by its deadline even when a descendant keeps the pipe open", async () => {
+    const started = Date.now();
+    const held = await runBoundedProcess("/bin/sh", ["-c", "sleep 3 & echo ready"], {
+      env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000, maxOutputBytes: 1024,
+    });
+    expect(held).toMatchObject({ code: 0, stdout: "ready\n", timedOut: false });
+    expect(Date.now() - started).toBeLessThan(2_900);
+    const slow = await runBoundedProcess("/bin/sleep", ["3"], { env: {}, timeoutMs: 200, maxOutputBytes: 1024 });
+    expect(slow.timedOut).toBe(true);
+    const flood = await runBoundedProcess("/usr/bin/yes", [], { env: {}, timeoutMs: 5_000, maxOutputBytes: 1024 });
+    expect(flood).toMatchObject({ truncated: true });
+    expect(flood.stdout.length).toBe(1024);
   });
 });

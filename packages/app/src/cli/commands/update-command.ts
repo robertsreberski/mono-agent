@@ -77,9 +77,16 @@ export async function runUpdateCommand(
     }
     case "check": {
       const outcome = await runHostUpdateCheck(env);
+      // The current operation's error is reported separately from the cached status error.
+      const checkError = outcome.error === null ? null : {
+        code: outcome.error.code,
+        message: outcome.error.message,
+        ...(outcome.errorDetail === null ? {} : { detail: outcome.errorDetail }),
+      };
       write(invocation.json
-        ? `${JSON.stringify({ ok: outcome.error === null, operation: "check", ...outcome.report })}\n`
-        : `${outcome.error === null ? "Update check complete." : `Update check failed: ${outcome.error.message}`}\n`
+        ? `${JSON.stringify({ ok: outcome.error === null, operation: "check", checkError, ...outcome.report })}\n`
+        : terminalSafe(`${outcome.error === null ? "Update check complete." : `Update check failed: ${outcome.error.message}`
+          + (outcome.errorDetail === null ? "" : ` (${outcome.errorDetail})`)}\n`)
           + renderUpdateReport(outcome.report));
       return outcome.error === null ? 0 : 1;
     }
@@ -114,7 +121,7 @@ export async function runUpdateCommand(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         write(invocation.json ? `${JSON.stringify({ ok: false, operation: invocation.action, code: "update_policy_failed", message })}\n`
-          : `${message}\n`);
+          : terminalSafe(`${message}\n`));
         return 1;
       }
     }
@@ -127,6 +134,7 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   const channelNote = status.channelSource === "policy" ? "" : " (default for this install)";
   lines.push(`Channel: ${status.channel}${channelNote}`);
   if (detail.enrollmentDetail !== undefined) lines.push(`Policy: ${detail.enrollmentDetail}`);
+  if (detail.lastErrorDetail !== undefined) lines.push(`Last error detail: ${detail.lastErrorDetail}`);
   const install = status.install;
   const version = install.packageVersion === null ? "unknown version" : `@mono-agent/app ${install.packageVersion}`;
   if (install.sourceKind === "existing-checkout") {
@@ -140,7 +148,9 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   if (build.state === "attested") {
     lines.push(`Built: ${build.commit} (${build.sourceState}, ${build.completedAt})`);
   } else if (build.state === "unattested") {
-    lines.push(`Built: unattested (${build.reason} build provenance marker)`);
+    lines.push(build.reason === "building"
+      ? "Built: unattested (a provenance build is in progress)"
+      : `Built: unattested (${build.reason} build provenance marker)`);
   }
 
   if (status.target === null) {
@@ -148,7 +158,8 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   } else {
     const target = status.target;
     const name = target.channel === "nightly" ? "origin/main" : target.ref;
-    lines.push(`Target: ${name}${target.commit === undefined ? "" : ` ${target.commit}`}`);
+    const withheld = status.availability === null ? " (last known; not compared — see stale reason)" : "";
+    lines.push(`Target: ${name}${target.commit === undefined ? "" : ` ${target.commit}`}${withheld}`);
   }
   if (status.availability !== null) lines.push(`Status: ${availabilityLine(status)}`);
   if (status.rollout.targetBuilt === true) {
@@ -174,12 +185,20 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   for (const service of status.services) {
     const serviceDetail = detail.services.find((entry) => entry.id === service.id);
     const loaded = service.loaded === null ? "load state unknown" : service.loaded ? "loaded" : "not loaded";
-    lines.push(`  ${service.displayName} [${service.ownership}] ${loaded} — ${service.ownershipReason}`);
+    lines.push(`  ${service.displayName} [${service.ownership}${service.ownershipEvidence === "loaded" ? ", live"
+      : service.ownershipEvidence === "on-disk" ? ", on disk" : ""}] ${loaded} — ${service.ownershipReason}`);
     if (serviceDetail?.controllerCliPath !== undefined) lines.push(`      controller: ${serviceDetail.controllerCliPath}`);
   }
   lines.push(`Console apply: ${status.allowConsoleApply ? "enabled" : "disabled"}`);
   lines.push(`Apply: unavailable — ${status.apply.reasons[0]?.message ?? "not available"}`);
-  return `${lines.join("\n")}\n`;
+  return terminalSafe(`${lines.join("\n")}\n`);
+}
+
+/** Strip terminal controls (except newlines) and bidi overrides from anything printed. */
+function terminalSafe(text: string): string {
+  return text
+    .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/gu, "")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "");
 }
 
 function availabilityLine(status: HostUpdateReport["status"]): string {
@@ -202,5 +221,7 @@ function staleLine(reason: HostUpdateReport["status"]["staleReason"], error: Upd
   if (reason === null) return "";
   if (reason === "check_failed") return ` (stale: last check failed at ${error?.at ?? "unknown time"}: ${error?.message ?? "unknown error"})`;
   if (reason === "install_changed") return " (stale: this install was rebuilt since; run `mono-agent update check`)";
+  if (reason === "inputs_changed") return " (stale: channel, upstream or registry changed since; run `mono-agent update check`)";
+  if (reason === "policy_unusable") return " (stale: the update policy does not enroll this install)";
   return "";
 }

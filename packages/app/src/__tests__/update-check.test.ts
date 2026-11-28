@@ -125,8 +125,9 @@ describe("update check — nightly on a source checkout", () => {
     const env = f.env();
     const outcome = await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
     expect(outcome.error).toMatchObject({ code: "upstream_untrusted" });
-    expect(outcome.error?.message).toContain("https://example.invalid");
-    expect(outcome.error?.message).not.toContain("fork");
+    expect(outcome.error?.message).not.toContain("example.invalid");
+    expect(outcome.errorDetail).toContain("https://example.invalid");
+    expect(outcome.errorDetail).not.toContain("fork");
     expect(calls.some((args) => args.includes("fetch"))).toBe(false);
     expect(f.git(f.checkout, "for-each-ref", "refs/mono-agent-update/")).toBe("");
   });
@@ -159,8 +160,118 @@ describe("update check — nightly on a source checkout", () => {
     const env = f.env({ metadata: fakeMetadata({ latest: "0.28.0", calls: counts }) });
     const report = await readHostUpdateStatus({ ...env, git: recordingGit(env.git!, calls) });
     expect(report.status.staleReason).toBe("never_checked");
-    expect(calls).toEqual([["rev-parse", "--show-toplevel"]]);
+    // Only local reads: detection, origin URL and insteadOf expansion (no connection).
+    expect(calls.map((args) => args[0])).toEqual(["rev-parse", "config", "ls-remote"]);
+    expect(calls[2]).toContain("--get-url");
     expect(counts).toEqual({ latest: 0, notes: 0 });
+  });
+});
+
+describe("update check — transport and history hardening", () => {
+  it("refuses an approved endpoint the checkout rewrites with url.*.insteadOf", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    f.git(f.checkout, "config", `url.${join(f.root, "elsewhere.git")}.insteadOf`, f.upstream);
+    const calls: string[][] = [];
+    const env = f.env();
+    const outcome = await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
+    expect(outcome.error).toMatchObject({ code: "upstream_untrusted" });
+    expect(outcome.errorDetail).toContain("insteadOf");
+    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+  });
+
+  it("ignores global git config (a global insteadOf cannot redirect the fetch)", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const tip = f.publish("feat: newer");
+    writeFileSync(join(f.home, ".gitconfig"), `[url "${join(f.root, "elsewhere.git")}"]\n\tinsteadOf = ${f.upstream}\n`);
+    const outcome = await runHostUpdateCheck(f.env());
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status.target?.commit).toBe(tip);
+  });
+
+  it("fetches the approved trusted entry, not the raw origin spelling", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    f.git(f.checkout, "remote", "set-url", "origin", `file://${f.upstream}`);
+    const calls: string[][] = [];
+    const env = f.env();
+    expect((await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) })).error).toBeNull();
+    const fetch = calls.find((args) => args[0] === "fetch")!;
+    expect(fetch).toContain(f.upstream);
+    expect(fetch).not.toContain(`file://${f.upstream}`);
+  });
+
+  it("ignores replace refs when deciding ancestry", async () => {
+    const f = fixture();
+    f.writePolicy();
+    const local = f.commitIn(f.checkout, "wip: local only");
+    f.writeMarker(local);
+    const tip = f.publish("feat: upstream moved on");
+    expect((await runHostUpdateCheck(f.env())).report.status.relation).toBe("diverged");
+    // A replacement claiming the upstream tip descends from the local build must not count.
+    f.git(f.checkout, "replace", "--graft", tip, local);
+    expect(f.git(f.checkout, "merge-base", "--is-ancestor", local, tip)).toBe("");
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.relation).toBe("diverged");
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "diverged" });
+  });
+
+  it("reports shallow history as unknown instead of an ancestry answer", async () => {
+    const f = fixture();
+    f.writePolicy();
+    const built = f.publish("feat: second");
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(built);
+    f.publish("feat: third");
+    writeFileSync(join(f.checkout, ".git", "shallow"), `${built}\n`);
+    expect(f.git(f.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.relation).toBe("unknown");
+    expect(status.availability).toMatchObject({ state: "unknown", reason: "history_incomplete" });
+  });
+
+  it("reports a held provenance build lock as a build in progress", async () => {
+    const f = fixture();
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    writeFileSync(join(f.checkout, ".mono-agent-build.lock"), "{}\n", { mode: 0o600 });
+    const status = (await readHostUpdateStatus(f.env())).status;
+    expect(status.install.build).toEqual({ state: "unattested", reason: "building" });
+  });
+
+  it("withholds a cached comparison when trust inputs change", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    f.publish("feat: newer");
+    expect((await runHostUpdateCheck(f.env())).report.status.availability).toEqual({ state: "available" });
+    f.writePolicy({ trustedUpstreams: [f.upstream, "https://git.example.invalid/mirror/mono-agent.git"] });
+    const status = (await readHostUpdateStatus(f.env())).status;
+    expect(status).toMatchObject({ stale: true, staleReason: "inputs_changed", availability: null, relation: null, changes: null });
+    expect(status.target?.ref).toBe("main");
+    expect(status.rollout.targetBuilt).toBeNull();
+  });
+
+  it("reuses another process's result only for identical trust inputs", async () => {
+    const f = fixture();
+    const base = Date.parse("2026-11-28T12:00:00.000Z");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    // "Another process" completes a check at t+10s.
+    expect((await runHostUpdateCheck(f.env({ now: () => new Date(base + 10_000) }))).error).toBeNull();
+    const calls: string[][] = [];
+    const env = f.env({ now: () => new Date(base) });
+    // This process asked at t, before that check finished: reuse, no fetch.
+    await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
+    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+    // Different trust inputs: the newer result is not reused.
+    f.writePolicy({ registry: "https://registry.example.invalid" });
+    await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
+    expect(calls.some((args) => args.includes("fetch"))).toBe(true);
   });
 });
 
@@ -225,6 +336,31 @@ describe("update check — stable on a source checkout", () => {
     expect(outcome.error).toMatchObject({ code: "stable_tag_not_on_main" });
   });
 
+  it("requires the tag to declare the published version", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    tagRelease(f, "0.28.1", "release: mislabeled");
+    f.git(f.work, "tag", "v0.28.0");
+    f.git(f.work, "push", "-q", "origin", "v0.28.0");
+    const outcome = await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "0.28.0" }) }));
+    expect(outcome.error).toMatchObject({ code: "stable_tag_mismatch" });
+  });
+
+  it("never offers a lower release version even when the tag commit descends from the build", async () => {
+    const f = fixture();
+    f.writePolicy({ channel: "stable" });
+    f.publish("chore: start 0.30 cycle", {
+      "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.30.0" })}\n`,
+    });
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    tagRelease(f, "0.28.0", "release: backport line");
+    const status = (await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "0.28.0" }) }))).report.status;
+    expect(status.relation).toBe("behind");
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "stable_behind_installed" });
+  });
+
   it("rejects a registry `latest` that is not an exact version", async () => {
     const f = fixture();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
@@ -282,7 +418,7 @@ describe("update check — npm installation", () => {
     const directory = join(f.home, ".mono-agent", "updates");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeFileSync(join(directory, "policy.json"), `${JSON.stringify({
-      schema: "mono-agent.update-policy.v1", sourceKind: "npm-install", channel: "nightly", allowConsoleApply: false,
+      schema: "mono-agent.update-policy.v1", sourceKind: "npm-install", packageRoot, channel: "nightly", allowConsoleApply: false,
       updatedAt: "2026-11-28T09:00:00.000Z",
     })}\n`, { mode: 0o600 });
     const status = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.28.0" }) }))).report.status;
@@ -338,6 +474,29 @@ describe("update check — npm installation", () => {
     expect(outcome?.error).toMatchObject({ code: "busy" });
     expect(outcome?.report.status.staleReason).toBe("never_checked");
     expect(calls.latest).toBe(0);
+  });
+
+  it("keeps paths and git output out of .status on failure paths", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const missing = join(f.root, "missing-upstream.git");
+    f.writePolicy({ trustedUpstreams: [missing] });
+    f.git(f.checkout, "remote", "set-url", "origin", missing);
+    const failed = await runHostUpdateCheck(f.env());
+    expect(failed.error).toMatchObject({ code: "fetch_failed", message: "Fetching from the trusted upstream failed." });
+    expect(failed.errorDetail).toContain(missing);
+    expect(JSON.stringify(failed.report.status)).not.toContain(f.root);
+    expect(failed.report.detail.lastErrorDetail).toContain(missing);
+    const cached = await readHostUpdateStatus(f.env());
+    expect(cached.status.error).toMatchObject({ code: "fetch_failed" });
+    expect(JSON.stringify(cached.status)).not.toContain(f.root);
+
+    f.writePolicy({ checkoutPath: join(f.root, "another-checkout"), packageRoot: join(f.root, "another-checkout", "packages", "app") });
+    const mismatch = await runHostUpdateCheck(f.env());
+    expect(mismatch.error).toMatchObject({ code: "policy_install_mismatch" });
+    expect(mismatch.errorDetail).toContain("another-checkout");
+    expect(JSON.stringify(mismatch.report.status)).not.toContain(f.root);
+    expect(mismatch.report.status.staleReason).not.toBeNull();
   });
 
   it("keeps absolute paths out of the HTTP-safe snapshot", async () => {

@@ -1,7 +1,24 @@
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
+import { verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
+import { isUpdateCheckErrorCode } from "./public-messages.js";
 import { UPDATE_CHANNELS } from "./types.js";
-import type { UpdateChannel, UpdateCheckError, UpdateCheckResult } from "./types.js";
+import type {
+  UpdateChangesUnavailableCode,
+  UpdateChannel,
+  UpdateCheckError,
+  UpdateCheckResult,
+  UpdateUnavailableReason,
+} from "./types.js";
+
+const UNAVAILABLE_REASONS: readonly UpdateUnavailableReason[] = [
+  "stable_behind_installed", "installed_ahead", "diverged", "dirty_build", "unattested_build",
+  "build_commit_unknown", "history_incomplete", "requires_source_checkout",
+];
+const CHANGES_UNAVAILABLE_CODES: readonly UpdateChangesUnavailableCode[] = [
+  "not_offered", "range_unreadable", "notes_unreadable", "notes_section_missing", "notes_source_missing",
+  "notes_unreachable", "notes_absent",
+];
 
 /**
  * Last check per channel, owner-private beside the policy. A failed check
@@ -17,9 +34,15 @@ export interface UpdateCacheEntry {
   readonly installKey: string;
   /** Build identity at check time; a different current build makes the entry stale. */
   readonly buildKey: string;
+  /**
+   * Digest of the trust inputs the result was computed under: channel,
+   * install identity, approved upstream endpoint, registry and trusted set.
+   */
+  readonly trustKey: string;
   readonly checkedAt: string | null;
   readonly result: UpdateCheckResult | null;
   readonly lastAttemptAt: string;
+  /** Owner-private: `message` here is the diagnostic detail, never sent over HTTP. */
   readonly lastError: UpdateCheckError | null;
 }
 
@@ -28,6 +51,7 @@ export type UpdateStatusCache = Partial<Record<UpdateChannel, UpdateCacheEntry>>
 export async function readUpdateStatusCache(paths: UpdatePaths): Promise<UpdateStatusCache> {
   let value: unknown;
   try {
+    await verifyUpdateStateChain(paths);
     value = JSON.parse(await readBoundedOwnerOnlyFile(paths.statusPath, MAX_CACHE_BYTES, "Update status cache")) as unknown;
   } catch {
     // Missing, unsafe or corrupt state is simply "never checked".
@@ -50,6 +74,7 @@ function isCacheEntry(value: unknown, channel: UpdateChannel): value is UpdateCa
   if (!isObject(value)) return false;
   return typeof value.installKey === "string"
     && typeof value.buildKey === "string"
+    && typeof value.trustKey === "string"
     && (value.checkedAt === null || isInstant(value.checkedAt))
     && isInstant(value.lastAttemptAt)
     && (value.result === null || isCheckResult(value.result, channel))
@@ -58,7 +83,7 @@ function isCacheEntry(value: unknown, channel: UpdateChannel): value is UpdateCa
 }
 
 function isCheckError(value: unknown): value is UpdateCheckError {
-  return isObject(value) && typeof value.code === "string" && typeof value.message === "string" && isInstant(value.at);
+  return isObject(value) && isUpdateCheckErrorCode(value.code) && typeof value.message === "string" && isInstant(value.at);
 }
 
 function isCheckResult(value: unknown, channel: UpdateChannel): value is UpdateCheckResult {
@@ -78,7 +103,9 @@ function isCheckResult(value: unknown, channel: UpdateChannel): value is UpdateC
     return false;
   }
   if ((availability.state === "not-available" || availability.state === "unknown")
-    && (typeof availability.reason !== "string" || typeof availability.message !== "string")) return false;
+    && (!(UNAVAILABLE_REASONS as readonly unknown[]).includes(availability.reason) || typeof availability.message !== "string")) {
+    return false;
+  }
   const changes = value.changes;
   if (!isObject(changes)) return false;
   switch (changes.kind) {
@@ -95,7 +122,7 @@ function isCheckResult(value: unknown, channel: UpdateChannel): value is UpdateC
         && (changes.source === "changelog-at-tag" || changes.source === "github-release")
         && typeof changes.truncated === "boolean";
     case "unavailable":
-      return typeof changes.reason === "string";
+      return (CHANGES_UNAVAILABLE_CODES as readonly unknown[]).includes(changes.code) && typeof changes.reason === "string";
     default:
       return false;
   }
