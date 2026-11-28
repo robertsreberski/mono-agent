@@ -1582,7 +1582,7 @@ export interface WebHostUpdateStatus {
 }
 export type WebHostUpdate =
   /** `not_managed`: foreground/standalone console or a platform without the update view. */
-  | { readonly state: "unsupported"; readonly reason: "not_managed" | "controller_unrecorded" }
+  | { readonly state: "unsupported"; readonly reason: "not_managed" | "controller_unrecorded" | "controller_unverified" }
   | { readonly state: "ready"; readonly status: WebHostUpdateStatus };
 export interface WebHostUpdateView {
   readonly update: WebHostUpdate;

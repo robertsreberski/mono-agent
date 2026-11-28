@@ -2,9 +2,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createConsoleHostUpdate } from "../service/update/console-adapter.js";
-import { changeUpdatePolicy, compareRunning, rolloutFor } from "../service/update/host-update.js";
-import type { InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
+import { createConsoleHostUpdate, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
+import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor } from "../service/update/host-update.js";
+import type { HostUpdateEnvironment } from "../service/update/host-update.js";
+import type { HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
 import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
 import type { FakeMetadataCalls, UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -60,6 +61,24 @@ describe("running builds and rollout", () => {
       .toMatchObject({ needsRestart: false, runningBuild: { matchesInstall: true, matchesTarget: true } });
   });
 
+  it("never matches a source target or build on version-only evidence", () => {
+    const versionOnly = { state: "known", version: "0.27.1", matchesInstall: null, matchesTarget: null } as const;
+    const nightly = { channel: "nightly" as const, ref: "main", commit: B };
+    const stableAtTag = { channel: "stable" as const, ref: "v0.27.1", commit: B, version: "0.27.1" };
+    for (const target of [nightly, stableAtTag]) {
+      expect(compareRunning(service({ runningBuild: versionOnly }), checkout, target))
+        .toMatchObject({ needsRestart: false, runningBuild: { matchesInstall: null, matchesTarget: null } });
+    }
+    // Same commit without a recorded source state is not enough either; a different commit is a definite mismatch.
+    const noState = { state: "known", version: "0.27.1", commit: B, matchesInstall: null, matchesTarget: null } as const;
+    expect(compareRunning(service({ runningBuild: noState }), checkout, nightly).runningBuild).toMatchObject({ matchesInstall: null, matchesTarget: null });
+    const other = { ...noState, commit: A };
+    expect(compareRunning(service({ runningBuild: other }), checkout, nightly)).toMatchObject({
+      needsRestart: true, runningBuild: { matchesInstall: false, matchesTarget: false },
+    });
+    expect(rolloutFor(true, [compareRunning(service({ runningBuild: versionOnly }), checkout, nightly)]).restart.state).toBe("unknown");
+  });
+
   it("distinguishes target not built, restart pending and on target", () => {
     const target = { channel: "nightly" as const, ref: "main", commit: B };
     const stale = compareRunning(service({ runningBuild: running(A) }), checkout, target);
@@ -79,14 +98,96 @@ describe("console host-update adapter", () => {
     const scheduled: { readonly ms: number; readonly run: () => void }[] = [];
     return { scheduled, setTimer: (run: () => void, ms: number) => { scheduled.push({ ms, run }); return { cancel: () => undefined }; } };
   }
+  function deferred() {
+    const queue: (() => void)[] = [];
+    return { queue, defer: (callback: () => void) => { queue.push(callback); }, flush: () => { for (const run of queue.splice(0)) run(); } };
+  }
+  /** Spy on every git spawn and every launchctl print the adapter's environment makes. */
+  function spied(env: HostUpdateEnvironment) {
+    const spawns: string[] = [];
+    return {
+      spawns,
+      env: {
+        ...env,
+        platform: "darwin" as const,
+        git: async (args: readonly string[], options: Parameters<NonNullable<HostUpdateEnvironment["git"]>>[1]) => {
+          spawns.push(`git ${args[0] ?? ""}`);
+          return await env.git!(args, options);
+        },
+        launchctl: async (args: readonly string[]) => {
+          spawns.push(`launchctl ${args[0] ?? ""}`);
+          return { code: 113, stdout: "", stderr: "" };
+        },
+        inventory: { listDirectory: async () => ["com.mono-agent-web.plist"], webRecord: async () => undefined, traceSources: async () => [] },
+      },
+    };
+  }
+  const ready = (env: HostUpdateEnvironment) => async () => ({ kind: "ready" as const, env });
 
-  it("reports an unrecorded controller as unsupported and never schedules", async () => {
-    const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: undefined, consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
-    adapter.start();
-    expect(await adapter.status()).toEqual({ state: "unsupported", reason: "controller_unrecorded" });
-    expect(await adapter.check()).toEqual({ update: { state: "unsupported", reason: "controller_unrecorded" }, checkError: null });
-    expect(clock.scheduled).toEqual([]);
+  it("reports an unrecorded or unverified controller as unsupported and never schedules", async () => {
+    for (const reason of ["controller_unrecorded", "controller_unverified"] as const) {
+      const clock = timers();
+      const adapter = await createConsoleHostUpdate({
+        environment: async () => ({ kind: "unsupported", reason }), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      });
+      adapter.start();
+      expect(await adapter.status()).toEqual({ state: "unsupported", reason });
+      expect(await adapter.check()).toEqual({ update: { state: "unsupported", reason }, checkError: null });
+      expect(clock.scheduled).toEqual([]);
+    }
+  });
+
+  it("serves cold and expired reads from memory with zero spawns in the request path", async () => {
+    const f = fixture();
+    const spy = spied(f.env({ packageRoot: npmInstall(f) }));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await createConsoleHostUpdate({
+      environment: ready(spy.env), consoleProcess: { pid: 1, build: undefined }, clock: () => now, statusTtlMs: 1_000, defer: queue.defer,
+    });
+    // Built at adapter start.
+    const atStart = spy.spawns.length;
+    expect(atStart).toBeGreaterThan(0);
+    expect(await adapter.status()).toMatchObject({ state: "ready", status: { staleReason: "never_checked" } });
+    expect(spy.spawns.length).toBe(atStart);
+    // Expired: still answered from memory; one coalesced refresh is queued out of the request path.
+    now = 5_000;
+    await Promise.all([adapter.status(), adapter.status(), adapter.status()]);
+    expect(spy.spawns.length).toBe(atStart);
+    expect(queue.queue).toHaveLength(1);
+    queue.flush();
+    await expect.poll(() => spy.spawns.length).toBeGreaterThan(atStart);
+    adapter.stop();
+  });
+
+  it("never lets an older refresh replace a newer check result", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const real = await readHostUpdateStatus(env);
+    const withState = (staleReason: "never_checked" | null) => ({ ...real, status: { ...real.status, staleReason } });
+    const reads: ((value: ReturnType<typeof withState>) => void)[] = [];
+    let now = 0;
+    const queue = deferred();
+    const adapter = await createConsoleHostUpdate({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, clock: () => now, statusTtlMs: 1_000, defer: queue.defer,
+      engine: {
+        read: async () => reads.length === 0 ? (reads.push(() => undefined), withState("never_checked"))
+          : await new Promise((resolve) => { reads.push(resolve as never); }),
+        check: async () => ({ report: withState(null), error: null, errorDetail: null }),
+      },
+    });
+    now = 5_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => reads.length).toBe(2);
+    // The check starts after the (still pending) refresh and finishes first.
+    const checked = await adapter.check();
+    expect(checked.update).toMatchObject({ status: { staleReason: null } });
+    // The older refresh resolves late with older data: it must not replace the check's result.
+    reads[1]!(withState("never_checked"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await adapter.status()).toMatchObject({ status: { staleReason: null } });
+    adapter.stop();
   });
 
   it("single-flights manual and scheduled checks and reports in-flight state", async () => {
@@ -96,7 +197,7 @@ describe("console host-update adapter", () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const env = f.env({ packageRoot: npmInstall(f), metadata: fakeMetadata({ latest: async () => { await gate; return "0.28.0"; }, notes: "n", calls }) });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: env, consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 0.5 });
+    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 0.5 });
     const first = adapter.check();
     const second = adapter.check();
     expect(adapter.checking()).toBe(true);
@@ -114,14 +215,13 @@ describe("console host-update adapter", () => {
     const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
     const env = f.env({ packageRoot: npmInstall(f), metadata: fakeMetadata({ latest: "0.28.0", notes: "n", calls }) });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: env, consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 1, statusTtlMs: 0 });
+    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 1 });
     expect(await adapter.status()).toMatchObject({ state: "ready", status: { staleReason: "never_checked" } });
     expect(calls.latest).toBe(0);
     adapter.start();
     adapter.start();
     expect(clock.scheduled.map((entry) => entry.ms)).toEqual([2 * 60_000 + 30 * 60_000]);
     clock.scheduled[0]!.run();
-    await new Promise((resolve) => setTimeout(resolve, 50));
     await expect.poll(() => clock.scheduled.length).toBe(2);
     expect(calls.latest).toBe(1);
     expect(clock.scheduled[1]!.ms).toBe(6 * 60 * 60_000 + 30 * 60_000);
@@ -132,8 +232,39 @@ describe("console host-update adapter", () => {
     clock.scheduled[1]!.run();
     await expect.poll(() => clock.scheduled.length).toBe(3);
     expect(calls.latest).toBe(1);
-    expect(await adapter.status()).toMatchObject({ state: "ready", status: { autoCheck: false } });
+    expect((await adapter.check()).update).toMatchObject({ state: "ready", status: { autoCheck: false } });
+    expect(calls.latest).toBe(2);
     adapter.stop();
+  });
+
+  it("a tick awaiting its gate never starts a check after stop, and stop aborts a running check", async () => {
+    const f = fixture();
+    const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
+    let started!: () => void;
+    const fetching = new Promise<void>((resolve) => { started = resolve; });
+    const env = f.env({
+      packageRoot: npmInstall(f),
+      metadata: fakeMetadata({
+        latest: async () => { started(); await new Promise((resolve) => setTimeout(resolve, 200)); return "0.28.0"; },
+        calls,
+      }),
+    });
+    const clock = timers();
+    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    adapter.start();
+    clock.scheduled[0]!.run();
+    adapter.stop();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls.latest).toBe(0);
+    expect(clock.scheduled).toHaveLength(1);
+
+    const second = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    const running = second.check();
+    await fetching;
+    second.stop();
+    await expect(running).rejects.toThrow();
+    // Nothing was published to the cache after stop.
+    expect((await readHostUpdateStatus(env)).status.staleReason).toBe("never_checked");
   });
 
   it("a failing scheduled check only marks the cached result stale", async () => {
@@ -142,7 +273,7 @@ describe("console host-update adapter", () => {
     let latest: unknown = "0.28.0";
     const env = f.env({ packageRoot, metadata: fakeMetadata({ latest: async () => { if (latest === undefined) throw new Error("offline"); return latest; }, notes: "n" }) });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: env, consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, statusTtlMs: 0 });
+    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
     await adapter.check();
     latest = undefined;
     adapter.start();
@@ -152,5 +283,33 @@ describe("console host-update adapter", () => {
       state: "ready",
       status: { stale: true, staleReason: "check_failed", target: { version: "0.28.0" }, error: { code: "registry_failed", message: "The npm registry could not be read." } },
     });
+  });
+
+  it("maps every nested level through an explicit allowlist", () => {
+    const extra = { leaked: "/home/morgan/secret" };
+    const status = {
+      schema: "mono-agent.host-update-status.v1", generatedAt: "2026-11-28T10:00:00.000Z", ...extra,
+      channel: "nightly", channelSource: "default", enrollment: "default",
+      install: { sourceKind: "existing-checkout", packageVersion: "0.27.1", ...extra,
+        build: { state: "attested", commit: B, sourceState: "clean", completedAt: "2026-11-28T10:00:00.000Z", ...extra } },
+      target: { channel: "nightly", ref: "main", commit: A, ...extra },
+      relation: "behind",
+      availability: { state: "available", ...extra },
+      changes: { kind: "commits", from: B, to: A, total: 1, truncated: false, ...extra, commits: [{ commit: A, subject: "feat: x", ...extra }] },
+      rollout: { targetBuilt: false, ...extra, restart: { state: "target_not_built", ownedRunning: 1, onTarget: 0, needsRestart: 1, unknown: 0, ...extra } },
+      inventory: "launchd",
+      services: [{ ...service({ runningBuild: { ...running(B), ...extra } as never }), ...extra }],
+      lastCheckedAt: null, lastAttemptAt: null, stale: false, staleReason: null,
+      error: { code: "fetch_failed", message: "m", at: "2026-11-28T10:00:00.000Z", ...extra },
+      autoCheck: true, allowConsoleApply: false,
+      apply: { available: false, ...extra, reasons: [{ code: "apply_unavailable", message: "m", ...extra }] },
+    } as unknown as HostUpdateStatus;
+    const mapped = toWebHostUpdateStatus(status);
+    expect(JSON.stringify(mapped)).not.toContain("leaked");
+    expect(JSON.stringify(mapped)).not.toContain("schema");
+    const notes = toWebHostUpdateStatus({ ...status, changes: { kind: "release-notes", version: "0.28.0", source: "github-release", text: "t", truncated: false, ...extra } } as never);
+    const unavailable = toWebHostUpdateStatus({ ...status, changes: { kind: "unavailable", code: "not_offered", reason: "r", ...extra },
+      availability: { state: "not-available", reason: "diverged", message: "m", ...extra } } as never);
+    for (const value of [notes, unavailable]) expect(JSON.stringify(value)).not.toContain("leaked");
   });
 });
