@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const apiMock = vi.hoisted(() => ({ hostUpdate: vi.fn(), checkHostUpdate: vi.fn() }));
 vi.mock("../../api", () => ({ api: apiMock }));
 
+import fixtures from "../../../../schema/console-api.v1.fixtures.json";
 import { resetHostUpdateState } from "../../host-update";
+import { parseHostUpdateView } from "../../host-update-validate";
 import {
   availableNightly, checkFailed, neverChecked, notOffered, restartPending, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
@@ -137,18 +139,54 @@ describe("console Updates screen", () => {
   it.each([
     ["malformed success JSON", {}],
     ["a future update state", { update: { state: "applying", progress: 0.5 }, checking: false }],
-    ["an unknown relation", view({ ...availableNightly, relation: "sideways" as never })],
-    ["an unknown availability state", view({ ...availableNightly, availability: { state: "maybe" } as never })],
-    ["an unknown rollout state", view({ ...availableNightly, rollout: { ...availableNightly.rollout, restart: { ...availableNightly.rollout.restart, state: "partial" as never } } })],
-    ["an unknown ownership", view({ ...availableNightly, services: [{ ...availableNightly.services[0]!, ownership: "co-owned" as never }] })],
-    ["an unknown running-build reason", view({ ...availableNightly, services: [{ ...availableNightly.services[0]!, runningBuild: { state: "unknown", reason: "later" as never } }] })],
-    ["an unknown change kind", view({ ...availableNightly, changes: { kind: "diffstat" } as never })],
-  ])("degrades %s to a neutral unavailable presentation", async (_label, body) => {
+    ["a ready view without its core shape", { update: { state: "ready", status: { channel: "nightly" } }, checking: false }],
+  ])("shows %s as not available in this console version", async (_label, body) => {
     apiMock.hostUpdate.mockResolvedValue(body);
     render(<><HostUpdateIndicator /><HostUpdatesScreen layout="split" onClose={() => undefined} /></>);
     expect(await screen.findByText(/not available in this console version/u)).toBeVisible();
     expect(screen.queryByRole("button", { name: /Open updates/u })).toBeNull();
     expect(screen.queryByRole("button", { name: /Check now/u })).toBeNull();
+  });
+
+  it.each([
+    ["an unknown relation", view({ ...availableNightly, relation: "sideways" as never })],
+    ["an unknown availability state", view({ ...availableNightly, availability: { state: "maybe" } as never })],
+  ])("keeps the view and says the status is not recognised for %s", async (_label, body) => {
+    await renderWith(body);
+    expect(await screen.findByRole("heading", { name: "Cannot compare" })).toBeVisible();
+    expect(screen.getByText("The update status is not recognised by this console version.")).toBeVisible();
+    expect(screen.getByRole("region", { name: "Services" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
+  });
+
+  it("degrades unknown rollout, ownership, running-build, change and apply values locally", async () => {
+    await renderWith(view({
+      ...availableNightly,
+      rollout: { ...availableNightly.rollout, restart: { ...availableNightly.rollout.restart, state: "partial" as never } },
+      changes: { kind: "diffstat" } as never,
+      apply: { available: true, mode: "console", reasons: null } as never,
+      services: [
+        { ...availableNightly.services[0]!, ownership: "co-owned" as never, ownershipEvidence: "attested" as never },
+        { ...availableNightly.services[2]!, runningBuild: { state: "unknown", reason: "later" as never } },
+      ],
+      staleReason: "reticulating" as never,
+      extra: { unread: true },
+    } as never));
+    expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "What changed" })).toBeNull();
+    const services = screen.getByRole("region", { name: "Services" });
+    expect(within(services).getByText("Unknown")).toBeVisible();
+    expect(within(services).getByText("atlas")).toBeVisible();
+    expect(within(services).getByText("Running build unknown")).toBeVisible();
+  });
+
+  it("accepts every generated contract fixture for the update routes as-is", () => {
+    const routes = fixtures.fixtures.filter((fixture) => fixture.type === "ApiHostUpdate" || fixture.type === "ApiHostUpdateCheck");
+    expect(routes.length).toBeGreaterThanOrEqual(5);
+    for (const fixture of routes) {
+      const value = fixture.value as { update: unknown; checking: boolean };
+      expect(parseHostUpdateView(value)).toEqual({ update: value.update, checking: value.checking });
+    }
   });
 
   it("explains an older console server (404) and an unverified controller", async () => {
