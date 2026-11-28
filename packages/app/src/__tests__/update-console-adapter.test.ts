@@ -286,7 +286,7 @@ describe("console host-update adapter", () => {
   });
 
   it("maps every nested level through an explicit allowlist", () => {
-    const extra = { leaked: "/home/morgan/secret" };
+    const extra = { leaked: "/home/example/secret" };
     const status = {
       schema: "mono-agent.host-update-status.v1", generatedAt: "2026-11-28T10:00:00.000Z", ...extra,
       channel: "nightly", channelSource: "default", enrollment: "default",

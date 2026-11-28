@@ -47,10 +47,10 @@ describe("update primitives", () => {
     const scp = ["git@git.example.invalid:srv/repo.git"];
     expect(matchTrustedRemote("git@git.example.invalid:/srv/repo.git", scp)).toBeUndefined();
     expect(matchTrustedRemote("ssh://git@git.example.invalid/srv/repo.git", scp)).toBeUndefined();
-    const local = ["/home/morgan/upstream.git"];
-    expect(matchTrustedRemote("/home/morgan/upstream", local)).toBeUndefined();
-    expect(matchTrustedRemote("/home/morgan/Upstream.git", local)).toBeUndefined();
-    expect(matchTrustedRemote("file:///home/morgan/upstream.git", local)).toEqual({ url: local[0], transport: "file", publicDefault: false });
+    const local = ["/home/example/upstream.git"];
+    expect(matchTrustedRemote("/home/example/upstream", local)).toBeUndefined();
+    expect(matchTrustedRemote("/home/example/Upstream.git", local)).toBeUndefined();
+    expect(matchTrustedRemote("file:///home/example/upstream.git", local)).toEqual({ url: local[0], transport: "file", publicDefault: false });
     expect(isSupportedRemote("https://example.invalid/a%zz")).toBe(false);
     expect(githubRepositoryOf(DEFAULT_TRUSTED_UPSTREAMS)).toBe("robertsreberski/mono-agent");
     expect(githubRepositoryOf(local)).toBeUndefined();

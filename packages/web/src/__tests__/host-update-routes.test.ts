@@ -78,7 +78,7 @@ describe("host update routes", () => {
   });
 
   it("maps adapter failures to a fixed message and never leaks diagnostics", async () => {
-    const secretPath = "/home/morgan/src/mono-agent/.git";
+    const secretPath = "/home/example/src/mono-agent/.git";
     const adapter: WebHostUpdateAdapter = {
       status: async () => { throw new Error(`fatal: ${secretPath} is corrupt`); },
       check: async () => { throw new Error(`fatal: ${secretPath} is corrupt`); },
@@ -167,15 +167,15 @@ describe("host update routes", () => {
 
   it("maps a synchronous adapter throw to the fixed 503", async () => {
     const adapter: WebHostUpdateAdapter = {
-      status: () => { throw new Error("/home/morgan/private"); },
-      check: () => { throw new Error("/home/morgan/private"); },
+      status: () => { throw new Error("/home/example/private"); },
+      check: () => { throw new Error("/home/example/private"); },
       checking: () => false,
     };
     const { server, origin, url } = await serve(adapter);
     try {
       const read = await fetch(url, { headers: { "X-Mono-Agent-Web-Origin": origin } });
       expect(read.status).toBe(503);
-      expect(await read.text()).not.toContain("/home/morgan");
+      expect(await read.text()).not.toContain("/home/example");
       const check = await fetch(`${url}/check`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
       expect(check.status).toBe(503);
       expect(check.headers.get("cache-control")).toContain("no-store");

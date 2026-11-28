@@ -67,8 +67,8 @@ describe("update policy", () => {
   it("preserves owner overrides and resets console apply when another install re-enrolls", async () => {
     const f = fixture();
     f.writePolicy({
-      checkoutPath: "/home/morgan/src/other-checkout",
-      packageRoot: "/home/morgan/src/other-checkout/packages/app",
+      checkoutPath: "/home/example/src/other-checkout",
+      packageRoot: "/home/example/src/other-checkout/packages/app",
       allowConsoleApply: true,
       registry: "https://registry.example.invalid",
     });
