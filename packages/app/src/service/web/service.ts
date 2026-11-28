@@ -587,21 +587,11 @@ export async function startWebBackground(
       ? await readTailscaleDnsName(tailscaleRunner, deps.sleep) ?? recordedTailscaleDnsName
       : undefined;
     const allowedHosts = mergeWebAllowedHosts(options.env.MONO_AGENT_WEB_ALLOWED_HOSTS, tailscaleDnsName);
-    const environment = {
-      ...selectBackgroundOperationalEnvironment(options.env),
-      PATH: defaultPathEnv(options.env),
-      [MANAGED_WEB_WORKER_ENV]: "1",
-      [WEB_APPEARANCE_STARTUP_ENV]: await managedAppearanceStartup(paths.stateDir, options),
-      ...(options.env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR === undefined
-        ? {}
-        : { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: options.env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR }),
-      ...(allowedHosts === undefined ? {} : { MONO_AGENT_WEB_ALLOWED_HOSTS: allowedHosts }),
-      ...(options.env.MONO_AGENT_WEB_PUSH_SUBJECT === undefined
-        ? {}
-        : { MONO_AGENT_WEB_PUSH_SUBJECT: options.env.MONO_AGENT_WEB_PUSH_SUBJECT }),
-      // Empty in production; a fixture console must inherit the fixture scope.
-      ...fixtureScopeEnvironment(),
-    };
+    const environment = managedWebWorkerEnvironment(
+      options.env,
+      allowedHosts,
+      await managedAppearanceStartup(paths.stateDir, options),
+    );
     const record: WebServiceRecord = {
       schema: WEB_SERVICE_SCHEMA,
       host,
@@ -786,6 +776,37 @@ export async function startWebBackground(
     });
     finishSignals();
   }
+}
+
+/**
+ * The deliberately allowlisted, non-secret environment of the managed web
+ * worker plist. Under the internal fixture account home it also carries the
+ * scope and never a temp-root override, so every fixture hop resolves the same
+ * system temporary directory the scope was validated against.
+ */
+export function managedWebWorkerEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+  allowedHosts: string | undefined,
+  appearanceStartup?: string,
+): Readonly<Record<string, string>> {
+  const scoped = activeFixtureAccountScope() !== undefined;
+  const operational = Object.fromEntries(Object.entries(selectBackgroundOperationalEnvironment(env))
+    .filter(([name]) => !scoped || (name !== "TMPDIR" && name !== "TMP" && name !== "TEMP")));
+  return {
+    ...operational,
+    PATH: defaultPathEnv(env),
+    [MANAGED_WEB_WORKER_ENV]: "1",
+    ...(appearanceStartup === undefined ? {} : { [WEB_APPEARANCE_STARTUP_ENV]: appearanceStartup }),
+    ...(env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR === undefined
+      ? {}
+      : { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR }),
+    ...(allowedHosts === undefined ? {} : { MONO_AGENT_WEB_ALLOWED_HOSTS: allowedHosts }),
+    ...(env.MONO_AGENT_WEB_PUSH_SUBJECT === undefined
+      ? {}
+      : { MONO_AGENT_WEB_PUSH_SUBJECT: env.MONO_AGENT_WEB_PUSH_SUBJECT }),
+    // Empty in production; a fixture console must inherit the fixture scope.
+    ...fixtureScopeEnvironment(),
+  };
 }
 
 export async function stopWebBackground(options: RunWebCommandOptions, deps: RunWebCommandDeps): Promise<number> {

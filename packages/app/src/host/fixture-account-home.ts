@@ -170,24 +170,85 @@ export function fixtureScopeEnvironment(
 }
 
 const READ_ONLY_LAUNCHCTL = new Set(["print", "list", "print-disabled", "blame"]);
+const MAX_PLIST_BYTES = 256 * 1024;
 
-function insideFixture(path: string | undefined, scope: FixtureAccountScope): boolean {
-  return path !== undefined && isAbsolute(path) && resolve(path) === path && isStrictlyInside(path, scope.home);
+/**
+ * Production identities of the only fixed-label services a fixture may run
+ * (web main, web maintenance, updater). Pinned to the exported production
+ * constants by test; duplicated here to keep this module dependency-free.
+ */
+export const FIXTURE_SCOPED_PRODUCTION_LABELS = [
+  "com.mono-agent-web",
+  "com.mono-agent-web-maintenance",
+  "com.mono-agent-update",
+] as const;
+
+function scopedLabels(scope: FixtureAccountScope): readonly string[] {
+  return FIXTURE_SCOPED_PRODUCTION_LABELS.map((label) => scopedFixedServiceLabel(label, scope));
 }
 
 function fixtureServiceTarget(target: string | undefined, scope: FixtureAccountScope): boolean {
   const match = target === undefined ? null : /^gui\/\d+\/([A-Za-z0-9.-]+)$/u.exec(target);
-  return match?.[1] !== undefined && match[1].endsWith(scope.labelSuffix);
+  return match?.[1] !== undefined && scopedLabels(scope).includes(match[1]);
+}
+
+export interface FixturePlistProbe {
+  readonly lstat: (path: string) => { isFile(): boolean; isSymbolicLink(): boolean; readonly uid: number; readonly mode: number; readonly nlink: number; readonly size: number };
+  readonly realpath: (path: string) => string;
+  readonly read: (path: string) => string;
+  readonly getuid: () => number;
+}
+
+function defaultFixturePlistProbe(): FixturePlistProbe {
+  const base = defaultFixtureAccountHomeProbe();
+  return {
+    lstat: (path) => lstatSync(path),
+    realpath: base.realpath,
+    read: (path) => {
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const buffer = Buffer.alloc(MAX_PLIST_BYTES + 1);
+        const length = readSync(fd, buffer, 0, buffer.length, 0);
+        if (length > MAX_PLIST_BYTES) throw new Error("plist too large");
+        return buffer.subarray(0, length).toString("utf8");
+      } finally {
+        closeSync(fd);
+      }
+    },
+    getuid: base.getuid,
+  };
+}
+
+/**
+ * A bootstrap plist is admissible only when it is a canonical (no symlink hop),
+ * regular, single-link, owner-only file strictly inside the fixture whose one
+ * `Label` is exactly one of the three scoped labels.
+ */
+function admissibleFixturePlist(path: string | undefined, scope: FixtureAccountScope, probe: FixturePlistProbe): boolean {
+  if (path === undefined || !isAbsolute(path) || resolve(path) !== path || !isStrictlyInside(path, scope.home)) return false;
+  try {
+    if (probe.realpath(path) !== path) return false;
+    const details = probe.lstat(path);
+    if (details.isSymbolicLink() || !details.isFile() || details.nlink !== 1 || details.uid !== probe.getuid()
+      || (details.mode & 0o077) !== 0 || details.size > MAX_PLIST_BYTES) return false;
+    const labels = [...probe.read(path).matchAll(/<key>Label<\/key>\s*<string>([^<]*)<\/string>/gu)].map((match) => match[1]);
+    return labels.length === 1 && scopedLabels(scope).includes(labels[0]!);
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Last line of defence inside every launchctl invocation of a fixture process:
- * read-only subcommands pass, a mutation must name a fixture-suffixed label or
- * a plist strictly inside the fixture home. Production (no scope) is untouched.
+ * read-only subcommands pass; `bootstrap` needs an admissible fixture plist
+ * naming a scoped label; `bootout/kickstart/kill/enable/disable` must address
+ * exactly one of the three scoped labels by service target (path-form bootout
+ * is unused and refused). Production (no scope) is untouched.
  */
 export function assertFixtureLaunchctlArguments(
   args: readonly string[],
   scope: FixtureAccountScope | undefined = activeFixtureAccountScope(),
+  probe: FixturePlistProbe = defaultFixturePlistProbe(),
 ): void {
   if (scope === undefined) return;
   const [command, ...rest] = args;
@@ -196,10 +257,9 @@ export function assertFixtureLaunchctlArguments(
   const allowed = (() => {
     switch (command) {
       case "bootstrap":
-        return rest.length === 2 && domain.test(rest[0]!) && insideFixture(rest[1], scope);
+        return rest.length === 2 && domain.test(rest[0]!) && admissibleFixturePlist(rest[1], scope, probe);
       case "bootout":
-        return (rest.length === 1 && fixtureServiceTarget(rest[0], scope))
-          || (rest.length === 2 && domain.test(rest[0]!) && insideFixture(rest[1], scope));
+        return rest.length === 1 && fixtureServiceTarget(rest[0], scope);
       case "kickstart": {
         const target = rest.filter((argument) => argument !== "-k" && argument !== "-p");
         return target.length === 1 && rest.length <= 3 && fixtureServiceTarget(target[0], scope);

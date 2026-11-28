@@ -4,7 +4,7 @@ import { type FileHandle, lstat, open, realpath, rename, rm } from "node:fs/prom
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 
-import { deriveLaunchdLabel, launchdPathsFor } from "./launchd.js";
+import { deriveLaunchdLabel, launchdPathsFor, WEB_LAUNCHD_LABEL } from "./launchd.js";
 import type { LaunchdPaths } from "./launchd.js";
 
 export const LAUNCHD_LOG_MAX_BYTES = 5 * 1024 * 1024;
@@ -1298,7 +1298,8 @@ function validateMaintenanceIntent(intent: LaunchdLogMaintenanceIntent): void {
   if (intent.phase !== "stopping" && intent.phase !== "stopped" && intent.phase !== "restoring") {
     throw new Error("LaunchAgent log maintenance intent has an invalid lifecycle phase.");
   }
-  if (intent.label !== "com.mono-agent-web"
+  // The effective web label: the production value unless the internal fixture seam is active.
+  if (intent.label !== WEB_LAUNCHD_LABEL
     && !/^com\.mono-agent\.[a-z0-9][a-z0-9-]*$/u.test(intent.label)) {
     throw new Error("LaunchAgent log maintenance intent has an invalid label.");
   }

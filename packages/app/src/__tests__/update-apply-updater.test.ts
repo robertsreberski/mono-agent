@@ -374,6 +374,19 @@ describe("phase-1 web replacement", () => {
     expect(late.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
   });
 
+  it("refuses a console that is not this scope's console", async () => {
+    const paths = await runningOperation();
+    let pid = 777;
+    const result = await runWebReplacement(deps(paths, {
+      webPid: () => pid,
+      readWebBinding: async () => ({ host: "127.0.0.1", port: 50_123, name: "fixture-example" }),
+      restartWeb: async () => { pid = 888; return 0; },
+      fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40), displayName: "someone-else" }),
+    }));
+    expect(result.outcome?.result).toBe("failed");
+    expect(result.outcome?.detail).toContain("not this scope's console");
+  });
+
   it("changes nothing when the web console is not running", async () => {
     const paths = await runningOperation();
     let restarted = false;
@@ -404,5 +417,67 @@ describe("runner launch proof", () => {
     expect(() => decodeRunnerLaunchProof("not base64url!")).toThrow(/malformed/u);
     await expect(verifyRunnerLaunch({ currentEntrypointPath: "/home/example/dist/update-apply-runner-entry.js", launchProof: proof, homeDir: "/home/example" }))
       .rejects.toThrow(/outside its canonical managed runtime closure/u);
+  });
+});
+
+describe("pre-bootstrap admission failure", () => {
+  it("records terminal failure when the updater plist cannot be written, without bootstrapping", async () => {
+    const paths = await freshPaths();
+    const fake = fakeLaunchctl({ print: () => ABSENT });
+    const result = await admitUpdaterJob({
+      paths, runner: fake.runner, uid: 501, now: () => AT, operationId: "op-0123456789",
+      checkoutPath: "/home/example/checkout", restartMode: "now", launch: LAUNCH, lockWaitMs: 200,
+      writePrivateFile: async () => { throw new Error("example write refusal"); },
+    });
+    expect(result).toMatchObject({ kind: "refused", reason: "submission-failed" });
+    expect(fake.calls.some((call) => call[0] === "bootstrap")).toBe(false);
+    const read = await readApplyJournal(paths);
+    expect(read.kind === "valid" && read.journal.state).toBe("terminal");
+    expect(read.kind === "valid" && read.journal.outcome?.result).toBe("failed");
+    // The next admission is not blocked by a stale `submitting` journal.
+    expect(await admission(paths, fakeLaunchctl({ print: () => ABSENT }).runner)).toEqual({ kind: "submitted", reconciled: false });
+  });
+});
+
+describe("runner log", () => {
+  it("is owner-only, truncated per operation, scrubbed and capped", async () => {
+    const { APPLY_RUNNER_LOG_MAX_BYTES, openApplyRunnerLog } = await import("../service/update/apply-runner-log.js");
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    const logPath = applyPaths(paths).runnerLogPath;
+    await writeFile(logPath, "stale previous operation\n", { mode: 0o600 });
+    const log = await openApplyRunnerLog(paths, "op-0123456789", () => AT);
+    expect(log).toBeDefined();
+    log!.write("refused before authentication: file /home/example/private/secret.json is unsafe token=abc123");
+    for (let index = 0; index < 2_000; index += 1) log!.write("x".repeat(400));
+    log!.close();
+    const text = await readFile(logPath, "utf8");
+    expect((await stat(logPath)).mode & 0o777).toBe(0o600);
+    expect(text).not.toContain("stale previous operation");
+    expect(text).not.toContain("/home/example");
+    expect(text).not.toContain("abc123");
+    expect(text.split("\n")[0]).toBe("2026-01-02T03:04:05.000Z op-0123456789 refused before authentication: file <path> is unsafe token=<redacted>");
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(APPLY_RUNNER_LOG_MAX_BYTES);
+    expect(text.trimEnd().endsWith("log capped")).toBe(true);
+  });
+
+  it("refuses a hard-linked log file instead of truncating it", async () => {
+    const { openApplyRunnerLog } = await import("../service/update/apply-runner-log.js");
+    const { link } = await import("node:fs/promises");
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    const other = join(home!, "other.txt");
+    await writeFile(other, "keep me\n", { mode: 0o600 });
+    await link(other, applyPaths(paths).runnerLogPath);
+    expect(await openApplyRunnerLog(paths, "op-0123456789")).toBeUndefined();
+    expect(await readFile(other, "utf8")).toBe("keep me\n");
+  });
+
+  it("is mentioned by update status only for a failed or stuck operation", () => {
+    const hint = "runner log: ~/.mono-agent/updates/apply-runner.log";
+    expect(renderApplyOperation({ state: "submitting", operationId: "op-0123456789", lastPhase: "submitting", updatedAt: AT.toISOString(), services: [] })).toContain(hint);
+    expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "failed", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).toContain(hint);
+    expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "succeeded", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
+    expect(renderApplyOperation({ state: "running", operationId: "op-0123456789", lastPhase: "running", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
   });
 });

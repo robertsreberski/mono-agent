@@ -270,6 +270,9 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
   ];
   for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}`);
   if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
+  if (summary.state === "submitting" || (summary.state === "terminal" && summary.result === "failed")) {
+    lines.push("  runner log: ~/.mono-agent/updates/apply-runner.log");
+  }
   return `${lines.join("\n")}\n`;
 }
 

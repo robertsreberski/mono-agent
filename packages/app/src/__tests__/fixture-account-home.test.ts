@@ -12,11 +12,12 @@ import {
   FIXTURE_ACCOUNT_HOME_ENV,
   FIXTURE_ACCOUNT_HOME_MARKER_FILE,
   FIXTURE_ACCOUNT_HOME_MARKER_SCHEMA,
+  FIXTURE_SCOPED_PRODUCTION_LABELS,
   fixtureScopeEnvironment,
   resolveFixtureAccountScope,
   scopedFixedServiceLabel,
 } from "../host/fixture-account-home.js";
-import type { FixtureAccountHomeProbe, FixtureAccountScope } from "../host/fixture-account-home.js";
+import type { FixtureAccountHomeProbe, FixtureAccountScope, FixturePlistProbe } from "../host/fixture-account-home.js";
 import {
   launchdPathsFor,
   PRODUCTION_WEB_LAUNCHD_LABEL,
@@ -191,26 +192,68 @@ describe("production identity without the seam", () => {
 });
 
 describe("fixture launchctl guard", () => {
-  const scope: FixtureAccountScope = { home: "/tmp/example-fixture/home", fixtureId: FIXTURE_ID, labelSuffix: ".fixture-0123456789abcdef" };
+  const scope: FixtureAccountScope = { home: "/tmp/example-fixture/root", fixtureId: FIXTURE_ID, labelSuffix: ".fixture-0123456789abcdef" };
+  const webPlist = "/tmp/example-fixture/root/Library/LaunchAgents/com.mono-agent-web.fixture-0123456789abcdef.plist";
+  const plistText = (label: string): string => `<plist><dict>\n  <key>Label</key>\n  <string>${label}</string>\n</dict></plist>\n`;
+  /** In-memory plist probe: one owner-only, single-link regular file per entry. */
+  function plistProbe(files: Record<string, { text: string; mode?: number; nlink?: number; realpath?: string; symlink?: boolean }>): FixturePlistProbe {
+    return {
+      lstat: (path) => {
+        const file = files[path];
+        if (file === undefined) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        return {
+          isFile: () => file.symlink !== true,
+          isSymbolicLink: () => file.symlink === true,
+          uid: 501,
+          mode: file.mode ?? 0o100600,
+          nlink: file.nlink ?? 1,
+          size: file.text.length,
+        };
+      },
+      realpath: (path) => files[path]?.realpath ?? path,
+      read: (path) => files[path]!.text,
+      getuid: () => 501,
+    };
+  }
+  const goodProbe = plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef") } });
+
+  it("pins its label list to the production constants", () => {
+    expect([...FIXTURE_SCOPED_PRODUCTION_LABELS]).toEqual([
+      PRODUCTION_WEB_LAUNCHD_LABEL,
+      PRODUCTION_WEB_MAINTENANCE_LAUNCHD_LABEL,
+      PRODUCTION_UPDATER_LAUNCHD_LABEL,
+    ]);
+  });
+
   it.each([
     [["print", "gui/501/com.mono-agent-web"]],
     [["list"]],
-    [["bootstrap", "gui/501", "/tmp/example-fixture/home/Library/LaunchAgents/com.mono-agent-web.fixture-0123456789abcdef.plist"]],
+    [["bootstrap", "gui/501", webPlist]],
     [["bootout", "gui/501/com.mono-agent-web.fixture-0123456789abcdef"]],
     [["kickstart", "-k", "gui/501/com.mono-agent-web-maintenance.fixture-0123456789abcdef"]],
   ])("allows %j", (args) => {
-    expect(() => assertFixtureLaunchctlArguments(args, scope)).not.toThrow();
+    expect(() => assertFixtureLaunchctlArguments(args, scope, goodProbe)).not.toThrow();
   });
+
   it.each([
-    [["bootout", "gui/501/com.mono-agent-web"]],
-    [["bootstrap", "gui/501", "/home/example/Library/LaunchAgents/com.mono-agent-web.plist"]],
-    [["bootstrap", "gui/501", "/tmp/example-fixture/home"]],
-    [["kickstart", "-k", "gui/501/com.mono-agent-web-maintenance"]],
-    [["kill", "TERM", "gui/501/com.mono-agent.example-0123abcd"]],
-    [["disable", "gui/501/com.mono-agent-update"]],
-    [["remove", "com.mono-agent-web.fixture-0123456789abcdef"]],
-  ])("refuses %j", (args) => {
-    expect(() => assertFixtureLaunchctlArguments(args, scope)).toThrow(/outside the internal fixture account home allowlist/u);
+    ["a production label", [["bootout", "gui/501/com.mono-agent-web"]], goodProbe],
+    ["a non-fixture plist path", [["bootstrap", "gui/501", "/home/example/Library/LaunchAgents/com.mono-agent-web.plist"]], goodProbe],
+    ["the fixture root as a plist", [["bootstrap", "gui/501", "/tmp/example-fixture/root"]], goodProbe],
+    ["path-form bootout", [["bootout", "gui/501", webPlist]], goodProbe],
+    ["a suffixed label that is not one of the three", [["kickstart", "gui/501/com.example.fixture-0123456789abcdef"]], goodProbe],
+    ["a production helper kickstart", [["kickstart", "-k", "gui/501/com.mono-agent-web-maintenance"]], goodProbe],
+    ["an agent label", [["kill", "TERM", "gui/501/com.mono-agent.example-0123abcd"]], goodProbe],
+    ["a production disable", [["disable", "gui/501/com.mono-agent-update"]], goodProbe],
+    ["an unknown subcommand", [["remove", "com.mono-agent-web.fixture-0123456789abcdef"]], goodProbe],
+    ["a fixture plist naming a production label", [["bootstrap", "gui/501", webPlist]], plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web") } })],
+    ["a fixture plist with two labels", [["bootstrap", "gui/501", webPlist]], plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef") + plistText("com.mono-agent-web") } })],
+    ["a group-readable plist", [["bootstrap", "gui/501", webPlist]], plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef"), mode: 0o100640 } })],
+    ["a hard-linked plist", [["bootstrap", "gui/501", webPlist]], plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef"), nlink: 2 } })],
+    ["a plist behind a symlink hop", [["bootstrap", "gui/501", webPlist]], plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef"), realpath: "/home/example/elsewhere.plist" } })],
+    ["a symlinked plist", [["bootstrap", "gui/501", webPlist]], plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef"), symlink: true } })],
+    ["a missing plist", [["bootstrap", "gui/501", webPlist]], plistProbe({})],
+  ])("refuses %s", (_name, [args], probe) => {
+    expect(() => assertFixtureLaunchctlArguments(args!, scope, probe)).toThrow(/outside the internal fixture account home allowlist/u);
   });
 });
 
@@ -230,11 +273,37 @@ describe.skipIf(process.platform === "win32")("fixture seam in a real child proc
       updater: updater.UPDATER_LAUNCHD_LABEL,
       plist: paths.managedWebPaths().launchd.plistPath,
     }));`;
-  const run = (env: Record<string, string>) => spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+  /** Generated fixture plists and the intent validator, evaluated inside the scope. */
+  const plistScript = `
+    const [launchd, maintenance, updater, web, logs, paths] = await Promise.all([
+      import(${JSON.stringify(distUrl("service/launchd/launchd.js"))}),
+      import(${JSON.stringify(distUrl("service/launchd/managed-web-maintenance-environment.js"))}),
+      import(${JSON.stringify(distUrl("service/update/apply-updater.js"))}),
+      import(${JSON.stringify(distUrl("service/web/service.js"))}),
+      import(${JSON.stringify(distUrl("service/launchd/launchd-logs.js"))}),
+      import(${JSON.stringify(distUrl("service/web/web-maintenance-paths.js"))}),
+    ]);
+    const webEnv = web.managedWebWorkerEnvironment({ ...process.env, TMPDIR: "/home/example/tmp", TMP: "/home/example/tmp", TEMP: "/home/example/tmp" }, undefined);
+    const webPlist = launchd.buildWebPlistXml({ label: launchd.WEB_LAUNCHD_LABEL, nodePath: "/opt/example/node", cliPath: "/opt/example/dist/cli.js",
+      cwd: "/opt/example", host: "127.0.0.1", port: 50123, theme: "evergreen", stdoutPath: "/opt/example/out.log", stderrPath: "/opt/example/err.log", environment: webEnv });
+    const maintenanceArgs = launchd.buildEnvironmentArguments(maintenance.managedWebLogMaintenanceEnvironment());
+    const updaterPlist = updater.buildUpdaterPlistXml({ label: updater.UPDATER_LAUNCHD_LABEL, nodePath: "/opt/example/node",
+      entryPath: "/opt/example/dist/update-apply-runner-entry.js", launchProof: "cHJvb2Y", operationId: "op-0123456789", cwd: "/opt/example", environment: updater.updaterEnvironment() });
+    const intent = async (label) => {
+      try {
+        await logs.beginLaunchdLogMaintenanceIntent(paths.managedWebPaths().launchd, { version: 1, phase: "stopping", label, plistFingerprint: "example:1" });
+        return "accepted";
+      } catch (error) { return /invalid label/u.test(String(error)) ? "invalid label" : "accepted"; }
+    };
+    process.stdout.write(JSON.stringify({
+      webPlist, maintenanceArgs, updaterPlist,
+      scopedIntent: await intent(launchd.WEB_LAUNCHD_LABEL),
+      productionIntent: await intent("com.mono-agent-web"),
+    }));`;
+  const run = (env: Record<string, string>, source = script) => spawnSync(process.execPath, ["--input-type=module", "-e", source], {
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), ...env },
     encoding: "utf8",
   });
-
   it("redirects the account home, labels and paths for a valid fixture", async () => {
     const home = await validFixture();
     const result = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home });
@@ -255,5 +324,38 @@ describe.skipIf(process.platform === "win32")("fixture seam in a real child proc
     expect(result.status).not.toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("Refusing to run");
+  });
+
+  it("refuses a scoped process whose temp root differs from the fixture's", async () => {
+    const home = await validFixture();
+    const elsewhere = join(scratch!, "other-temp");
+    await mkdir(elsewhere, { mode: 0o700 });
+    const result = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home, TMPDIR: elsewhere });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("not strictly inside the system temporary directory");
+  });
+
+  it("generates fixture plists without any temp-root override and accepts only the scoped web intent label", async () => {
+    const home = await validFixture();
+    const result = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home }, plistScript);
+    expect(result.status, result.stderr).toBe(0);
+    const out = JSON.parse(result.stdout) as { webPlist: string; maintenanceArgs: string[]; updaterPlist: string; scopedIntent: string; productionIntent: string };
+    for (const text of [out.webPlist, out.updaterPlist, out.maintenanceArgs.join("\n")]) {
+      expect(text).not.toMatch(/\b(?:TMPDIR|TMP|TEMP)=/u);
+      expect(text).toContain(`${FIXTURE_ACCOUNT_HOME_ENV}=${home}`);
+      expect(text).toContain(`HOME=${home}`);
+    }
+    expect(out.scopedIntent).toBe("accepted");
+    expect(out.productionIntent).toBe("invalid label");
+  });
+});
+
+describe("production web worker environment", () => {
+  it("keeps the caller's temp-root variables when the seam is off", async () => {
+    const { managedWebWorkerEnvironment } = await import("../service/web/service.js");
+    const env = managedWebWorkerEnvironment({ HOME: "/home/example", TMPDIR: "/home/example/tmp", PATH: "/usr/bin" }, undefined);
+    expect(env.TMPDIR).toBe("/home/example/tmp");
+    expect(env[FIXTURE_ACCOUNT_HOME_ENV]).toBeUndefined();
   });
 });

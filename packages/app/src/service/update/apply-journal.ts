@@ -116,6 +116,8 @@ export interface ApplyPaths {
   readonly updaterPlistPath: string;
   /** Root under which the runner's immutable closure is materialized per operation. */
   readonly runnerRoot: string;
+  /** Owner-only runner log (truncated per operation, capped). */
+  readonly runnerLogPath: string;
 }
 
 export function applyPaths(paths: UpdatePaths): ApplyPaths {
@@ -124,6 +126,7 @@ export function applyPaths(paths: UpdatePaths): ApplyPaths {
     operationLockPath: join(paths.directory, ".apply.lock"),
     updaterPlistPath: join(paths.directory, "apply-updater.plist"),
     runnerRoot: join(paths.directory, "apply-runner"),
+    runnerLogPath: join(paths.directory, "apply-runner.log"),
   };
 }
 

@@ -11,6 +11,8 @@ import type { UpdatePaths } from "./policy.js";
 export interface ServedConsoleBuild {
   readonly version?: string;
   readonly commit?: string;
+  /** The console's display name; must equal the recorded name when one is recorded. */
+  readonly displayName?: string;
 }
 
 export interface WebReplacementDeps {
@@ -121,6 +123,9 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
     if (served === undefined) await deps.sleep(250);
   }
   if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", { newPid: after.pid });
+  if (binding.name !== undefined && served.displayName !== binding.name) {
+    return await finish(false, "the answering console is not this scope's console", { newPid: after.pid });
+  }
   if (deps.expectedBuild === undefined || served.commit !== deps.expectedBuild.commit || served.version !== deps.expectedBuild.version) {
     return await finish(false, "the replacement console serves an unexpected build identity", { newPid: after.pid });
   }

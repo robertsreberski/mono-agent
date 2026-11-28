@@ -154,7 +154,7 @@ export interface AdmissionInput {
 
 export type AdmissionResult =
   | { readonly kind: "submitted"; readonly reconciled: boolean }
-  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused"; readonly detail: string }
+  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed"; readonly detail: string }
   | { readonly kind: "ambiguous"; readonly detail: string };
 
 /**
@@ -202,8 +202,21 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
         outcome: null,
       };
       await writeApplyJournal(paths, journal);
-      const plist = buildUpdaterPlistXml(updaterPlistInput(paths, input.operationId, input.launch));
-      await (input.writePrivateFile ?? writeOwnerPrivateLaunchdFile)(apply.updaterPlistPath, plist);
+      try {
+        const plist = buildUpdaterPlistXml(updaterPlistInput(paths, input.operationId, input.launch));
+        await (input.writePrivateFile ?? writeOwnerPrivateLaunchdFile)(apply.updaterPlistPath, plist);
+      } catch (error) {
+        // Bootstrap was never attempted, so nothing can be running: the
+        // operation is terminal, not ambiguous. Best effort if the journal
+        // itself has become unwritable.
+        const failedAt = input.now().toISOString();
+        const detail = boundedDetail(`the updater definition could not be written: ${error instanceof Error ? error.message : String(error)}`);
+        await writeApplyJournal(paths, withApplyPhase(journal, "terminal", failedAt, {
+          state: "terminal",
+          outcome: { result: "failed", at: failedAt, detail },
+        })).catch(() => undefined);
+        return { kind: "refused", reason: "submission-failed", detail };
+      }
       let bootstrapCode: number;
       try {
         bootstrapCode = (await input.runner(["bootstrap", `gui/${String(input.uid)}`, apply.updaterPlistPath])).code;

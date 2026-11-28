@@ -26,44 +26,77 @@ export function parseRunnerArguments(argv: readonly string[]): RunnerArguments {
 
 async function main(argv: readonly string[]): Promise<number> {
   const args = parseRunnerArguments(argv);
-  await verifyRunnerLaunch({ currentEntrypointPath: fileURLToPath(import.meta.url), launchProof: args.launchProof });
+  // Light imports only: the private log must exist before any refusal.
+  const [{ accountHomeDirectory }, { updatePaths }, { openApplyRunnerLog }] = await Promise.all([
+    import("./host/account-home.js"),
+    import("./service/update/policy.js"),
+    import("./service/update/apply-runner-log.js"),
+  ]);
+  const homeDir = accountHomeDirectory();
+  const paths = updatePaths(homeDir);
+  const log = await openApplyRunnerLog(paths, args.operationId);
+  const note = (message: string): void => log?.write(message);
+  note(`runner started (pid ${String(process.pid)})`);
+  try {
+    try {
+      await verifyRunnerLaunch({ currentEntrypointPath: fileURLToPath(import.meta.url), launchProof: args.launchProof });
+    } catch (error) {
+      note(`refused before authentication: runner closure verification failed: ${errorText(error)}`);
+      throw error;
+    }
+    return await authenticatedRun(args, paths, homeDir, note);
+  } finally {
+    log?.close();
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function authenticatedRun(
+  args: RunnerArguments,
+  paths: import("./service/update/policy.js").UpdatePaths,
+  homeDir: string,
+  note: (message: string) => void,
+): Promise<number> {
   const [
-    { accountHomeDirectory },
     { readProcessIncarnation },
     { makeLaunchctlRunner, WEB_LAUNCHD_LABEL },
-    { authenticateUpdaterRunner },
+    { authenticateUpdaterRunner, mutateApplyJournalLocked },
     { loadedDefinitionEnvironment, runWebReplacement },
-    { updatePaths },
     { readWebRecordBinding },
     { startWebBackground },
     { processBuildIdentity },
   ] = await Promise.all([
-    import("./host/account-home.js"),
     import("@mono-agent/conversation/process-incarnation"),
     import("./service/launchd/launchd.js"),
     import("./service/update/apply-updater.js"),
     import("./service/update/apply-runner.js"),
-    import("./service/update/policy.js"),
     import("./service/update/host-update.js"),
     import("./service/web/service.js"),
     import("./provenance/build-identity.js"),
   ]);
   if (typeof process.getuid !== "function") throw new Error("The updater runner requires a POSIX user id.");
   const uid = process.getuid();
-  const homeDir = accountHomeDirectory();
-  const paths = updatePaths(homeDir);
   const runner = makeLaunchctlRunner();
   const now = (): Date => new Date();
-  await authenticateUpdaterRunner({
-    paths,
-    runner,
-    uid,
-    pid: process.pid,
-    operationId: args.operationId,
-    launch: { nodePath: process.execPath, entryPath: fileURLToPath(import.meta.url), launchProof: args.launchProof },
-    now,
-    processStartedAt: async (pid) => (await readProcessIncarnation(pid))?.processStartId ?? "unknown",
-  });
+  try {
+    await authenticateUpdaterRunner({
+      paths,
+      runner,
+      uid,
+      pid: process.pid,
+      operationId: args.operationId,
+      launch: { nodePath: process.execPath, entryPath: fileURLToPath(import.meta.url), launchProof: args.launchProof },
+      now,
+      processStartedAt: async (pid) => (await readProcessIncarnation(pid))?.processStartId ?? "unknown",
+    });
+  } catch (error) {
+    note(`refused before authentication: ${errorText(error)}`);
+    throw error;
+  }
+  note("authenticated; journal running");
   const build = await processBuildIdentity();
   const silent = { write: (): void => undefined };
   const journal = await runWebReplacement({
@@ -94,13 +127,15 @@ async function main(argv: readonly string[]): Promise<number> {
       try {
         const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
           signal: AbortSignal.timeout(3_000),
+          redirect: "error",
         });
         if (!response.ok) return undefined;
-        const body = await response.json() as { console?: { build?: { version?: unknown; commit?: unknown } } };
+        const body = await response.json() as { console?: { displayName?: unknown; build?: { version?: unknown; commit?: unknown } } };
         const served = body.console?.build;
         return {
           ...(typeof served?.version === "string" ? { version: served.version } : {}),
           ...(typeof served?.commit === "string" ? { commit: served.commit } : {}),
+          ...(typeof body.console?.displayName === "string" ? { displayName: body.console.displayName } : {}),
         };
       } catch {
         return undefined;
@@ -111,7 +146,13 @@ async function main(argv: readonly string[]): Promise<number> {
       ...(build.commit === undefined ? {} : { commit: build.commit }),
     },
     sleep: async (ms) => await new Promise((resolve) => { setTimeout(resolve, ms); }),
+    mutate: async (journalPaths, operationId, change) => {
+      const next = await mutateApplyJournalLocked(journalPaths, operationId, change);
+      note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
+      return next;
+    },
   });
+  note(`outcome ${journal.outcome?.result ?? "none"}${journal.outcome?.detail === undefined ? "" : `: ${journal.outcome.detail}`}`);
   return journal.outcome?.result === "succeeded" ? 0 : 1;
 }
 
