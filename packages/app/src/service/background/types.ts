@@ -11,6 +11,7 @@ import type {
   ManagedRuntimeLaunchVerification,
   ManagedRuntimeSourceIdentity,
 } from "../managed-runtime/types.js";
+import type { CheckoutSourceCheck } from "../update/maintenance-source.js";
 import type { BackgroundSnapshot } from "./background-snapshot.js";
 import type { OwnerPrivateLock } from "../../durable-state/owner-private-lock.js";
 import type {
@@ -73,6 +74,8 @@ export interface ResolveInstanceTargetInput {
 }
 
 export interface BackgroundDeps {
+  /** One fixed-text checkout guard diagnostic, independent of worker log descriptors. */
+  readonly logCheckoutSourceSkip?: (message: string) => Promise<void>;
   readonly maintenanceNotNeeded?: () => Promise<void>;
   readonly maintenanceCompleted?: () => Promise<void>;
   readonly clearMaintenanceDeferral?: (target: BackgroundLifecycleTarget) => Promise<void>;
@@ -175,7 +178,7 @@ export interface LaunchdControllerOptions {
   readonly sourceAvailable: boolean;
   readonly checkoutSource?: {
     readonly fingerprint: string;
-    readonly readFingerprint: () => Promise<string | undefined>;
+    readonly readCheckout: () => Promise<CheckoutSourceCheck>;
     readonly privateCliPath: string;
   };
   readonly controlPoll?: PollOptions;

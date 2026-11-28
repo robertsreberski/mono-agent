@@ -18,11 +18,20 @@ it("reads only owner-private, exact hold records and binds them to the canonical
     await f.writeHold({ checkoutPath: other });
     expect(await read()).toBe("other-checkout");
     expect(await inspectMaintenanceSource(f.cliPath, f.home)).toMatchObject({ kind: "checkout" });
+    await rm(other, { recursive: true });
+    expect(await read()).toBe("other-checkout"); // ENOENT: the bound checkout was removed.
+    expect(await inspectMaintenanceSource(f.cliPath, f.home)).toMatchObject({ kind: "checkout" });
+    await writeFile(other, "not a directory");
+    await f.writeHold({ checkoutPath: join(other, "child") });
+    expect(await read()).toBe("other-checkout"); // ENOTDIR: the named checkout no longer exists.
+    const dangling = join(f.home, "dangling");
+    await symlink(join(f.home, "missing"), dangling);
     const alias = join(f.home, "alias");
     await symlink(f.checkout, alias);
     for (const invalid of [
       { schema: "future" }, { extra: true }, { checkoutPath: alias }, { checkoutPath: "relative" },
       { operationId: "" }, { createdAt: "2030-01-02" },
+      { checkoutPath: dangling }, { checkoutPath: join(dangling, "child") }, { checkoutPath: join(alias, "missing") },
     ]) {
       await f.writeHold(invalid);
       expect(await read()).toBe("unreadable");
@@ -49,16 +58,16 @@ it("detects marker replacement with identical bytes and newly created locks or h
     const source = await inspectMaintenanceSource(f.cliPath, f.home);
     expect(source.kind).toBe("checkout");
     if (source.kind !== "checkout") throw new Error("fixture was not attested");
-    expect(await source.readFingerprint()).toBe(source.fingerprint);
+    expect(await source.readCheckout()).toEqual({ fingerprint: source.fingerprint });
     await f.block("build lock");
-    expect(await source.readFingerprint()).toBeUndefined();
+    expect(await source.readCheckout()).toEqual({ reason: "build lock present" });
     await rm(f.lockPath);
     await f.writeHold();
-    expect(await source.readFingerprint()).toBeUndefined();
+    expect(await source.readCheckout()).toEqual({ reason: "update hold present" });
     await rm(f.paths.holdPath);
     await rename(f.markerPath, `${f.markerPath}.previous`);
     await f.writeMarker();
-    expect(await source.readFingerprint()).not.toBe(source.fingerprint);
+    expect((await source.readCheckout()).fingerprint).not.toBe(source.fingerprint);
   } finally {
     await f.cleanup();
   }
@@ -82,7 +91,7 @@ it("preserves non-checkout behavior but does not bypass the guard via a CLI alia
     }
     const link = join(f.home, "alias.js");
     await symlink(f.cliPath, link);
-    expect(await inspectMaintenanceSource(link, f.home)).toEqual({ kind: "unavailable" });
+    expect(await inspectMaintenanceSource(link, f.home)).toEqual({ kind: "unavailable", reason: "controller CLI unavailable" });
   } finally {
     await f.cleanup();
   }

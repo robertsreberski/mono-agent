@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 import { readBoundedOwnerOnlyFile } from "../../durable-state/private-files.js";
 import { isErrno, verifyUpdateStateChain } from "./policy.js";
@@ -40,8 +40,7 @@ export async function readUpdateHold(paths: UpdatePaths, canonicalCheckout?: str
       || typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt))
       || new Date(Date.parse(createdAt)).toISOString() !== createdAt) return { state: "unreadable" };
     if (checkoutPath === canonicalCheckout) return { state: "present" };
-    // Do not ignore a hold naming a symlink/alias (or an unresolvable path).
-    if (await realpath(checkoutPath) !== checkoutPath || !(await lstat(checkoutPath)).isDirectory()) return { state: "unreadable" };
+    if (!await isOtherCheckoutPath(checkoutPath)) return { state: "unreadable" };
     return {
       state: "other-checkout",
       fingerprint: createHash("sha256")
@@ -50,5 +49,18 @@ export async function readUpdateHold(paths: UpdatePaths, canonicalCheckout?: str
     };
   } catch {
     return { state: "unreadable" };
+  }
+}
+
+/** Accept a removed checkout, but not an alias, even one with a missing target. */
+async function isOtherCheckoutPath(checkoutPath: string): Promise<boolean> {
+  for (let path = checkoutPath; ; path = dirname(path)) {
+    try {
+      const details = await lstat(path);
+      return !details.isSymbolicLink() && (path !== checkoutPath || details.isDirectory())
+        && await realpath(path) === path;
+    } catch (error) {
+      if ((!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) || dirname(path) === path) return false;
+    }
   }
 }

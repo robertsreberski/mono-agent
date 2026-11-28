@@ -27,6 +27,7 @@ import { startVerifiedManagedMonoAgentApp } from "../../host/app-controller.js";
 import {
   forceRestartBackground,
   maintainLaunchdController,
+  reportCheckoutSourceSkip,
   restartBackground,
   startBackground,
   stopBackground,
@@ -716,6 +717,7 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       ));
       return 1;
     }
+    if (source.kind === "unavailable" && source.reason !== undefined) await reportCheckoutSourceSkip(deps, source.reason);
     const privateCliPath = fileURLToPath(new URL("../../cli.js", import.meta.url));
     const controllerCliPath = source.kind === "unavailable" ? privateCliPath : source.cliPath;
     let target: InstanceTarget;

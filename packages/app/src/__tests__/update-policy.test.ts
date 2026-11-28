@@ -41,6 +41,10 @@ describe("update policy", () => {
     expect(present.status).not.toHaveProperty("updateHold");
     expect((await readHostUpdateStatus(f.env())).detail).not.toHaveProperty("updateHold");
     expect(await command()).toContain("Update hold: present for this checkout");
+    writeFileSync(paths.holdPath, JSON.stringify({ schema: "mono-agent.update-apply-hold.v1", checkoutPath: join(f.root, "removed"),
+      operationId: "fixture-operation", createdAt: "2030-01-02T00:00:00.000Z" }));
+    expect(JSON.parse(await command("--json")).detail.updateHold).toBe("other-checkout");
+    expect(await command()).toContain("Update hold: present for a different checkout");
     writeFileSync(paths.holdPath, "{}");
     expect(JSON.parse(await command("--json")).detail.updateHold).toBe("unreadable");
     expect(await command()).toContain("Update hold: unreadable or unsafe");

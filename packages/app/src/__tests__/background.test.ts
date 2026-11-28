@@ -8,7 +8,7 @@ import { LAUNCHD_LOG_MAX_BYTES } from "../service/launchd/launchd-logs.js";
 import { execFile } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { describe, expect, it, vi } from "vitest";
@@ -1694,64 +1694,93 @@ describe("LaunchAgent private filesystem boundary", () => {
 
 describe("maintainLaunchdController", () => {
   const recoveryKinds = ["unhealthy worker", "snapshot drift", "definition drift", "runtime upgrade"] as const;
-  const checkoutStates = ["complete dirty build", ...checkoutBlockers, "marker replaced during staging", "checkout staging failed"] as const;
+  const checkoutStates = ["complete dirty build", ...checkoutBlockers, "marker replaced during staging",
+    "lock appears during staging", "hold appears during staging", "staging failed with changed fingerprint",
+    "staging failed with unchanged fingerprint", "identity inspection failed", "npm controller"] as const;
   it.each(checkoutStates.flatMap((checkoutState) => recoveryKinds.map((reason) => [checkoutState, reason] as const)))(
-    "%s: %s never adopts an unproven checkout",
+    "%s: %s uses the proven runtime and preserves the expected exit code",
     async (checkoutState, reason) => {
       const f = await updateMaintenanceFixture();
       try {
-        if (checkoutState !== "complete dirty build" && checkoutState !== "marker replaced during staging"
-          && checkoutState !== "checkout staging failed") await f.block(checkoutState);
-        const source = await inspectMaintenanceSource(f.cliPath, f.home);
+        const initialBlocker = checkoutBlockers.find((blocker) => blocker === checkoutState);
+        if (initialBlocker !== undefined) await f.block(initialBlocker);
+        const controllerCli = checkoutState === "npm controller"
+          ? join(f.home, "node_modules", "@mono-agent", "app", "dist", "cli.js") : f.cliPath;
+        if (checkoutState === "npm controller") {
+          await mkdir(dirname(controllerCli), { recursive: true });
+          await writeFile(controllerCli, "// installed controller\n");
+          await f.writeHold(); // npm adoption ignores the hold for a source checkout.
+        }
+        const source = await inspectMaintenanceSource(controllerCli, f.home);
         const privateCliPath = "/home/example/runtimes/helper/dist/cli.js";
         const original = makeTarget({ cliPath: source.kind === "unavailable" ? privateCliPath : source.cliPath,
-          controllerCliPath: f.cliPath });
+          controllerCliPath: controllerCli });
         const target = reason === "definition drift" ? { ...original, environment: { ...original.environment, PATH: "/usr/bin:/bin:/fixture" } } : original;
         const prior = reason === "snapshot drift" ? makeSnapshot(original, "prior") : original.expectedSnapshot!;
         const { runner, calls } = makeRunner({ loaded: true, initialPid: 4321, bootstrapPid: 5432,
           maintenanceLoaded: true, maintenancePid: process.pid, mainPrintOutput: managedLaunchctlPrint(original, { snapshot: prior }) });
         const stage = vi.fn<BackgroundDeps["ensureManagedRuntime"]>(async ({ currentCliPath, nodePath }) => {
-          const isCheckout = currentCliPath === f.cliPath;
-          if (isCheckout && checkoutState === "marker replaced during staging") {
-            await f.writeMarker("2030-01-02T00:00:01.000Z");
+          const isSource = currentCliPath === controllerCli;
+          if (isSource) {
+            if (checkoutState === "marker replaced during staging" || checkoutState === "staging failed with changed fingerprint") {
+              await f.writeMarker("2030-01-02T00:00:01.000Z");
+            }
+            if (checkoutState === "lock appears during staging") await f.block("build lock");
+            if (checkoutState === "hold appears during staging") await f.writeHold();
+            if (checkoutState.startsWith("staging failed")) throw new Error("fixture staging failure");
           }
-          if (isCheckout && checkoutState === "checkout staging failed") throw new Error("fixture changed during copy");
           return {
-            cliPath: isCheckout ? "/home/example/runtimes/checkout/dist/cli.js" : privateCliPath,
+            cliPath: isSource ? "/home/example/runtimes/source/dist/cli.js" : privateCliPath,
             installRoot: "/home/example/runtimes/selected", nodePath, packageVersion: "0.8.1", cliSha256: "b".repeat(64),
-            nodeAbi: "137", verificationMode: "installed", launchProof: isCheckout ? "checkout-proof" : "private-proof",
+            nodeAbi: "137", verificationMode: "installed", launchProof: isSource ? "source-proof" : "private-proof",
           };
         });
-        const inspect = vi.fn(async () => ({ packageVersion: "0.8.1", cliSha256: "b".repeat(64) }));
+        const inspect = vi.fn(async () => {
+          if (checkoutState === "identity inspection failed") throw new Error("fixture identity read failure");
+          return { packageVersion: "0.8.1", cliSha256: "b".repeat(64) };
+        });
         const harness = makeHarness({ runner, currentPid: () => process.pid, inspectManagedRuntimeSourceIdentity: inspect, ensureManagedRuntime: stage,
           list: listReturning(() => calls.some((call) => call[0] === "bootstrap") ? [makeSource(target, { pid: 5432 })] : [
             makeSource(original, { pid: 4321, ...(reason === "unhealthy worker" ? { health: "stale" } : {}), metadata: { backgroundSnapshot: prior } }),
           ]),
         });
         const allowUnattendedStop = vi.fn<NonNullable<BackgroundDeps["allowUnattendedStop"]>>(async () => true);
+        const stableFailure = checkoutState === "staging failed with unchanged fingerprint";
         expect(await maintainLaunchdController(target, { ...harness.deps, allowUnattendedStop }, {
           sourceAvailable: source.kind !== "unavailable",
           ...(source.kind === "checkout" ? { checkoutSource: { ...source, privateCliPath } } : {}),
           controlPoll: POLL, readinessPoll: POLL,
-        }), harness.err.join(" ")).toBe(0);
+        }), harness.err.join(" ")).toBe(stableFailure ? 1 : 0);
         const staged = stage.mock.calls.map(([input]) => input.currentCliPath);
-        const complete = checkoutState === "complete dirty build";
-        const stagedSource = complete || checkoutState === "marker replaced during staging" || checkoutState === "checkout staging failed";
+        const adoptsSource = checkoutState === "complete dirty build" || checkoutState === "npm controller";
+        const stagedSource = initialBlocker === undefined && checkoutState !== "identity inspection failed";
         const repairs = reason !== "runtime upgrade";
-        expect(staged).toEqual(complete ? [f.cliPath] : [...(stagedSource ? [f.cliPath] : []), ...(repairs ? [privateCliPath] : [])]);
-        if (!stagedSource) expect(inspect).not.toHaveBeenCalled();
+        expect(staged).toEqual(adoptsSource ? [controllerCli] : [
+          ...(stagedSource ? [controllerCli] : []), ...(repairs && !stableFailure ? [privateCliPath] : []),
+        ]);
+        if (initialBlocker !== undefined) expect(inspect).not.toHaveBeenCalled();
         const activityReasons = allowUnattendedStop.mock.calls.flatMap(([, request]) => request.reasons);
-        expect(activityReasons.includes("runtime-upgrade")).toBe(complete);
-        if (complete || repairs) {
-          expect(harness.written[0]?.data).toContain(complete ? "checkout-proof" : "private-proof");
-          expect(harness.written[1]?.data).toContain(f.cliPath); // Keep the original controller pinned.
+        expect(activityReasons.includes("runtime-upgrade")).toBe(adoptsSource);
+        if (adoptsSource || (repairs && !stableFailure)) {
+          expect(harness.written[0]?.data).toContain(adoptsSource ? "source-proof" : "private-proof");
+          expect(harness.written[1]?.data).toContain(controllerCli);
         } else {
           expect(harness.written).toEqual([]);
           expect(calls.some(([verb]) => verb === "bootout" || verb === "bootstrap")).toBe(false);
+          expect(runner.isAlive(4321)).toBe(true);
         }
-        // No helper ever claims the build lock, including during staging.
-        if (checkoutState === "build lock") expect((await lstat(f.lockPath)).isSymbolicLink()).toBe(true);
-        else await expect(lstat(f.lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+        const skipLines = harness.err.filter((line) => line.includes("did not use checkout source"));
+        const skipReason = checkoutState === "identity inspection failed" ? "checkout identity unreadable"
+          : checkoutState === "lock appears during staging" ? "build lock present"
+            : checkoutState === "hold appears during staging" ? "update hold present"
+              : checkoutState === "marker replaced during staging" || checkoutState === "staging failed with changed fingerprint"
+                ? "checkout changed during staging" : undefined;
+        expect(skipLines).toHaveLength(skipReason === undefined ? 0 : 1);
+        if (skipReason !== undefined) expect(skipLines[0]).toContain(`${skipReason}.`);
+        if (stableFailure) expect(harness.err.join(" ")).toContain("fixture staging failure");
+        if (checkoutState === "build lock" || checkoutState === "lock appears during staging") {
+          expect((await lstat(f.lockPath)).isSymbolicLink()).toBe(true);
+        } else await expect(lstat(f.lockPath)).rejects.toMatchObject({ code: "ENOENT" });
       } finally {
         await f.cleanup();
       }
@@ -2296,7 +2325,6 @@ describe("maintainLaunchdController", () => {
       readinessPoll: POLL,
     })).toBe(0);
     expect(installationInput).toBe(helperCli);
-    expect(harness.err.join(" ")).toContain("without claiming an upgrade");
     expect(harness.written[1]?.data).toContain(`<string>${originalControllerCli}</string>`);
     expect(runner.isLoaded(target.label)).toBe(true);
   });

@@ -5,14 +5,22 @@ import { readUpdateHold } from "./apply-hold.js";
 import { readBuildAttestation, workspaceRootForControllerCli } from "./install.js";
 import { isErrno, updatePaths } from "./policy.js";
 
+export type CheckoutSourceBlockReason = "controller CLI unavailable" | "build marker missing" | "build marker unsafe"
+  | "build marker malformed" | "build lock present" | "update hold present" | "update hold unreadable"
+  | "update hold changed during inspection" | "checkout changed during staging" | "checkout identity unreadable";
+
+export type CheckoutSourceCheck =
+  | { readonly fingerprint: string; readonly reason?: never }
+  | { readonly fingerprint?: never; readonly reason: CheckoutSourceBlockReason };
+
 type MaintenanceSource =
-  | { readonly kind: "unavailable" }
+  | { readonly kind: "unavailable"; readonly reason?: CheckoutSourceBlockReason }
   | { readonly kind: "unguarded"; readonly cliPath: string }
   | {
       readonly kind: "checkout";
       readonly cliPath: string;
       readonly fingerprint: string;
-      readonly readFingerprint: () => Promise<string | undefined>;
+      readonly readCheckout: () => Promise<CheckoutSourceCheck>;
     };
 
 /** Only source checkout controllers participate in the build/hold protocol. */
@@ -24,32 +32,41 @@ export async function inspectMaintenanceSource(controllerCli: string, homeDir: s
     await stat(cliPath);
     canonicalCli = await realpath(cliPath);
   } catch (error) {
-    if (lexicalCheckout !== undefined || isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR")) {
+    if (lexicalCheckout !== undefined) return { kind: "unavailable", reason: "controller CLI unavailable" };
+    if (isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR")) {
       return { kind: "unavailable" };
     }
     throw error;
   }
   const checkoutRoot = await workspaceRootForControllerCli(canonicalCli);
   if (checkoutRoot === undefined) {
-    return lexicalCheckout === undefined ? { kind: "unguarded", cliPath } : { kind: "unavailable" };
+    return lexicalCheckout === undefined ? { kind: "unguarded", cliPath } : { kind: "unavailable", reason: "controller CLI unavailable" };
   }
   const paths = updatePaths(homeDir);
-  const readFingerprint = async (): Promise<string | undefined> => {
+  const readCheckout = async (): Promise<CheckoutSourceCheck> => {
     try {
-      if (!(await lstat(cliPath)).isFile() || await realpath(cliPath) !== canonicalCli) return undefined;
+      if (!(await lstat(cliPath)).isFile() || await realpath(cliPath) !== canonicalCli) {
+        return { reason: "controller CLI unavailable" };
+      }
       const hold = await readUpdateHold(paths, checkoutRoot);
-      if (hold.state === "present" || hold.state === "unreadable") return undefined;
-      const build = (await readBuildAttestation(checkoutRoot)).fingerprint;
-      if (build === undefined) return undefined;
+      if (hold.state === "present") return { reason: "update hold present" };
+      if (hold.state === "unreadable") return { reason: "update hold unreadable" };
+      const build = await readBuildAttestation(checkoutRoot);
+      if (build.fingerprint === undefined) {
+        const reason = build.attestation.state === "unattested" ? build.attestation.reason : "unsafe";
+        return { reason: reason === "building" ? "build lock present" : `build marker ${reason}` };
+      }
       const after = await readUpdateHold(paths, checkoutRoot);
-      if (hold.state !== after.state || hold.fingerprint !== after.fingerprint) return undefined;
-      return `${build}:${after.fingerprint ?? "absent"}`;
+      if (after.state === "present") return { reason: "update hold present" };
+      if (after.state === "unreadable") return { reason: "update hold unreadable" };
+      if (hold.state !== after.state || hold.fingerprint !== after.fingerprint) return { reason: "update hold changed during inspection" };
+      return { fingerprint: `${build.fingerprint}:${after.fingerprint ?? "absent"}` };
     } catch {
-      return undefined;
+      return { reason: "controller CLI unavailable" };
     }
   };
-  const fingerprint = await readFingerprint();
-  return fingerprint === undefined
-    ? { kind: "unavailable" }
-    : { kind: "checkout", cliPath, fingerprint, readFingerprint };
+  const first = await readCheckout();
+  return first.fingerprint === undefined
+    ? { kind: "unavailable", reason: first.reason }
+    : { kind: "checkout", cliPath, fingerprint: first.fingerprint, readCheckout };
 }

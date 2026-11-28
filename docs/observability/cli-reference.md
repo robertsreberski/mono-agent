@@ -111,8 +111,9 @@ mono-agent update auto-check enable
   request never hold a check back; an attempt time more than a few seconds in
   the future (beyond five seconds of clock skew) is ignored. Fetches never prune, never follow tags, ignore configured refmaps,
   and allow only the approved endpoint's transport (`GIT_ALLOW_PROTOCOL`). Git
-  children run in their own process group, which ends with its leader and on
-  Ctrl-C.
+  children run in their own process group. While the leader is running, a
+  deadline, output overflow, cancellation, or Ctrl-C kills the group. A
+  helper process that outlives its leader is not signalled.
 
 `status` exits `0`; `check` exits `1` when the refresh failed (the last known
 result stays visible, marked stale) and `0` for `recently_checked`; usage
@@ -342,7 +343,10 @@ runtime when the checkout lacks a valid root build marker, a provenance build
 is in progress, or an update hold applies (including unreadable hold state).
 It keeps a healthy worker running when the only change would be an upgrade.
 A complete dirty development build is still eligible; the helper rechecks
-before adopting the staged runtime and does not take the build lock.
+before adopting the staged runtime and does not take the build lock. A controller
+at `packages/app/dist/cli.js` in a possible workspace still requires the guard
+if the root manifest is nameless or unreadable. The macOS system log records one
+reason per skipped checkout tick under the `mono-agent-maintenance` tag.
 
 Busy size checks record `deferred-busy` without waking the helper or increasing
 the request cooldown. Retries reuse the five-minute worker monitor and hourly

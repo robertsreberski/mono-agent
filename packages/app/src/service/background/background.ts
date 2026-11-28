@@ -5,6 +5,8 @@ import {
 } from "../launchd/launchd-maintenance-activity.js";
 import { dirname, resolve } from "node:path";
 
+import type { CheckoutSourceBlockReason } from "../update/maintenance-source.js";
+
 import type { TraceSourceListItem } from "@mono-agent/observability";
 
 import {
@@ -148,6 +150,7 @@ async function maintainLaunchdControllerWithLifecycleLease(
       } catch (error) {
         const checkout = options.checkoutSource;
         if (checkout === undefined) throw error;
+        await reportCheckoutSourceSkip(deps, "checkout identity unreadable");
         sourceAvailable = false;
         recoveryTarget = { ...target, cliPath: checkout.privateCliPath };
       }
@@ -195,7 +198,6 @@ async function maintainLaunchdControllerWithLifecycleLease(
     } else {
       const preflightCode = await options.recoveryPreflight?.() ?? 0;
       if (preflightCode !== 0) return preflightCode;
-      if (!sourceAvailable) reportPrivateRecovery(target, deps);
       const recovered = await ensureBackgroundReadyUnlocked(
         recoveryTarget,
         deps,
@@ -227,10 +229,15 @@ async function maintainLaunchdControllerWithLifecycleLease(
     : resultCode;
 }
 
-function reportPrivateRecovery(target: InstanceTarget, deps: BackgroundDeps): void {
-  deps.stderr(ui.style.dim(
-    `The original controller CLI is unavailable or the checkout is not safe to adopt; recovering ${target.label} from the helper's private closure without claiming an upgrade.`,
-  ) + "\n");
+/** One fixed diagnostic per skipped checkout; the helper's stdout/stderr normally go to /dev/null. */
+export async function reportCheckoutSourceSkip(deps: BackgroundDeps, reason: CheckoutSourceBlockReason): Promise<void> {
+  const message = `Scheduled recovery did not use checkout source: ${reason}.`;
+  try {
+    if (deps.logCheckoutSourceSkip === undefined) deps.stderr(ui.style.dim(message) + "\n");
+    else await deps.logCheckoutSourceSkip(message);
+  } catch {
+    // Diagnostic failures must not affect recovery or produce another line.
+  }
 }
 
 function managedWorkerDefinitionMatchesTarget(
@@ -470,18 +477,21 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
       // Do not copy from a checkout already known to have changed during
       // preflight. After staging, reject any new build window before touching
       // launchd; the immutable staged cache need not (and must not) be removed.
-      if (await checkout.readFingerprint() === checkout.fingerprint) {
+      let checked = await checkout.readCheckout();
+      if (checked.fingerprint === checkout.fingerprint) {
         try {
           runtime = await stage(target);
         } catch (error) {
-          // The closure copier may detect drift before it can return a staged
-          // result. An unprovable checkout must not block private recovery.
-          deps.stderr(ui.style.dim(`Scheduled checkout staging failed: ${maintenanceErrorMessage(error)}`) + "\n");
+          checked = await checkout.readCheckout();
+          // Unchanged provenance means an ordinary runtime failure, not a
+          // blocked upgrade. Keep the interactive/base failure and exit code.
+          if (checked.fingerprint === checkout.fingerprint) throw error;
         }
+        if (runtime !== undefined) checked = await checkout.readCheckout();
       }
-      if (runtime === undefined || await checkout.readFingerprint() !== checkout.fingerprint) {
+      if (runtime === undefined || checked.fingerprint !== checkout.fingerprint) {
+        await reportCheckoutSourceSkip(deps, checked.reason ?? "checkout changed during staging");
         if (checkout.upgradeOnly) return { ok: false, action: "start", reason: "source-blocked" };
-        reportPrivateRecovery(target, deps);
         runtime = await stage({ ...target, cliPath: checkout.privateCliPath });
         const activity = options.unattendedMaintenance;
         if (activity !== undefined) {

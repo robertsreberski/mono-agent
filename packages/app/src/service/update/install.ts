@@ -100,8 +100,8 @@ export async function workspaceRootForControllerCli(cliPath: string): Promise<st
   if (await pathPresent(join(root, BUILD_LOCK_FILENAME)) || await pathPresent(join(root, BUILD_MARKER_FILENAME))) return root;
   if (!await pathPresent(join(root, ".git")) && !await pathPresent(join(root, "pnpm-workspace.yaml"))) return undefined;
   const manifest = await readJsonObject(join(root, "package.json"));
-  // A different known workspace can vendor an app at the same path. An
-  // unreadable manifest in a possible mono-agent workspace is not such proof.
+  // A different known workspace can vendor an app at the same path. A
+  // nameless or unreadable manifest in this layout still requires the guard.
   return typeof manifest?.name === "string" && manifest.name !== "mono-agent" ? undefined : root;
 }
 
