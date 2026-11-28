@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { request } from "node:http";
 import { startWebServer } from "../server.js";
 import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateStatus } from "../contracts.js";
 
@@ -121,6 +122,63 @@ describe("host update routes", () => {
       expect((await first).status).toBe(200);
       expect((await second).status).toBe(200);
       expect(runs).toHaveBeenCalledTimes(1);
+    } finally { await server.stop(); }
+  });
+
+  it("rejects query strings, read bodies and non-JSON or empty check bodies before reaching the adapter", async () => {
+    const ready: WebHostUpdate = { state: "ready", status };
+    const adapter = { status: vi.fn(async () => ready), check: vi.fn(async () => ({ update: ready, checkError: null })), checking: vi.fn(() => false) };
+    const { server, origin, url } = await serve(adapter);
+    const raw = (method: string, path: string, headers: Record<string, string>, body?: string) =>
+      new Promise<{ status: number; cacheControl: string | undefined }>((resolve, reject) => {
+        const target = new URL(path);
+        const req = request({ host: target.hostname, port: target.port, path: path.slice(target.origin.length), method, headers }, (res) => {
+          res.resume();
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, cacheControl: res.headers["cache-control"] }));
+        });
+        req.on("error", reject);
+        if (body !== undefined) req.write(body);
+        req.end();
+      });
+    try {
+      const readHeaders = { "X-Mono-Agent-Web-Origin": origin };
+      const postHeaders = { Origin: origin, "Content-Type": "application/json" };
+      const rejected = [
+        await raw("GET", `${url}?refresh=1`, readHeaders),
+        await raw("GET", `${url}?`, readHeaders),
+        await raw("GET", url, { ...readHeaders, "Content-Type": "application/json", "Content-Length": "2" }, "{}"),
+        await raw("POST", `${url}/check?force=1`, { ...postHeaders, "Content-Length": "2" }, "{}"),
+        await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "0" }),
+        await raw("POST", `${url}/check`, { Origin: origin, "Content-Type": "text/plain", "Content-Length": "2" }, "{}"),
+        await raw("POST", `${url}/check`, { Origin: origin, "Content-Length": "2" }, "{}"),
+        await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "4" }, "null"),
+        await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "1" }, "{"),
+      ];
+      for (const response of rejected) {
+        expect(response.status).toBe(400);
+        expect(response.cacheControl).toContain("no-store");
+      }
+      expect(adapter.status).not.toHaveBeenCalled();
+      expect(adapter.check).not.toHaveBeenCalled();
+      expect((await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "2" }, "{}")).status).toBe(200);
+      expect(adapter.check).toHaveBeenCalledTimes(1);
+    } finally { await server.stop(); }
+  });
+
+  it("maps a synchronous adapter throw to the fixed 503", async () => {
+    const adapter: WebHostUpdateAdapter = {
+      status: () => { throw new Error("/home/morgan/private"); },
+      check: () => { throw new Error("/home/morgan/private"); },
+      checking: () => false,
+    };
+    const { server, origin, url } = await serve(adapter);
+    try {
+      const read = await fetch(url, { headers: { "X-Mono-Agent-Web-Origin": origin } });
+      expect(read.status).toBe(503);
+      expect(await read.text()).not.toContain("/home/morgan");
+      const check = await fetch(`${url}/check`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
+      expect(check.status).toBe(503);
+      expect(check.headers.get("cache-control")).toContain("no-store");
     } finally { await server.stop(); }
   });
 });

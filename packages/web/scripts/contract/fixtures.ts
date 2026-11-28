@@ -141,6 +141,7 @@ export const FIXTURES = [
     availability: { state: "not-available", reason: "stable_behind_installed", message: "Stable v1.2.0 is behind the installed build; downgrades are never offered." },
     changes: { kind: "unavailable", code: "not_offered", reason: "Stable v1.2.0 is behind the installed build; downgrades are never offered." } } }, checking: true }),
   fixture("host-update-unsupported", "ApiHostUpdate", { update: { state: "unsupported", reason: "not_managed" }, checking: false }),
+  fixture("host-update-unverified", "ApiHostUpdate", { update: { state: "unsupported", reason: "controller_unverified" }, checking: false }),
   fixture("host-update-check-failed", "ApiHostUpdateCheck", { update: { state: "ready", status: { ...hostUpdateStatus, stale: true, staleReason: "check_failed",
     error: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at } } }, checking: false,
     checkError: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at } }),

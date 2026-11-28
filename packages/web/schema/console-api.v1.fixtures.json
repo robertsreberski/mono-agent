@@ -1011,6 +1011,17 @@
       }
     },
     {
+      "name": "host-update-unverified",
+      "type": "ApiHostUpdate",
+      "value": {
+        "update": {
+          "state": "unsupported",
+          "reason": "controller_unverified"
+        },
+        "checking": false
+      }
+    },
+    {
       "name": "host-update-check-failed",
       "type": "ApiHostUpdateCheck",
       "value": {

@@ -320,6 +320,11 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
 
   registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);
+  // Before body parsing, so even a malformed-body rejection is never cached.
+  app.use("/api/v1/host/update", (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    next();
+  });
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
 
   app.get("/healthz", (_req, res) => {
@@ -478,18 +483,31 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // Host update view. Reads are cached host state (no network, no git fetch);
   // only the explicit POST refreshes. Same exact-origin rules as restart.
   const hostUpdate = options.hostUpdate;
-  app.use("/api/v1/host/update", (_req, res, next) => {
-    res.setHeader("Cache-Control", "private, no-store, max-age=0");
-    next();
-  });
+  const strictHostUpdateRequest = (req: Request, bodyRequired: boolean): void => {
+    if (req.originalUrl.includes("?")) {
+      throw new WebConsoleError("invalid_request", "The host update routes take no query parameters.", 400);
+    }
+    const length = req.headers["content-length"];
+    const hasBody = req.headers["transfer-encoding"] !== undefined || (length !== undefined && Number(length) > 0);
+    if (!bodyRequired) {
+      if (hasBody) throw new WebConsoleError("invalid_request", "A host update read takes no body.", 400);
+      return;
+    }
+    if (!hasBody || req.is("application/json") === false || req.body === null || typeof req.body !== "object"
+      || Array.isArray(req.body) || Object.keys(req.body as object).length !== 0) {
+      throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
+    }
+  };
   app.get("/api/v1/host/update", (req, res, next) => {
     try {
+      strictHostUpdateRequest(req, false);
       sameOriginRead(req);
       if (hostUpdate === undefined) {
         res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false } satisfies WebHostUpdateView);
         return;
       }
-      void trackOperation(hostUpdate.status(), activeOperations)
+      // Inside the promise boundary: a synchronous adapter throw maps to the fixed 503 too.
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate.status()), activeOperations)
         .then((update) => res.json({ update, checking: hostUpdate.checking() } satisfies WebHostUpdateView))
         .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update status is unavailable.", 503)));
     } catch (error) { next(error); }
@@ -497,15 +515,12 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   app.post("/api/v1/host/update/check", (req, res, next) => {
     try {
       exactRequestOrigin(req);
-      if (req.body === null || typeof req.body !== "object" || Array.isArray(req.body)
-        || Object.keys(req.body as object).length !== 0) {
-        throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
-      }
+      strictHostUpdateRequest(req, true);
       if (hostUpdate === undefined) {
         res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false, checkError: null } satisfies WebHostUpdateCheckResult);
         return;
       }
-      void trackOperation(hostUpdate.check(), activeOperations)
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate.check()), activeOperations)
         .then((outcome) => res.json({ update: outcome.update, checking: false, checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
         .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update check could not run.", 503)));
     } catch (error) { next(error); }

@@ -6100,7 +6100,8 @@
               "type": "string",
               "enum": [
                 "not_managed",
-                "controller_unrecorded"
+                "controller_unrecorded",
+                "controller_unverified"
               ]
             }
           },
