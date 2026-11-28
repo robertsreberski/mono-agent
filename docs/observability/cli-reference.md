@@ -100,9 +100,10 @@ mono-agent update auto-check enable
   attempt record under the check lock; within 60 seconds of an outbound
   attempt for the same channel, trust and build inputs, another check (from
   the CLI or any console, successful or failed) does no upstream work, reports
-  `recently_checked`, and shows the latest result. Switching channel, checks
-  that need no upstream request and attempt times in the future never hold a
-  check back. Fetches never prune, never follow tags, ignore configured refmaps,
+  `recently_checked`, and shows the latest result (or says to retry shortly
+  when there is none yet). Switching channel and checks that need no upstream
+  request never hold a check back; an attempt time more than a few seconds in
+  the future (beyond five seconds of clock skew) is ignored. Fetches never prune, never follow tags, ignore configured refmaps,
   and allow only the approved endpoint's transport (`GIT_ALLOW_PROTOCOL`). Git
   children run in their own process group, which ends with its leader and on
   Ctrl-C.
