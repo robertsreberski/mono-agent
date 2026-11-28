@@ -26,22 +26,25 @@ it("round-trips two same-version builds over real operator HTTP to bootstrap", a
   const root = await temporaryRoot();
   const a = await startTuiAdapter({ port: 0, responder, info: { build: first } });
   const b = await startTuiAdapter({ port: 0, responder, info: { build: second } });
-  const invalid = [undefined, { ...first, closureId: "xyz" }, { ...first, extra: "x".repeat(MAX_INFO_BUILD_BYTES) }];
-  const names = ["legacy", "malformed", "oversized"];
-  const legacy = createServer((req, res) => {
-    const index = names.indexOf(req.url?.split("/")[1] ?? "");
+  const fixtures = new Map<string, unknown>([
+    ["legacy", undefined],
+    ["malformed", { ...first, closureId: "xyz" }],
+    ["oversized", { ...first, version: `1.2.3+${"x".repeat(MAX_INFO_BUILD_BYTES)}` }],
+    ["future", { ...first, extra: "x".repeat(MAX_INFO_BUILD_BYTES) }],
+  ]);
+  const mixedVersions = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ schema: 1, pid: process.pid, startedAt, build: invalid[index] }));
+    res.end(JSON.stringify({ schema: 1, pid: process.pid, startedAt, build: fixtures.get(req.url?.split("/")[1] ?? "") }));
   });
   try {
-    await new Promise<void>((resolve) => legacy.listen(0, "127.0.0.1", resolve));
-    const address = legacy.address();
+    await new Promise<void>((resolve) => mixedVersions.listen(0, "127.0.0.1", resolve));
+    const address = mixedVersions.address();
     if (address === null || typeof address === "string") throw new Error("Missing fixture address");
     const source = (name: string) => discovered(name, `http://127.0.0.1:${address.port}/${name}`);
     expect(await new OperatorClient({ baseUrl: a.baseUrl }).info()).toMatchObject({ build: first });
     const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "web"), build: first,
       discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [
-        discovered("a", a.baseUrl), discovered("b", b.baseUrl), ...names.map(source), discovered("offline"),
+        discovered("a", a.baseUrl), discovered("b", b.baseUrl), ...Array.from(fixtures.keys(), source), discovered("offline"),
       ] });
     try {
       const response = await fetch(`${web.url}api/v1/bootstrap`);
@@ -51,7 +54,9 @@ it("round-trips two same-version builds over real operator HTTP to bootstrap", a
       expect(result.console.build).toEqual(first);
       expect(agents.get("a")?.build).toEqual(first);
       expect(agents.get("b")?.build).toEqual(second);
-      for (const name of names) {
+      expect(agents.get("future")).toMatchObject({ status: "online" });
+      expect(agents.get("future")?.build).toEqual(first);
+      for (const name of ["legacy", "malformed", "oversized"]) {
         expect(agents.get(name)?.status).toBe("online");
         expect(agents.get(name)).not.toHaveProperty("build");
       }
@@ -59,7 +64,7 @@ it("round-trips two same-version builds over real operator HTTP to bootstrap", a
       expect(agents.get("offline")).not.toHaveProperty("build");
     } finally { await web.stop(); }
   } finally {
-    await Promise.all([a.stop(), b.stop(), new Promise<void>((resolve) => legacy.close(() => resolve()))]);
+    await Promise.all([a.stop(), b.stop(), new Promise<void>((resolve) => mixedVersions.close(() => resolve()))]);
     await rm(root, { recursive: true, force: true });
   }
 });

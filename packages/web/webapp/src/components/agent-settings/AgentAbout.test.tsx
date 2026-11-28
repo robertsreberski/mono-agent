@@ -6,11 +6,41 @@ import { AgentAbout } from "./AgentSection";
 
 const build = { version: "1.2.3", commit: "a".repeat(40), sourceState: "clean" } as const;
 
-it("shows different same-version commits and marks a dirty agent build", () => {
-  render(<AgentAbout agent={agent("sample", { build: { ...build, commit: "b".repeat(40), sourceState: "dirty" } })} consoleBuild={build} />);
-  expect(screen.getByText("1.2.3 · bbbbbbbb · modified")).toHaveAttribute("title", "b".repeat(40));
+it("compares full same-version commits", () => {
+  const otherCommit = `${"a".repeat(39)}b`;
+  render(<AgentAbout agent={agent("sample", { build: { ...build, commit: otherCommit } })} consoleBuild={build} />);
+  expect(screen.getByTitle(otherCommit)).toHaveTextContent("1.2.3 · aaaaaaaa");
+  expect(screen.getByText("Differs from console")).toBeVisible();
+});
+
+it("marks a dirty build and shows a mismatch even at the same commit", () => {
+  render(<AgentAbout agent={agent("sample", { build: { ...build, sourceState: "dirty" } })} consoleBuild={build} />);
+  expect(screen.getByText("1.2.3 · aaaaaaaa · modified")).toHaveAttribute("title", build.commit);
   expect(screen.getByText("1.2.3 · aaaaaaaa")).toBeVisible();
   expect(screen.getByText("Differs from console")).toBeVisible();
+});
+
+it("reports differing package versions without known commits", () => {
+  render(<AgentAbout agent={agent("sample", { build: { version: "1.2.4" } })} consoleBuild={{ version: build.version }} />);
+  expect(screen.getByText("Differs from console")).toBeVisible();
+});
+
+const runtimeBuild = { ...build, closureId: "b".repeat(16), nodeAbi: "137" };
+const otherRuntime = { closureId: "c".repeat(16), nodeAbi: "138" };
+
+it("ignores closure and ABI differences when framework commits are equal", () => {
+  render(<AgentAbout agent={agent("sample", { build: runtimeBuild })} consoleBuild={{ ...build, ...otherRuntime }} />);
+  expect(screen.getAllByText("1.2.3 · aaaaaaaa")).toHaveLength(2);
+  expect(screen.queryByText("Differs from console")).toBeNull();
+});
+
+it.each(["agent", "console"])("does not infer a commit mismatch when the %s lacks a commit", (unknownSide) => {
+  const missingCommit = { version: build.version, ...otherRuntime };
+  const current = unknownSide === "agent" ? missingCommit : runtimeBuild;
+  const console = unknownSide === "console" ? missingCommit : runtimeBuild;
+  render(<AgentAbout agent={agent("sample", { build: current })} consoleBuild={console} />);
+  expect(screen.getByText("1.2.3 · cccccccc")).toBeVisible();
+  expect(screen.queryByText("Differs from console")).toBeNull();
 });
 
 it("does not infer a mismatch from an absent or incomparable observation", () => {

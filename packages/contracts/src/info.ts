@@ -9,7 +9,7 @@ export interface BuildIdentity {
   readonly nodeAbi?: string;
 }
 
-/** Byte budget for the entire optional `/v1/info.build` field. */
+/** Byte budget for the allowlisted projection of `/v1/info.build`. */
 export const MAX_INFO_BUILD_BYTES = 512;
 
 /** Drop invalid identities and project only the public keys, even on newer senders. */
@@ -22,15 +22,15 @@ export function parseBuildIdentity(value: unknown): BuildIdentity | undefined {
       || (commit !== undefined && (typeof commit !== "string" || !/^[0-9a-f]{40}$/u.test(commit)))
       || (sourceState !== undefined && sourceState !== "clean" && sourceState !== "dirty")
       || (closureId !== undefined && (typeof closureId !== "string" || !/^[0-9a-f]{16}$/u.test(closureId)))
-      || (nodeAbi !== undefined && (typeof nodeAbi !== "string" || !/^\d{1,8}$/u.test(nodeAbi)))
-      || Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_INFO_BUILD_BYTES) return undefined;
-    return {
+      || (nodeAbi !== undefined && (typeof nodeAbi !== "string" || !/^\d{1,8}$/u.test(nodeAbi)))) return undefined;
+    const build: BuildIdentity = {
       version,
       ...(commit === undefined ? {} : { commit }),
       ...(sourceState === undefined ? {} : { sourceState }),
       ...(closureId === undefined ? {} : { closureId }),
       ...(nodeAbi === undefined ? {} : { nodeAbi }),
     };
+    return Buffer.byteLength(JSON.stringify(build), "utf8") <= MAX_INFO_BUILD_BYTES ? build : undefined;
   } catch {
     // A malformed host-provided field must not take down the liveness probe.
     return undefined;

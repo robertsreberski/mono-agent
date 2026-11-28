@@ -77,11 +77,11 @@ export function BuildRow({ label, build, differs = false }: {
 
 function buildsDiffer(agent: Build, console: Build): boolean {
   if (agent === undefined || console === undefined) return false;
+  // Closure contents (including agent plugins) and Node ABI describe the
+  // deployment, not a difference in framework source.
   if (agent.version !== console.version) return true;
   return (agent.commit !== undefined && console.commit !== undefined && agent.commit !== console.commit)
-    || (agent.sourceState !== undefined && console.sourceState !== undefined && agent.sourceState !== console.sourceState)
-    || (agent.closureId !== undefined && console.closureId !== undefined && agent.closureId !== console.closureId)
-    || (agent.nodeAbi !== undefined && console.nodeAbi !== undefined && agent.nodeAbi !== console.nodeAbi);
+    || (agent.sourceState !== undefined && console.sourceState !== undefined && agent.sourceState !== console.sourceState);
 }
 
 export function AgentAbout({ agent, consoleBuild }: { readonly agent: AgentSummary; readonly consoleBuild: Build }) {

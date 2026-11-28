@@ -9,8 +9,8 @@ describe("operator build identity", () => {
   it.each([
     ["legacy", undefined, undefined],
     ["malformed", { ...build, commit: "not a commit" }, undefined],
-    ["oversized", { ...build, extra: "a".repeat(MAX_INFO_BUILD_BYTES) }, undefined],
-    ["valid", { ...build, extra: "not part of the contract" }, build],
+    ["oversized allowlisted field", { ...build, version: `1.2.3+${"a".repeat(MAX_INFO_BUILD_BYTES)}` }, undefined],
+    ["valid with a large future field", { ...build, future: "a".repeat(MAX_INFO_BUILD_BYTES) }, build],
   ])("keeps a %s build field from affecting liveness", async (_label, input, expected) => {
     const adapter = await startTuiAdapter({ port: 0, responder: { respond: async () => ({ text: "ok" }) },
       info: { label: "Fixture", ...(input === undefined ? {} : { build: input }) } satisfies TuiAdapterInfo });

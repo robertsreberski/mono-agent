@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Show the running agent and console builds in Agent settings, with a hint
-  when the available identities differ, even at the same package version.
+  when package versions, known commits, or known source states differ.
 
 - End Pi turns after successful `SuggestReplies`, `ProposeRestart`, or
   `PublishReplyFile` batches that contain only those app-owned tools. Deliver
