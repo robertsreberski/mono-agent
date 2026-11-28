@@ -30,6 +30,12 @@ export interface BoundedProcessOptions {
   readonly maxStderrBytes?: number;
   /** Abort kills the process group and settles with code 130. */
   readonly signal?: AbortSignal;
+  /**
+   * Keep only the LAST `maxOutputBytes` of stdout (and `maxStderrBytes` of
+   * stderr) instead of aborting on overflow; `truncated` reports the loss.
+   * For long-running build children whose output is only a diagnostic tail.
+   */
+  readonly tail?: boolean;
 }
 
 const activeGroups = new Set<ChildProcess>();
@@ -117,8 +123,29 @@ export function runBoundedProcess(
       abort();
     }, options.timeoutMs);
 
+    const keepTail = (buffers: Buffer[], chunk: Buffer, limit: number, size: number): number => {
+      buffers.push(chunk);
+      let total = size + chunk.length;
+      while (total > limit && buffers.length > 0) {
+        const excess = total - limit;
+        const first = buffers[0]!;
+        if (first.length <= excess) {
+          buffers.shift();
+          total -= first.length;
+        } else {
+          buffers[0] = first.subarray(excess);
+          total -= excess;
+        }
+        truncated = true;
+      }
+      return total;
+    };
     child.stdout?.on("data", (chunk: Buffer) => {
       if (settled) return;
+      if (options.tail === true) {
+        stdoutBytes = keepTail(stdout, chunk, options.maxOutputBytes, stdoutBytes);
+        return;
+      }
       if (stdoutBytes + chunk.length > options.maxOutputBytes) {
         stdout.push(chunk.subarray(0, options.maxOutputBytes - stdoutBytes));
         stdoutBytes = options.maxOutputBytes;
@@ -130,7 +157,12 @@ export function runBoundedProcess(
       stdoutBytes += chunk.length;
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      if (settled || stderrBytes >= maxStderrBytes) return;
+      if (settled) return;
+      if (options.tail === true) {
+        stderrBytes = keepTail(stderr, chunk, maxStderrBytes, stderrBytes);
+        return;
+      }
+      if (stderrBytes >= maxStderrBytes) return;
       const kept = chunk.subarray(0, maxStderrBytes - stderrBytes);
       stderr.push(kept);
       stderrBytes += kept.length;

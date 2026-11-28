@@ -84,8 +84,9 @@ async function authenticatedRun(
   const uid = process.getuid();
   const runner = makeLaunchctlRunner();
   const now = (): Date => new Date();
+  let running: import("./service/update/apply-journal.js").ApplyJournal;
   try {
-    await authenticateUpdaterRunner({
+    running = await authenticateUpdaterRunner({
       paths,
       runner,
       uid,
@@ -100,6 +101,11 @@ async function authenticatedRun(
     throw error;
   }
   note("authenticated; journal running");
+  if (running.plan !== undefined) {
+    return await planRun(running.plan, paths, homeDir, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
+  }
+  // PHASE-1 HARNESS PATH ONLY (target: null): replace the web console from the
+  // runner's own closure. By the end of 3b the runner has no harness-only branch.
   const buildStarted = performance.now();
   // Inside a managed closure this verifies the whole closure (re-hashes every
   // installed file); its duration is logged because it precedes web:restarting.
@@ -171,4 +177,56 @@ if (process.argv[1] !== undefined && basename(process.argv[1]) === UPDATE_APPLY_
       process.stderr.write(`[error] Updater runner refused or failed: ${error instanceof Error ? error.message : String(error)}\n`);
       process.exitCode = 1;
     });
+}
+
+/** Phase 2: build in place, then end the operation (service cutover arrives in phase 3). */
+async function planRun(
+  plan: import("./service/update/apply-plan.js").ApplyPlan,
+  paths: import("./service/update/policy.js").UpdatePaths,
+  homeDir: string,
+  note: (message: string) => void,
+  mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>,
+): Promise<number> {
+  const [{ runApplyBuild }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { acquireFilesystemLifecycleLock }, { launchdPathsFor }, { withApplyPhase, boundedDetail }] = await Promise.all([
+    import("./service/update/apply-build.js"),
+    import("./service/update/git.js"),
+    import("./service/update/bounded-process.js"),
+    import("./service/launchd/launchd-lifecycle-lock.js"),
+    import("./service/launchd/launchd.js"),
+    import("./service/update/apply-journal.js"),
+  ]);
+  const now = (): Date => new Date();
+  const logged = async (change: Parameters<typeof mutate>[0]) => {
+    const next = await mutate(change);
+    note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
+    return next;
+  };
+  const result = await runApplyBuild({
+    paths,
+    plan,
+    now,
+    homeDir,
+    note,
+    mutate: logged,
+    git: createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir)),
+    run: async (argv, options) => await runBoundedProcess(argv[0]!, argv.slice(1), options),
+    drain: async (label, timeoutMs) => {
+      const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, homeDir) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
+      if (release === undefined) return false;
+      await release();
+      return true;
+    },
+  });
+  const at = now().toISOString();
+  const final = await logged((journal) => {
+    const phased = result.ok ? journal : withApplyPhase(journal, "build:failed", at, {}, `${result.step}: ${result.detail}`);
+    return withApplyPhase(phased, "terminal", at, {
+      state: "terminal",
+      outcome: result.ok
+        ? { result: "succeeded", at, detail: result.built ? "built in place; services are not restarted in this version" : "already built; services are not restarted in this version" }
+        : { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. The checkout was left where it stopped with an invalid build marker; running services were not touched. Run apply again or build manually.`) },
+    });
+  });
+  note(`outcome ${final.outcome?.result ?? "none"}`);
+  return result.ok ? 0 : 1;
 }
