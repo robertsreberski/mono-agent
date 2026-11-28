@@ -1,0 +1,350 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
+import { ensurePrivateUpdatesDirectory, updatePaths, withUpdateLock } from "../service/update/policy.js";
+import {
+  checkoutSnapshot,
+  createUpdateFixture,
+  fakeMetadata,
+  recordingGit,
+  STARTING_VERSION,
+} from "./fixtures/update-check-fixture.js";
+import type { FakeMetadataCalls, UpdateFixture } from "./fixtures/update-check-fixture.js";
+
+const fixtures: UpdateFixture[] = [];
+function fixture(): UpdateFixture {
+  const created = createUpdateFixture();
+  fixtures.push(created);
+  return created;
+}
+afterEach(() => {
+  for (const created of fixtures.splice(0)) created.cleanup();
+});
+
+describe("update check — nightly on a source checkout", () => {
+  it("reports same-version SHA drift as behind, with the exact bounded commit range", async () => {
+    const f = fixture();
+    const built = f.git(f.checkout, "rev-parse", "HEAD");
+    f.writeMarker(built);
+    f.writePolicy();
+    f.publish("fix: tighten retry budget");
+    const tip = f.publish("feat: \u001b[31mcolourful\u001b[0m subject\u202e");
+
+    const outcome = await runHostUpdateCheck(f.env());
+    expect(outcome.error).toBeNull();
+    const status = outcome.report.status;
+    expect(status.install.packageVersion).toBe(STARTING_VERSION);
+    expect(status.target).toEqual({ channel: "nightly", ref: "main", commit: tip });
+    expect(status.relation).toBe("behind");
+    expect(status.availability).toEqual({ state: "available" });
+    expect(status.rollout.targetBuilt).toBe(false);
+    expect(status.changes).toMatchObject({ kind: "commits", from: built, to: tip, total: 2, truncated: false });
+    const subjects = status.changes?.kind === "commits" ? status.changes.commits.map((commit) => commit.subject) : [];
+    expect(subjects).toEqual(["feat: colourful subject", "fix: tighten retry budget"]);
+    expect(status.stale).toBe(false);
+    expect(status.lastCheckedAt).not.toBeNull();
+  });
+
+  it("caps the listed commits and reports truncation", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    for (let index = 0; index < 55; index += 1) f.commitIn(f.work, `chore: step ${String(index)}`);
+    f.git(f.work, "push", "-q", "origin", "main");
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.changes).toMatchObject({ kind: "commits", total: 55, truncated: true });
+    expect(status.changes?.kind === "commits" ? status.changes.commits.length : 0).toBe(50);
+  });
+
+  it("reports equal as up to date with the target already built", async () => {
+    const f = fixture();
+    f.publish("feat: newest");
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.relation).toBe("equal");
+    expect(status.availability).toEqual({ state: "up-to-date" });
+    expect(status.changes).toEqual({ kind: "none" });
+    expect(status.rollout).toEqual({ targetBuilt: true, restart: { state: "unknown", reason: "build_identity_unavailable" } });
+  });
+
+  it("reports an unpublished local build as ahead", async () => {
+    const f = fixture();
+    f.writePolicy();
+    f.writeMarker(f.commitIn(f.checkout, "wip: local only"));
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.relation).toBe("ahead");
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "installed_ahead" });
+  });
+
+  it("reports a diverged build", async () => {
+    const f = fixture();
+    f.writePolicy();
+    f.writeMarker(f.commitIn(f.checkout, "wip: local only"));
+    f.publish("feat: upstream moved on");
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.relation).toBe("diverged");
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "diverged" });
+    expect(status.changes?.kind).toBe("unavailable");
+  });
+
+  it("does not compare a dirty build", async () => {
+    const f = fixture();
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"), "dirty");
+    f.publish("feat: newer");
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.install.build).toMatchObject({ state: "attested", sourceState: "dirty" });
+    expect(status.relation).toBe("dirty");
+    expect(status.availability).toMatchObject({ state: "unknown", reason: "dirty_build" });
+  });
+
+  it("treats a missing or malformed provenance marker as unattested", async () => {
+    const f = fixture();
+    f.writePolicy();
+    let status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.install.build).toEqual({ state: "unattested", reason: "missing" });
+    expect(status.relation).toBe("unattested");
+    expect(status.availability).toMatchObject({ state: "unknown", reason: "unattested_build" });
+
+    writeFileSync(join(f.checkout, ".mono-agent-build.json"), "{\"schemaVersion\":2}\n", { mode: 0o600 });
+    status = (await readHostUpdateStatus(f.env())).status;
+    expect(status.install.build).toEqual({ state: "unattested", reason: "malformed" });
+    expect(status.staleReason).toBe("install_changed");
+  });
+
+  it("refuses an origin that is not a trusted upstream, before fetching", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    f.git(f.checkout, "remote", "set-url", "origin", "https://example.invalid/someone-else/fork.git");
+    const calls: string[][] = [];
+    const env = f.env();
+    const outcome = await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
+    expect(outcome.error).toMatchObject({ code: "upstream_untrusted" });
+    expect(outcome.error?.message).toContain("https://example.invalid");
+    expect(outcome.error?.message).not.toContain("fork");
+    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+    expect(f.git(f.checkout, "for-each-ref", "refs/mono-agent-update/")).toBe("");
+  });
+
+  it("leaves HEAD, branches, tags, index and worktree byte-identical", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    f.git(f.checkout, "tag", "local-tag");
+    f.git(f.checkout, "branch", "feature/local");
+    f.publish("feat: upstream change");
+    f.git(f.work, "tag", "v9.9.9");
+    f.git(f.work, "push", "-q", "origin", "v9.9.9");
+    const before = checkoutSnapshot(f);
+
+    expect((await runHostUpdateCheck(f.env())).error).toBeNull();
+    expect((await runHostUpdateCheck(f.env())).error).toBeNull();
+    expect(checkoutSnapshot(f)).toEqual(before);
+    // Only private refs were added: no upstream tag, no remote-tracking update.
+    expect(f.git(f.checkout, "for-each-ref", "--format=%(refname)", "refs/mono-agent-update/")).toBe("refs/mono-agent-update/main");
+    expect(f.git(f.checkout, "tag", "--list")).toBe("local-tag");
+  });
+
+  it("status never fetches or calls the registry", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    const calls: string[][] = [];
+    const counts: FakeMetadataCalls = { latest: 0, notes: 0 };
+    const env = f.env({ metadata: fakeMetadata({ latest: "0.28.0", calls: counts }) });
+    const report = await readHostUpdateStatus({ ...env, git: recordingGit(env.git!, calls) });
+    expect(report.status.staleReason).toBe("never_checked");
+    expect(calls).toEqual([["rev-parse", "--show-toplevel"]]);
+    expect(counts).toEqual({ latest: 0, notes: 0 });
+  });
+});
+
+describe("update check — stable on a source checkout", () => {
+  function tagRelease(f: UpdateFixture, version: string, commitSubject: string): string {
+    const commit = f.publish(commitSubject, {
+      "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version })}\n`,
+      "CHANGELOG.md": `# Changelog\n\n## Unreleased\n\n## ${version} — Fixture release (2026-11-27)\n\n- Added the thing.\n\n## ${STARTING_VERSION} — Fixture baseline (2026-11-16)\n\n- Old.\n`,
+    });
+    f.git(f.work, "tag", "-a", "-m", `v${version}`, `v${version}`);
+    f.git(f.work, "push", "-q", "origin", `v${version}`);
+    return commit;
+  }
+
+  it("offers a newer release with notes from CHANGELOG.md at the tag", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    const tagged = tagRelease(f, "0.28.0", "release: 0.28.0");
+    const status = (await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "0.28.0" }) }))).report.status;
+    expect(status.target).toEqual({ channel: "stable", ref: "v0.28.0", commit: tagged, version: "0.28.0" });
+    expect(status.availability).toEqual({ state: "available" });
+    expect(status.changes).toEqual({
+      kind: "release-notes", version: "0.28.0", source: "changelog-at-tag", text: "- Added the thing.", truncated: false,
+    });
+    expect(f.git(f.checkout, "tag", "--list")).toBe("");
+  });
+
+  it("never offers a downgrade when stable is behind the installed build", async () => {
+    const f = fixture();
+    f.writePolicy({ channel: "stable" });
+    f.git(f.work, "tag", `v${STARTING_VERSION}`);
+    f.git(f.work, "push", "-q", "origin", `v${STARTING_VERSION}`);
+    f.publish("feat: unreleased work on main");
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const status = (await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: STARTING_VERSION }) }))).report.status;
+    expect(status.relation).toBe("ahead");
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "stable_behind_installed" });
+    expect(status.availability?.state === "not-available" ? status.availability.message : "").toContain("behind the installed build");
+  });
+
+  it("fails with stable_tag_missing when the latest release has no upstream tag", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    const outcome = await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "0.28.0" }) }));
+    expect(outcome.error).toMatchObject({ code: "stable_tag_missing" });
+    expect(outcome.report.status.staleReason).toBe("check_failed");
+    expect(outcome.report.status.target).toBeNull();
+  });
+
+  it("refuses a release tag that is not on the trusted main history", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    f.git(f.work, "checkout", "-q", "-b", "side");
+    f.commitIn(f.work, "release: off-main build");
+    f.git(f.work, "tag", "v0.28.0");
+    f.git(f.work, "push", "-q", "origin", "v0.28.0");
+    const outcome = await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "0.28.0" }) }));
+    expect(outcome.error).toMatchObject({ code: "stable_tag_not_on_main" });
+  });
+
+  it("rejects a registry `latest` that is not an exact version", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    const outcome = await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "main; rm -rf /" }) }));
+    expect(outcome.error).toMatchObject({ code: "registry_invalid" });
+  });
+});
+
+describe("update check — npm installation", () => {
+  function npmInstall(f: UpdateFixture, version = STARTING_VERSION): string {
+    const packageRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+    mkdirSync(join(packageRoot, "dist"), { recursive: true });
+    writeFileSync(join(packageRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version })}\n`);
+    writeFileSync(join(packageRoot, "dist", "cli.js"), "#!/usr/bin/env node\n");
+    return packageRoot;
+  }
+
+  it("defaults to stable and offers a newer release with GitHub notes", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f), git: undefined, metadata: fakeMetadata({ latest: "0.28.0", notes: "## Highlights\n- Faster\u0007 start" }) });
+    const outcome = await runHostUpdateCheck(env);
+    expect(outcome.error).toBeNull();
+    const status = outcome.report.status;
+    expect(status).toMatchObject({ channel: "stable", channelSource: "default", install: { sourceKind: "npm-install", build: { state: "not-applicable" } } });
+    expect(status.target).toEqual({ channel: "stable", ref: "v0.28.0", version: "0.28.0" });
+    expect(status.availability).toEqual({ state: "available" });
+    expect(status.changes).toEqual({ kind: "release-notes", version: "0.28.0", source: "github-release", text: "## Highlights\n- Faster start", truncated: false });
+  });
+
+  it("reports equal as up to date and an older registry release as no downgrade", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    let status = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: STARTING_VERSION }) }))).report.status;
+    expect(status.availability).toEqual({ state: "up-to-date" });
+    expect(status.rollout.targetBuilt).toBe(true);
+    status = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.27.0" }) }))).report.status;
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "stable_behind_installed" });
+  });
+
+  it("states that notes are unavailable rather than claiming no changes", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    const unreachable = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.28.0", notes: new Error("offline") }) }))).report.status;
+    expect(unreachable.changes).toMatchObject({ kind: "unavailable" });
+    expect(unreachable.changes?.kind === "unavailable" ? unreachable.changes.reason : "").toContain("unavailable");
+    const missing = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.28.0", notes: undefined }) }))).report.status;
+    expect(missing.changes).toMatchObject({ kind: "unavailable" });
+    expect(missing.availability).toEqual({ state: "available" });
+  });
+
+  it("reports nightly as requiring a source checkout", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    const directory = join(f.home, ".mono-agent", "updates");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(join(directory, "policy.json"), `${JSON.stringify({
+      schema: "mono-agent.update-policy.v1", sourceKind: "npm-install", channel: "nightly", allowConsoleApply: false,
+      updatedAt: "2026-11-28T09:00:00.000Z",
+    })}\n`, { mode: 0o600 });
+    const status = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.28.0" }) }))).report.status;
+    expect(status.channel).toBe("nightly");
+    expect(status.availability).toMatchObject({ state: "not-available", reason: "requires_source_checkout" });
+    expect(status.target).toBeNull();
+  });
+
+  it("keeps the last good result, marked stale, when the registry fails", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    let clock = Date.parse("2026-11-28T12:00:00.000Z");
+    const now = () => new Date(clock);
+    const first = await runHostUpdateCheck(f.env({ packageRoot, now, metadata: fakeMetadata({ latest: "0.28.0", notes: "notes" }) }));
+    expect(first.error).toBeNull();
+    clock += 60_000;
+    const second = await runHostUpdateCheck(f.env({ packageRoot, now, metadata: fakeMetadata({}) }));
+    expect(second.error).toMatchObject({ code: "registry_failed" });
+    const status = second.report.status;
+    expect(status.target).toEqual({ channel: "stable", ref: "v0.28.0", version: "0.28.0" });
+    expect(status.lastCheckedAt).toBe("2026-11-28T12:00:00.000Z");
+    expect(status.lastAttemptAt).toBe("2026-11-28T12:01:00.000Z");
+    expect(status).toMatchObject({ stale: true, staleReason: "check_failed", error: { code: "registry_failed" } });
+    // A later status read (no network) presents the same stale snapshot.
+    expect((await readHostUpdateStatus(f.env({ packageRoot, now }))).status.error).toMatchObject({ code: "registry_failed" });
+  });
+
+  it("runs concurrent checks once (single-flight)", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
+    let release!: (value: unknown) => void;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const env = f.env({ packageRoot, metadata: fakeMetadata({ latest: async () => { await gate; return "0.28.0"; }, notes: "n", calls }) });
+    const pending = [runHostUpdateCheck(env), runHostUpdateCheck(env), runHostUpdateCheck(env)];
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release(undefined);
+    const outcomes = await Promise.all(pending);
+    expect(calls.latest).toBe(1);
+    expect(outcomes.every((outcome) => outcome.error === null && outcome.report.status.target?.version === "0.28.0")).toBe(true);
+  });
+
+  it("waits out another process's check and reports busy without touching the cache", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    const paths = updatePaths(f.home);
+    await ensurePrivateUpdatesDirectory(paths);
+    const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
+    let outcome: Awaited<ReturnType<typeof runHostUpdateCheck>> | undefined;
+    await withUpdateLock(paths.checkLockPath, "Another update check", async () => {
+      outcome = await runHostUpdateCheck(f.env({ packageRoot, checkLockWaitMs: 200, metadata: fakeMetadata({ latest: "0.28.0", calls }) }));
+    });
+    expect(outcome?.error).toMatchObject({ code: "busy" });
+    expect(outcome?.report.status.staleReason).toBe("never_checked");
+    expect(calls.latest).toBe(0);
+  });
+
+  it("keeps absolute paths out of the HTTP-safe snapshot", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    const report = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.28.0", notes: "n" }) }))).report;
+    expect(JSON.stringify(report.status)).not.toContain(f.root);
+    expect(report.detail.packageRoot).toBe(packageRoot);
+  });
+});
