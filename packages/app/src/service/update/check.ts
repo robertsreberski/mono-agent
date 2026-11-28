@@ -317,6 +317,10 @@ async function fetchPrivateRef(
     "fetch",
     "--quiet",
     "--no-tags",
+    "--no-prune",
+    "--no-prune-tags",
+    // Empty refmap: configured remote.*.fetch mappings never redirect the update.
+    "--refmap=",
     "--no-write-fetch-head",
     "--no-recurse-submodules",
     "--no-show-forced-updates",

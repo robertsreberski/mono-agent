@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { runBoundedProcess } from "../service/update/bounded-process.js";
+import { createGitRunner, gitChildEnvironment } from "../service/update/git.js";
 
 import { extractChangelogSection } from "../service/update/changelog-section.js";
 import { compareSemver, isExactSemver } from "../service/update/semver.js";
@@ -74,6 +80,27 @@ describe("update primitives", () => {
     expect(sanitizeUntrustedText("line\r\nnext\n\n\n\nend", { maxBytes: 100, multiline: true }).text).toBe("line\nnext\n\nend");
     const capped = sanitizeUntrustedText("é".repeat(10), { maxBytes: 5, multiline: false });
     expect(capped).toEqual({ text: "éé", truncated: true });
+  });
+
+  it("keeps the transport allowlist closed even when the checkout enables a protocol", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-proto-")));
+    try {
+      execFileSync("/usr/bin/git", ["init", "-q", root], { env: { PATH: "/usr/bin:/bin", HOME: root } });
+      for (const [key, value] of [["protocol.ext.allow", "always"], ["protocol.file.allow", "always"], ["protocol.allow", "always"]]) {
+        execFileSync("/usr/bin/git", ["-C", root, "config", key!, value!], { env: { PATH: "/usr/bin:/bin", HOME: root } });
+      }
+      const git = createGitRunner("/usr/bin/git", gitChildEnvironment({}, root));
+      const ext = await git(["ls-remote", "ext::sh -c true"], { cwd: root, transport: { kind: "https", disableCredentials: true } });
+      expect(ext.code).not.toBe(0);
+      expect(ext.stderr).toMatch(/transport 'ext' not allowed/u);
+      const file = await git(["ls-remote", `file://${root}`], { cwd: root, transport: { kind: "https", disableCredentials: true } });
+      expect(file.stderr).toMatch(/transport 'file' not allowed/u);
+      const local = await git(["ls-remote", `file://${root}`], { cwd: root });
+      expect(local.stderr).toMatch(/transport 'file' not allowed/u);
+      expect((await git(["ls-remote", `file://${root}`], { cwd: root, transport: { kind: "file", disableCredentials: false } })).code).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("settles by its deadline even when a descendant keeps the pipe open", async () => {

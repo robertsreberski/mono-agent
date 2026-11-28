@@ -154,6 +154,37 @@ describe("update check — nightly on a source checkout", () => {
     expect(f.git(f.checkout, "tag", "--list")).toBe("local-tag");
   });
 
+  it.each([
+    ["fetch.prune and fetch.pruneTags", [["fetch.prune", "true"], ["fetch.pruneTags", "true"]]],
+    ["remote.origin prune settings and a redirecting refmap", [
+      ["remote.origin.prune", "true"],
+      ["remote.origin.pruneTags", "true"],
+      ["remote.origin.tagOpt", "--tags"],
+      ["fetch.prune", "true"],
+      ["fetch.pruneTags", "true"],
+    ]],
+  ])("keeps every real ref byte-identical with %s enabled in the checkout", async (_label, settings) => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    for (const [key, value] of settings) f.git(f.checkout, "config", key, value);
+    // A refmap that would mirror every upstream ref (and tag) into local namespaces.
+    f.git(f.checkout, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/mirror/*");
+    f.git(f.checkout, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*");
+    f.git(f.checkout, "tag", "local-only-tag");
+    f.git(f.checkout, "branch", "feature/local");
+    f.publish("feat: upstream change");
+    f.git(f.work, "tag", "v9.9.9");
+    f.git(f.work, "push", "-q", "origin", "v9.9.9");
+    const before = checkoutSnapshot(f);
+
+    expect((await runHostUpdateCheck(f.env())).error).toBeNull();
+    expect((await runHostUpdateCheck(f.env())).error).toBeNull();
+    expect(checkoutSnapshot(f)).toEqual(before);
+    expect(f.git(f.checkout, "for-each-ref", "--format=%(refname)", "refs/mono-agent-update/")).toBe("refs/mono-agent-update/main");
+    expect(f.git(f.checkout, "tag", "--list")).toBe("local-only-tag");
+  });
+
   it("status never fetches or calls the registry", async () => {
     const f = fixture();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));

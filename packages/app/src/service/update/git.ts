@@ -44,6 +44,9 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/** Every transport git documents (protocol.<name>.allow), plus common remote helpers. */
+const KNOWN_PROTOCOLS = ["ext", "fd", "file", "git", "http", "https", "ssh", "ftp", "ftps", "persistent-https", "testgit"] as const;
+
 /** Config overrides prepended to every invocation. */
 const HARDENING_ARGUMENTS = [
   "--no-replace-objects",
@@ -55,9 +58,15 @@ const HARDENING_ARGUMENTS = [
   "-c", "fetch.recurseSubmodules=false",
   "-c", "color.ui=false",
   "-c", "protocol.allow=never",
+  // Closed allowlist: a checkout that enables a named protocol cannot widen it.
+  ...KNOWN_PROTOCOLS.flatMap((name) => ["-c", `protocol.${name}.allow=never`]),
+  // Ordinary fetch preferences in the checkout must never prune or follow tags.
+  "-c", "fetch.prune=false",
+  "-c", "fetch.pruneTags=false",
 ] as const;
 
 function transportArguments(transport: NonNullable<GitRunOptions["transport"]>): string[] {
+  // Later `-c` values win, so only the approved endpoint's transport reopens.
   return [
     "-c", `protocol.${transport.kind}.allow=always`,
     "-c", "http.followRedirects=false",
