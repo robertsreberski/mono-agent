@@ -15,8 +15,9 @@ import type { RemoteTransport } from "./upstream.js";
  *   ignored (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null), replace refs
  *   and grafts are disabled, and partial-clone lazy fetches are off, so
  *   ancestry answers come from real local history only.
- * - Every call disallows all transports (`protocol.allow=never`). Only a
- *   fetch names the single transport of the approved endpoint. For the
+ * - Every call sets git's closed allowlist `GIT_ALLOW_PROTOCOL` (plus
+ *   `protocol.allow=never`): empty for local commands, and exactly the
+ *   approved endpoint's transport for a fetch. For the
  *   built-in public HTTPS upstream, credential helpers and askpass are off too.
  * - Hooks, background gc/maintenance, commit-graph writes and optional index
  *   refreshes are disabled.
@@ -44,9 +45,6 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-/** Every transport git documents (protocol.<name>.allow), plus common remote helpers. */
-const KNOWN_PROTOCOLS = ["ext", "fd", "file", "git", "http", "https", "ssh", "ftp", "ftps", "persistent-https", "testgit"] as const;
-
 /** Config overrides prepended to every invocation. */
 const HARDENING_ARGUMENTS = [
   "--no-replace-objects",
@@ -58,17 +56,13 @@ const HARDENING_ARGUMENTS = [
   "-c", "fetch.recurseSubmodules=false",
   "-c", "color.ui=false",
   "-c", "protocol.allow=never",
-  // Closed allowlist: a checkout that enables a named protocol cannot widen it.
-  ...KNOWN_PROTOCOLS.flatMap((name) => ["-c", `protocol.${name}.allow=never`]),
   // Ordinary fetch preferences in the checkout must never prune or follow tags.
   "-c", "fetch.prune=false",
   "-c", "fetch.pruneTags=false",
 ] as const;
 
 function transportArguments(transport: NonNullable<GitRunOptions["transport"]>): string[] {
-  // Later `-c` values win, so only the approved endpoint's transport reopens.
   return [
-    "-c", `protocol.${transport.kind}.allow=always`,
     "-c", "http.followRedirects=false",
     ...(transport.disableCredentials ? ["-c", "credential.helper=", "-c", "core.askPass="] : []),
   ];
@@ -126,7 +120,10 @@ export function createGitRunner(executable: string, env: Readonly<Record<string,
     [...HARDENING_ARGUMENTS, ...(options.transport === undefined ? [] : transportArguments(options.transport)), ...args],
     {
       cwd: options.cwd,
-      env,
+      // Git's own closed allowlist: it overrides every protocol.* setting, so
+      // a checkout's `protocol.<name>.allow=always` (for any helper name)
+      // cannot widen it. Local-only commands allow no transport at all.
+      env: { ...env, GIT_ALLOW_PROTOCOL: options.transport?.kind ?? "" },
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
       ...(signal === undefined ? {} : { signal }),
