@@ -44,6 +44,8 @@ export interface UpdateCacheEntry {
   readonly lastAttemptAt: string;
   /** Owner-private: `message` here is the diagnostic detail, never sent over HTTP. */
   readonly lastError: UpdateCheckError | null;
+  /** The outbound attempt that produced this entry; peer reuse requires an exact match. */
+  readonly attemptId?: string;
 }
 
 export type UpdateStatusCache = Partial<Record<UpdateChannel, UpdateCacheEntry>>;
@@ -115,7 +117,8 @@ function isCacheEntry(value: unknown, channel: UpdateChannel): value is UpdateCa
     && isInstant(value.lastAttemptAt)
     && (value.result === null || isCheckResult(value.result, channel))
     && (value.result === null) === (value.checkedAt === null)
-    && (value.lastError === null || isCheckError(value.lastError));
+    && (value.lastError === null || isCheckError(value.lastError))
+    && (value.attemptId === undefined || (typeof value.attemptId === "string" && value.attemptId.length > 0));
 }
 
 function isCheckError(value: unknown): value is UpdateCheckError {

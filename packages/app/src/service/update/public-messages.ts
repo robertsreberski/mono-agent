@@ -30,6 +30,9 @@ const ERROR_MESSAGES: Readonly<Record<UpdateCheckErrorCode, string>> = {
   internal: "The update check failed unexpectedly.",
 };
 
+/** `recently_checked` when no usable result exists yet for the current inputs. */
+export const RECENTLY_CHECKED_NO_RESULT_MESSAGE = "A check started moments ago has no result yet; retry shortly.";
+
 export function publicErrorMessage(code: UpdateCheckErrorCode): string {
   return ERROR_MESSAGES[code];
 }

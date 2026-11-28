@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -333,7 +333,32 @@ describe("update check — transport and history hardening", () => {
     mkdirSync(paths.statusPath, { mode: 0o700 });
     expect((await runHostUpdateCheck({ ...env, git })).error?.code).toBe("state_unavailable");
     expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(1);
-    expect((await runHostUpdateCheck({ ...env, git })).error?.code).toBe("recently_checked");
+    const paced = await runHostUpdateCheck({ ...env, git });
+    // No result exists for these inputs, so the text never claims one.
+    expect(paced.error).toMatchObject({ code: "recently_checked", message: "A check started moments ago has no result yet; retry shortly." });
+    expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(1);
+  });
+
+  it("never reports an older result as a peer's fresh outcome when the peer never published", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    const calls: string[][] = [];
+    const env = f.env({ minCheckIntervalMs: 60_000 });
+    const git = recordingGit(env.git!, calls);
+    const paths = updatePaths(f.home);
+    // An older, successful entry for the same inputs.
+    expect((await runHostUpdateCheck({ ...env, git, now: () => new Date(Date.now() - 10 * 60_000) })).error).toBeNull();
+    const older = JSON.parse(readFileSync(paths.attemptPath, "utf8")) as Record<string, unknown>;
+    let waiter: Promise<Awaited<ReturnType<typeof runHostUpdateCheck>>> | undefined;
+    await withUpdateLock(paths.checkLockPath, "peer", async () => {
+      waiter = runHostUpdateCheck({ ...env, git });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      // The peer records a new attempt for the same inputs, then dies before publishing.
+      writeFileSync(paths.attemptPath, `${JSON.stringify({ ...older, attemptId: "peer-attempt-that-never-published", startedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+    });
+    const outcome = await waiter!;
+    expect(outcome.error?.code).toBe("recently_checked");
     expect(calls.filter((args) => args.includes("fetch"))).toHaveLength(1);
   });
 

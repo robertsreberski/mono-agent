@@ -27,7 +27,7 @@ import {
   withUpdateLock,
 } from "./policy.js";
 import type { UpdatePaths, UpdatePolicy, UpdatePolicyRead } from "./policy.js";
-import { publicErrorMessage } from "./public-messages.js";
+import { publicErrorMessage, RECENTLY_CHECKED_NO_RESULT_MESSAGE } from "./public-messages.js";
 import {
   readUpdateAttemptRecord,
   readUpdateStatusCache,
@@ -450,8 +450,8 @@ export async function runHostUpdateCheck(
   }
 }
 
-function operationError(code: UpdateCheckErrorCode, detail: string, at: Date): OperationError {
-  return { error: { code, message: publicErrorMessage(code), at: at.toISOString() }, detail };
+function operationError(code: UpdateCheckErrorCode, detail: string, at: Date, message = publicErrorMessage(code)): OperationError {
+  return { error: { code, message, at: at.toISOString() }, detail };
 }
 
 function cancelled(env: HostUpdateEnvironment): boolean {
@@ -486,10 +486,13 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
       const key = installKey(install);
       const inputsKey = digest([trust.key, buildKey(install)]);
       const attempt = await readUpdateAttemptRecord(paths);
-      // A peer finished an attempt for exactly these inputs while we waited for the lock.
+      const current = previous !== undefined && previous.installKey === key && previous.buildKey === buildKey(install)
+        && previous.trustKey === trust.key ? previous : undefined;
+      // A peer finished an attempt for exactly these inputs while we waited for
+      // the lock, and published its own outcome (exact attempt id match).
       if (attempt !== undefined && attempt.attemptId !== queuedAttempt?.attemptId && attempt.inputsKey === inputsKey
-        && previous !== undefined && previous.installKey === key && previous.buildKey === buildKey(install) && previous.trustKey === trust.key) {
-        return previous.lastError === null ? null : { error: projectError(previous.lastError), detail: previous.lastError.message };
+        && current !== undefined && current.attemptId === attempt.attemptId) {
+        return current.lastError === null ? null : { error: projectError(current.lastError), detail: current.lastError.message };
       }
       // Re-evaluated under the lock: a scheduled check queued behind another
       // process never runs after the owner disabled auto-check.
@@ -501,14 +504,22 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
         : env.now().getTime() - Date.parse(attempt.startedAt);
       if (sinceAttempt !== undefined && sinceAttempt >= -ATTEMPT_CLOCK_SKEW_MS
         && sinceAttempt < (env.minCheckIntervalMs ?? MIN_CHECK_INTERVAL_MS)) {
-        return operationError("recently_checked", "An outbound check for the same inputs ran inside the minimum interval; nothing was fetched.", env.now());
+        const hasResult = current?.result !== null && current?.result !== undefined;
+        return operationError(
+          "recently_checked",
+          "An outbound check for the same inputs ran inside the minimum interval; nothing was fetched.",
+          env.now(),
+          hasResult ? publicErrorMessage("recently_checked") : RECENTLY_CHECKED_NO_RESULT_MESSAGE,
+        );
       }
       if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
       const usable = enrollment.state !== "invalid" && enrollment.state !== "mismatch";
+      let attemptId: string | undefined;
       if (usable && contactsUpstream(env, install, enrollment.channel, trust)) {
+        attemptId = randomUUID();
         try {
           await writeUpdateAttemptRecord(paths, {
-            attemptId: randomUUID(), startedAt: env.now().toISOString(), inputsKey, outbound: true,
+            attemptId, startedAt: env.now().toISOString(), inputsKey, outbound: true,
           });
         } catch {
           return operationError("state_unavailable", "The update attempt could not be recorded; nothing was fetched.", env.now());
@@ -536,6 +547,7 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
         const checkedAt = env.now().toISOString();
         entry = {
           installKey: key, buildKey: buildKey(install), trustKey: trust.key, checkedAt, result, lastAttemptAt: checkedAt, lastError: null,
+          ...(attemptId === undefined ? {} : { attemptId }),
         };
       } catch (error) {
         // Never publish a result for a check whose owner went away.
@@ -554,6 +566,7 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
           lastAttemptAt: at.toISOString(),
           // The owner-private cache keeps the diagnostic; `.status` shows the fixed text.
           lastError: { code: failure.error.code, message: failure.detail, at: at.toISOString() },
+          ...(attemptId === undefined ? {} : { attemptId }),
         };
       }
       if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
