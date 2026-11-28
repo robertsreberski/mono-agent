@@ -153,6 +153,10 @@ describe("host update routes", () => {
         await raw("POST", `${url}/check`, { Origin: origin, "Content-Length": "2" }, "{}"),
         await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "4" }, "null"),
         await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "1" }, "{"),
+        // Chunked framing with zero decoded bytes is still an empty body.
+        await raw("POST", `${url}/check`, { ...postHeaders, "Transfer-Encoding": "chunked" }),
+        await raw("POST", `${url}/check`, { ...postHeaders, "Transfer-Encoding": "chunked" }, ""),
+        await raw("GET", url, { ...readHeaders, "Transfer-Encoding": "chunked" }, "{}"),
       ];
       for (const response of rejected) {
         expect(response.status).toBe(400);
@@ -160,8 +164,12 @@ describe("host update routes", () => {
       }
       expect(adapter.status).not.toHaveBeenCalled();
       expect(adapter.check).not.toHaveBeenCalled();
+      // A zero-byte chunked read is not a body.
+      expect((await raw("GET", url, { ...readHeaders, "Transfer-Encoding": "chunked" })).status).toBe(200);
+      expect(adapter.status).toHaveBeenCalledTimes(1);
+      expect((await raw("POST", `${url}/check`, { ...postHeaders, "Transfer-Encoding": "chunked" }, "{}")).status).toBe(200);
       expect((await raw("POST", `${url}/check`, { ...postHeaders, "Content-Length": "2" }, "{}")).status).toBe(200);
-      expect(adapter.check).toHaveBeenCalledTimes(1);
+      expect(adapter.check).toHaveBeenCalledTimes(2);
     } finally { await server.stop(); }
   });
 

@@ -325,6 +325,15 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     next();
   });
+  // The update subtree reads every body (any content type) and records the
+  // decoded byte count, so strictness is decided on actual bytes, not framing.
+  const hostUpdateBodyBytes = new WeakMap<Request, number>();
+  app.use("/api/v1/host/update", express.json({
+    limit: "1kb",
+    strict: true,
+    type: () => true,
+    verify: (req, _res, body) => { hostUpdateBodyBytes.set(req as Request, body.length); },
+  }));
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
 
   app.get("/healthz", (_req, res) => {
@@ -487,13 +496,12 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     if (req.originalUrl.includes("?")) {
       throw new WebConsoleError("invalid_request", "The host update routes take no query parameters.", 400);
     }
-    const length = req.headers["content-length"];
-    const hasBody = req.headers["transfer-encoding"] !== undefined || (length !== undefined && Number(length) > 0);
+    const bytes = hostUpdateBodyBytes.get(req) ?? 0;
     if (!bodyRequired) {
-      if (hasBody) throw new WebConsoleError("invalid_request", "A host update read takes no body.", 400);
+      if (bytes > 0) throw new WebConsoleError("invalid_request", "A host update read takes no body.", 400);
       return;
     }
-    if (!hasBody || req.is("application/json") === false || req.body === null || typeof req.body !== "object"
+    if (bytes === 0 || req.is("application/json") !== "application/json" || req.body === null || typeof req.body !== "object"
       || Array.isArray(req.body) || Object.keys(req.body as object).length !== 0) {
       throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
     }
