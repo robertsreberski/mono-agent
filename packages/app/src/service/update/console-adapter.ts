@@ -177,6 +177,9 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   let snapshot: { readonly at: number; readonly update: WebHostUpdate } | undefined;
   /** Bumped when a check starts or finishes: a refresh that overlapped one never publishes. */
   let checkEpoch = 0;
+  /** Start order of checks, and the latest-started check that has published. */
+  let checkStarts = 0;
+  let publishedCheck = 0;
   let refreshing: Promise<boolean> | undefined;
   const checkRuns = new Map<HostUpdateCheckTrigger, Promise<CheckReply>>();
   let refreshQueued = false;
@@ -228,12 +231,17 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (existing !== undefined) return existing;
     const run = (async (): Promise<CheckReply> => {
       checkEpoch += 1;
+      const started = ++checkStarts;
       try {
         const outcome = await engine.check(ready, { trigger });
         if (closed) throw new Error("The console host-update adapter is closed.");
         const update = toUpdate(outcome.report.status);
-        // Checks publish in completion order: each reads the cache after its own work.
-        snapshot = { at: clock(), update };
+        // A late report from an earlier-started check never replaces the
+        // snapshot of a check that started later; the caller still gets its own.
+        if (started > publishedCheck) {
+          publishedCheck = started;
+          snapshot = { at: clock(), update };
+        }
         return { update, checkError: outcome.error === null ? null : toWebError(outcome.error) };
       } finally {
         checkEpoch += 1;

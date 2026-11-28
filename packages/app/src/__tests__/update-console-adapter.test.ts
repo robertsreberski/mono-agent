@@ -373,6 +373,38 @@ describe("console host-update adapter", () => {
     adapter.stop();
   });
 
+  it("never lets an earlier check's late report replace a later check's snapshot", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const real = await readHostUpdateStatus(env);
+    const report = (channel: "stable" | "nightly") => ({ ...real, status: { ...real.status, channel } });
+    let releaseScheduled!: () => void;
+    const scheduledGate = new Promise<void>((resolve) => { releaseScheduled = resolve; });
+    const clock = timers();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      engine: {
+        read: async () => report("stable"),
+        check: async (_env, options) => {
+          if (options?.trigger === "scheduled") {
+            // Stalls after its own work, then reports the old channel.
+            await scheduledGate;
+            return { report: report("nightly"), error: null, errorDetail: null };
+          }
+          return { report: report("stable"), error: null, errorDetail: null };
+        },
+      },
+    });
+    clock.scheduled[0]!.run();
+    await expect.poll(() => adapter.checking()).toBe(true);
+    const manual = await adapter.check();
+    expect(manual.update).toMatchObject({ status: { channel: "stable" } });
+    releaseScheduled();
+    await expect.poll(() => adapter.checking()).toBe(false);
+    expect(await adapter.status()).toMatchObject({ status: { channel: "stable" } });
+    adapter.stop();
+  });
+
   it("maps every nested level through an explicit allowlist", () => {
     const extra = { leaked: "/home/example/secret" };
     const status = {
