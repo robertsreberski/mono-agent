@@ -1,0 +1,314 @@
+import { isAbsolute, join, resolve } from "node:path";
+
+import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
+import { ensurePrivateUpdatesDirectory, isErrno, verifyUpdateStateChain } from "./policy.js";
+import type { UpdatePaths } from "./policy.js";
+import { UPDATE_CHANNELS } from "./types.js";
+import type { UpdateChannel } from "./types.js";
+
+/**
+ * Owner-private, versioned journal of one `update apply` operation. The
+ * submitting CLI writes it (state `submitting`) BEFORE the one-shot updater
+ * job is bootstrapped; the updater authenticates itself against it and records
+ * every transition. Status only ever reads it.
+ */
+export const APPLY_JOURNAL_SCHEMA = "mono-agent.update-apply-journal.v1";
+const MAX_JOURNAL_BYTES = 128 * 1024;
+const MAX_PHASES = 64;
+const MAX_SERVICES = 64;
+const MAX_DETAIL = 500;
+
+export const APPLY_RESTART_MODES = ["when-idle", "now"] as const;
+export type ApplyRestartMode = (typeof APPLY_RESTART_MODES)[number];
+
+export const APPLY_JOURNAL_STATES = ["submitting", "running", "terminal"] as const;
+export type ApplyJournalState = (typeof APPLY_JOURNAL_STATES)[number];
+
+export const APPLY_PHASE_NAMES = [
+  "submitting",
+  "running",
+  "web:restarting",
+  "web:launch-boundary",
+  "web:new",
+  "web:failed",
+  "terminal",
+] as const;
+export type ApplyPhaseName = (typeof APPLY_PHASE_NAMES)[number];
+
+export const APPLY_SERVICE_STATES = [
+  "pending",
+  "restarting",
+  "new",
+  "failed",
+  "unknown",
+  "skipped-managed-elsewhere",
+  "deferred-busy",
+] as const;
+export type ApplyServiceState = (typeof APPLY_SERVICE_STATES)[number];
+
+export const APPLY_OUTCOMES = ["succeeded", "failed", "abandoned"] as const;
+export type ApplyOutcomeResult = (typeof APPLY_OUTCOMES)[number];
+
+/** Shape only in phase 1; phase 2 fills it from the admitted channel target. */
+export interface ApplyTarget {
+  readonly channel: UpdateChannel;
+  readonly commit: string;
+  readonly version?: string;
+}
+
+export interface ApplyPhase {
+  readonly name: ApplyPhaseName;
+  readonly at: string;
+  readonly detail?: string;
+}
+
+export interface ApplyServiceEntry {
+  /** Stable service id: `web` or the agent's LaunchAgent label. */
+  readonly id: string;
+  readonly kind: "web" | "agent";
+  readonly label: string;
+  readonly state: ApplyServiceState;
+  readonly updatedAt: string;
+  readonly previousPid?: number;
+  readonly newPid?: number;
+  readonly detail?: string;
+}
+
+export interface ApplyUpdaterIdentity {
+  readonly label: string;
+  /** Present once the updater authenticated itself as the job's process. */
+  readonly pid?: number;
+  /** Process start time as observed for `pid` (opaque, OS-formatted). */
+  readonly processStartedAt?: string;
+}
+
+export interface ApplyOutcome {
+  readonly result: ApplyOutcomeResult;
+  readonly at: string;
+  readonly detail?: string;
+}
+
+export interface ApplyJournal {
+  readonly schema: typeof APPLY_JOURNAL_SCHEMA;
+  readonly operationId: string;
+  readonly checkoutPath: string;
+  readonly target: ApplyTarget | null;
+  readonly restartMode: ApplyRestartMode;
+  readonly state: ApplyJournalState;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly phases: readonly ApplyPhase[];
+  readonly services: readonly ApplyServiceEntry[];
+  readonly updater: ApplyUpdaterIdentity;
+  readonly outcome: ApplyOutcome | null;
+}
+
+export type ApplyJournalRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "valid"; readonly journal: ApplyJournal }
+  | { readonly kind: "invalid"; readonly detail: string };
+
+export interface ApplyPaths {
+  readonly journalPath: string;
+  /** One owner-private operation lock serializing admission and runner writes. */
+  readonly operationLockPath: string;
+  /** Private updater plist: deliberately NOT in the LaunchAgents autoload directory. */
+  readonly updaterPlistPath: string;
+  /** Root under which the runner's immutable closure is materialized per operation. */
+  readonly runnerRoot: string;
+}
+
+export function applyPaths(paths: UpdatePaths): ApplyPaths {
+  return {
+    journalPath: join(paths.directory, "apply-journal.json"),
+    operationLockPath: join(paths.directory, ".apply.lock"),
+    updaterPlistPath: join(paths.directory, "apply-updater.plist"),
+    runnerRoot: join(paths.directory, "apply-runner"),
+  };
+}
+
+const OPERATION_ID = /^[A-Za-z0-9_-]{8,128}$/u;
+const COMMIT = /^[0-9a-f]{40}$/u;
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/u;
+const CONTROL = /[\u0000-\u001f\u007f]/u;
+
+export function isApplyOperationId(value: unknown): value is string {
+  return typeof value === "string" && OPERATION_ID.test(value);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isIsoTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value))
+    && new Date(Date.parse(value)).toISOString() === value;
+}
+
+function isDetail(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && value.length > 0 && value.length <= MAX_DETAIL);
+}
+
+function isPid(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value > 1);
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
+  const keys = Object.keys(value);
+  return required.every((key) => Object.hasOwn(value, key))
+    && keys.every((key) => required.includes(key) || optional.includes(key));
+}
+
+function includes<T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === "string" && (values as readonly string[]).includes(value);
+}
+
+function isCanonicalPath(value: unknown): value is string {
+  return typeof value === "string" && isAbsolute(value) && resolve(value) === value && !CONTROL.test(value);
+}
+
+/** Strict structural parser; any unknown key, value or ordering anomaly is refused. */
+export function parseApplyJournal(value: unknown): ApplyJournal | string {
+  if (!isObject(value)) return "the apply journal is not an object";
+  if (!hasOnlyKeys(value, [
+    "schema", "operationId", "checkoutPath", "target", "restartMode", "state",
+    "createdAt", "updatedAt", "phases", "services", "updater", "outcome",
+  ])) return "the apply journal has unexpected fields";
+  if (value.schema !== APPLY_JOURNAL_SCHEMA) return "the apply journal schema is unsupported";
+  if (!isApplyOperationId(value.operationId)) return "the apply operation id is invalid";
+  if (!isCanonicalPath(value.checkoutPath)) return "the apply checkout path is not canonical";
+  const target = value.target;
+  if (target !== null) {
+    if (!isObject(target) || !hasOnlyKeys(target, ["channel", "commit"], ["version"])
+      || !includes(UPDATE_CHANNELS, target.channel)
+      || typeof target.commit !== "string" || !COMMIT.test(target.commit)
+      || (target.version !== undefined && (typeof target.version !== "string"
+        || !/^[0-9A-Za-z.+-]{1,64}$/u.test(target.version)))) return "the apply target is invalid";
+  }
+  if (!includes(APPLY_RESTART_MODES, value.restartMode)) return "the apply restart mode is invalid";
+  if (!includes(APPLY_JOURNAL_STATES, value.state)) return "the apply state is invalid";
+  if (!isIsoTimestamp(value.createdAt) || !isIsoTimestamp(value.updatedAt)
+    || Date.parse(value.updatedAt) < Date.parse(value.createdAt)) return "the apply timestamps are invalid";
+  if (!Array.isArray(value.phases) || value.phases.length === 0 || value.phases.length > MAX_PHASES) {
+    return "the apply phases are invalid";
+  }
+  let previousAt = Date.parse(value.createdAt);
+  for (const phase of value.phases as unknown[]) {
+    if (!isObject(phase) || !hasOnlyKeys(phase, ["name", "at"], ["detail"])
+      || !includes(APPLY_PHASE_NAMES, phase.name) || !isIsoTimestamp(phase.at) || !isDetail(phase.detail)
+      || Date.parse(phase.at) < previousAt) return "an apply phase is invalid or out of order";
+    previousAt = Date.parse(phase.at);
+  }
+  if ((value.phases[0] as ApplyPhase).name !== "submitting") return "the apply journal does not start with submitting";
+  if (!Array.isArray(value.services) || value.services.length > MAX_SERVICES) return "the apply services are invalid";
+  const ids = new Set<string>();
+  for (const service of value.services as unknown[]) {
+    if (!isObject(service)
+      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "detail"])
+      || typeof service.id !== "string" || !LABEL.test(service.id) || ids.has(service.id)
+      || (service.kind !== "web" && service.kind !== "agent")
+      || typeof service.label !== "string" || !LABEL.test(service.label)
+      || !includes(APPLY_SERVICE_STATES, service.state) || !isIsoTimestamp(service.updatedAt)
+      || !isPid(service.previousPid) || !isPid(service.newPid) || !isDetail(service.detail)) {
+      return "an apply service entry is invalid";
+    }
+    ids.add(service.id);
+  }
+  const updater = value.updater;
+  if (!isObject(updater) || !hasOnlyKeys(updater, ["label"], ["pid", "processStartedAt"])
+    || typeof updater.label !== "string" || !LABEL.test(updater.label) || !isPid(updater.pid)
+    || (updater.processStartedAt !== undefined && (typeof updater.processStartedAt !== "string"
+      || updater.processStartedAt.length === 0 || updater.processStartedAt.length > 64
+      || CONTROL.test(updater.processStartedAt)))
+    || ((updater.pid === undefined) !== (updater.processStartedAt === undefined))) return "the apply updater identity is invalid";
+  const outcome = value.outcome;
+  if (outcome !== null) {
+    if (!isObject(outcome) || !hasOnlyKeys(outcome, ["result", "at"], ["detail"])
+      || !includes(APPLY_OUTCOMES, outcome.result) || !isIsoTimestamp(outcome.at) || !isDetail(outcome.detail)) {
+      return "the apply outcome is invalid";
+    }
+  }
+  if ((value.state === "terminal") !== (outcome !== null)) return "the apply outcome does not match its state";
+  if (value.state === "submitting" && updater.pid !== undefined) return "a submitting apply already names an updater process";
+  return value as unknown as ApplyJournal;
+}
+
+/** Read only: never creates, repairs or migrates anything. */
+export async function readApplyJournal(paths: UpdatePaths): Promise<ApplyJournalRead> {
+  const { journalPath } = applyPaths(paths);
+  let text: string;
+  try {
+    await verifyUpdateStateChain(paths);
+    text = await readBoundedOwnerOnlyFile(journalPath, MAX_JOURNAL_BYTES, "Update apply journal");
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return { kind: "absent" };
+    return { kind: "invalid", detail: "the apply journal is unreadable or not owner-private" };
+  }
+  let value: unknown;
+  try { value = JSON.parse(text) as unknown; } catch { return { kind: "invalid", detail: "the apply journal is not valid JSON" }; }
+  const parsed = parseApplyJournal(value);
+  return typeof parsed === "string" ? { kind: "invalid", detail: parsed } : { kind: "valid", journal: parsed };
+}
+
+/** Atomic owner-private replace. Callers hold the operation lock. */
+export async function writeApplyJournal(paths: UpdatePaths, journal: ApplyJournal): Promise<void> {
+  const parsed = parseApplyJournal(journal);
+  if (typeof parsed === "string") throw new Error(`Refusing to write an invalid apply journal: ${parsed}`);
+  await ensurePrivateUpdatesDirectory(paths);
+  await writeJsonAtomic(applyPaths(paths).journalPath, journal, true, MAX_JOURNAL_BYTES);
+}
+
+/** Pure transition helper: append a phase and optionally replace fields. */
+export function withApplyPhase(
+  journal: ApplyJournal,
+  name: ApplyPhaseName,
+  at: string,
+  change: Partial<Pick<ApplyJournal, "state" | "services" | "updater" | "outcome">> = {},
+  detail?: string,
+): ApplyJournal {
+  return {
+    ...journal,
+    ...change,
+    updatedAt: at,
+    phases: [...journal.phases, { name, at, ...(detail === undefined ? {} : { detail: boundedDetail(detail) }) }],
+  };
+}
+
+export function withApplyService(journal: ApplyJournal, entry: ApplyServiceEntry): ApplyJournal {
+  const services = journal.services.some((service) => service.id === entry.id)
+    ? journal.services.map((service) => (service.id === entry.id ? entry : service))
+    : [...journal.services, entry];
+  return { ...journal, services, updatedAt: entry.updatedAt };
+}
+
+export function boundedDetail(detail: string): string {
+  const clean = detail.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
+  const text = clean.length === 0 ? "unspecified" : clean;
+  return text.length <= MAX_DETAIL ? text : `${text.slice(0, MAX_DETAIL - 1)}…`;
+}
+
+/** Minimal status projection: the last or pending operation, path-free. */
+export interface ApplyOperationSummary {
+  readonly state: "none" | "unreadable" | ApplyJournalState;
+  readonly operationId?: string;
+  readonly result?: ApplyOutcomeResult;
+  readonly lastPhase?: ApplyPhaseName;
+  readonly updatedAt?: string;
+  readonly services?: readonly { readonly id: string; readonly state: ApplyServiceState }[];
+  readonly detail?: string;
+}
+
+export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSummary {
+  if (read.kind === "absent") return { state: "none" };
+  if (read.kind === "invalid") return { state: "unreadable", detail: read.detail };
+  const journal = read.journal;
+  return {
+    state: journal.state,
+    operationId: journal.operationId,
+    ...(journal.outcome === null ? {} : { result: journal.outcome.result }),
+    lastPhase: journal.phases[journal.phases.length - 1]!.name,
+    updatedAt: journal.updatedAt,
+    services: journal.services.map((service) => ({ id: service.id, state: service.state })),
+    ...(journal.outcome?.detail === undefined ? {} : { detail: journal.outcome.detail }),
+  };
+}

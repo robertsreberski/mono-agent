@@ -5,6 +5,8 @@ import process from "node:process";
 
 import { isLoopbackHost } from "@mono-agent/contracts";
 
+import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
+
 import { writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
 import type { ManagedWebPaths } from "./web-maintenance-paths.js";
 import { commandDetail, errorMessage, urlHost } from "./presentation.js";
@@ -635,6 +637,9 @@ function spawnCapture(command: string, args: readonly string[], env: Record<stri
 }
 
 export async function readTailscaleOwnership(path: string): Promise<TailscaleOwnershipRead> {
+  // Tailscale Serve is machine-global: a fixture console never reads, inspects
+  // or changes an owned route, so every caller sees "absent" without I/O.
+  if (activeFixtureAccountScope() !== undefined) return { kind: "absent" };
   let contents: string;
   try {
     contents = await readFile(path, "utf8");

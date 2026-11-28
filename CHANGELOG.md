@@ -238,6 +238,8 @@
   JSON).
 - Bound console update reads in older browsers and show neutral labels for
   unfamiliar update status values.
+- Show the last or pending update apply operation in `mono-agent update status`
+  (`applyOperation` in JSON); it reads "none" until applying updates ships.
 
 - Show the running agent and console builds in Agent settings, with a hint
   when package versions, known commits, or known source states differ.

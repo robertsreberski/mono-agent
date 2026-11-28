@@ -2,6 +2,8 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 
+import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
+
 import {
   resolveAppTraceGlobalDiscovery,
   resolveAppTraceRegistryDir,
@@ -45,6 +47,11 @@ export function managedLaunchdLogMaintenanceEnvironment(
  * detached launcher can find the worker's manifest without any IPC.
  */
 export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): Promise<InstanceTarget> {
+  if (activeFixtureAccountScope() !== undefined) {
+    // Agent LaunchAgents, their scheduled helpers and worker leases are not yet
+    // fixture-scoped; refuse rather than address any real agent service.
+    throw new Error("Agent background services are not available under the internal fixture account home.");
+  }
   const lexicalCwd = resolve(input.cwd);
   const [cwd, configPath] = await Promise.all([
     realpath(lexicalCwd),

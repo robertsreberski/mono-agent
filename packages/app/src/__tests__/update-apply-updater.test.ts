@@ -1,0 +1,408 @@
+import { chmod, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { LaunchctlRunner } from "../service/launchd/launchd.js";
+import {
+  APPLY_JOURNAL_SCHEMA,
+  applyPaths,
+  parseApplyJournal,
+  readApplyJournal,
+  summarizeApplyJournal,
+  writeApplyJournal,
+} from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import {
+  admitUpdaterJob,
+  authenticateUpdaterRunner,
+  buildUpdaterPlistXml,
+  buildUpdaterProgramArguments,
+  probeLaunchdLabelStrict,
+  UPDATER_LAUNCHD_LABEL,
+  updaterPlistInput,
+} from "../service/update/apply-updater.js";
+import { runWebReplacement } from "../service/update/apply-runner.js";
+import type { WebReplacementDeps } from "../service/update/apply-runner.js";
+import { updatePaths } from "../service/update/policy.js";
+import type { UpdatePaths } from "../service/update/policy.js";
+import { renderApplyOperation } from "../cli/commands/update-command.js";
+
+const LAUNCH = { nodePath: "/opt/example/node", entryPath: "/opt/example/dist/update-apply-runner-entry.js", launchProof: "cHJvb2Y" };
+const AT = new Date("2026-01-02T03:04:05.000Z");
+let home: string | undefined;
+
+afterEach(async () => {
+  if (home !== undefined) await rm(home, { recursive: true, force: true });
+  home = undefined;
+});
+
+async function freshPaths(): Promise<UpdatePaths> {
+  home = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-apply-")));
+  await chmod(home, 0o700);
+  return updatePaths(home);
+}
+
+function journal(overrides: Partial<ApplyJournal> = {}): ApplyJournal {
+  return {
+    schema: APPLY_JOURNAL_SCHEMA,
+    operationId: "op-0123456789",
+    checkoutPath: "/home/example/checkout",
+    target: null,
+    restartMode: "now",
+    state: "submitting",
+    createdAt: AT.toISOString(),
+    updatedAt: AT.toISOString(),
+    phases: [{ name: "submitting", at: AT.toISOString() }],
+    services: [],
+    updater: { label: UPDATER_LAUNCHD_LABEL },
+    outcome: null,
+    ...overrides,
+  };
+}
+
+const ABSENT = { code: 113, stdout: "", stderr: "Could not find service \"x\" in domain for user gui: 501\n" };
+
+/** Fake launchctl: scripted print answers and recorded calls. */
+function fakeLaunchctl(script: { print: () => { code: number; stdout: string; stderr: string }; bootstrap?: (args: readonly string[]) => Promise<number> | number }) {
+  const calls: string[][] = [];
+  const runner: LaunchctlRunner = async (args) => {
+    calls.push([...args]);
+    if (args[0] === "print") return script.print();
+    if (args[0] === "bootstrap") return { code: await (script.bootstrap?.(args) ?? 0), stdout: "", stderr: "" };
+    if (args[0] === "bootout") return { code: 0, stdout: "", stderr: "" };
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  return { runner, calls };
+}
+
+function admission(paths: UpdatePaths, runner: LaunchctlRunner) {
+  return admitUpdaterJob({
+    paths, runner, uid: 501, now: () => AT, operationId: "op-0123456789",
+    checkoutPath: "/home/example/checkout", restartMode: "now", launch: LAUNCH, lockWaitMs: 200,
+  });
+}
+
+describe("apply journal", () => {
+  it("round-trips atomically as an owner-private file and leaves no temporary files", async () => {
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    const read = await readApplyJournal(paths);
+    expect(read).toEqual({ kind: "valid", journal: journal() });
+    expect((await stat(applyPaths(paths).journalPath)).mode & 0o777).toBe(0o600);
+    expect((await readdir(paths.directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("reads absence without creating anything", async () => {
+    const paths = await freshPaths();
+    expect(await readApplyJournal(paths)).toEqual({ kind: "absent" });
+    expect(await readdir(home!)).toEqual([]);
+    expect(summarizeApplyJournal({ kind: "absent" })).toEqual({ state: "none" });
+    expect(renderApplyOperation({ state: "none" })).toBe("Last apply operation: none\n");
+  });
+
+  it.each([
+    ["unknown fields", { ...journal(), extra: true }],
+    ["a wrong schema", { ...journal(), schema: "mono-agent.update-apply-journal.v0" }],
+    ["an unknown service state", journal({ services: [{ id: "web", kind: "web", label: "com.mono-agent-web", state: "maybe" as never, updatedAt: AT.toISOString() }] })],
+    ["phases out of order", journal({ phases: [{ name: "submitting", at: AT.toISOString() }, { name: "running", at: "2026-01-01T00:00:00.000Z" }] })],
+    ["a terminal state without outcome", journal({ state: "terminal" })],
+    ["a submitting journal naming a pid", journal({ updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "example" } })],
+    ["a non-canonical checkout", journal({ checkoutPath: "relative/checkout" })],
+  ])("strictly refuses %s", (_name, value) => {
+    expect(typeof parseApplyJournal(value)).toBe("string");
+  });
+
+  it("reports an unsafe journal as unreadable without repairing it", async () => {
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    await chmod(applyPaths(paths).journalPath, 0o644);
+    const read = await readApplyJournal(paths);
+    expect(read.kind).toBe("invalid");
+    expect((await stat(applyPaths(paths).journalPath)).mode & 0o777).toBe(0o644);
+    expect(renderApplyOperation(summarizeApplyJournal(read))).toContain("Last apply operation: unreadable");
+  });
+});
+
+describe("updater job definition", () => {
+  it("is a private one-shot: RunAtLoad, no KeepAlive, no calendar, outside LaunchAgents", async () => {
+    const paths = await freshPaths();
+    const plist = buildUpdaterPlistXml(updaterPlistInput(paths, "op-0123456789", LAUNCH));
+    expect(plist).toContain("<key>RunAtLoad</key>\n  <true/>");
+    expect(plist).not.toContain("KeepAlive");
+    expect(plist).not.toContain("StartCalendarInterval");
+    expect(applyPaths(paths).updaterPlistPath.startsWith(paths.directory)).toBe(true);
+    expect(applyPaths(paths).updaterPlistPath).not.toContain("LaunchAgents");
+    expect(UPDATER_LAUNCHD_LABEL).toBe("com.mono-agent-update");
+  });
+
+  it("never treats an arbitrary nonzero print as absence", async () => {
+    const unknown = fakeLaunchctl({ print: () => ({ code: 5, stdout: "", stderr: "Input/output error" }) });
+    expect((await probeLaunchdLabelStrict(unknown.runner, UPDATER_LAUNCHD_LABEL, 501)).state).toBe("unknown");
+    const absent = fakeLaunchctl({ print: () => ABSENT });
+    expect((await probeLaunchdLabelStrict(absent.runner, UPDATER_LAUNCHD_LABEL, 501)).state).toBe("absent");
+  });
+});
+
+describe("admission", () => {
+  it("writes the journal (submitting) and the private plist BEFORE bootstrap", async () => {
+    const paths = await freshPaths();
+    let observed: ApplyJournal | undefined;
+    let plistAtBootstrap = "";
+    const fake = fakeLaunchctl({
+      print: () => ABSENT,
+      bootstrap: async () => {
+        const read = await readApplyJournal(paths);
+        observed = read.kind === "valid" ? read.journal : undefined;
+        plistAtBootstrap = await readFile(applyPaths(paths).updaterPlistPath, "utf8");
+        return 0;
+      },
+    });
+    expect(await admission(paths, fake.runner)).toEqual({ kind: "submitted", reconciled: false });
+    expect(observed?.state).toBe("submitting");
+    expect(plistAtBootstrap).toBe(buildUpdaterPlistXml(updaterPlistInput(paths, "op-0123456789", LAUNCH)));
+    expect(fake.calls.filter((call) => call[0] === "bootstrap")).toEqual([["bootstrap", "gui/501", applyPaths(paths).updaterPlistPath]]);
+  });
+
+  it("refuses a duplicate while an operation is pending", async () => {
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    const fake = fakeLaunchctl({ print: () => ABSENT });
+    expect((await admission(paths, fake.runner)).kind).toBe("refused");
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("never replaces a live job and refuses when the label state is unknown", async () => {
+    const paths = await freshPaths();
+    const live = fakeLaunchctl({ print: () => ({ code: 0, stdout: "\tpid = 4242\n", stderr: "" }) });
+    expect(await admission(paths, live.runner)).toMatchObject({ kind: "refused", reason: "live-job" });
+    const unknown = fakeLaunchctl({ print: () => ({ code: 5, stdout: "", stderr: "" }) });
+    expect(await admission(paths, unknown.runner)).toMatchObject({ kind: "refused", reason: "job-state-unknown" });
+    expect([...live.calls, ...unknown.calls].some((call) => call[0] === "bootstrap")).toBe(false);
+    expect(await readApplyJournal(paths)).toEqual({ kind: "absent" });
+  });
+
+  it("reconciles an ambiguous bootstrap from the label without submitting again", async () => {
+    const paths = await freshPaths();
+    let prints = 0;
+    const fake = fakeLaunchctl({
+      print: () => (++prints === 1 ? ABSENT : { code: 5, stdout: "", stderr: "" }),
+      bootstrap: () => 5,
+    });
+    expect((await admission(paths, fake.runner)).kind).toBe("ambiguous");
+    expect(fake.calls.filter((call) => call[0] === "bootstrap")).toHaveLength(1);
+    const read = await readApplyJournal(paths);
+    expect(read.kind === "valid" && read.journal.state).toBe("submitting");
+  });
+
+  it("treats a failed bootstrap whose job is loaded as submitted, and a proven-absent one as failed", async () => {
+    const loadedPaths = await freshPaths();
+    let prints = 0;
+    const loaded = fakeLaunchctl({ print: () => (++prints === 1 ? ABSENT : { code: 0, stdout: "\tpid = 4242\n", stderr: "" }), bootstrap: () => 5 });
+    expect(await admission(loadedPaths, loaded.runner)).toEqual({ kind: "submitted", reconciled: true });
+    await rm(home!, { recursive: true, force: true });
+
+    const absentPaths = await freshPaths();
+    const absent = fakeLaunchctl({ print: () => ABSENT, bootstrap: () => 5 });
+    expect(await admission(absentPaths, absent.runner)).toMatchObject({ kind: "refused", reason: "bootstrap-refused" });
+    const read = await readApplyJournal(absentPaths);
+    expect(read.kind === "valid" && read.journal.outcome?.result).toBe("failed");
+  });
+
+  it("cleans up only a job proven ended before admitting the next operation", async () => {
+    const paths = await freshPaths();
+    const terminal = journal({ state: "terminal", outcome: { result: "succeeded", at: AT.toISOString() } });
+    await writeApplyJournal(paths, terminal);
+    const running = fakeLaunchctl({ print: () => ({ code: 0, stdout: "\tstate = running\n\tpid = 4242\n", stderr: "" }) });
+    expect(await admission(paths, running.runner)).toMatchObject({ kind: "refused", reason: "live-job" });
+    expect(running.calls.some((call) => call[0] === "bootout")).toBe(false);
+    let booted = false;
+    const calls: string[][] = [];
+    const ended: LaunchctlRunner = async (args) => {
+      calls.push([...args]);
+      if (args[0] === "bootout") { booted = true; return { code: 0, stdout: "", stderr: "" }; }
+      if (args[0] === "bootstrap") return { code: 0, stdout: "", stderr: "" };
+      return booted ? ABSENT : { code: 0, stdout: "\tstate = not running\n", stderr: "" };
+    };
+    expect(await admission(paths, ended)).toEqual({ kind: "submitted", reconciled: false });
+    expect(calls.map((call) => call[0])).toEqual(["print", "print", "bootout", "print", "bootstrap"]);
+    const read = await readApplyJournal(paths);
+    expect(read.kind === "valid" && read.journal.state).toBe("submitting");
+  });
+});
+
+describe("runner authentication", () => {
+  async function submitted(): Promise<{ paths: UpdatePaths; loadedPrint: (pid: number, args?: readonly string[], path?: string) => string }> {
+    const paths = await freshPaths();
+    const fake = fakeLaunchctl({ print: () => ABSENT });
+    await admission(paths, fake.runner);
+    const expectedArgs = buildUpdaterProgramArguments(updaterPlistInput(paths, "op-0123456789", LAUNCH));
+    return {
+      paths,
+      loadedPrint: (pid, args = expectedArgs, path = applyPaths(paths).updaterPlistPath) =>
+        `\tpath = ${path}\n\tstate = running\n\targuments = {\n${args.map((arg) => `\t\t${arg}`).join("\n")}\n\t}\n\tpid = ${String(pid)}\n`,
+    };
+  }
+
+  function authenticate(paths: UpdatePaths, print: string, pid = 4242, operationId = "op-0123456789") {
+    return authenticateUpdaterRunner({
+      paths, runner: async () => ({ code: 0, stdout: print, stderr: "" }), uid: 501, pid, operationId,
+      launch: LAUNCH, now: () => new Date(AT.getTime() + 1_000), processStartedAt: async () => "Thu Jan  1 00:00:00 2026", lockWaitMs: 200,
+    });
+  }
+
+  it("moves the single pending operation to running with the updater identity", async () => {
+    const { paths, loadedPrint } = await submitted();
+    const running = await authenticate(paths, loadedPrint(4242));
+    expect(running.state).toBe("running");
+    expect(running.updater).toEqual({ label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "Thu Jan  1 00:00:00 2026" });
+    expect(running.phases.map((phase) => phase.name)).toEqual(["submitting", "running"]);
+  });
+
+  it("refuses a wrong PID", async () => {
+    const { paths, loadedPrint } = await submitted();
+    await expect(authenticate(paths, loadedPrint(4243))).rejects.toThrow(/PID is not the job's PID/u);
+  });
+
+  it("refuses a wrong loaded definition or plist path", async () => {
+    const { paths, loadedPrint } = await submitted();
+    await expect(authenticate(paths, loadedPrint(4242, ["/usr/bin/env", "-i", "/opt/other/node"]))).rejects.toThrow(/definition does not match/u);
+    await expect(authenticate(paths, loadedPrint(4242, undefined, "/home/example/Library/LaunchAgents/x.plist"))).rejects.toThrow(/private updater plist/u);
+  });
+
+  it("refuses a tampered private plist", async () => {
+    const { paths, loadedPrint } = await submitted();
+    await writeFile(applyPaths(paths).updaterPlistPath, "tampered", { mode: 0o600 });
+    await expect(authenticate(paths, loadedPrint(4242))).rejects.toThrow(/does not match the expected definition/u);
+  });
+
+  it("refuses without a pending operation naming it", async () => {
+    const { paths, loadedPrint } = await submitted();
+    await expect(authenticate(paths, loadedPrint(4242), 4242, "op-other-operation")).rejects.toThrow();
+    await rm(applyPaths(paths).journalPath);
+    await expect(authenticate(paths, loadedPrint(4242))).rejects.toThrow(/no readable apply journal/u);
+  });
+
+  it("refuses a second authentication of an already running operation", async () => {
+    const { paths, loadedPrint } = await submitted();
+    await authenticate(paths, loadedPrint(4242));
+    await expect(authenticate(paths, loadedPrint(4242))).rejects.toThrow(/no pending apply operation/u);
+  });
+});
+
+describe("phase-1 web replacement", () => {
+  async function runningOperation(): Promise<UpdatePaths> {
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal({
+      state: "running",
+      phases: [{ name: "submitting", at: AT.toISOString() }, { name: "running", at: AT.toISOString() }],
+      updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "example" },
+    }));
+    return paths;
+  }
+
+  function deps(paths: UpdatePaths, overrides: Partial<WebReplacementDeps> & { webPid?: () => number | undefined } = {}): WebReplacementDeps {
+    let tick = 0;
+    return {
+      paths,
+      operationId: "op-0123456789",
+      runner: async () => {
+        const pid = overrides.webPid?.() ?? 777;
+        return { code: 0, stdout: `\tpid = ${String(pid)}\n`, stderr: "" };
+      },
+      uid: 501,
+      now: () => new Date(AT.getTime() + (++tick) * 1_000),
+      readWebBinding: async () => ({ host: "127.0.0.1", port: 50_123 }),
+      loadedWebEnvironment: async () => ({ PATH: "/usr/bin:/bin" }),
+      restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 0; },
+      isAlive: () => false,
+      fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40) }),
+      expectedBuild: { version: "0.0.0-example", commit: "a".repeat(40) },
+      sleep: async () => undefined,
+      readinessTimeoutMs: 50,
+      ...overrides,
+    };
+  }
+
+  it("records restarting → launch boundary → new → terminal and verifies PID, readiness and build", async () => {
+    const paths = await runningOperation();
+    let pid = 777;
+    const result = await runWebReplacement(deps(paths, {
+      webPid: () => pid,
+      restartWeb: async (options, policy) => {
+        expect(policy.suppressRestoreAfterMainLaunch).toBe(true);
+        expect(options.port).toBe(50_123);
+        await policy.onMainLaunchBoundary?.();
+        pid = 888;
+        return 0;
+      },
+    }));
+    expect(result.phases.map((phase) => phase.name)).toEqual(["submitting", "running", "web:restarting", "web:launch-boundary", "web:new", "terminal"]);
+    expect(result.services).toMatchObject([{ id: "web", state: "new", previousPid: 777, newPid: 888 }]);
+    expect(result.outcome?.result).toBe("succeeded");
+  });
+
+  it("fails when the old PID survives, launchd keeps the old PID, or the build is unexpected", async () => {
+    for (const override of [
+      { isAlive: () => true },
+      {},
+      { fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "b".repeat(40) }) },
+    ] as Partial<WebReplacementDeps>[]) {
+      const paths = await runningOperation();
+      let pid = 777;
+      const result = await runWebReplacement(deps(paths, {
+        webPid: () => pid,
+        restartWeb: async () => { if (override.fetchServedBuild !== undefined || override.isAlive !== undefined) pid = 888; return 0; },
+        ...override,
+      }));
+      expect(result.outcome?.result).toBe("failed");
+      expect(result.phases.at(-2)?.name).toBe("web:failed");
+      await rm(home!, { recursive: true, force: true });
+    }
+  });
+
+  it("distinguishes failure before and after the may-have-written boundary", async () => {
+    const before = await runningOperation();
+    const early = await runWebReplacement(deps(before, { restartWeb: async () => 1 }));
+    expect(early.outcome?.detail).toContain("before the replacement launch");
+    expect(early.phases.map((phase) => phase.name)).not.toContain("web:launch-boundary");
+    await rm(home!, { recursive: true, force: true });
+    const after = await runningOperation();
+    const late = await runWebReplacement(deps(after, { restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 1; } }));
+    expect(late.outcome?.detail).toContain("previous worker was not restored");
+    expect(late.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
+  });
+
+  it("changes nothing when the web console is not running", async () => {
+    const paths = await runningOperation();
+    let restarted = false;
+    const result = await runWebReplacement(deps(paths, {
+      runner: async () => ABSENT,
+      restartWeb: async () => { restarted = true; return 0; },
+    }));
+    expect(restarted).toBe(false);
+    expect(result.outcome?.result).toBe("failed");
+  });
+});
+
+describe("runner launch proof", () => {
+  it("has its own strict schema and refuses an entry outside the canonical managed closure", async () => {
+    const { decodeRunnerLaunchProof, encodeRunnerLaunchProof, verifyRunnerLaunch } = await import("../service/update/apply-runner-launch.js");
+    const proof = encodeRunnerLaunchProof({
+      schema: "mono-agent.update-apply-runner-launch.v1",
+      markerSha256: "a".repeat(64),
+      runnerEntrySha256: "b".repeat(64),
+      installedAt: AT.toISOString(),
+    });
+    expect(decodeRunnerLaunchProof(proof).runnerEntrySha256).toBe("b".repeat(64));
+    // A maintenance launch proof (different schema and key) never authenticates the runner.
+    const maintenance = Buffer.from(JSON.stringify({
+      schema: "mono-agent.managed-runtime-launch.v2", markerSha256: "a".repeat(64), maintenanceEntrySha256: "b".repeat(64), installedAt: AT.toISOString(),
+    })).toString("base64url");
+    expect(() => decodeRunnerLaunchProof(maintenance)).toThrow(/invalid schema/u);
+    expect(() => decodeRunnerLaunchProof("not base64url!")).toThrow(/malformed/u);
+    await expect(verifyRunnerLaunch({ currentEntrypointPath: "/home/example/dist/update-apply-runner-entry.js", launchProof: proof, homeDir: "/home/example" }))
+      .rejects.toThrow(/outside its canonical managed runtime closure/u);
+  });
+});

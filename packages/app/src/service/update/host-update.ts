@@ -3,6 +3,7 @@ import process from "node:process";
 
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
+import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
 import { readServiceRecord } from "../web/record.js";
 import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { readUpdateHold } from "./apply-hold.js";
@@ -431,6 +432,10 @@ export async function runHostUpdateCheck(
   env: HostUpdateEnvironment,
   options: { readonly trigger?: HostUpdateCheckTrigger } = {},
 ): Promise<HostUpdateCheckOutcome> {
+  if (activeFixtureAccountScope() !== undefined) {
+    // A check fetches into the source checkout's shared object store.
+    throw new Error("Update checks are not available under the internal fixture account home.");
+  }
   const paths = updatePaths(env.homeDir);
   const trigger = options.trigger ?? "manual";
   const key = `${paths.statusPath}\0${trigger}`;

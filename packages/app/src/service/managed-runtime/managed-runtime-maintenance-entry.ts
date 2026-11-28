@@ -57,15 +57,54 @@ export async function readManagedRuntimeUpdateCapabilities(
 async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointProof, signal?: AbortSignal): Promise<Buffer> {
   signal?.throwIfAborted();
   const proof = decodeManagedRuntimeLaunchProof(input.launchProof);
+  return (await readVerifiedClosureEntrypoint({
+    entryFile: MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE,
+    entrySha256: proof.maintenanceEntrySha256,
+    markerSha256: proof.markerSha256,
+    installedAt: proof.installedAt,
+    currentEntrypointPath: input.currentEntrypointPath,
+    ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
+    label: "launchd maintenance entry",
+  }, signal)).entry;
+}
+
+/** One dedicated entrypoint authenticated against the canonical managed runtime closure. */
+export interface ClosureEntrypointProof {
+  /** File name under the closure's `dist/`; each entry has its own proof. */
+  readonly entryFile: string;
+  readonly entrySha256: string;
+  readonly markerSha256: string;
+  readonly installedAt: string;
+  readonly currentEntrypointPath: string;
+  readonly homeDir?: string;
+  /** Human label for refusal messages. */
+  readonly label: string;
+}
+
+/**
+ * Verify a dedicated entrypoint inside the canonical immutable managed runtime
+ * closure: canonical layout and private ancestry, the marker and entry bytes
+ * named by the caller's proof, the marker's CLI and closure-manifest
+ * fingerprints, and stability of all four files across the reads.
+ */
+export async function readVerifiedClosureEntrypoint(
+  proof: ClosureEntrypointProof,
+  signal?: AbortSignal,
+): Promise<{ readonly entry: Buffer; readonly manifest: Buffer; readonly installRoot: string }> {
+  signal?.throwIfAborted();
+  const input = proof;
+  if (!/^[a-z0-9][a-z0-9-]*\.js$/u.test(proof.entryFile) || !/^[0-9a-f]{64}$/u.test(proof.entrySha256)) {
+    throw new Error(`The ${proof.label} proof names an invalid entrypoint.`);
+  }
   const entryPath = resolve(input.currentEntrypointPath);
   const home = resolve(input.homeDir ?? accountHomeDirectory());
   const packageRoot = dirname(dirname(entryPath));
   const installRoot = dirname(dirname(dirname(packageRoot)));
   const expectedPackageRoot = join(installRoot, "node_modules", "@mono-agent", "app");
   if (!isAbsolute(input.currentEntrypointPath)
-    || entryPath !== join(expectedPackageRoot, "dist", MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE)
+    || entryPath !== join(expectedPackageRoot, "dist", proof.entryFile)
     || packageRoot !== expectedPackageRoot) {
-    throw new Error("The launchd maintenance entry is outside its canonical managed runtime closure.");
+    throw new Error(`The ${proof.label} is outside its canonical managed runtime closure.`);
   }
 
   const runtimeRoot = join(home, ".mono-agent", "runtimes", "agent-app");
@@ -79,7 +118,7 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
     || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(segments[0] ?? "")
     || !/^[0-9A-Za-z._-]+$/u.test(segments[1] ?? "")
     || !/^[0-9a-f]{64}-[0-9a-f]{64}$/u.test(segments[2] ?? "")) {
-    throw new Error("The launchd maintenance entry has an invalid managed runtime layout.");
+    throw new Error(`The ${proof.label} has an invalid managed runtime layout.`);
   }
   await verifyPrivateAncestors(home, installRoot, signal);
   await verifyManagedPackageDirectories(installRoot, packageRoot, signal);
@@ -88,8 +127,8 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
   const markerInitial = await readStableFile(markerPath, MAX_MARKER_BYTES, true, signal);
   const entryInitial = await readStableFile(entryPath, MAX_ENTRY_BYTES, false, signal);
   if (sha256(markerInitial.bytes) !== proof.markerSha256
-    || sha256(entryInitial.bytes) !== proof.maintenanceEntrySha256) {
-    throw new Error("The launchd maintenance entry does not match its managed runtime launch proof.");
+    || sha256(entryInitial.bytes) !== proof.entrySha256) {
+    throw new Error(`The ${proof.label} does not match its managed runtime launch proof.`);
   }
   let markerValue: unknown;
   try {
@@ -99,7 +138,7 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
   }
   const marker = maintenanceRuntimeMarkerFromJson(markerValue);
   if (marker === undefined || marker.installedAt !== proof.installedAt) {
-    throw new Error("The launchd maintenance entry proof does not match its runtime marker.");
+    throw new Error(`The ${proof.label} proof does not match its runtime marker.`);
   }
   const expectedInstallRoot = join(
     runtimeRoot,
@@ -108,7 +147,7 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
     `${marker.cliSha256}-${marker.sourceClosureSha256}`,
   );
   if (installRoot !== expectedInstallRoot) {
-    throw new Error("The launchd maintenance entry does not match its marker's canonical runtime identity.");
+    throw new Error(`The ${proof.label} does not match its marker's canonical runtime identity.`);
   }
 
   const cliPath = join(packageRoot, "dist", "cli.js");
@@ -120,7 +159,7 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
   signal?.throwIfAborted();
   if (sha256(cliInitial.bytes) !== marker.cliSha256
     || sha256(manifestInitial.bytes) !== marker.closureManifestSha256) {
-    throw new Error("The launchd maintenance entry closure fingerprints do not match its runtime marker.");
+    throw new Error(`The ${proof.label} closure fingerprints do not match its runtime marker.`);
   }
   let manifest: unknown;
   try {
@@ -149,9 +188,11 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
     || !sameStats(entryFinal.stats, entryInitial.stats)
     || !sameStats(cliFinal.stats, cliInitial.stats)
     || !sameStats(manifestFinal.stats, manifestInitial.stats)) {
-    throw new Error("The managed runtime maintenance entry changed during launch attestation.");
+    throw new Error(proof.entryFile === MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE
+      ? "The managed runtime maintenance entry changed during launch attestation."
+      : `The ${proof.label} changed during launch attestation.`);
   }
-  return entryFinal.bytes;
+  return { entry: entryFinal.bytes, manifest: manifestFinal.bytes, installRoot };
 }
 
 async function verifyManagedPackageDirectories(installRoot: string, packageRoot: string, signal?: AbortSignal): Promise<void> {

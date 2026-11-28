@@ -1,0 +1,114 @@
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { startWebBackground } from "../service/web/service.js";
+import type { WebReplacementApplyPolicy } from "../service/web/service.js";
+import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
+
+let dir: string | undefined;
+afterEach(async () => {
+  if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  dir = undefined;
+});
+
+const prepareState = async (options: { readonly stateDir?: string }) => {
+  if (options.stateDir !== undefined) await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
+};
+
+/**
+ * A loaded previous worker whose replacement fails at one chosen point. The
+ * only difference between the ordinary and the Apply run is the policy.
+ */
+async function restartScenario(failAt: "helper-bootstrap" | "readiness", policy?: WebReplacementApplyPolicy) {
+  dir = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-web-apply-")));
+  const home = dir;
+  const paths = managedWebPaths(home);
+  await mkdir(join(home, "Library"), { recursive: true, mode: 0o700 });
+  await prepareState({ stateDir: paths.stateDir });
+  await mkdir(paths.launchd.launchAgentsDir, { mode: 0o700 });
+  const oldPlist = "old verified plist\n";
+  const oldRecord = `${JSON.stringify({ schema: "mono-agent.web-service.v1", host: "127.0.0.1", port: 50_123, updatedAt: "2026-01-01T00:00:00.000Z" }, undefined, 2)}\n`;
+  await writeFile(paths.launchd.plistPath, oldPlist, { mode: 0o600 });
+  await writeFile(paths.recordPath, oldRecord, { mode: 0o600 });
+  let loaded = true;
+  let alive = true;
+  let bootstraps = 0;
+  const calls: string[][] = [];
+  const launchctl = async (args: readonly string[]) => {
+    calls.push([...args]);
+    if (args[0] === "print") return { code: loaded ? 0 : 1, stdout: loaded ? "pid = 777\n" : "", stderr: "" };
+    if (args[0] === "bootout") { loaded = false; alive = false; return { code: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "bootstrap") {
+      bootstraps += 1;
+      if (failAt === "helper-bootstrap" && bootstraps === 1) return { code: 5, stdout: "", stderr: "refused" };
+      loaded = true;
+      alive = true;
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  let clock = 0;
+  let errors = "";
+  const code = await startWebBackground(
+    { positionals: [], env: {}, loopback: true, port: 50_124 },
+    {
+      platform: "darwin",
+      homeDir: home,
+      getuid: () => 501,
+      prepareState,
+      acquireLifecycleLock: async () => async () => undefined,
+      launchctl,
+      ensureManagedRuntime: async () => ({ cliPath: "/managed/dist/cli.js", nodePath: "/managed/node", launchProof: "cHJvb2Y" }),
+      healthcheck: async (url) => url.includes(":50123/"),
+      isAlive: () => alive,
+      now: () => { clock += 20_000; return clock; },
+      sleep: async () => undefined,
+      stdout: { write: () => undefined },
+      stderr: { write: (text) => { errors += text; } },
+    },
+    true,
+    policy,
+  );
+  return { code, calls, errors, paths, oldPlist, oldRecord };
+}
+
+describe("Apply-only web replacement policy", () => {
+  it("never restores the previous worker once the replacement main may have launched", async () => {
+    let boundaries = 0;
+    const run = await restartScenario("readiness", {
+      suppressRestoreAfterMainLaunch: true,
+      onMainLaunchBoundary: () => { boundaries += 1; },
+    });
+    expect(run.code).toBe(1);
+    expect(boundaries).toBe(1);
+    expect(run.calls.filter((args) => args[0] === "bootstrap").map((args) => args.at(-1)))
+      .toEqual([run.paths.maintenancePlistPath, run.paths.launchd.plistPath]);
+    expect(await readFile(run.paths.launchd.plistPath, "utf8")).not.toBe(run.oldPlist);
+    expect(run.errors).toContain("deliberately not restored");
+    expect(run.errors).not.toContain("previous web worker is running again");
+  });
+
+  it("keeps the existing rollback when Apply fails before the main launch boundary", async () => {
+    let boundaries = 0;
+    const run = await restartScenario("helper-bootstrap", {
+      suppressRestoreAfterMainLaunch: true,
+      onMainLaunchBoundary: () => { boundaries += 1; },
+    });
+    expect(run.code).toBe(1);
+    expect(boundaries).toBe(0);
+    expect(await readFile(run.paths.launchd.plistPath, "utf8")).toBe(run.oldPlist);
+    expect(await readFile(run.paths.recordPath, "utf8")).toBe(run.oldRecord);
+    expect(run.errors).toContain("previous web worker is running again");
+  });
+
+  it("leaves ordinary restart rollback unchanged after the launch (no policy)", async () => {
+    const run = await restartScenario("readiness");
+    expect(run.code).toBe(1);
+    expect(await readFile(run.paths.launchd.plistPath, "utf8")).toBe(run.oldPlist);
+    expect(run.errors).toContain("previous web worker is running again");
+    expect(run.errors).not.toContain("deliberately not restored");
+  });
+});

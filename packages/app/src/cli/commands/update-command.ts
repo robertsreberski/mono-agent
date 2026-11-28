@@ -7,7 +7,10 @@ import {
   runHostUpdateCheck,
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
+import { readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
+import type { ApplyOperationSummary } from "../../service/update/apply-journal.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
+import { updatePaths } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
 import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
 
@@ -103,7 +106,11 @@ async function executeUpdate(
   switch (invocation.action) {
     case "status": {
       const report = await readHostUpdateStatus(env, { includeUpdateGuard: true });
-      write(invocation.json ? `${JSON.stringify({ ok: true, operation: "status", ...report })}\n` : renderUpdateReport(report));
+      // Read only: a missing or unsafe journal is reported, never created or repaired.
+      const applyOperation = summarizeApplyJournal(await readApplyJournal(updatePaths(env.homeDir)));
+      write(invocation.json
+        ? `${JSON.stringify({ ok: true, operation: "status", ...report, applyOperation })}\n`
+        : renderUpdateReport(report) + terminalSafe(renderApplyOperation(applyOperation)));
       return 0;
     }
     case "check": {
@@ -248,6 +255,22 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
   lines.push(`Apply: unavailable — ${status.apply.reasons[0]?.message ?? "not available"}`);
   return terminalSafe(`${lines.join("\n")}\n`);
+}
+
+/** One additive block: the last or pending apply operation recorded in the journal. */
+export function renderApplyOperation(summary: ApplyOperationSummary): string {
+  if (summary.state === "none") return "Last apply operation: none\n";
+  if (summary.state === "unreadable") {
+    return `Last apply operation: unreadable — ${summary.detail ?? "the apply journal could not be read"}\n`;
+  }
+  const lines = [
+    `${summary.state === "terminal" ? "Last" : "Pending"} apply operation: ${summary.operationId ?? "unknown"}`
+      + ` — ${summary.state === "terminal" ? summary.result ?? "finished" : summary.state}`
+      + ` (last phase ${summary.lastPhase ?? "unknown"} at ${summary.updatedAt ?? "unknown"})`,
+  ];
+  for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}`);
+  if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
+  return `${lines.join("\n")}\n`;
 }
 
 /** Strip terminal controls (except newlines) and bidi overrides from anything printed. */

@@ -7,6 +7,7 @@ import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-work
 import { publishedLauncherForm } from "../launchd/launcher-publication.js";
 import { unloadLaunchdService } from "../background/background-lifecycle-utils.js";
 import { MANAGED_WEB_WORKER_ENV } from "./web-service-definition.js";
+import { isLoopbackHost } from "@mono-agent/contracts";
 import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
@@ -31,6 +32,7 @@ import {
   decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
+import { activeFixtureAccountScope, fixtureScopeEnvironment } from "../../host/fixture-account-home.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
 import { inspectOwnerPrivateLaunchdPlist, readOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
@@ -130,7 +132,10 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     // standalone consoles answer `unsupported`. Construction does no I/O: the
     // listener binds first and `start()` below does the update work.
     hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
-      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
+      // A fixture console never runs host update checks (they fetch into the checkout).
+      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1"
+        && (deps.platform ?? process.platform) === "darwin"
+        && activeFixtureAccountScope() === undefined,
       homeDir: deps.homeDir,
       build,
     });
@@ -184,15 +189,40 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   return 0;
 }
 
+/**
+ * Apply-only replacement policy. Ordinary `mono-agent web start/restart` never
+ * passes it and keeps today's rollback. Under it, once the replacement main
+ * LaunchAgent bootstrap has been attempted (the "may-have-written" boundary:
+ * the new console may have migrated owner state), a failure never relaunches
+ * the previous worker nor republishes its definition.
+ */
+export interface WebReplacementApplyPolicy {
+  readonly suppressRestoreAfterMainLaunch: true;
+  /** Called immediately before the replacement main bootstrap is attempted. */
+  readonly onMainLaunchBoundary?: () => void | Promise<void>;
+}
+
 export async function startWebBackground(
   options: RunWebCommandOptions,
   deps: RunWebCommandDeps,
   restart: boolean,
+  apply?: WebReplacementApplyPolicy,
 ): Promise<number> {
   const guard = requireDarwin(deps, restart ? "restart" : "start");
   if (guard !== undefined) return guard;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
+  if (activeFixtureAccountScope() !== undefined) {
+    // A fixture console must never contend for the owner's port or a tailnet route.
+    if (options.shareTailnet === true) {
+      stderr.write(ui.errorLine("Refusing to publish a Tailscale route from the internal fixture account home."));
+      return 1;
+    }
+    if (options.port === undefined || options.port === DEFAULT_WEB_PORT || !isLoopbackHost(effectiveHost(options))) {
+      stderr.write(ui.errorLine("The internal fixture account home requires an explicit non-default port on a loopback host."));
+      return 1;
+    }
+  }
   const launchctl = deps.launchctl ?? makeLaunchctlRunner();
   const getuid = deps.getuid ?? requiredUid;
   const paths = managedWebPaths(deps.homeDir);
@@ -216,11 +246,18 @@ export async function startWebBackground(
   let releaseRuntimePin: (() => void) | undefined;
   let replacementLaunchAttempted = false;
   const replacementWriters = new LaunchdWriterHistory();
+  let mainLaunchAttempted = false;
   let publicationAttempted = false;
   let publicationSnapshot: WebPublicationSnapshot | undefined;
   let pendingMaintenanceIntent: Awaited<ReturnType<typeof readLaunchdLogMaintenanceIntent>>;
   const fail = async (message: string, error?: unknown): Promise<number> => {
     stderr.write(ui.errorLine(`${message}${error === undefined ? "" : `: ${errorMessage(error)}`}`));
+    if (apply?.suppressRestoreAfterMainLaunch === true && mainLaunchAttempted) {
+      stderr.write(ui.style.yellow(
+        "⚠ The replacement web worker may already have started, so the previous worker and its definition were deliberately not restored.\n",
+      ));
+      return 1;
+    }
     if (previousStopped && previous !== undefined) {
       const recovery = await restorePreviousWebService(previous, paths, launchctl, getuid(), deps, replacementWriters, launcherMigration, previousHelperStopped);
       if (recovery.ok) {
@@ -562,6 +599,8 @@ export async function startWebBackground(
       ...(options.env.MONO_AGENT_WEB_PUSH_SUBJECT === undefined
         ? {}
         : { MONO_AGENT_WEB_PUSH_SUBJECT: options.env.MONO_AGENT_WEB_PUSH_SUBJECT }),
+      // Empty in production; a fixture console must inherit the fixture scope.
+      ...fixtureScopeEnvironment(),
     };
     const record: WebServiceRecord = {
       schema: WEB_SERVICE_SCHEMA,
@@ -604,6 +643,14 @@ export async function startWebBackground(
       writeCommandDetail(stderr, helperBootstrapped);
       return await fail(`launchctl could not start mono-agent web maintenance (exit ${String(helperBootstrapped.code)})`);
     }
+    if (apply?.onMainLaunchBoundary !== undefined) {
+      try {
+        await apply.onMainLaunchBoundary();
+      } catch (error) {
+        return await fail("Could not record the replacement launch boundary", error);
+      }
+    }
+    mainLaunchAttempted = true;
     const bootstrapped = await bootstrap(launchctl, paths.launchd.plistPath, uid);
     if (bootstrapped.code !== 0) {
       writeCommandDetail(stderr, bootstrapped);
