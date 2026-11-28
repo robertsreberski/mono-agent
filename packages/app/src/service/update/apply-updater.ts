@@ -14,6 +14,8 @@ import {
   writeApplyJournal,
 } from "./apply-journal.js";
 import type { ApplyJournal, ApplyRestartMode } from "./apply-journal.js";
+import { clearUpdateHold, readUpdateHoldRecord } from "./apply-hold.js";
+import type { ApplyPlan } from "./apply-plan.js";
 import { ensurePrivateUpdatesDirectory, isErrno, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
@@ -150,11 +152,13 @@ export interface AdmissionInput {
   readonly launch: UpdaterRunnerLaunch;
   readonly writePrivateFile?: (path: string, contents: string) => Promise<void>;
   readonly lockWaitMs?: number;
+  /** The preflight's exact plan (phase 2+); absent only on the phase-1 harness path. */
+  readonly plan?: ApplyPlan;
 }
 
 export type AdmissionResult =
   | { readonly kind: "submitted"; readonly reconciled: boolean }
-  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed"; readonly detail: string }
+  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign"; readonly detail: string }
   | { readonly kind: "ambiguous"; readonly detail: string };
 
 /**
@@ -171,12 +175,35 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
   await ensurePrivateUpdatesDirectory(paths);
   try {
     return await withUpdateLock(apply.operationLockPath, "The update apply operation", async () => {
-      const current = await readApplyJournal(paths);
+      let current = await readApplyJournal(paths);
       if (current.kind === "invalid") return { kind: "refused", reason: "journal-unreadable", detail: current.detail };
-      if (current.kind === "valid" && current.journal.state !== "terminal") {
-        return { kind: "refused", reason: "pending-operation", detail: `operation ${current.journal.operationId} is ${current.journal.state}` };
-      }
       let probe = await probeLaunchdLabelStrict(input.runner, UPDATER_LAUNCHD_LABEL, input.uid);
+      if (current.kind === "valid" && current.journal.state !== "terminal") {
+        // A dead updater (job absent, or listed but provably ended) leaves an
+        // unfinished journal and maybe a hold: record it abandoned and clear
+        // only that operation's hold. A live or unknown job is never touched.
+        const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
+        if (!ended) {
+          return { kind: "refused", reason: "pending-operation", detail: `operation ${current.journal.operationId} is ${current.journal.state}` };
+        }
+        const abandonedAt = input.now().toISOString();
+        const abandoned = withApplyPhase(current.journal, "terminal", abandonedAt, {
+          state: "terminal",
+          outcome: { result: "abandoned", at: abandonedAt, detail: "the updater ended without finishing; reconciled by the next apply" },
+        });
+        await writeApplyJournal(paths, abandoned);
+        current = { kind: "valid", journal: abandoned };
+      }
+      if (current.kind === "valid") {
+        const hold = await readUpdateHoldRecord(paths);
+        if (hold.kind === "unreadable") return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold is unreadable" };
+        if (hold.kind === "valid") {
+          if (hold.hold.operationId !== current.journal.operationId) {
+            return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold names another operation" };
+          }
+          await clearUpdateHold(paths, current.journal.operationId);
+        }
+      }
       if (probe.state === "loaded" && current.kind === "valid" && isProvenEnded(probe)) {
         // A previous terminal operation's job that launchd still lists but that
         // provably ended is removed; anything else is never replaced.
@@ -191,7 +218,12 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
         schema: APPLY_JOURNAL_SCHEMA,
         operationId: input.operationId,
         checkoutPath: input.checkoutPath,
-        target: null,
+        target: input.plan === undefined ? null : {
+          channel: input.plan.channel,
+          commit: input.plan.targetCommit,
+          ...(input.plan.targetVersion === undefined ? {} : { version: input.plan.targetVersion }),
+        },
+        ...(input.plan === undefined ? {} : { plan: input.plan }),
         restartMode: input.restartMode,
         state: "submitting",
         createdAt: at,
@@ -358,6 +390,9 @@ export async function mutateApplyJournalLocked(
     }
     const next = change(read.journal);
     await writeApplyJournal(paths, next);
+    // The hold never outlives a terminal journal of its operation. If this
+    // clear fails, the next admission clears it (same operation, terminal).
+    if (next.state === "terminal") await clearUpdateHold(paths, operationId).catch(() => false);
     return next;
   }, lockWaitMs);
 }

@@ -209,6 +209,9 @@ export function renderUpdateReport(report: HostUpdateReport): string {
       unreadable: "unreadable or unsafe",
     };
     lines.push(`Update hold: ${holds[detail.updateHold]}`);
+    if (detail.updateHold !== "absent") {
+      lines.push("  Scheduled recovery stays off the checkout while held. If no apply is running, the next apply clears the hold once its updater is proven ended.");
+    }
   }
 
   if (status.target === null) {
@@ -270,6 +273,10 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
   ];
   for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}`);
   if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
+  if (summary.state === "terminal" && summary.result === "failed" && summary.lastFailedStep !== undefined) {
+    lines.push("  The checkout was left where the build stopped, with an invalid build marker; running services were not touched.");
+    lines.push("  Recover by running apply again (it rebuilds in place) or by running `pnpm install --frozen-lockfile && pnpm run build` in the checkout.");
+  }
   if (summary.state === "submitting" || (summary.state === "terminal" && summary.result === "failed")) {
     lines.push("  runner log: ~/.mono-agent/updates/apply-runner.log");
   }

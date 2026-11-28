@@ -370,6 +370,17 @@ export const retainedExports = [
     "taggedNames": [
       "materializeRunnerLaunch"
     ]
+  },
+  {
+    "file": "packages/app/src/service/update/apply-preflight.ts",
+    "names": [
+      "runApplyPreflight"
+    ],
+    "reason": "deferred: the update apply CLI (phase 4 of PR 3b) routes admission through this read-only preflight",
+    "citation": "packages/app/src/__tests__/update-apply-preflight.test.ts",
+    "taggedNames": [
+      "runApplyPreflight"
+    ]
   }
 ] as const;
 

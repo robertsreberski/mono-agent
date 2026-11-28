@@ -3,6 +3,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
 import { ensurePrivateUpdatesDirectory, isErrno, verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
+import { parseApplyPlan } from "./apply-plan.js";
+import type { ApplyPlan } from "./apply-plan.js";
 import { UPDATE_CHANNELS } from "./types.js";
 import type { UpdateChannel } from "./types.js";
 
@@ -31,6 +33,13 @@ export const APPLY_PHASE_NAMES = [
   "web:launch-boundary",
   "web:new",
   "web:failed",
+  "build:verified-plan",
+  "build:hold",
+  "build:checkout",
+  "build:install",
+  "build:build",
+  "build:attested",
+  "build:failed",
   "terminal",
 ] as const;
 export type ApplyPhaseName = (typeof APPLY_PHASE_NAMES)[number];
@@ -101,6 +110,8 @@ export interface ApplyJournal {
   readonly services: readonly ApplyServiceEntry[];
   readonly updater: ApplyUpdaterIdentity;
   readonly outcome: ApplyOutcome | null;
+  /** The preflight's pinned plan (phase 2+); absent for the phase-1 harness path. */
+  readonly plan?: ApplyPlan;
 }
 
 export type ApplyJournalRead =
@@ -176,7 +187,7 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   if (!hasOnlyKeys(value, [
     "schema", "operationId", "checkoutPath", "target", "restartMode", "state",
     "createdAt", "updatedAt", "phases", "services", "updater", "outcome",
-  ])) return "the apply journal has unexpected fields";
+  ], ["plan"])) return "the apply journal has unexpected fields";
   if (value.schema !== APPLY_JOURNAL_SCHEMA) return "the apply journal schema is unsupported";
   if (!isApplyOperationId(value.operationId)) return "the apply operation id is invalid";
   if (!isCanonicalPath(value.checkoutPath)) return "the apply checkout path is not canonical";
@@ -230,6 +241,12 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
       || !includes(APPLY_OUTCOMES, outcome.result) || !isIsoTimestamp(outcome.at) || !isDetail(outcome.detail)) {
       return "the apply outcome is invalid";
     }
+  }
+  if (value.plan !== undefined) {
+    const plan = parseApplyPlan(value.plan);
+    if (typeof plan === "string") return plan;
+    if (plan.operationId !== value.operationId || plan.checkoutPath !== value.checkoutPath) return "the apply plan names another operation";
+    if (target === null || target.commit !== plan.targetCommit || target.channel !== plan.channel) return "the apply plan disagrees with its target";
   }
   if ((value.state === "terminal") !== (outcome !== null)) return "the apply outcome does not match its state";
   if (value.state === "submitting" && updater.pid !== undefined) return "a submitting apply already names an updater process";
@@ -299,6 +316,8 @@ export interface ApplyOperationSummary {
   readonly updatedAt?: string;
   readonly services?: readonly { readonly id: string; readonly state: ApplyServiceState }[];
   readonly detail?: string;
+  /** The `build:failed` phase detail (step: reason), when the build failed. */
+  readonly lastFailedStep?: string;
 }
 
 export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSummary {
@@ -313,5 +332,9 @@ export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSum
     updatedAt: journal.updatedAt,
     services: journal.services.map((service) => ({ id: service.id, state: service.state })),
     ...(journal.outcome?.detail === undefined ? {} : { detail: journal.outcome.detail }),
+    ...((): { lastFailedStep?: string } => {
+      const failed = [...journal.phases].reverse().find((phase) => phase.name === "build:failed");
+      return failed?.detail === undefined ? {} : { lastFailedStep: failed.detail };
+    })(),
   };
 }

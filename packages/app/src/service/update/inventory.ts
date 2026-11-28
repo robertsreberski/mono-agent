@@ -69,6 +69,27 @@ export interface UpdateInventoryDeps {
   readonly signal?: AbortSignal;
   /** CLI-only: verify each owned loaded helper's immutable runtime declaration. */
   readonly includeHelperCapabilities?: boolean;
+  /**
+   * Apply admission only: a listing failure, a truncated listing or any
+   * service of unknown ownership throws `StrictInventoryRefusal` instead of
+   * degrading, so a failed listing can never become an empty cohort.
+   * Status and the console never set it.
+   */
+  readonly strict?: boolean;
+}
+
+export type StrictInventoryRefusalCode = "listing-failed" | "listing-truncated" | "unknown-ownership";
+
+export class StrictInventoryRefusal extends Error {
+  constructor(
+    readonly code: StrictInventoryRefusalCode,
+    message: string,
+    /** Display names and reasons of the services whose ownership is unknown. */
+    readonly services: readonly { readonly label: string; readonly reason: string }[] = [],
+  ) {
+    super(message);
+    this.name = "StrictInventoryRefusal";
+  }
 }
 
 export interface WebRecordBinding {
@@ -168,13 +189,21 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   let names: readonly string[];
   try {
     names = await listDirectory(launchAgentsDir);
-  } catch {
+  } catch (error) {
+    if (input.strict === true) {
+      const code = (error as { code?: unknown }).code;
+      // An absent LaunchAgents directory is a real, empty roster; anything else is unknown.
+      if (code !== "ENOENT") throw new StrictInventoryRefusal("listing-failed", "The LaunchAgents directory could not be listed.");
+    }
     names = [];
   }
-  const labels = names
+  const allLabels = names
     .filter((name) => name.endsWith(".plist") && !name.startsWith("."))
-    .map((name) => name.slice(0, -".plist".length))
-    .slice(0, MAX_PLISTS);
+    .map((name) => name.slice(0, -".plist".length));
+  if (input.strict === true && allLabels.length > MAX_PLISTS) {
+    throw new StrictInventoryRefusal("listing-truncated", `The LaunchAgents directory lists more than ${String(MAX_PLISTS)} plists; the roster would be incomplete.`);
+  }
+  const labels = allLabels.slice(0, MAX_PLISTS);
   const agents = new Set<string>();
   for (const label of labels) {
     const agent = AGENT_LABEL.exec(label)?.[1] ?? HELPER_LABEL.exec(label)?.[1];
@@ -280,6 +309,14 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       } finally {
         clearTimeout(timer);
       }
+    }
+  }
+  if (input.strict === true) {
+    const unknown = services.flatMap((service, index) => service.ownership === "unknown"
+      ? [{ label: details[index]?.label ?? service.id, reason: service.ownershipReason }]
+      : []);
+    if (unknown.length > 0) {
+      throw new StrictInventoryRefusal("unknown-ownership", "Some mono-agent services have unknown ownership.", unknown);
     }
   }
   return { platform: "launchd", services, details };

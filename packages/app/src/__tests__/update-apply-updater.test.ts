@@ -11,14 +11,17 @@ import {
   parseApplyJournal,
   readApplyJournal,
   summarizeApplyJournal,
+  withApplyPhase,
   writeApplyJournal,
 } from "../service/update/apply-journal.js";
+import { readUpdateHoldRecord, writeUpdateHold } from "../service/update/apply-hold.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import {
   admitUpdaterJob,
   authenticateUpdaterRunner,
   buildUpdaterPlistXml,
   buildUpdaterProgramArguments,
+  mutateApplyJournalLocked,
   probeLaunchdLabelStrict,
   UPDATER_LAUNCHD_LABEL,
   updaterPlistInput,
@@ -165,12 +168,59 @@ describe("admission", () => {
     expect(fake.calls.filter((call) => call[0] === "bootstrap")).toEqual([["bootstrap", "gui/501", applyPaths(paths).updaterPlistPath]]);
   });
 
-  it("refuses a duplicate while an operation is pending", async () => {
+  it("refuses a duplicate while the pending operation's updater is live", async () => {
     const paths = await freshPaths();
     await writeApplyJournal(paths, journal());
-    const fake = fakeLaunchctl({ print: () => ABSENT });
-    expect((await admission(paths, fake.runner)).kind).toBe("refused");
-    expect(fake.calls).toEqual([]);
+    const fake = fakeLaunchctl({ print: () => ({ code: 0, stdout: "\tstate = running\n\tpid = 4242\n", stderr: "" }) });
+    expect(await admission(paths, fake.runner)).toMatchObject({ kind: "refused", reason: "pending-operation" });
+    expect(fake.calls.some((call) => call[0] === "bootstrap")).toBe(false);
+  });
+
+  it("reconciles a dead updater: journal abandoned, its hold cleared, then admits", async () => {
+    const paths = await freshPaths();
+    const running = journal({
+      operationId: "op-dead-000001", state: "running",
+      phases: [{ name: "submitting", at: AT.toISOString() }, { name: "running", at: AT.toISOString() }],
+      updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "example" },
+    });
+    await writeApplyJournal(paths, running);
+    await writeUpdateHold(paths, { checkoutPath: "/home/example/checkout", operationId: "op-dead-000001", createdAt: AT.toISOString() });
+    const fake = fakeLaunchctl({
+      print: () => ABSENT,
+      bootstrap: async () => {
+        expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
+        return 0;
+      },
+    });
+    const statusBefore = await readApplyJournal(paths);
+    expect(statusBefore.kind === "valid" && statusBefore.journal.state).toBe("running");
+    expect(await admission(paths, fake.runner)).toEqual({ kind: "submitted", reconciled: false });
+    const after = await readApplyJournal(paths);
+    expect(after.kind === "valid" && after.journal.operationId).toBe("op-0123456789");
+  });
+
+  it("never clears a hold that names another operation", async () => {
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal({ state: "terminal", phases: [{ name: "submitting", at: AT.toISOString() }, { name: "terminal", at: AT.toISOString() }], outcome: { result: "succeeded", at: AT.toISOString() } }));
+    await writeUpdateHold(paths, { checkoutPath: "/home/example/checkout", operationId: "op-foreign-0001", createdAt: AT.toISOString() });
+    expect(await admission(paths, fakeLaunchctl({ print: () => ABSENT }).runner)).toMatchObject({ kind: "refused", reason: "hold-foreign" });
+    expect((await readUpdateHoldRecord(paths))).toMatchObject({ kind: "valid", hold: { operationId: "op-foreign-0001" } });
+  });
+
+  it("clears the operation's hold when its journal becomes terminal", async () => {
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal({
+      state: "running",
+      phases: [{ name: "submitting", at: AT.toISOString() }, { name: "running", at: AT.toISOString() }],
+      updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "example" },
+    }));
+    await writeUpdateHold(paths, { checkoutPath: "/home/example/checkout", operationId: "op-0123456789", createdAt: AT.toISOString() });
+    await mutateApplyJournalLocked(paths, "op-0123456789", (current) => withApplyPhase(current, "build:hold", AT.toISOString()), 200);
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("valid");
+    await mutateApplyJournalLocked(paths, "op-0123456789", (current) => withApplyPhase(current, "terminal", AT.toISOString(), {
+      state: "terminal", outcome: { result: "failed", at: AT.toISOString(), detail: "example" },
+    }), 200);
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
   });
 
   it("never replaces a live job and refuses when the label state is unknown", async () => {
@@ -479,5 +529,43 @@ describe("runner log", () => {
     expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "failed", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).toContain(hint);
     expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "succeeded", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
     expect(renderApplyOperation({ state: "running", operationId: "op-0123456789", lastPhase: "running", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
+  });
+});
+
+describe("phase-2 plan in the journal", () => {
+  const plan = {
+    schema: "mono-agent.update-apply-plan.v1" as const, operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
+    channel: "nightly" as const, targetCommit: "c".repeat(40), currentCommit: "d".repeat(40), currentBranch: "main" as const,
+    alreadyBuilt: false, tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
+    cohort: [], managedElsewhere: [], restartMode: "now" as const,
+  };
+
+  it("admission pins the plan and its target; the strict reader rejects a disagreeing plan", async () => {
+    const paths = await freshPaths();
+    expect(await admitUpdaterJob({
+      paths, runner: fakeLaunchctl({ print: () => ABSENT }).runner, uid: 501, now: () => AT, operationId: "op-0123456789",
+      checkoutPath: "/home/example/checkout", restartMode: "now", launch: LAUNCH, lockWaitMs: 200, plan,
+    })).toEqual({ kind: "submitted", reconciled: false });
+    const read = await readApplyJournal(paths);
+    expect(read.kind === "valid" && read.journal.target).toEqual({ channel: "nightly", commit: "c".repeat(40) });
+    expect(read.kind === "valid" && read.journal.plan).toEqual(plan);
+    expect(typeof parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "e".repeat(40) } }), plan })).toBe("string");
+  });
+
+  it("status explains a failed build and how to recover", () => {
+    const failed = journal({
+      state: "terminal",
+      target: { channel: "nightly", commit: "c".repeat(40) },
+      plan,
+      phases: [
+        { name: "submitting", at: AT.toISOString() },
+        { name: "build:failed", at: AT.toISOString(), detail: "install: pnpm install exited 1" },
+        { name: "terminal", at: AT.toISOString() },
+      ],
+      outcome: { result: "failed", at: AT.toISOString(), detail: "the install step failed" },
+    });
+    const text = renderApplyOperation(summarizeApplyJournal({ kind: "valid", journal: failed }));
+    expect(text).toContain("invalid build marker; running services were not touched");
+    expect(text).toContain("running apply again");
   });
 });
