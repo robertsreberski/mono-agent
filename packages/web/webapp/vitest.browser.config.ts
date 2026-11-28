@@ -117,6 +117,7 @@ const checkServerVoicePlayback: BrowserCommand<[object, object, number[]]> = asy
         : path === "/api/v1/threads" ? { threads: [(detail as { thread: object }).thread] }
         : path === "/api/v1/threads/active" ? { threads: [], total: 0, truncated: false, runningCounts: {} }
         : path.endsWith("/skills") ? { status: "unsupported", items: [] }
+        : path === "/api/v1/host/update" ? { update: { state: "unsupported", reason: "not_managed" }, checking: false }
         : path.endsWith("/projects") || path.endsWith("/tags") ? []
         : path.endsWith("/events") ? null : {};
       await route.fulfill(body === null

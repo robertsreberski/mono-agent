@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add `mono-agent update status|check|channel|console-apply|auto-check`: a
+  read-only update check that shows the install's channel (nightly by commit,
+  stable by npm release), built version, target, what changed, and which
+  managed services run a build that differs from the install and need a
+  restart. The managed console adds a Console updates view (also in the
+  command palette) and checks in the background about every 6 hours, at most
+  once a minute host-wide (outbound requests to the trusted git upstream, the
+  npm registry, or GitHub release metadata, depending on install and channel;
+  disable with `mono-agent update auto-check disable`). Nothing is installed
+  or restarted yet.
+
 - Show the running agent and console builds in Agent settings, with a hint
   when package versions, known commits, or known source states differ.
 

@@ -39,6 +39,80 @@ ignored within the existing `/v1/info` body limit. Missing or invalid build
 metadata does not make the agent unavailable. `mono-agent --version` continues
 to print the package version.
 
+## `update`
+
+`mono-agent update` reports which build the install that runs the CLI offers
+and what its update channel targets. It is read-only: nothing is installed,
+built, or restarted, and no service definition changes.
+
+```bash
+mono-agent update status          # local state only: no network, no git fetch
+mono-agent update check           # explicit refresh against the trusted upstream
+mono-agent update channel nightly # or: stable
+mono-agent update console-apply disable
+mono-agent update auto-check enable
+```
+
+- **Install.** Detected from the CLI's own package location: a source checkout
+  (whose `.mono-agent-build.json` provenance marker names the built commit and
+  clean/dirty state) or an npm installation. The managed runtime closure is not
+  an install; run the install's own CLI.
+- **Channels.** `nightly` (default for a checkout) is the trusted
+  `origin/main` tip, compared by commit, so a new commit with the same package
+  version is still reported. `stable` (default for npm) is the npm `latest`
+  release of `@mono-agent/app`; on a checkout its `v<version>` tag must be on
+  the trusted main history and must declare that version, and its notes come
+  from `CHANGELOG.md` at the tag. A downgrade is never offered. Nightly on an
+  npm installation reports that it requires a source checkout.
+- **Trust.** The checkout's `origin` must structurally match the trusted
+  upstream set, and the check fetches that approved endpoint (never the raw
+  origin string) into private `refs/mono-agent-update/*` refs only. HEAD,
+  branches, tags, the index, and the worktree stay unchanged. System and
+  global git config are ignored for these calls, so put any ssh settings the
+  upstream needs in your ssh config. Only the owner-private policy file can
+  override the trusted upstreams or the npm registry.
+- **Services.** On macOS the roster lists each managed agent and the web
+  console as `owned` (controlled by this install's CLI, with the on-disk and
+  loaded launchd definitions agreeing), `managed-elsewhere`, or `unknown`. It
+  also shows each service's running build as matching or differing from the
+  install (a build is only compared by full commit and clean/dirty state when
+  the install or target has a commit) and marks owned services whose running
+  build differs from the install as needing a restart. `loaded` evidence means
+  both the agent and its recovery helper are loaded and agree with the plist on
+  disk. Running builds come only from owner-private trace manifests bound to
+  the loaded PID. A console started before this version shows `unknown` until
+  it is restarted once with `mono-agent web restart`.
+- **Policy.** `channel`, `console-apply` (recorded for a later console apply,
+  off by default), and `auto-check` write one owner-private policy file under
+  `~/.mono-agent/updates/`. The policy is bound to one install; another install
+  reports a mismatch until it is re-enrolled with `update channel`.
+- **Background checks.** With `auto-check` enabled (the default), the managed
+  web console checks shortly after it starts and then about every 6 hours; a
+  scheduled check re-reads `auto-check` under the check lock, so disabling it
+  stops a queued check too. What a check contacts depends on the install and
+  channel: nightly on a checkout fetches from the trusted git upstream; stable
+  on a checkout reads the npm registry and fetches the release tag from the git
+  upstream; stable on an npm install reads the npm registry and requests the
+  GitHub release notes only when an update is offered; nightly on an npm
+  install makes no upstream request. A failure only marks the last result
+  stale.
+- **Pacing.** Before any upstream request, a check records an owner-private
+  attempt record under the check lock; within 60 seconds of an outbound
+  attempt for the same channel, trust and build inputs, another check (from
+  the CLI or any console, successful or failed) does no upstream work, reports
+  `recently_checked`, and shows the latest result (or says to retry shortly
+  when there is none yet). Switching channel and checks that need no upstream
+  request never hold a check back; an attempt time more than a few seconds in
+  the future (beyond five seconds of clock skew) is ignored. Fetches never prune, never follow tags, ignore configured refmaps,
+  and allow only the approved endpoint's transport (`GIT_ALLOW_PROTOCOL`). Git
+  children run in their own process group, which ends with its leader and on
+  Ctrl-C.
+
+`status` exits `0`; `check` exits `1` when the refresh failed (the last known
+result stays visible, marked stale) and `0` for `recently_checked`; usage
+errors exit `2`. `--json` prints
+the same snapshot the console shows plus a CLI-only `detail` with local paths.
+
 ## Console-initiated supervised agent restart
 
 The browser's selected-agent Restart action and an agent's web-only
@@ -102,6 +176,7 @@ command.
 | `install-skill` | Copy the authoring composer to coding harnesses and pair its documentation MCP companion, or check/update managed project-local skills. | `--target claude\|codex\|both`, `--force`, `--no-docs-mcp`, `--project`, `--check`, `--update`, `--json` (with `--project --check`) |
 | `backfill` (removed) | Fails with migration guidance. Use `runs`, `runs audit`, or `runs report` for retained local artifacts; perform any final legacy export before upgrading with the complete version set you already operate. | — |
 | `runs` | Read-only, offline reporting over local run summaries. `report` (default) aggregates status/failure-kind rates, duration percentiles, and cost totals; `audit` reports parse/status/failure-kind/stale-running totals without rewriting anything. | `report`, `audit`; `--artifacts <path>`, `--consumer <path>`, `--since <iso>`, `--until <iso>`, `--by model\|channel\|failureKind`, `--stale-after-ms <n>`, `--include-memory`, `--json`, `--config <path>`, `--env-file <path>` |
+| `update` | Read-only update check for the install that runs this CLI: channel, built commit or version, the channel target, what changed, and each managed service's ownership and running build. Never installs, builds, or restarts anything. | `status`, `check`, `channel <stable\|nightly>`, `console-apply <enable\|disable>`, `auto-check <enable\|disable>`, `--json` |
 | `help` | Print the grouped command summary, a single command's detail (`help <command>`), or the notes block (`help notes`). | `<command>`, `notes` |
 
 Every command is `cli` coverage. `start`, `restart`, `stop`, `status`, and `logs` are the background service commands; `start --foreground` is the cross-platform fallback. `stop`, `logs`, and `start --foreground` are real commands (they were absent from older feature listings).

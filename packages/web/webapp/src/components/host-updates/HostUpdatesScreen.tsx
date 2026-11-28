@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+
+import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
+import type { HostUpdateDisplay } from "../../host-update";
+import type { HostUpdateService, HostUpdateStatus } from "../../types";
+import { Icon } from "../Icon";
+import "./host-updates.css";
+
+/**
+ * Console-wide (host-level) update view. Read-only: it shows what the host's
+ * install offers and which services run a build that differs from it. Commit
+ * subjects and release notes are untrusted plain text and render as text.
+ */
+export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split" | "stacked"; readonly onClose: () => void }) {
+  const host = useHostUpdate();
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    titleRef.current?.focus({ preventScroll: true });
+    void loadHostUpdate({ force: true });
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"][aria-modal="true"]')) { event.preventDefault(); onClose(); }
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [onClose]);
+  const update = host.view?.update;
+  const serverChecking = host.view?.checking === true && !host.requesting;
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const checking = host.requesting || (host.view?.checking === true && !unconfirmed);
+  // Returning to the tab refreshes the cached status.
+  useEffect(() => {
+    const onVisible = (): void => { if (document.visibilityState === "visible") void loadHostUpdate({ force: true }); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+  // A scheduled check (or another tab's) is running: poll the cached status
+  // until it settles; after the fast polls, retry slowly and say the status
+  // is not confirmed. Polling pauses while the tab is hidden.
+  useEffect(() => {
+    if (!serverChecking) { setUnconfirmed(false); return; }
+    let polls = 0;
+    let active = true;
+    let paused = false;
+    let timer: number | undefined;
+    const next = (): void => {
+      if (!active) return;
+      timer = window.setTimeout(() => {
+        if (!active) return;
+        if (document.visibilityState === "hidden") { paused = true; return; }
+        polls += 1;
+        if (polls >= MAX_CHECKING_POLLS) setUnconfirmed(true);
+        void loadHostUpdate({ force: true }).finally(next);
+      }, polls < MAX_CHECKING_POLLS ? CHECKING_POLL_MS : SLOW_POLL_MS);
+    };
+    const onVisible = (): void => {
+      if (document.visibilityState !== "visible" || !paused || !active) return;
+      paused = false;
+      next();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    next();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [serverChecking]);
+  return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
+    <header className="settings-header">
+      {layout === "stacked" && <button type="button" className="project-back settings-back" aria-label="Back from updates" onClick={onClose}><Icon name="chevron-left" size={18} /></button>}
+      <div className="settings-identity"><div className="settings-title-block"><span className="eyebrow">Console</span><h1 className="settings-agent-name" ref={titleRef} tabIndex={-1}>Updates</h1></div></div>
+      {layout === "split" && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close updates" onClick={onClose}><Icon name="close" size={16} /></button></span>}
+    </header>
+    <main className="settings-content">
+      <div className="settings-pane host-update-pane">
+        <div className="sr-only" role="status" aria-atomic="true">{checking ? "Checking for updates." : host.checkFeedback?.message ?? ""}</div>
+        {update === undefined
+          ? host.unavailable
+            ? <p className="host-update-note is-warning" data-state="unavailable">
+              Update status is unavailable right now.{" "}
+              <button type="button" className="settings-button host-update-refresh" onClick={() => { void retryHostUpdate(); }}>Retry</button>
+            </p>
+            : <p className="host-update-note">{host.loadError ? "The update status could not be loaded." : "Loading update status…"}</p>
+          : update.state === "ready"
+            ? <>
+              {serverChecking && unconfirmed && <p className="host-update-note is-warning" data-state="unconfirmed">
+                Status not confirmed: the host has not reported the end of its check yet.{" "}
+                <button type="button" className="settings-button host-update-refresh" onClick={() => { void loadHostUpdate({ force: true }); }}>Refresh status</button>
+              </p>}
+              <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback} />
+            </>
+            : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
+        {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
+        <p className="host-update-note">Read-only. Applying updates is done from the CLI in a later version. Change the channel, console apply and background checks with <code>mono-agent update …</code> on the host.</p>
+      </div>
+    </main>
+  </div>;
+}
+
+const CHECKING_POLL_MS = 3_000;
+/** After about two minutes of fast polls, retry slowly and say the status is not confirmed. */
+const MAX_CHECKING_POLLS = 40;
+const SLOW_POLL_MS = 30_000;
+
+function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "ready" }>): ReactNode {
+  const status = <code>mono-agent update status</code>;
+  const restart = <code>mono-agent web restart</code>;
+  if (update.state === "server_unsupported") {
+    return <>Updates are not supported by this console server. Update and restart the console on the host, or run {status} there.</>;
+  }
+  if (update.state === "unsupported") {
+    switch (update.reason as string) {
+      case "controller_unrecorded":
+        return <>This console has not recorded which install controls it yet. Run {restart} on the host once, then reopen this view.</>;
+      case "controller_unverified":
+        return <>This console could not verify which install controls it. Run {restart} on the host once, then reopen this view.</>;
+      case "not_managed":
+        return <>Updates are reported by the managed console on macOS. Run {status} on the host instead.</>;
+      default:
+        break;
+    }
+  }
+  return <>Update status is not available in this console version. Run {status} on the host instead.</>;
+}
+
+function ReadyView({ status, checking, feedback }: {
+  readonly status: HostUpdateStatus; readonly checking: boolean;
+  readonly feedback: { readonly tone: "ok" | "warning"; readonly message: string } | null;
+}) {
+  const headline = headlineFor(status, checking);
+  return <>
+    <section className={`host-update-summary is-${headline.tone}`} aria-labelledby="host-update-headline">
+      <div className="host-update-summary-copy">
+        <h2 id="host-update-headline" className="host-update-headline">{headline.title}</h2>
+        {headline.detail !== undefined && <p className="host-update-detail">{headline.detail}</p>}
+        {status.staleReason === "check_failed" && status.error !== null && <p className="host-update-detail is-warning">
+          Last check failed {formatTime(status.error.at)}: {status.error.message} Showing the last known result.
+        </p>}
+      </div>
+      <button type="button" className="settings-button host-update-check" disabled={checking} aria-busy={checking || undefined}
+        onClick={() => { void checkHostUpdateNow(); }}>
+        <Icon name="refresh" size={14} /><span>{checking ? "Checking…" : "Check now"}</span>
+      </button>
+    </section>
+    {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
+    <dl className="host-update-facts">
+      <Fact label="Channel" value={`${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
+      <Fact label="Source" value={sourceLabel(status)} />
+      <Fact label="Installed build" value={installLabel(status)} />
+      <Fact label="Target" value={targetLabel(status)} />
+      <Fact label="Last checked" value={status.lastCheckedAt === null ? "Never" : formatTime(status.lastCheckedAt)} />
+      <Fact label="Background checks" value={status.autoCheck ? "On (about every 6 hours)" : "Off"} />
+    </dl>
+    <Changes status={status} />
+    <Services services={status.services} inventory={status.inventory} />
+  </>;
+}
+
+function Fact({ label, value }: { readonly label: string; readonly value: string }) {
+  return <div className="host-update-fact"><dt>{label}</dt><dd>{value}</dd></div>;
+}
+
+function Changes({ status }: { readonly status: HostUpdateStatus }) {
+  const changes = status.changes;
+  if (changes === null || changes.kind === "none") return null;
+  return <section className="host-update-section" aria-labelledby="host-update-changes-title">
+    <h2 id="host-update-changes-title" className="settings-section-title">What changed</h2>
+    {changes.kind === "commits" && <>
+      <p className="host-update-detail">{changes.total} commit{changes.total === 1 ? "" : "s"} on main ({changes.from.slice(0, 8)}..{changes.to.slice(0, 8)})</p>
+      <ul className="host-update-commits">
+        {changes.commits.map((commit) => <li key={commit.commit}><code>{commit.commit.slice(0, 8)}</code><span>{commit.subject}</span></li>)}
+      </ul>
+      {changes.truncated && <p className="host-update-detail">{changes.total - changes.commits.length} more not shown.</p>}
+    </>}
+    {changes.kind === "release-notes" && <>
+      <p className="host-update-detail">Release notes for {changes.version} ({changes.source === "changelog-at-tag" ? "CHANGELOG.md at the release tag" : "GitHub release"})</p>
+      <div className="host-update-notes">{changes.text}</div>
+      {changes.truncated && <p className="host-update-detail">Notes truncated.</p>}
+    </>}
+    {changes.kind === "unavailable" && <p className="host-update-detail">{changes.reason}</p>}
+  </section>;
+}
+
+const GROUPS = [
+  ["owned", "This install"],
+  ["managed-elsewhere", "Managed elsewhere"],
+  ["unknown", "Unknown"],
+] as const;
+
+function Services({ services, inventory }: { readonly services: readonly HostUpdateService[]; readonly inventory: HostUpdateStatus["inventory"] }) {
+  return <section className="host-update-section" aria-labelledby="host-update-services-title">
+    <h2 id="host-update-services-title" className="settings-section-title">Services</h2>
+    {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available on macOS launchd only.</p>
+      : services.length === 0 ? <p className="host-update-detail">No managed services are installed.</p>
+        : GROUPS.map(([ownership, title]) => {
+          const members = services.filter((service) => service.ownership === ownership);
+          if (members.length === 0) return null;
+          return <div className="host-update-group" key={ownership}>
+            <h3 className="host-update-group-title">{title}</h3>
+            <ul className="host-update-services">
+              {members.map((service) => <li key={service.id} className="host-update-service">
+                <div className="host-update-service-head">
+                  <b>{service.displayName}</b>
+                  <span className="host-update-service-state">{service.loaded === null ? "state unknown" : service.loaded ? "running" : "not running"}</span>
+                  {service.needsRestart && <span className="host-update-badge">Needs restart</span>}
+                </div>
+                <span className="host-update-service-build">{runningLabel(service)}</span>
+                <span className="host-update-service-reason">{service.ownershipReason}</span>
+              </li>)}
+            </ul>
+          </div>;
+        })}
+  </section>;
+}
+
+function headlineFor(status: HostUpdateStatus, checking: boolean): { readonly title: string; readonly detail?: string; readonly tone: "available" | "ok" | "neutral" | "warning" } {
+  if (checking) return { title: "Checking for updates…", tone: "neutral" };
+  if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run mono-agent update channel stable (or nightly) on the host from this install to re-enroll it.", tone: "warning" };
+  if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host.", tone: "warning" };
+  const availability = status.availability;
+  if (availability === null) {
+    if (status.staleReason === "install_changed" || status.staleReason === "inputs_changed") {
+      return { title: "Check needed", detail: "A check is needed for the current install and update settings.", tone: "neutral" };
+    }
+    return status.lastCheckedAt === null && status.staleReason !== "check_failed"
+      ? { title: "Not checked yet", detail: status.autoCheck ? "The console checks shortly after it starts, or check now." : "Check now to see what this install's channel offers.", tone: "neutral" }
+      : { title: "No current result", tone: "warning" };
+  }
+  if (availability.state === "available") {
+    const changes = status.changes;
+    return {
+      title: "Update available",
+      detail: changes?.kind === "commits" ? `${changes.total} new commit${changes.total === 1 ? "" : "s"} on main.`
+        : status.target?.version !== undefined ? `Version ${status.target.version} is available.` : undefined,
+      tone: "available",
+    };
+  }
+  if (availability.state === "up-to-date") {
+    const restart = status.rollout.restart;
+    if (restart.state === "restart_pending") {
+      return { title: "Built — restart pending", detail: `${restart.needsRestart} service${restart.needsRestart === 1 ? " still runs" : "s still run"} a different build.`, tone: "available" };
+    }
+    return { title: "Up to date", detail: restart.state === "unknown" ? "Some running builds could not be compared." : undefined, tone: "ok" };
+  }
+  return { title: availability.state === "unknown" ? "Cannot compare" : "No update offered", detail: availability.message, tone: "neutral" };
+}
+
+function sourceLabel(status: HostUpdateStatus): string {
+  switch (status.install.sourceKind) {
+    case "existing-checkout": return "Source checkout";
+    case "updater-managed-clone": return "Managed clone";
+    case "npm-install": return "npm package";
+    default: return "Unsupported install";
+  }
+}
+
+function installLabel(status: HostUpdateStatus): string {
+  const build = status.install.build;
+  const version = status.install.packageVersion ?? "unknown version";
+  if (build.state === "attested") return `${version} · ${build.commit.slice(0, 8)}${build.sourceState === "dirty" ? " · modified" : ""}`;
+  if (build.state === "unattested") return `${version} · ${build.reason === "building" ? "build in progress" : "unattested build"}`;
+  return version;
+}
+
+function targetLabel(status: HostUpdateStatus): string {
+  const target = status.target;
+  if (target === null) {
+    return status.staleReason === "inputs_changed" || status.staleReason === "install_changed" || status.staleReason === "policy_unusable"
+      ? "Check needed for the current settings" : "Not known yet";
+  }
+  const name = target.channel === "nightly" ? "main" : target.ref;
+  return `${name}${target.commit === undefined ? "" : ` · ${target.commit.slice(0, 8)}`}${status.availability === null ? " (last known)" : ""}`;
+}
+
+function runningLabel(service: HostUpdateService): string {
+  const build = service.runningBuild;
+  if (build.state === "unknown") {
+    return build.reason === "not_running" ? "Not running" : "Running build unknown";
+  }
+  const identity = [build.version, build.commit?.slice(0, 8), build.sourceState === "dirty" ? "modified" : undefined].filter(Boolean).join(" · ");
+  const compared = build.matchesTarget === true ? "on target" : build.matchesInstall === true ? "matches install"
+    : build.matchesInstall === false ? "differs from install" : "not comparable";
+  return `Running ${identity} (${compared})`;
+}
+
+function formatTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : iso;
+}

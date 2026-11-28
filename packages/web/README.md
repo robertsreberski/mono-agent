@@ -22,6 +22,10 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
 - Discover local agents through the shared trace-source registry and probe their
   loopback operator endpoints. Agent settings shows the live generation's
   build identity alongside the host-injected console server build, when known.
+- Serve the host-level Console updates view: `GET /api/v1/host/update` (cached,
+  read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
+  through a host-injected `WebHostUpdateAdapter`; without one the routes answer
+  an explicit `unsupported` status. The web package never imports the app.
 - Publish a separate sanitized ACP import contract with canonical agent-owned
   workspace and compatibility metadata, never operator credentials or paths.
 - Render the host's `degraded_native_context` runtime warning in the existing
@@ -1557,6 +1561,10 @@ WebExternalConversationChannel
 WebExternalConversationState
 WebExternalObservationInput
 WebExternalTurn
+WebHostUpdate
+WebHostUpdateAdapter
+WebHostUpdateError
+WebHostUpdateStatus
 WebJobActivity
 WebLiveInputReceipt
 WebMessage

@@ -3,6 +3,7 @@ import { useConsoleStore } from "../../console-store";
 import { Icon } from "../Icon";
 import { useSettingsDraft } from "../../settings-drafts";
 import { NotificationBell } from "../../notifications";
+import { HostUpdateIndicator } from "../host-updates/HostUpdateIndicator";
 
 /**
  * Who this console is, which agent it is pointed at, and the three controls
@@ -38,6 +39,7 @@ export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly
         <span className="sr-only" role="status" aria-label={`Console connection: ${connection}`} />
       </div>
       <div className="dashboard-header-actions">
+        <HostUpdateIndicator />
         <NotificationBell />
         <button
           type="button"

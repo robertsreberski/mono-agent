@@ -656,3 +656,75 @@ it.each(["conversation", "project"] as const)("returns from an analytics %s dest
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("usage");
   } finally { local.mockRestore(); }
 });
+
+describe("console Updates navigation", () => {
+  const readyView = async () => {
+    const { upToDate, view } = await import("./test/host-update-fixtures");
+    return view(upToDate);
+  };
+
+  it("opens the ?settings=updates deep link without any selected agent", async () => {
+    await page.viewport(390, 844);
+    storeMock.selectedAgent = null;
+    window.history.replaceState(null, "", "/?settings=updates");
+    const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(await readyView());
+    try {
+      render(<App />);
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      expect(await screen.findByRole("heading", { name: "Up to date" })).toBeVisible();
+      expect(read).toHaveBeenCalled();
+    } finally { read.mockRestore(); }
+  });
+
+  it("keeps Updates on mobile Back/Forward and restores focus when closed on desktop", async () => {
+    const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(await readyView());
+    try {
+      await page.viewport(390, 844);
+      const view = render(<App />);
+      fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Console updates" }));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("updates"));
+      const updatesPosition = position();
+      window.history.back();
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
+      window.history.forward();
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      expect(position()).toBe(updatesPosition);
+      view.unmount();
+
+      window.history.replaceState(null, "", "/");
+      await page.viewport(1280, 900);
+      render(<App />);
+      const gear = screen.getByRole("button", { name: "Agent settings gear" });
+      gear.focus();
+      fireEvent.click(gear);
+      fireEvent.click(await screen.findByRole("button", { name: "Console updates" }));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      fireEvent.click(screen.getByRole("button", { name: "Close updates" }));
+      await waitFor(() => expect(document.activeElement).toBe(gear));
+    } finally { read.mockRestore(); }
+  });
+});
+
+it("restores focus to a visible, non-inert target after palette-opened Updates closes over a phone conversation", async () => {
+  const { upToDate, view } = await import("./test/host-update-fixtures");
+  const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(upToDate));
+  try {
+    await page.viewport(390, 844);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
+    window.dispatchEvent(new Event("mono-agent:command"));
+    fireEvent.click(await screen.findByRole("option", { name: "Console updates" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Back from updates" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
+    await waitFor(() => {
+      const focused = document.activeElement as HTMLElement | null;
+      expect(focused).not.toBeNull();
+      expect(focused).not.toBe(document.body);
+      expect(focused!.getClientRects().length).toBeGreaterThan(0);
+      expect(focused!.closest("[inert]")).toBeNull();
+    });
+  } finally { read.mockRestore(); }
+});
