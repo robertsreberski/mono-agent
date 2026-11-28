@@ -16,6 +16,7 @@ import {
 import type { LaunchctlRunner, MaintenancePlistInput } from "../service/launchd/launchd.js";
 import { collectUpdateInventory, createLaunchctlPrinter, servingConsoleMatchesRecord } from "../service/update/inventory.js";
 import { ensureManagedBackgroundRuntime } from "../service/managed-runtime/background-runtime.js";
+import * as maintenanceProof from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
 import * as boundedProcess from "../service/update/bounded-process.js";
 import { readTrustedTraceSources } from "../service/update/trace-evidence.js";
 
@@ -462,6 +463,61 @@ describe("update inventory", () => {
     expect((await inventoryOf(h)).details.every((detail) => detail.helperSourceGuard === undefined)).toBe(true);
     writeFileSync(installed.helper.cliPath, "// tampered entry\n");
     expect(await read()).toEqual([null, false, null]);
+  });
+
+  it("does not probe for console refreshes or when the roster has already spent the budget", async () => {
+    const h = host();
+    h.load(h.addAgent("atlas"));
+    const probe = vi.spyOn(maintenanceProof, "readManagedRuntimeUpdateCapabilities").mockResolvedValue(["source-guard-1"]);
+    try {
+      expect((await inventoryOf(h)).details[0]?.helperSourceGuard).toBeUndefined();
+      let clock = 0;
+      const launchctl: typeof h.launchctl = async (args) => {
+        const result = await h.launchctl(args);
+        if (args[1]?.includes("mono-agent-maintenance")) clock = 50;
+        return result;
+      };
+      const expired = await inventoryOf(h, { launchctl, includeHelperCapabilities: true, budgetMs: 50, clock: () => clock });
+      expect(expired.services[0]?.ownershipEvidence).toBe("loaded");
+      expect(expired.details[0]?.helperSourceGuard).toBeNull();
+      expect(probe).not.toHaveBeenCalled();
+    } finally { probe.mockRestore(); }
+  });
+
+  it.each(["budget", "caller abort"] as const)("stops waiting for an in-flight capability probe on %s", async (reason) => {
+    const h = host();
+    h.load(h.addAgent("atlas"));
+    h.load(h.addAgent("beacon"));
+    const abort = new AbortController();
+    let started!: (signal: AbortSignal | undefined) => void;
+    const inFlight = new Promise<AbortSignal | undefined>((resolve) => { started = resolve; });
+    const probe = vi.spyOn(maintenanceProof, "readManagedRuntimeUpdateCapabilities").mockImplementation(async ({ signal }) => {
+      started(signal);
+      // Model an outstanding syscall that does not immediately return on abort.
+      return await new Promise(() => undefined);
+    });
+    vi.useFakeTimers();
+    try {
+      let clock = 0;
+      const launchctl: typeof h.launchctl = async (args) => {
+        const result = await h.launchctl(args);
+        if (args[1]?.includes("maintenance.beacon")) clock = 75;
+        return result;
+      };
+      const pending = inventoryOf(h, { launchctl, includeHelperCapabilities: true, budgetMs: 100, clock: () => clock, signal: abort.signal });
+      const signal = await inFlight;
+      expect(signal?.aborted).toBe(false);
+      if (reason === "budget") {
+        await vi.advanceTimersByTimeAsync(24);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+      } else abort.abort();
+      expect(signal?.aborted).toBe(true);
+      const inventory = await pending;
+      expect(inventory.services.map((service) => service.ownershipEvidence)).toEqual(["loaded", "loaded"]);
+      expect(inventory.details.map((detail) => detail.helperSourceGuard)).toEqual([null, null]);
+      expect(probe).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); probe.mockRestore(); }
   });
 
   it("passes the remaining budget and cancels the launchctl probe already in flight", async () => {

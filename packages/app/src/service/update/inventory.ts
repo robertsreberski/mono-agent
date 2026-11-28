@@ -56,7 +56,7 @@ export interface UpdateInventoryDeps {
   readonly traceSources?: () => Promise<readonly RunningSource[] | undefined>;
   /** Set inside the console process: its own PID and build identity. */
   readonly consoleProcess?: { readonly pid: number; readonly build: BuildIdentity | undefined };
-  /** Overall launchctl budget for one inventory; services past it read as unreadable (unknown). */
+  /** Shared launchctl/capability budget; probes past it become unknown. */
   readonly budgetMs?: number;
   readonly clock?: () => number;
   /** Cancels the inventory's current and subsequent launchctl probes. */
@@ -189,6 +189,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   }
   const services: UpdateServiceEntry[] = [];
   const details: UpdateServiceDetail[] = [];
+  const helperCandidates: { readonly index: number; readonly helper: HelperDefinition }[] = [];
   for (const suffix of [...agents].sort()) {
     const label = `com.mono-agent.${suffix}`;
     const helperLabel = `com.mono-agent-maintenance.${suffix}`;
@@ -212,13 +213,15 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       needsRestart: false,
     });
     const helper = assessed.helper;
+    const reportCapability = deps.includeHelperCapabilities === true && assessed.ownership === "owned";
+    if (reportCapability && assessed.loadedHelper !== undefined) {
+      helperCandidates.push({ index: details.length, helper: assessed.loadedHelper });
+    }
     details.push({
       id,
       label,
       plistPath: join(launchAgentsDir, `${label}.plist`),
-      ...(deps.includeHelperCapabilities !== true || assessed.ownership !== "owned" ? {} : {
-        helperSourceGuard: await loadedHelperSourceGuard(assessed.loadedHelper, deps.homeDir),
-      }),
+      ...(reportCapability ? { helperSourceGuard: null } : {}),
       ...(helper === undefined
         ? {}
         : { controllerCliPath: helper.controllerCliPath, configPath: helper.configPath, cwd: helper.agentCwd }),
@@ -253,6 +256,26 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       ...(record?.controllerCli === undefined ? {} : { controllerCliPath: record.controllerCli }),
     });
   }
+  // CLI detail is lower priority than launchd ownership. Spend only the time
+  // left after the normal roster, and never probe on console refreshes.
+  if (helperCandidates.length > 0) {
+    const remainingMs = deadline - clock();
+    if (remainingMs > 0 && input.signal?.aborted !== true) {
+      const budget = new AbortController();
+      const timer = setTimeout(() => budget.abort(), Math.ceil(remainingMs));
+      const signal = input.signal === undefined ? budget.signal : AbortSignal.any([budget.signal, input.signal]);
+      try {
+        for (const { index, helper } of helperCandidates) {
+          if (signal.aborted || clock() >= deadline) break;
+          const guard = await loadedHelperSourceGuard(helper, deps.homeDir, signal);
+          if (signal.aborted || clock() >= deadline) break;
+          details[index] = { ...details[index]!, helperSourceGuard: guard };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
   return { platform: "launchd", services, details };
 }
 
@@ -264,15 +287,24 @@ interface AgentAssessment {
   readonly loadedHelper?: HelperDefinition;
 }
 
-async function loadedHelperSourceGuard(helper: HelperDefinition | undefined, homeDir: string): Promise<boolean | null> {
-  if (helper === undefined) return null;
+async function loadedHelperSourceGuard(helper: HelperDefinition, homeDir: string, signal: AbortSignal): Promise<boolean | null> {
+  if (signal.aborted) return null;
+  let onAbort!: () => void;
+  const stopped = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
   try {
-    const capabilities = await readManagedRuntimeUpdateCapabilities({
-      currentEntrypointPath: helper.entryPath, launchProof: helper.launchProof, homeDir,
-    });
-    return capabilities.includes("source-guard-1");
+    // Stop waiting at the shared deadline even if an already-issued filesystem
+    // operation is slow. The verifier closes file handles and stops before
+    // issuing its next read when that operation returns.
+    return await Promise.race([stopped, readManagedRuntimeUpdateCapabilities({
+      currentEntrypointPath: helper.entryPath, launchProof: helper.launchProof, homeDir, signal,
+    }).then((capabilities) => capabilities.includes("source-guard-1"))]);
   } catch {
     return null;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
   }
 }
 
