@@ -1,4 +1,5 @@
 import { UsageAnalyticsScreen } from "./components/usage-analytics/UsageAnalyticsScreen";
+import { HostUpdatesScreen } from "./components/host-updates/HostUpdatesScreen";
 import {
   type RefObject,
   type TouchEvent as ReactTouchEvent,
@@ -716,7 +717,7 @@ export function App() {
     };
     const onAgentSettings = (event: Event) => {
       const requested = (event as CustomEvent<{ section?: SettingsSection }>).detail?.section;
-      const section = requested === "usage" || requested === "capabilities" || requested === "providers" || requested === "agent" || requested === "new-conversations" ? requested : null;
+      const section = requested === "usage" || requested === "updates" || requested === "capabilities" || requested === "providers" || requested === "agent" || requested === "new-conversations" ? requested : null;
       if (settings === null && document.activeElement instanceof HTMLElement) settingsInvokerRef.current = document.activeElement;
       setPalette(false);
       if (!isMobileViewport() && settings !== null && requested === undefined) {
@@ -1005,6 +1006,8 @@ export function App() {
           {settings.section === "usage" ? (
             <UsageAnalyticsScreen onClose={closeAgentSettings}
               onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />
+          ) : settings.section === "updates" ? (
+            <HostUpdatesScreen layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} />
           ) : (
             <AgentSettingsScreen section={settings.section} intent={settings.intent ?? 0}
               layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} onNotice={setNotice} />
