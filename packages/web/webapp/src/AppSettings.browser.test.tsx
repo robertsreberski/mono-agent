@@ -8,7 +8,7 @@ import { routeWriteState } from "./mobile-history";
 import "./styles.css";
 const storeMock = vi.hoisted(() => ({
   loading: false,
-  bootstrap: { console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const } },
+  bootstrap: { console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const, build: { version: "1.2.3", commit: "a".repeat(40) } } },
   error: null,
   actionError: null as string | null,
   clearActionError: vi.fn(),
@@ -132,17 +132,29 @@ describe("settings screen navigation", () => {
   });
   it("opens on desktop without writing history, closes on Escape and gates read marking", async () => {
     await page.viewport(1200, 800);
+    storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true },
+      build: { version: "1.2.3", commit: "b".repeat(40) } }) as never;
     const start = position();
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     expect(screen.getByRole("heading", { name: "Atlas", level: 1 })).toBeVisible();
-    await waitFor(() => expect(document.querySelectorAll(".settings-agent-fact-row .settings-row-value")).toHaveLength(3));
-    const factValues = [...document.querySelectorAll<HTMLElement>(".settings-agent-fact-row .settings-row-value")];
+    await screen.findByText("No recent restart");
+    const rows = [...document.querySelectorAll(".settings-agent-fact-row")];
+    const labels = rows.map((row) => row.querySelector(".settings-row-title")!);
+    expect(labels.map((label) => label.textContent)).toEqual(["Running now", "Last restart", "Agent build", "Console build", "Source"]);
+    const factValues = rows.map((row) => row.querySelector(".settings-row-value")!);
     const valueColumns = factValues.map((value) => Math.round(value.getBoundingClientRect().left));
     expect(new Set(valueColumns).size).toBe(1);
-    expect(valueColumns[0]).toBeGreaterThan(document.querySelector<HTMLElement>(".settings-agent-fact-row .settings-row-title")!.getBoundingClientRect().left + 100);
-    expect(getComputedStyle(factValues[0]!).fontSize).toBe("12px");
-    expect(getComputedStyle(factValues[2]!).fontFamily).toContain("mono");
+    for (const [i, label] of labels.entries()) {
+      expect(valueColumns[i]).toBeGreaterThan(label.getBoundingClientRect().left + 100);
+    }
+    for (const value of factValues.slice(0, -1)) expect(getComputedStyle(value).fontSize).toBe("12px");
+    expect(getComputedStyle(factValues[4]!).fontFamily).toContain("mono");
+    const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
+    const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
+    expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
+    expect(Math.round(agentBuild.left)).toBe(valueColumns[2]);
+    expect(Math.round(mismatch.left)).toBe(valueColumns[2]);
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(document.querySelector(".dashboard-panel")!.hasAttribute("inert")).toBe(false);
     expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(true);
