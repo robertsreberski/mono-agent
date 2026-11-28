@@ -136,7 +136,7 @@ export const FIXTURES = [
     changes: { kind: "release-notes", version: "1.3.0", source: "changelog-at-tag", text: "- Fictional release note.", truncated: false } } }, checking: false }),
   fixture("host-update-restart-pending", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, relation: "equal", availability: { state: "up-to-date" }, changes: { kind: "none" },
     rollout: { targetBuilt: true, restart: { state: "restart_pending", ownedRunning: 1, onTarget: 0, needsRestart: 1, unknown: 0 } },
-    services: [{ ...hostUpdateStatus.services[0], needsRestart: true, runningBuild: { state: "known", version: "1.2.3", commit: "e".repeat(40), sourceState: "clean", matchesInstall: false, matchesTarget: false } }] } }, checking: false }),
+    services: [{ ...hostUpdateStatus.services[0]!, needsRestart: true, runningBuild: { state: "known", version: "1.2.3", commit: "e".repeat(40), sourceState: "clean", matchesInstall: false, matchesTarget: false } }] } }, checking: false }),
   fixture("host-update-not-offered", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, relation: "ahead",
     availability: { state: "not-available", reason: "stable_behind_installed", message: "Stable v1.2.0 is behind the installed build; downgrades are never offered." },
     changes: { kind: "unavailable", code: "not_offered", reason: "Stable v1.2.0 is behind the installed build; downgrades are never offered." } } }, checking: true }),
