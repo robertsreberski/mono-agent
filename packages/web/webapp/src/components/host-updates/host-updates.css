@@ -39,3 +39,9 @@
 /* Header indicator: present only when the host has something to offer. */
 .host-update-indicator { position: relative; color: var(--accent); background: var(--surface-subtle); }
 .host-update-indicator .settings-dot { position: absolute; top: 7px; right: 7px; background: var(--accent); }
+/* Same box as the other header tiles: 36px, or 44px where the header grows its touch targets. */
+.dashboard-header-actions > .host-update-indicator { width: 36px; height: 36px; border-radius: 10px; }
+.dashboard-header-actions > .host-update-indicator .settings-dot { top: 5px; right: 5px; }
+@media (min-width: 561px) and (hover: none), (min-width: 561px) and (pointer: coarse) {
+  .dashboard-header-actions > .host-update-indicator { width: 44px; height: 44px; }
+}

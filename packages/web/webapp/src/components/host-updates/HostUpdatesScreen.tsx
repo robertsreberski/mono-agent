@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
@@ -24,21 +25,46 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
     return () => window.removeEventListener("keydown", escape);
   }, [onClose]);
   const update = host.view?.update;
-  const checking = host.requesting || host.view?.checking === true;
   const serverChecking = host.view?.checking === true && !host.requesting;
-  // A scheduled check (or another tab's) is running: poll the cached status until it settles.
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const checking = host.requesting || (host.view?.checking === true && !unconfirmed);
+  // Returning to the tab refreshes the cached status.
   useEffect(() => {
-    if (!serverChecking) return;
+    const onVisible = (): void => { if (document.visibilityState === "visible") void loadHostUpdate({ force: true }); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+  // A scheduled check (or another tab's) is running: poll the cached status
+  // until it settles; after the fast polls, retry slowly and say the status
+  // is not confirmed. Polling pauses while the tab is hidden.
+  useEffect(() => {
+    if (!serverChecking) { setUnconfirmed(false); return; }
     let polls = 0;
+    let active = true;
+    let paused = false;
     let timer: number | undefined;
-    const poll = (): void => {
+    const next = (): void => {
+      if (!active) return;
       timer = window.setTimeout(() => {
+        if (!active) return;
+        if (document.visibilityState === "hidden") { paused = true; return; }
         polls += 1;
-        void loadHostUpdate({ force: true }).finally(() => { if (polls < MAX_CHECKING_POLLS) poll(); });
-      }, CHECKING_POLL_MS);
+        if (polls >= MAX_CHECKING_POLLS) setUnconfirmed(true);
+        void loadHostUpdate({ force: true }).finally(next);
+      }, polls < MAX_CHECKING_POLLS ? CHECKING_POLL_MS : SLOW_POLL_MS);
     };
-    poll();
-    return () => { if (timer !== undefined) window.clearTimeout(timer); polls = MAX_CHECKING_POLLS; };
+    const onVisible = (): void => {
+      if (document.visibilityState !== "visible" || !paused || !active) return;
+      paused = false;
+      next();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    next();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [serverChecking]);
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
     <header className="settings-header">
@@ -52,7 +78,13 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
         {update === undefined
           ? <p className="host-update-note">{host.loadError ? "The update status could not be loaded." : "Loading update status…"}</p>
           : update.state === "ready"
-            ? <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback} />
+            ? <>
+              {serverChecking && unconfirmed && <p className="host-update-note is-warning" data-state="unconfirmed">
+                Status not confirmed: the host has not reported the end of its check yet.{" "}
+                <button type="button" className="settings-button host-update-refresh" onClick={() => { void loadHostUpdate({ force: true }); }}>Refresh status</button>
+              </p>}
+              <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback} />
+            </>
             : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
         {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
         <p className="host-update-note">Read-only. Applying updates is done from the CLI in a later version. Change the channel, console apply and background checks with <code>mono-agent update …</code> on the host.</p>
@@ -62,26 +94,29 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
 }
 
 const CHECKING_POLL_MS = 3_000;
-/** Bounded fallback: stop polling after about two minutes if the host never settles. */
+/** After about two minutes of fast polls, retry slowly and say the status is not confirmed. */
 const MAX_CHECKING_POLLS = 40;
+const SLOW_POLL_MS = 30_000;
 
-function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "ready" }>): string {
+function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "ready" }>): ReactNode {
+  const status = <code>mono-agent update status</code>;
+  const restart = <code>mono-agent web restart</code>;
   if (update.state === "server_unsupported") {
-    return "Updates are not supported by this console server. Update and restart the console on the host, or run `mono-agent update status` there.";
+    return <>Updates are not supported by this console server. Update and restart the console on the host, or run {status} there.</>;
   }
   if (update.state === "unsupported") {
     switch (update.reason as string) {
       case "controller_unrecorded":
-        return "This console has not recorded which install controls it yet. Run `mono-agent web restart` on the host once, then reopen this view.";
+        return <>This console has not recorded which install controls it yet. Run {restart} on the host once, then reopen this view.</>;
       case "controller_unverified":
-        return "This console could not verify which install controls it. Run `mono-agent web restart` on the host once, then reopen this view.";
+        return <>This console could not verify which install controls it. Run {restart} on the host once, then reopen this view.</>;
       case "not_managed":
-        return "Updates are reported by the managed console on macOS. Run `mono-agent update status` on the host instead.";
+        return <>Updates are reported by the managed console on macOS. Run {status} on the host instead.</>;
       default:
         break;
     }
   }
-  return "Update status is not available in this console version. Run `mono-agent update status` on the host instead.";
+  return <>Update status is not available in this console version. Run {status} on the host instead.</>;
 }
 
 function ReadyView({ status, checking, feedback }: {
@@ -176,7 +211,7 @@ function Services({ services, inventory }: { readonly services: readonly HostUpd
 
 function headlineFor(status: HostUpdateStatus, checking: boolean): { readonly title: string; readonly detail?: string; readonly tone: "available" | "ok" | "neutral" | "warning" } {
   if (checking) return { title: "Checking for updates…", tone: "neutral" };
-  if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run `mono-agent update channel <stable|nightly>` on the host from this install to re-enroll it.", tone: "warning" };
+  if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run mono-agent update channel stable (or nightly) on the host from this install to re-enroll it.", tone: "warning" };
   if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host.", tone: "warning" };
   const availability = status.availability;
   if (availability === null) {

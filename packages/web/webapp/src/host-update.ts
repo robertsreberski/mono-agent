@@ -34,9 +34,11 @@ export interface HostUpdateState {
   readonly requesting: boolean;
   /** Outcome of the last check requested from this browser. */
   readonly checkFeedback: { readonly tone: "ok" | "warning"; readonly message: string } | null;
+  /** The managed console answered 503: it is still verifying itself; reads retry shortly. */
+  readonly starting: boolean;
 }
 
-const initial: HostUpdateState = { view: null, loading: false, loadError: false, requesting: false, checkFeedback: null };
+const initial: HostUpdateState = { view: null, loading: false, loadError: false, requesting: false, checkFeedback: null, starting: false };
 let state: HostUpdateState = initial;
 let lastLoadAt = 0;
 let loading: Promise<void> | undefined;
@@ -65,34 +67,57 @@ function displayOf(value: unknown): HostUpdateDisplayView {
   return parseHostUpdateView(value) ?? UNRECOGNIZED;
 }
 
-/** An `ApiError` 404: an older console server without the host update routes. */
-const isNotFound = (error: unknown): boolean =>
-  error instanceof Error && (error as { readonly status?: unknown }).status === 404;
+/** The HTTP status of an `ApiError` (a server answer), or undefined when no response arrived. */
+const statusOf = (error: unknown): number | undefined => {
+  const status = error instanceof Error ? (error as { readonly status?: unknown }).status : undefined;
+  return typeof status === "number" ? status : undefined;
+};
+/** A 404: an older console server without the host update routes. */
+const isNotFound = (error: unknown): boolean => statusOf(error) === 404;
+/** A 503: the managed console is still verifying itself and building its first snapshot. */
+const isStarting = (error: unknown): boolean => statusOf(error) === 503;
+
+/** One stalled read never blocks the loop. */
+const READ_TIMEOUT_MS = 15_000;
+const STARTING_RETRY_MS = 5_000;
+let loadingIssued = 0;
+let startingRetry: ReturnType<typeof setTimeout> | undefined;
 
 /** Read the cached host status; throttled unless `force`. */
 export function loadHostUpdate(options: { readonly force?: boolean } = {}): Promise<void> {
-  if (loading !== undefined) return loading;
+  // Share an in-flight read only when no later check superseded it.
+  if (loading !== undefined && loadingIssued > barrier) return loading;
   if (options.force !== true && state.view !== null && Date.now() - lastLoadAt < READ_THROTTLE_MS) return Promise.resolve();
   const issued = ++sequence;
+  loadingIssued = issued;
   set({ loading: true });
   // Deferred so a missing or throwing client still settles as a load error.
-  loading = Promise.resolve().then(() => api.hostUpdate())
+  const read: Promise<void> = Promise.resolve().then(() => api.hostUpdate(typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(READ_TIMEOUT_MS) : undefined))
     .then((value: unknown) => {
       if (issued <= barrier) { set({ loading: false }); return; }
       lastLoadAt = Date.now();
-      set({ view: displayOf(value), loading: false, loadError: false });
+      set({ view: displayOf(value), loading: false, loadError: false, starting: false });
     })
     .catch((error: unknown) => {
       if (issued <= barrier) { set({ loading: false }); return; }
       if (isNotFound(error)) {
         lastLoadAt = Date.now();
-        set({ view: SERVER_UNSUPPORTED, loading: false, loadError: false });
+        set({ view: SERVER_UNSUPPORTED, loading: false, loadError: false, starting: false });
         return;
       }
-      set({ loading: false, loadError: true });
+      if (isStarting(error)) {
+        // Still loading on the host: stay silent and retry shortly.
+        set({ loading: false, loadError: false, starting: true });
+        if (startingRetry === undefined) {
+          startingRetry = setTimeout(() => { startingRetry = undefined; void loadHostUpdate({ force: true }); }, STARTING_RETRY_MS);
+        }
+        return;
+      }
+      set({ loading: false, loadError: true, starting: false });
     })
-    .finally(() => { loading = undefined; });
-  return loading;
+    .finally(() => { if (loading === read) loading = undefined; });
+  loading = read;
+  return read;
 }
 
 export async function checkHostUpdateNow(): Promise<void> {
@@ -114,13 +139,28 @@ export async function checkHostUpdateNow(): Promise<void> {
             : { tone: "warning", message: `Update check failed: ${checkError.message}` },
     });
   } catch (error) {
+    const status = statusOf(error);
     set(isNotFound(error)
       ? { view: SERVER_UNSUPPORTED, requesting: false, checkFeedback: null }
-      : { requesting: false, checkFeedback: { tone: "warning", message: "The update check could not be started. Try again shortly." } });
-  } finally {
-    // Reads issued while the check ran may carry its in-flight state: never let them land afterwards.
+      : {
+          requesting: false,
+          checkFeedback: {
+            tone: "warning",
+            message: status === undefined
+              // Sent, but no response arrived: the host may still have checked.
+              ? "The update check was sent, but its outcome is unknown. Showing the latest status."
+              : isStarting(error)
+                ? "The console is still loading the update status. Try again shortly."
+                : "The update check could not be started. Try again shortly.",
+          },
+        });
     barrier = ++sequence;
+    // A fresh read, never one superseded by this check.
+    if (!isNotFound(error)) void loadHostUpdate({ force: true });
+    return;
   }
+  // Reads issued while the check ran may carry its in-flight state: never let them land afterwards.
+  barrier = ++sequence;
 }
 
 /** True when the header should offer the Updates screen: an update is offered or an owned service needs a restart. */
@@ -136,6 +176,9 @@ export function resetHostUpdateState(): void {
   state = initial;
   lastLoadAt = 0;
   loading = undefined;
+  loadingIssued = 0;
+  if (startingRetry !== undefined) clearTimeout(startingRetry);
+  startingRetry = undefined;
   sequence = 0;
   barrier = 0;
   for (const listener of listeners) listener();

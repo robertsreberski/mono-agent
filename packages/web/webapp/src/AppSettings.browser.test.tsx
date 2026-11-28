@@ -706,3 +706,25 @@ describe("console Updates navigation", () => {
     } finally { read.mockRestore(); }
   });
 });
+
+it("restores focus to a visible, non-inert target after palette-opened Updates closes over a phone conversation", async () => {
+  const { upToDate, view } = await import("./test/host-update-fixtures");
+  const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(upToDate));
+  try {
+    await page.viewport(390, 844);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
+    window.dispatchEvent(new Event("mono-agent:command"));
+    fireEvent.click(await screen.findByRole("option", { name: "Console updates" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Back from updates" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
+    await waitFor(() => {
+      const focused = document.activeElement as HTMLElement | null;
+      expect(focused).not.toBeNull();
+      expect(focused).not.toBe(document.body);
+      expect(focused!.getClientRects().length).toBeGreaterThan(0);
+      expect(focused!.closest("[inert]")).toBeNull();
+    });
+  } finally { read.mockRestore(); }
+});
