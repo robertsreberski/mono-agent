@@ -334,6 +334,22 @@ describe("update inventory", () => {
     expect(byName.beacon!.ownershipReason).toContain("the agent is not loaded");
   });
 
+  it("stops probing launchd once its signal aborts", async () => {
+    const h = host();
+    for (const name of ["atlas", "beacon", "comet"]) h.load(h.addAgent(name));
+    const controller = new AbortController();
+    const probing: LaunchctlRunner = async (args) => {
+      const printed = await h.launchctl(args);
+      if (h.launchctlCalls.length === 2) controller.abort();
+      return printed;
+    };
+    const inventory = await collectUpdateInventory(h.ownCli, {
+      platform: "darwin", homeDir: h.home, uid: 501, launchctl: probing, signal: controller.signal,
+    });
+    expect(h.launchctlCalls).toHaveLength(2);
+    expect(inventory.services.at(-1)).toMatchObject({ ownership: "unknown", loaded: null });
+  });
+
   it("stops printing at the overall inventory budget", async () => {
     const h = host();
     for (const name of ["atlas", "beacon", "comet"]) h.load(h.addAgent(name));

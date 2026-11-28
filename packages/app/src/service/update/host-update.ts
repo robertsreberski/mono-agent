@@ -240,9 +240,12 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
     homeDir: env.homeDir,
     uid: env.uid,
     launchctl: env.launchctl,
+    ...(env.signal === undefined ? {} : { signal: env.signal }),
   });
   const trust = await trustInputs(env, install, enrollment);
   const cache = await readUpdateStatusCache(paths);
+  // A cancelled owner (console stop) never receives a freshly built report.
+  if (cancelled(env)) throw new HostUpdateCheckCancelled();
   const candidate = cache[enrollment.channel];
   const entry = candidate !== undefined && candidate.installKey === installKey(install) ? candidate : undefined;
   const result = entry?.result ?? null;

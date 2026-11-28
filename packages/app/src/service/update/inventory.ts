@@ -58,6 +58,8 @@ export interface UpdateInventoryDeps {
   /** Overall launchctl budget for one inventory; services past it read as unreadable (unknown). */
   readonly budgetMs?: number;
   readonly clock?: () => number;
+  /** Aborts the inventory before the next launchctl probe. */
+  readonly signal?: AbortSignal;
 }
 
 export interface WebRecordBinding {
@@ -133,6 +135,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   const deps: UpdateInventoryDeps = {
     ...input,
     launchctl: async (args) => {
+      input.signal?.throwIfAborted();
       if (clock() >= deadline) throw new Error("The inventory time budget is spent.");
       return await input.launchctl(args);
     },

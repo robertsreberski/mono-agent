@@ -461,6 +461,7 @@ describe("update check — triggers, interval and failures", () => {
     const controller = new AbortController();
     controller.abort();
     await expect(runHostUpdateCheck({ ...f.env(), signal: controller.signal })).rejects.toThrow(/cancelled/u);
+    await expect(readHostUpdateStatus({ ...f.env(), signal: controller.signal })).rejects.toThrow(/cancelled/u);
     expect((await readHostUpdateStatus(f.env())).status.staleReason).toBe("never_checked");
   });
 });
