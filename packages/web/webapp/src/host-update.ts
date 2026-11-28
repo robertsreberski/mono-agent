@@ -2,7 +2,6 @@ import { useSyncExternalStore } from "react";
 
 import { api } from "./api";
 import { parseCheckError, parseHostUpdateView } from "./host-update-validate";
-import type { HostUpdateView } from "./types";
 
 /**
  * Console-wide host update state. Reads are the server's cached status (no
@@ -17,7 +16,7 @@ import type { HostUpdateView } from "./types";
  * from replacing that check's result when it resolves late.
  */
 export type HostUpdateDisplay =
-  | HostUpdateView["update"]
+  | NonNullable<ReturnType<typeof parseHostUpdateView>>["update"]
   | { readonly state: "unrecognized" }
   | { readonly state: "server_unsupported" };
 
@@ -90,6 +89,18 @@ const isStarting = (error: unknown): boolean => statusOf(error) === 503;
 
 /** One stalled read never blocks the loop. */
 const READ_TIMEOUT_MS = 15_000;
+
+async function readHostUpdate(): Promise<unknown> {
+  if (typeof AbortSignal.timeout === "function") return await api.hostUpdate(AbortSignal.timeout(READ_TIMEOUT_MS));
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), READ_TIMEOUT_MS);
+  try {
+    return await api.hostUpdate(abort.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const STARTING_RETRY_MS = 5_000;
 /** Fast retries for a console that is still loading; afterwards the state is `unavailable`. */
 const MAX_STARTING_RETRIES = 6;
@@ -146,7 +157,7 @@ export function loadHostUpdate(options: { readonly force?: boolean } = {}): Prom
   loadingIssued = issued;
   set({ loading: true });
   // Deferred so a missing or throwing client still settles as a load error.
-  const read: Promise<void> = Promise.resolve().then(() => api.hostUpdate(typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(READ_TIMEOUT_MS) : undefined))
+  const read: Promise<void> = Promise.resolve().then(readHostUpdate)
     .then((value: unknown) => {
       if (issued <= barrier) { set({ loading: false }); return; }
       lastLoadAt = Date.now();

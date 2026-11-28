@@ -283,6 +283,39 @@ describe("console Updates screen", () => {
     expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
   });
 
+  it("never guesses a channel, source state or notes source from future enum values", async () => {
+    await renderWith(view({
+      ...stableNotes,
+      channel: "preview" as never,
+      install: { ...availableNightly.install, build: { ...availableNightly.install.build, sourceState: "patched" } as never },
+      changes: { ...stableNotes.changes, source: "registry" } as never,
+    }));
+    expect(await screen.findByText("Unknown channel")).toBeVisible();
+    expect(screen.getByText(/source state unknown/u)).toBeVisible();
+    expect(screen.getByText(/Release notes for.*source unknown/u)).toBeVisible();
+    expect(screen.queryByText(/modified|GitHub release|^stable(?: \(default\))?$/u)).toBeNull();
+  });
+
+  it("times out stalled reads even without AbortSignal.timeout", async () => {
+    vi.stubGlobal("AbortSignal", {});
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      apiMock.hostUpdate.mockImplementation((input?: AbortSignal) => {
+        signal = input;
+        return new Promise((_resolve, reject) => input?.addEventListener("abort", () => reject(input.reason), { once: true }));
+      });
+      render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+      expect(signal?.aborted).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(signal?.aborted).toBe(true);
+      expect(screen.getByText("The update status could not be loaded.")).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("degrades unknown rollout, ownership, running-build, change and apply values locally", async () => {
     await renderWith(view({
       ...availableNightly,

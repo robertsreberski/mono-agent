@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
-import type { HostUpdateService, HostUpdateStatus } from "../../types";
+import type { DisplayUpdateStatus } from "../../host-update-validate";
+import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
 import "./host-updates.css";
 
@@ -125,7 +126,7 @@ function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "r
 }
 
 function ReadyView({ status, checking, feedback }: {
-  readonly status: HostUpdateStatus; readonly checking: boolean;
+  readonly status: DisplayUpdateStatus; readonly checking: boolean;
   readonly feedback: { readonly tone: "ok" | "warning"; readonly message: string } | null;
 }) {
   const headline = headlineFor(status, checking);
@@ -145,7 +146,7 @@ function ReadyView({ status, checking, feedback }: {
     </section>
     {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
     <dl className="host-update-facts">
-      <Fact label="Channel" value={`${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
+      <Fact label="Channel" value={status.channel === "unknown" ? "Unknown channel" : `${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
       <Fact label="Source" value={sourceLabel(status)} />
       <Fact label="Installed build" value={installLabel(status)} />
       <Fact label="Target" value={targetLabel(status)} />
@@ -161,7 +162,7 @@ function Fact({ label, value }: { readonly label: string; readonly value: string
   return <div className="host-update-fact"><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-function Changes({ status }: { readonly status: HostUpdateStatus }) {
+function Changes({ status }: { readonly status: DisplayUpdateStatus }) {
   const changes = status.changes;
   if (changes === null || changes.kind === "none") return null;
   return <section className="host-update-section" aria-labelledby="host-update-changes-title">
@@ -174,7 +175,7 @@ function Changes({ status }: { readonly status: HostUpdateStatus }) {
       {changes.truncated && <p className="host-update-detail">{changes.total - changes.commits.length} more not shown.</p>}
     </>}
     {changes.kind === "release-notes" && <>
-      <p className="host-update-detail">Release notes for {changes.version} ({changes.source === "changelog-at-tag" ? "CHANGELOG.md at the release tag" : "GitHub release"})</p>
+      <p className="host-update-detail">Release notes for {changes.version} ({changes.source === "changelog-at-tag" ? "CHANGELOG.md at the release tag" : changes.source === "github-release" ? "GitHub release" : "source unknown"})</p>
       <div className="host-update-notes">{changes.text}</div>
       {changes.truncated && <p className="host-update-detail">Notes truncated.</p>}
     </>}
@@ -188,7 +189,7 @@ const GROUPS = [
   ["unknown", "Unknown"],
 ] as const;
 
-function Services({ services, inventory }: { readonly services: readonly HostUpdateService[]; readonly inventory: HostUpdateStatus["inventory"] }) {
+function Services({ services, inventory }: { readonly services: readonly HostUpdateService[]; readonly inventory: DisplayUpdateStatus["inventory"] }) {
   return <section className="host-update-section" aria-labelledby="host-update-services-title">
     <h2 id="host-update-services-title" className="settings-section-title">Services</h2>
     {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available on macOS launchd only.</p>
@@ -214,7 +215,7 @@ function Services({ services, inventory }: { readonly services: readonly HostUpd
   </section>;
 }
 
-function headlineFor(status: HostUpdateStatus, checking: boolean): { readonly title: string; readonly detail?: string; readonly tone: "available" | "ok" | "neutral" | "warning" } {
+function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly title: string; readonly detail?: string; readonly tone: "available" | "ok" | "neutral" | "warning" } {
   if (checking) return { title: "Checking for updates…", tone: "neutral" };
   if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run mono-agent update channel stable (or nightly) on the host from this install to re-enroll it.", tone: "warning" };
   if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host.", tone: "warning" };
@@ -246,7 +247,7 @@ function headlineFor(status: HostUpdateStatus, checking: boolean): { readonly ti
   return { title: availability.state === "unknown" ? "Cannot compare" : "No update offered", detail: availability.message, tone: "neutral" };
 }
 
-function sourceLabel(status: HostUpdateStatus): string {
+function sourceLabel(status: DisplayUpdateStatus): string {
   switch (status.install.sourceKind) {
     case "existing-checkout": return "Source checkout";
     case "updater-managed-clone": return "Managed clone";
@@ -255,15 +256,15 @@ function sourceLabel(status: HostUpdateStatus): string {
   }
 }
 
-function installLabel(status: HostUpdateStatus): string {
+function installLabel(status: DisplayUpdateStatus): string {
   const build = status.install.build;
   const version = status.install.packageVersion ?? "unknown version";
-  if (build.state === "attested") return `${version} · ${build.commit.slice(0, 8)}${build.sourceState === "dirty" ? " · modified" : ""}`;
+  if (build.state === "attested") return `${version} · ${build.commit.slice(0, 8)}${build.sourceState === "dirty" ? " · modified" : build.sourceState === "unknown" ? " · source state unknown" : ""}`;
   if (build.state === "unattested") return `${version} · ${build.reason === "building" ? "build in progress" : "unattested build"}`;
   return version;
 }
 
-function targetLabel(status: HostUpdateStatus): string {
+function targetLabel(status: DisplayUpdateStatus): string {
   const target = status.target;
   if (target === null) {
     return status.staleReason === "inputs_changed" || status.staleReason === "install_changed" || status.staleReason === "policy_unusable"
