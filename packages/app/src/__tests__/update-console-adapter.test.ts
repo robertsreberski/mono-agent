@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createConsoleHostUpdate, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
+import { createConsoleHostUpdate, HostUpdateNotReady, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
 import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor } from "../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
 import type { HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
@@ -123,11 +123,18 @@ describe("console host-update adapter", () => {
     };
   }
   const ready = (env: HostUpdateEnvironment) => async () => ({ kind: "ready" as const, env });
+  /** Create, start, and wait until the background initialization answered. */
+  async function started(options: Parameters<typeof createConsoleHostUpdate>[0]) {
+    const adapter = createConsoleHostUpdate(options);
+    adapter.start();
+    await expect.poll(async () => { try { await adapter.status(); return true; } catch { return false; } }).toBe(true);
+    return adapter;
+  }
 
   it("reports an unrecorded or unverified controller as unsupported and never schedules", async () => {
     for (const reason of ["controller_unrecorded", "controller_unverified"] as const) {
       const clock = timers();
-      const adapter = await createConsoleHostUpdate({
+      const adapter = await started({
         environment: async () => ({ kind: "unsupported", reason }), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
       });
       adapter.start();
@@ -142,7 +149,7 @@ describe("console host-update adapter", () => {
     const spy = spied(f.env({ packageRoot: npmInstall(f) }));
     let now = 0;
     const queue = deferred();
-    const adapter = await createConsoleHostUpdate({
+    const adapter = await started({
       environment: ready(spy.env), consoleProcess: { pid: 1, build: undefined }, clock: () => now, statusTtlMs: 1_000, defer: queue.defer,
     });
     // Built at adapter start.
@@ -168,7 +175,7 @@ describe("console host-update adapter", () => {
     const reads: ((value: ReturnType<typeof withState>) => void)[] = [];
     let now = 0;
     const queue = deferred();
-    const adapter = await createConsoleHostUpdate({
+    const adapter = await started({
       environment: ready(env), consoleProcess: { pid: 1, build: undefined }, clock: () => now, statusTtlMs: 1_000, defer: queue.defer,
       engine: {
         read: async () => reads.length === 0 ? (reads.push(() => undefined), withState("never_checked"))
@@ -197,7 +204,7 @@ describe("console host-update adapter", () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const env = f.env({ packageRoot: npmInstall(f), metadata: fakeMetadata({ latest: async () => { await gate; return "0.28.0"; }, notes: "n", calls }) });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 0.5 });
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 0.5 });
     const first = adapter.check();
     const second = adapter.check();
     expect(adapter.checking()).toBe(true);
@@ -215,12 +222,13 @@ describe("console host-update adapter", () => {
     const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
     const env = f.env({ packageRoot: npmInstall(f), metadata: fakeMetadata({ latest: "0.28.0", notes: "n", calls }) });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 1 });
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 1 });
     expect(await adapter.status()).toMatchObject({ state: "ready", status: { staleReason: "never_checked" } });
     expect(calls.latest).toBe(0);
     adapter.start();
     adapter.start();
-    expect(clock.scheduled.map((entry) => entry.ms)).toEqual([2 * 60_000 + 30 * 60_000]);
+    // About 2 minutes after start (±30 s), then every 6 hours ±30 minutes.
+    expect(clock.scheduled.map((entry) => entry.ms)).toEqual([2 * 60_000 + 30_000]);
     clock.scheduled[0]!.run();
     await expect.poll(() => clock.scheduled.length).toBe(2);
     expect(calls.latest).toBe(1);
@@ -240,17 +248,17 @@ describe("console host-update adapter", () => {
   it("a tick awaiting its gate never starts a check after stop, and stop aborts a running check", async () => {
     const f = fixture();
     const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
-    let started!: () => void;
-    const fetching = new Promise<void>((resolve) => { started = resolve; });
+    let fetchStarted!: () => void;
+    const fetching = new Promise<void>((resolve) => { fetchStarted = resolve; });
     const env = f.env({
       packageRoot: npmInstall(f),
       metadata: fakeMetadata({
-        latest: async () => { started(); await new Promise((resolve) => setTimeout(resolve, 200)); return "0.28.0"; },
+        latest: async () => { fetchStarted(); await new Promise((resolve) => setTimeout(resolve, 200)); return "0.28.0"; },
         calls,
       }),
     });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
     adapter.start();
     clock.scheduled[0]!.run();
     adapter.stop();
@@ -258,7 +266,7 @@ describe("console host-update adapter", () => {
     expect(calls.latest).toBe(0);
     expect(clock.scheduled).toHaveLength(1);
 
-    const second = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    const second = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
     const running = second.check();
     await fetching;
     second.stop();
@@ -273,7 +281,7 @@ describe("console host-update adapter", () => {
     let latest: unknown = "0.28.0";
     const env = f.env({ packageRoot, metadata: fakeMetadata({ latest: async () => { if (latest === undefined) throw new Error("offline"); return latest; }, notes: "n" }) });
     const clock = timers();
-    const adapter = await createConsoleHostUpdate({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
     await adapter.check();
     latest = undefined;
     adapter.start();
@@ -283,6 +291,86 @@ describe("console host-update adapter", () => {
       state: "ready",
       status: { stale: true, staleReason: "check_failed", target: { version: "0.28.0" }, error: { code: "registry_failed", message: "The npm registry could not be read." } },
     });
+  });
+
+  it("answers not-ready until the background start finishes and retries a failed first attempt", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const clock = timers();
+    let resolveFirst!: (value: { kind: "retry" }) => void;
+    const attempts: number[] = [];
+    const adapter = createConsoleHostUpdate({
+      consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, retryDelaysMs: [1_000, 5_000],
+      environment: async () => {
+        attempts.push(attempts.length);
+        if (attempts.length === 1) return await new Promise((resolve) => { resolveFirst = resolve; });
+        if (attempts.length === 2) throw new Error("launchctl timed out");
+        return { kind: "ready", env };
+      },
+    });
+    // Construction did no I/O; nothing runs before start().
+    expect(attempts).toEqual([]);
+    adapter.start();
+    await expect(adapter.status()).rejects.toBeInstanceOf(HostUpdateNotReady);
+    await expect(adapter.check()).rejects.toBeInstanceOf(HostUpdateNotReady);
+    resolveFirst({ kind: "retry" });
+    await expect.poll(() => clock.scheduled.length).toBe(1);
+    expect(clock.scheduled[0]!.ms).toBe(1_000);
+    clock.scheduled[0]!.run();
+    await expect.poll(() => clock.scheduled.length).toBe(2);
+    expect(clock.scheduled[1]!.ms).toBe(5_000);
+    clock.scheduled[1]!.run();
+    await expect.poll(async () => { try { return (await adapter.status()).state; } catch { return "loading"; } }).toBe("ready");
+    expect(attempts).toHaveLength(3);
+    // The check schedule starts only after the first snapshot.
+    expect(clock.scheduled).toHaveLength(3);
+    adapter.stop();
+  });
+
+  it("keeps a definite mismatch unsupported without retrying", async () => {
+    const clock = timers();
+    let calls = 0;
+    const adapter = createConsoleHostUpdate({
+      consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      environment: async () => { calls += 1; return { kind: "unsupported", reason: "controller_unverified" }; },
+    });
+    adapter.start();
+    await expect.poll(async () => { try { return (await adapter.status()).state; } catch { return "loading"; } }).toBe("unsupported");
+    expect(calls).toBe(1);
+    expect(clock.scheduled).toEqual([]);
+  });
+
+  it("gives a manual check its own run instead of joining a scheduled run that skips", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    let releaseScheduled!: () => void;
+    const scheduledGate = new Promise<void>((resolve) => { releaseScheduled = resolve; });
+    const triggers: string[] = [];
+    const real = await readHostUpdateStatus(env);
+    const clock = timers();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      engine: {
+        read: async () => real,
+        check: async (_env, options) => {
+          triggers.push(options?.trigger ?? "manual");
+          if (options?.trigger === "scheduled") {
+            await scheduledGate;
+            return { report: real, error: null, errorDetail: null, skipped: "auto_check_disabled" as const };
+          }
+          return { report: real, error: { code: "fetch_failed", message: "m", at: "2026-11-28T10:00:00.000Z" }, errorDetail: null };
+        },
+      },
+    });
+    clock.scheduled[0]!.run();
+    await expect.poll(() => triggers).toEqual(["scheduled"]);
+    expect(adapter.checking()).toBe(true);
+    // The manual caller gets a manual run (here its own failure), never the scheduled run's skip.
+    const manual = await adapter.check();
+    expect(triggers).toEqual(["scheduled", "manual"]);
+    expect(manual.checkError?.code).toBe("fetch_failed");
+    releaseScheduled();
+    adapter.stop();
   });
 
   it("maps every nested level through an explicit allowlist", () => {

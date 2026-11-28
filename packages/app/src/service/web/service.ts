@@ -1,6 +1,7 @@
 import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
+import { createConsoleHostUpdate } from "../update/console-adapter.js";
 import type { ConsoleHostUpdate } from "../update/console-adapter.js";
 import { webHealthcheck } from "./health.js";
 import { formatManagedRuntimeProgress } from "../managed-runtime/managed-runtime-progress.js";
@@ -107,8 +108,9 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     const startServer = deps.startServer ?? defaultStartWebServer;
     const build = await processBuildIdentity();
     // Only the managed macOS console reports host updates; foreground and
-    // standalone consoles answer `unsupported`.
-    hostUpdate = await (deps.createHostUpdate ?? defaultCreateHostUpdate)({
+    // standalone consoles answer `unsupported`. Construction does no I/O: the
+    // listener binds first and `start()` below does the update work.
+    hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
       managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
       homeDir: deps.homeDir,
       build,
@@ -824,23 +826,16 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
   return 0;
 }
 
-async function defaultCreateHostUpdate(input: {
+function defaultCreateHostUpdate(input: {
   readonly managed: boolean;
   readonly homeDir?: string | undefined;
   readonly build: BuildIdentity | undefined;
-}): Promise<ConsoleHostUpdate | undefined> {
+}): ConsoleHostUpdate | undefined {
   if (!input.managed) return undefined;
-  // Lazy: the update engine loads only inside the managed console.
-  try {
-    const { createConsoleHostUpdate } = await import("../update/console-adapter.js");
-    return await createConsoleHostUpdate({
-      ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
-      consoleProcess: { pid: process.pid, build: input.build },
-    });
-  } catch {
-    // The update view is informational; it never blocks the console from starting.
-    return undefined;
-  }
+  return createConsoleHostUpdate({
+    ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
+    consoleProcess: { pid: process.pid, build: input.build },
+  });
 }
 
 async function defaultStartWebServer(options: StartWebServerOptions): Promise<WebServerHandle> {

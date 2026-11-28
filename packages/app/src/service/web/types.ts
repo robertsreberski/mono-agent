@@ -83,7 +83,7 @@ export interface RunWebCommandDeps {
     readonly managed: boolean;
     readonly homeDir?: string | undefined;
     readonly build: BuildIdentity | undefined;
-  }) => Promise<import("../update/console-adapter.js").ConsoleHostUpdate | undefined>;
+  }) => import("../update/console-adapter.js").ConsoleHostUpdate | undefined;
   readonly resetState?: (options: ResetWebStateOptions) => Promise<void>;
   readonly prepareState?: (options: PrepareWebStateOptions) => Promise<void>;
   readonly waitForShutdown?: () => Promise<void>;

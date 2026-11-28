@@ -31,11 +31,17 @@ import type {
  * record, accepted only when the loaded managed definition is this very
  * process and matches that record exactly (never request input).
  *
- * Reads: `status()` serves an adapter-owned in-memory snapshot. It is built
- * at adapter start, replaced after each check, and refreshed in the
- * background at most once per TTL (stale-while-revalidate, single-flight).
- * A generation counter keeps an older refresh from replacing a newer result.
- * No git or launchctl process ever runs in the request path.
+ * Startup: construction is synchronous and I/O-free, so the console binds
+ * its listener first. `start()` then verifies the serving console and builds
+ * the first snapshot in the background; transient failures retry with capped
+ * backoff, a definite mismatch stays `controller_unverified`. Until a
+ * snapshot exists, reads and checks throw `HostUpdateNotReady` (the server's
+ * fixed, retryable 503).
+ *
+ * Reads: `status()` serves an adapter-owned in-memory snapshot, replaced
+ * after each check and refreshed in the background at most once per TTL
+ * (stale-while-revalidate, single-flight). A refresh that overlapped a check
+ * never publishes. No git or launchctl process runs in the request path.
  *
  * Background checks: once shortly after start, then about every 6 hours with
  * jitter, single-flight with manual checks. The engine re-reads `autoCheck`
@@ -44,7 +50,7 @@ import type {
  */
 
 export interface ConsoleHostUpdate extends WebHostUpdateAdapter {
-  /** Start the background schedule (idempotent). */
+  /** Verify, build the first snapshot and start the schedule, all in the background (idempotent). */
   start(): void;
   stop(): void;
 }
@@ -53,7 +59,10 @@ type UnsupportedReason = "controller_unrecorded" | "controller_unverified";
 
 export type ConsoleHostUpdateEnvironment =
   | { readonly kind: "ready"; readonly env: HostUpdateEnvironment }
-  | { readonly kind: "unsupported"; readonly reason: UnsupportedReason };
+  /** Definite: the record is missing or does not describe this process. */
+  | { readonly kind: "unsupported"; readonly reason: UnsupportedReason }
+  /** Transient: launchd or the filesystem could not be read yet; retried with backoff. */
+  | { readonly kind: "retry" };
 
 export interface ConsoleHostUpdateOptions {
   readonly homeDir?: string;
@@ -63,12 +72,15 @@ export interface ConsoleHostUpdateOptions {
   readonly initialDelayMs?: number;
   readonly intervalMs?: number;
   readonly jitterMs?: number;
+  readonly initialJitterMs?: number;
   readonly random?: () => number;
   readonly setTimer?: (callback: () => void, ms: number) => { cancel(): void };
   /** Defers background refreshes out of the request path. */
   readonly defer?: (callback: () => void) => void;
   readonly statusTtlMs?: number;
   readonly clock?: () => number;
+  /** Backoff for transient verification/snapshot failures; the last delay repeats. */
+  readonly retryDelaysMs?: readonly number[];
   /** Test seam for the engine entry points. */
   readonly engine?: {
     readonly read: typeof readHostUpdateStatus;
@@ -79,7 +91,9 @@ export interface ConsoleHostUpdateOptions {
 const INITIAL_DELAY_MS = 2 * 60_000;
 const INTERVAL_MS = 6 * 60 * 60_000;
 const JITTER_MS = 30 * 60_000;
+const INITIAL_JITTER_MS = 30_000;
 const STATUS_TTL_MS = 15_000;
+const INIT_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 5 * 60_000, 15 * 60_000] as const;
 
 /** Derive the install from the record, verified against the loaded definition of this process. */
 export async function consoleHostUpdateEnvironment(
@@ -99,12 +113,13 @@ export async function consoleHostUpdateEnvironment(
     record,
     self: { pid: consoleProcess.pid, node: process.execPath, cli: process.argv[1] },
   });
-  if (!serving) return { kind: "unsupported", reason: "controller_unverified" };
+  if (serving === "unavailable") return { kind: "retry" };
+  if (serving === "mismatch") return { kind: "unsupported", reason: "controller_unverified" };
   let cli: string;
   try {
     cli = await realpath(record.controllerCli);
   } catch {
-    return { kind: "unsupported", reason: "controller_unverified" };
+    return { kind: "retry" };
   }
   if (basename(cli) !== "cli.js" || basename(dirname(cli)) !== "dist") return { kind: "unsupported", reason: "controller_unverified" };
   return {
@@ -128,18 +143,28 @@ interface CheckReply {
   readonly checkError: WebHostUpdateError | null;
 }
 
-export async function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Promise<ConsoleHostUpdate> {
+/** Thrown by reads and checks until the first snapshot exists (the server answers its fixed, retryable 503). */
+export class HostUpdateNotReady extends Error {
+  constructor() {
+    super("The host update view is still loading.");
+    this.name = "HostUpdateNotReady";
+  }
+}
+
+/**
+ * Synchronous and I/O-free: the console binds its listener first, then
+ * `start()` verifies the serving console and builds the first snapshot in the
+ * background under the adapter's abort signal.
+ */
+export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): ConsoleHostUpdate {
   const controller = new AbortController();
-  const resolved = await (options.environment
-    ?? ((signal: AbortSignal) => consoleHostUpdateEnvironment(options.homeDir, options.consoleProcess, signal)))(controller.signal);
-  const env = resolved.kind === "ready" ? { ...resolved.env, signal: controller.signal } : undefined;
-  const unsupported: WebHostUpdate | undefined = resolved.kind === "unsupported"
-    ? { state: "unsupported", reason: resolved.reason }
-    : undefined;
+  const resolve = options.environment
+    ?? ((signal: AbortSignal) => consoleHostUpdateEnvironment(options.homeDir, options.consoleProcess, signal));
   const engine = options.engine ?? { read: readHostUpdateStatus, check: runHostUpdateCheck };
   const clock = options.clock ?? Date.now;
   const random = options.random ?? Math.random;
   const ttl = options.statusTtlMs ?? STATUS_TTL_MS;
+  const retryDelays = options.retryDelaysMs ?? INIT_RETRY_DELAYS_MS;
   const defer = options.defer ?? ((callback: () => void) => { setImmediate(callback); });
   const setTimer = options.setTimer ?? ((callback: () => void, ms: number) => {
     const timer = setTimeout(callback, ms);
@@ -147,31 +172,35 @@ export async function createConsoleHostUpdate(options: ConsoleHostUpdateOptions)
     return { cancel: () => clearTimeout(timer) };
   });
 
+  let env: HostUpdateEnvironment | undefined;
+  let unsupported: WebHostUpdate | undefined;
   let snapshot: { readonly at: number; readonly update: WebHostUpdate } | undefined;
-  let generation = 0;
-  let refreshing: Promise<void> | undefined;
-  let checkRun: Promise<CheckReply> | undefined;
+  /** Bumped when a check starts or finishes: a refresh that overlapped one never publishes. */
+  let checkEpoch = 0;
+  let refreshing: Promise<boolean> | undefined;
+  const checkRuns = new Map<HostUpdateCheckTrigger, Promise<CheckReply>>();
   let refreshQueued = false;
   let timer: { cancel(): void } | undefined;
+  let started = false;
   let closed = false;
 
-  const publish = (issued: number, status: HostUpdateStatus): WebHostUpdate | undefined => {
-    if (closed || issued !== generation) return undefined;
-    const update: WebHostUpdate = { state: "ready", status: toWebHostUpdateStatus(status) };
-    snapshot = { at: clock(), update };
-    return update;
-  };
+  const toUpdate = (status: HostUpdateStatus): WebHostUpdate => ({ state: "ready", status: toWebHostUpdateStatus(status) });
 
-  const refresh = (): Promise<void> => {
-    if (env === undefined || closed) return Promise.resolve();
-    // A running check publishes a newer snapshot; an in-flight refresh is shared.
-    if (checkRun !== undefined) return checkRun.then(() => undefined, () => undefined);
+  const refresh = (): Promise<boolean> => {
+    const ready = env;
+    if (ready === undefined || closed) return Promise.resolve(false);
+    // A running check publishes a newer snapshot.
+    if (checkRuns.size > 0) return Promise.resolve(false);
     refreshing ??= (async () => {
-      const issued = ++generation;
+      const epoch = checkEpoch;
       try {
-        publish(issued, (await engine.read(env)).status);
+        const status = (await engine.read(ready)).status;
+        if (closed || epoch !== checkEpoch) return false;
+        snapshot = { at: clock(), update: toUpdate(status) };
+        return true;
       } catch {
-        // Keep serving the last snapshot; the next read schedules another refresh.
+        // Keep serving the last snapshot; the next expired read queues another refresh.
+        return false;
       } finally {
         refreshing = undefined;
       }
@@ -180,7 +209,7 @@ export async function createConsoleHostUpdate(options: ConsoleHostUpdateOptions)
   };
 
   const queueRefresh = (): void => {
-    if (refreshQueued || refreshing !== undefined || checkRun !== undefined || closed) return;
+    if (refreshQueued || refreshing !== undefined || checkRuns.size > 0 || closed || env === undefined) return;
     refreshQueued = true;
     defer(() => {
       refreshQueued = false;
@@ -188,62 +217,95 @@ export async function createConsoleHostUpdate(options: ConsoleHostUpdateOptions)
     });
   };
 
+  // One promise per trigger: a manual check never inherits a scheduled run that
+  // skipped under the lock. The engine's check lock serializes the two.
   const runCheck = (trigger: HostUpdateCheckTrigger): Promise<CheckReply> => {
-    if (env === undefined) return Promise.resolve({ update: unsupported!, checkError: null });
+    if (unsupported !== undefined) return Promise.resolve({ update: unsupported, checkError: null });
+    const ready = env;
     if (closed) return Promise.reject(new Error("The console host-update adapter is closed."));
-    checkRun ??= (async () => {
-      // Supersedes any refresh that started earlier.
-      const issued = ++generation;
+    if (ready === undefined || snapshot === undefined) return Promise.reject(new HostUpdateNotReady());
+    const existing = checkRuns.get(trigger);
+    if (existing !== undefined) return existing;
+    const run = (async (): Promise<CheckReply> => {
+      checkEpoch += 1;
       try {
-        const outcome = await engine.check(env, { trigger });
-        const update = publish(issued, outcome.report.status);
-        if (update === undefined) throw new Error("The console host-update adapter is closed.");
+        const outcome = await engine.check(ready, { trigger });
+        if (closed) throw new Error("The console host-update adapter is closed.");
+        const update = toUpdate(outcome.report.status);
+        // Checks publish in completion order: each reads the cache after its own work.
+        snapshot = { at: clock(), update };
         return { update, checkError: outcome.error === null ? null : toWebError(outcome.error) };
       } finally {
-        checkRun = undefined;
+        checkEpoch += 1;
+        checkRuns.delete(trigger);
       }
     })();
-    return checkRun;
+    checkRuns.set(trigger, run);
+    return run;
   };
 
-  // Built at adapter start: reads never wait on (or spawn) git or launchctl.
-  await refresh();
-
-  const schedule = (base: number): void => {
+  const schedule = (base: number, jitter: number): void => {
     if (closed || env === undefined) return;
-    const delay = Math.max(0, base + Math.round((random() * 2 - 1) * (options.jitterMs ?? JITTER_MS)));
+    const ready = env;
+    const delay = Math.max(0, base + Math.round((random() * 2 - 1) * jitter));
     timer = setTimer(() => {
       void (async () => {
         try {
-          if (closed || checkRun !== undefined) return;
-          const enabled = await hostUpdateAutoCheckEnabled(env);
+          if (closed || checkRuns.size > 0) return;
+          const enabled = await hostUpdateAutoCheckEnabled(ready);
           // Re-checked after every await: a tick never starts work after stop().
           if (closed || !enabled) return;
           await runCheck("scheduled");
         } catch {
           // The cache records failures as stale; never crash the console.
         } finally {
-          schedule(options.intervalMs ?? INTERVAL_MS);
+          schedule(options.intervalMs ?? INTERVAL_MS, options.jitterMs ?? JITTER_MS);
         }
       })();
     }, delay);
   };
 
+  /** Verification and the first snapshot; transient failures retry with capped backoff. */
+  const initialize = async (attempt: number): Promise<void> => {
+    if (closed) return;
+    let retry = false;
+    try {
+      const resolved = await resolve(controller.signal);
+      if (closed) return;
+      if (resolved.kind === "unsupported") {
+        unsupported = { state: "unsupported", reason: resolved.reason };
+        return;
+      }
+      if (resolved.kind === "retry") {
+        retry = true;
+      } else {
+        env = { ...resolved.env, signal: controller.signal };
+        retry = !(await refresh());
+        // The first check's jitter is small: the 30-minute interval jitter would often make it immediate.
+        if (!retry) schedule(options.initialDelayMs ?? INITIAL_DELAY_MS, options.initialJitterMs ?? INITIAL_JITTER_MS);
+      }
+    } catch {
+      retry = true;
+    }
+    if (retry && !closed) {
+      const delay = retryDelays[Math.min(attempt, retryDelays.length - 1)]!;
+      timer = setTimer(() => { void initialize(attempt + 1); }, delay);
+    }
+  };
+
   return {
     async status() {
       if (unsupported !== undefined) return unsupported;
-      if (snapshot === undefined) {
-        queueRefresh();
-        throw new Error("The host update snapshot is not available yet.");
-      }
+      if (snapshot === undefined) throw new HostUpdateNotReady();
       if (clock() - snapshot.at >= ttl) queueRefresh();
       return snapshot.update;
     },
     check: async () => await runCheck("manual"),
-    checking: () => checkRun !== undefined,
+    checking: () => checkRuns.size > 0,
     start() {
-      if (timer !== undefined || closed) return;
-      schedule(options.initialDelayMs ?? INITIAL_DELAY_MS);
+      if (started || closed) return;
+      started = true;
+      void initialize(0);
     },
     stop() {
       closed = true;

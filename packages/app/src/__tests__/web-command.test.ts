@@ -289,6 +289,41 @@ describe("runWebCommand", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it("binds the managed console's listener before any host-update work", async () => {
+    const home = await testHome();
+    const registryDir = join(home, "registry");
+    await mkdir(registryDir, { mode: 0o700 });
+    const events: string[] = [];
+    const stop = vi.fn(async () => undefined);
+    const startServer = vi.fn(async (_options: unknown) => {
+      events.push("listen");
+      return { url: "http://127.0.0.1:5050/", host: "127.0.0.1", port: 5050, stop };
+    });
+    const adapter = {
+      status: vi.fn(), check: vi.fn(), checking: () => false,
+      start: vi.fn(() => { events.push("start"); }),
+      stop: vi.fn(() => { events.push("stop"); }),
+    };
+    const createHostUpdate = vi.fn((input: { managed: boolean }) => {
+      events.push(`create:${String(input.managed)}`);
+      return adapter as never;
+    });
+    const code = await runWebCommand(
+      { positionals: ["run"], host: "127.0.0.1", env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir, MONO_AGENT_MANAGED_WEB_WORKER: "1" } },
+      {
+        platform: "darwin", homeDir: home, prepareState, startServer, createHostUpdate,
+        startManagedLogMonitor: () => ({ stop: vi.fn() }),
+        waitForShutdown: async () => { events.push("serving"); },
+        discoverNetworkAddresses: () => [],
+        stdout: { write: () => undefined },
+      },
+    );
+    expect(code).toBe(0);
+    // Synchronous construction, listener first, update work only after it is bound.
+    expect(events).toEqual(["create:true", "listen", "start", "serving", "stop"]);
+    expect(startServer.mock.calls[0]?.[0]).toMatchObject({ hostUpdate: adapter });
+  });
+
   it("runs foreground on the LAN default without adding authentication", async () => {
     const home = await testHome();
     const registryDir = join(home, "registry");

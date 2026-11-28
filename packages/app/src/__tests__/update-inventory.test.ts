@@ -309,14 +309,14 @@ describe("update inventory", () => {
     })));
     const verify = async (self: { pid: number; node: string; cli: string | undefined }, record = binding) =>
       await servingConsoleMatchesRecord({ launchctl: h.launchctl, uid: 501, record, self });
-    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe(true);
-    expect(await verify({ pid: 1, node: runtimeNode, cli: runtimeCli })).toBe(false);
-    expect(await verify({ pid: 4242, node: runtimeNode, cli: h.ownCli })).toBe(false);
-    expect(await verify({ pid: 4242, node: h.ownCli, cli: runtimeCli })).toBe(false);
-    expect(await verify({ pid: 4242, node: runtimeNode, cli: undefined })).toBe(false);
-    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli }, { ...binding, port: 5051 })).toBe(false);
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe("match");
+    expect(await verify({ pid: 1, node: runtimeNode, cli: runtimeCli })).toBe("mismatch");
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: h.ownCli })).toBe("mismatch");
+    expect(await verify({ pid: 4242, node: h.ownCli, cli: runtimeCli })).toBe("mismatch");
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: undefined })).toBe("mismatch");
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli }, { ...binding, port: 5051 })).toBe("mismatch");
     h.printed.delete(WEB_LAUNCHD_LABEL);
-    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe(false);
+    expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe("unavailable");
   });
 
   it("reports loaded evidence only when both the helper and the worker are loaded", async () => {

@@ -391,21 +391,23 @@ export async function servingConsoleMatchesRecord(input: {
   readonly record: WebRecordBinding;
   readonly self: { readonly pid: number; readonly node: string; readonly cli: string | undefined };
   readonly canonicalPath?: (path: string) => Promise<string>;
-}): Promise<boolean> {
+}): Promise<"match" | "mismatch" | "unavailable"> {
   const canonicalPath = input.canonicalPath ?? realpath;
   const state = await printState(input, WEB_LAUNCHD_LABEL);
-  if (state.state !== "loaded" || state.output === undefined) return false;
-  if (parseLaunchdServicePid(state.output) !== input.self.pid) return false;
+  // launchd could not be read (or not yet): transient, retried by the caller.
+  if (state.state !== "loaded" || state.output === undefined) return "unavailable";
+  if (parseLaunchdServicePid(state.output) !== input.self.pid) return "mismatch";
   const loaded = parseLoadedManagedWeb(state.output);
-  if (loaded === undefined || !webDefinitionMatchesRecord(loaded, input.record) || input.self.cli === undefined) return false;
+  if (loaded === undefined || !webDefinitionMatchesRecord(loaded, input.record) || input.self.cli === undefined) return "mismatch";
+  let paths: string[];
   try {
-    const [loadedNode, loadedCli, ownNode, ownCli] = await Promise.all([
+    paths = await Promise.all([
       canonicalPath(loaded.node), canonicalPath(loaded.cli), canonicalPath(input.self.node), canonicalPath(input.self.cli),
     ]);
-    return loadedNode === ownNode && loadedCli === ownCli;
   } catch {
-    return false;
+    return "unavailable";
   }
+  return paths[0] === paths[2] && paths[1] === paths[3] ? "match" : "mismatch";
 }
 
 /** The loaded executable, runtime CLI and options are exactly what the record published. */
