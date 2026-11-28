@@ -1,3 +1,4 @@
+import type { BuildIdentity } from "@mono-agent/contracts";
 import type { WebTheme } from "@mono-agent/web";
 
 import type { ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
@@ -32,6 +33,7 @@ export interface WebServerHandle {
 }
 
 export interface StartWebServerOptions {
+  readonly build?: BuildIdentity;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;

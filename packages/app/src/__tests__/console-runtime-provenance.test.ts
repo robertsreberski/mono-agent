@@ -20,7 +20,11 @@ const verifyClosure = vi.hoisted(() => vi.fn(async () => {
   await new Promise((resolve) => setTimeout(resolve, 25));
   return "Runtime provenance: managed closure synthetic-closure (synthetic fixture).";
 }));
-vi.mock("../provenance/runtime-provenance.js", () => ({ runtimeProvenanceDetail: verifyClosure }));
+vi.mock("../provenance/runtime-provenance.js", () => ({
+  verifyRuntimeProvenance: verifyClosure,
+  runtimeProvenanceDetail: verifyClosure,
+  formatRuntimeProvenance: (detail: string) => detail,
+}));
 
 const roots: string[] = [];
 beforeEach(() => {
@@ -41,12 +45,12 @@ async function agentFolder(): Promise<{ cwd: string; configPath: string; dotenvP
   return { cwd, configPath, dotenvPath: join(cwd, ".env"), env: {} };
 }
 
-describe("memoizeRuntimeProvenanceDetail", () => {
+describe("memoizeProcessResult", () => {
   it("shares one in-flight computation and keeps its result for the process", async () => {
-    const { memoizeRuntimeProvenanceDetail } = await import("../provenance/process-runtime-provenance.js");
+    const { memoizeProcessResult } = await import("../provenance/process-runtime-provenance.js");
     let release!: (value: string) => void;
     const compute = vi.fn(() => new Promise<string>((resolve) => { release = resolve; }));
-    const memo = memoizeRuntimeProvenanceDetail(compute);
+    const memo = memoizeProcessResult(compute);
     const concurrent = [memo(), memo(), memo()];
     expect(compute).toHaveBeenCalledTimes(1);
     release("detail");
@@ -56,11 +60,11 @@ describe("memoizeRuntimeProvenanceDetail", () => {
   });
 
   it("does not retain a rejected computation", async () => {
-    const { memoizeRuntimeProvenanceDetail } = await import("../provenance/process-runtime-provenance.js");
+    const { memoizeProcessResult } = await import("../provenance/process-runtime-provenance.js");
     const compute = vi.fn<() => Promise<string>>()
       .mockRejectedValueOnce(new Error("transient"))
       .mockResolvedValue("detail");
-    const memo = memoizeRuntimeProvenanceDetail(compute);
+    const memo = memoizeProcessResult(compute);
     await expect(memo()).rejects.toThrow("transient");
     await expect(memo()).resolves.toBe("detail");
     await expect(memo()).resolves.toBe("detail");
@@ -132,12 +136,19 @@ describe("console-originated validation", () => {
       discoverModels: async () => [],
       discoverProviders: async () => [],
     });
+    const { processBuildIdentity } = await import("../provenance/build-identity.js");
+    const { appPackageVersion } = await import("../host/package-version.js");
+    const buildIdentity = await processBuildIdentity({
+      installRoot: folder.cwd, provenanceDetail: "synthetic fixture", packageVersion: appPackageVersion()!,
+      cliSha256: "a".repeat(64), sourceClosureSha256: "b".repeat(64), nodeAbi: process.versions.modules,
+    });
     const statuses = new Map<string, ChannelStatus>();
     const controller: ChannelsControllerPort = {
       env: {}, cwd: folder.cwd, configReadPath: folder.configPath, configPath: folder.configPath, dotenvPath: folder.dotenvPath, logger: undefined,
       drivers: [driver], driversById: new Map([[driver.id, driver]]), statuses,
       running: new Map(), channelStartGenerations: new Map(), startsInFlight: new Map(),
       stopped: false, traceabilityStatusValue: {} as never, processJobsService: undefined, processJobsDegradation: undefined,
+      buildIdentity,
       verifiedRuntimeProvenanceDetail: "Runtime provenance: managed closure launch-verified (synthetic fixture).",
       setStatus(channelId, channelStatus) { statuses.set(channelId, channelStatus); return channelStatus; },
       rememberSelectedSkills: () => undefined, ensureInteractionBridge: async () => undefined, ensureContinuationService: async () => undefined,
@@ -147,6 +158,10 @@ describe("console-originated validation", () => {
     };
     try {
       await expect(startChannel(controller, driver, "test")).resolves.toMatchObject({ kind: "running" });
+      const info = captured!.info;
+      expect(typeof info === "function" ? (await info()).build : info?.build).toMatchObject({
+        closureId: "b".repeat(16), nodeAbi: process.versions.modules,
+      });
       const snapshot = await captured!.capabilitySetup!.read();
       expect(snapshot.cards.length).toBeGreaterThan(0);
       const actions = captured!.capabilityActions!;

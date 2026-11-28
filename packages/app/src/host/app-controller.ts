@@ -1,3 +1,5 @@
+import type { BuildIdentity } from "@mono-agent/contracts";
+import { processBuildIdentity } from "../provenance/build-identity.js";
 import { WorkerActivityTracker } from "../durable-state/worker-activity.js";
 import { createAgentProviderUsage } from "../providers/provider-usage-scope.js";
 import { createProviderUsageHistoryStore } from "../providers/provider-usage-history.js";
@@ -152,7 +154,7 @@ export interface MonoAgentApp {
  * config changes take effect on the next restart.
  */
 export async function startMonoAgentApp(options: MonoAgentAppOptions = {}): Promise<MonoAgentApp> {
-  return await startMonoAgentAppInternal(options, []);
+  return await startMonoAgentAppInternal(options);
 }
 
 /** Internal managed-worker entrypoint; deliberately not re-exported by app.ts. */
@@ -160,13 +162,12 @@ export async function startVerifiedManagedMonoAgentApp(
   options: MonoAgentAppOptions,
   verification: ManagedRuntimeLaunchVerification,
 ): Promise<MonoAgentApp> {
-  return await startMonoAgentAppInternal(options, [verification.installRoot], verification.provenanceDetail);
+  return await startMonoAgentAppInternal(options, verification);
 }
 
 async function startMonoAgentAppInternal(
   options: MonoAgentAppOptions,
-  trustedRuntimeReadRoots: readonly string[],
-  verifiedRuntimeProvenanceDetail?: string,
+  verification?: ManagedRuntimeLaunchVerification,
 ): Promise<MonoAgentApp> {
   const startupStartedAt = performance.now();
   const startupPhases: Record<string, number> = {};
@@ -196,6 +197,7 @@ async function startMonoAgentAppInternal(
 
     controller = new MonoAgentAppController({
       cwd,
+      buildIdentity: await processBuildIdentity(verification),
       agentRootOwnership,
       configPath,
       configReadPath,
@@ -212,8 +214,8 @@ async function startMonoAgentAppInternal(
       ...(options.memoryHealthWorkerTimeoutMs === undefined ? {} : { memoryHealthWorkerTimeoutMs: options.memoryHealthWorkerTimeoutMs }),
       ...(options.activityTracker === undefined ? {} : { activityTracker: options.activityTracker }),
       ...(options.restartAuthority === undefined ? {} : { restartAuthority: options.restartAuthority }),
-      trustedRuntimeReadRoots,
-      ...(verifiedRuntimeProvenanceDetail === undefined ? {} : { verifiedRuntimeProvenanceDetail }),
+      trustedRuntimeReadRoots: verification === undefined ? [] : [verification.installRoot],
+      ...(verification === undefined ? {} : { verifiedRuntimeProvenanceDetail: verification.provenanceDetail }),
     });
     const startedController = controller;
 
@@ -270,6 +272,7 @@ function roundedMilliseconds(value: number): number {
 
 interface MonoAgentAppControllerInput {
   readonly cwd: string;
+  readonly buildIdentity?: BuildIdentity | undefined;
   readonly agentRootOwnership: AgentRootOwnership;
   readonly configPath: string;
   readonly dotenvPath?: string;
@@ -323,6 +326,7 @@ export class MonoAgentAppController implements MonoAgentApp {
   readonly restartAuthority: TuiRestartAuthority | undefined;
   readonly trustedRuntimeReadRoots: readonly string[];
   readonly verifiedRuntimeProvenanceDetail: string | undefined;
+  readonly buildIdentity: BuildIdentity | undefined;
   readonly agentRootOwnership: AgentRootOwnership;
   private agentRootOwnershipReleased = false;
   private trustedSrtSandboxEngine: SandboxEngine | undefined;
@@ -456,6 +460,7 @@ export class MonoAgentAppController implements MonoAgentApp {
     });
     this.trustedRuntimeReadRoots = [...input.trustedRuntimeReadRoots];
     this.verifiedRuntimeProvenanceDetail = input.verifiedRuntimeProvenanceDetail;
+    this.buildIdentity = input.buildIdentity;
     for (const driver of input.drivers) {
       this.statuses.set(driver.id, {
         kind: "waiting_for_config",

@@ -103,7 +103,14 @@ v1 contract snapshot, not a new API major. Treat an unsupported major as an
 upgrade/reconfiguration requirement rather than silently interpreting it as v1.
 
 Bootstrap supplies discovered agents, a scoped first thread page, projects,
-tags, upload limits and console identity. Follow page cursors rather than
+tags, upload limits and console identity. `console.build` describes the running
+console server, and each live agent can include `agents[].build`. Both are
+optional and include the package `version`, with a full Git `commit` and
+`sourceState` (`clean` or `dirty`) when recorded at build time. A verified
+managed runtime can also include a short `closureId` and `nodeAbi`. Omission
+means unknown, not offline or out of date. Compare full commits, not display
+prefixes; the API version and `push.serviceWorkerVersion` are not build identity.
+Follow page cursors rather than
 assuming bootstrap contains all conversations. Read the selected thread and its
 message pages; reconcile individual messages through their message GET route.
 Some tool payloads are truncated in normal reads: use the tool-call route or

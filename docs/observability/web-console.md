@@ -1275,6 +1275,16 @@ bounded route chain, same-model retries, route effort, and Pi's effective thinki
 level. Failed chains name the last attempt without claiming that it answered.
 Raw provider errors and request identifiers remain outside browser payloads.
 
+In **Agent settings → About**, compare the running agent and console server
+builds. The display shows the package version, an abbreviated commit when known,
+and **modified** for a build from dirty sources. The agent shows **Differs from
+console** if the package versions differ, if both commits are known and differ,
+or if both source states are known and one is clean while the other is dirty.
+Managed closure IDs and Node ABIs do not affect the hint. An older or offline
+agent can show **Unknown build** without affecting capability detection or
+stored history. This is independent of the browser service worker's update
+notification; it does not check for or apply updates.
+
 The dashboard header also has a separate **Agent settings** dialog for defaults used
 when the web console creates a new conversation. Model and effort can each
 inherit resolved config or be overridden. **Revert to config** clears both

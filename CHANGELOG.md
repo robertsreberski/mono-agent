@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show the running agent and console builds in Agent settings, with a hint
+  when package versions, known commits, or known source states differ.
+
 - End Pi turns after successful `SuggestReplies`, `ProposeRestart`, or
   `PublishReplyFile` batches that contain only those app-owned tools. Deliver
   the written answer without another model request, or ask for missing reply

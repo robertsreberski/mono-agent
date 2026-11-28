@@ -7,7 +7,7 @@ import { clearSettingsDraftIfEqual } from "../../settings-drafts";
 import type { SettingsSection } from "../../mobile-history";
 import { Icon } from "../Icon";
 import { runningCountFor } from "../running-count";
-import { AgentAbout, AgentPinRow, AgentSection } from "./AgentSection";
+import { AgentAbout, AgentPinRow, AgentSection, BuildRow } from "./AgentSection";
 import { NewConversationsSection } from "./NewConversationsSection";
 import { ProvidersSection } from "./ProvidersSection";
 import { checkTerminal } from "./provider-auth-presentation";
@@ -54,16 +54,18 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
-  if (agent === null) return <div className="settings-screen" data-modal-surface="settings"><p>{consoleHandoffTarget(window.location.href) ? "Waiting for the requested agent to be discovered. No other agent has been selected." : "This agent is no longer available."}</p><button type="button" onClick={onClose}>Close</button></div>;
+  const consoleBuild = store.bootstrap?.console?.build;
+  if (agent === null) return <div className="settings-screen" data-modal-surface="settings"><p>{consoleHandoffTarget(window.location.href) ? "Waiting for the requested agent to be discovered. No other agent has been selected." : "This agent is no longer available."}</p><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" onClick={onClose}>Close</button></div>;
   const providerKey = `${agent.sourceId}:${agent.generation ?? "unknown"}`;
   return <>
     <RestartOwnerBridge key={agent.sourceId} agent={agent} onChange={onRestartChange} />
     <ProvidersOwnerBridge key={providerKey} agent={agent} onChange={onProviderChange} />
-    <SettingsContent agent={agent} section={section} intent={intent} layout={layout} provider={providerOwner?.key === providerKey ? providerOwner.state : null} restart={restartOwner?.key === agent.sourceId ? restartOwner.state : null} onClose={onClose} onNotice={onNotice} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} />
+    <SettingsContent agent={agent} consoleBuild={consoleBuild} section={section} intent={intent} layout={layout} provider={providerOwner?.key === providerKey ? providerOwner.state : null} restart={restartOwner?.key === agent.sourceId ? restartOwner.state : null} onClose={onClose} onNotice={onNotice} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} />
   </>;
 }
 
-function SettingsContent({ agent, section, intent, layout, provider, restart, onClose, onNotice, runningCount }: {
+function SettingsContent({ agent, consoleBuild, section, intent, layout, provider, restart, onClose, onNotice, runningCount }: {
+  readonly consoleBuild: AgentSummary["build"];
   readonly agent: AgentSummary; readonly section: Exclude<SettingsSection, "usage"> | null; readonly intent: number; readonly layout: "split" | "stacked";
   readonly provider: ProviderState | null; readonly restart: RestartState | null;
   readonly onClose: () => void; readonly onNotice: (message: string) => void; readonly runningCount: number | undefined;
@@ -204,7 +206,7 @@ function SettingsContent({ agent, section, intent, layout, provider, restart, on
         <section className="settings-page-section" data-settings-target="capabilities" tabIndex={-1} aria-labelledby="settings-capabilities-title"><div className="settings-section-head"><h2 id="settings-capabilities-title" className="settings-section-title">Capabilities</h2></div>
           <CapabilitiesSection key={agent.sourceId} agent={agent} restart={restart} />
         </section>
-        <section className="settings-page-section" aria-labelledby="settings-about-title"><div className="settings-section-head"><h2 id="settings-about-title" className="settings-section-title">About</h2></div><AgentAbout agent={agent} /></section>
+        <section className="settings-page-section" aria-labelledby="settings-about-title"><div className="settings-section-head"><h2 id="settings-about-title" className="settings-section-title">About</h2></div><AgentAbout agent={agent} consoleBuild={consoleBuild} /></section>
       </div>
     </main>
   </div>;

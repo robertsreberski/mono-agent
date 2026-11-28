@@ -3,7 +3,7 @@ import { registerCapabilityActionRoutes } from "./capability-action-routes.js";
 import { voiceFormat, WEB_VOICE_LIMITS } from "./transcription.js";
 import { readVoiceUpload } from "./voice-upload.js";
 import { browserCostWire } from "./cost-wire.js";
-import { isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
+import { type BuildIdentity, parseBuildIdentity, isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
 import type { CreateWebTagInput, PatchWebTagInput } from "./contracts.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
@@ -130,6 +130,7 @@ const WEB_THEME_MANIFEST_COLORS: Readonly<
 };
 
 export interface StartWebServerOptions extends CreateWebServiceOptions {
+  readonly build?: BuildIdentity;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -223,7 +224,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   const staticDir = options.staticDir ?? defaultStaticDir();
   const theme = resolveWebTheme(options.theme);
   const hostName = systemHostname().trim() || "localhost";
+  const build = parseBuildIdentity(options.build);
   const consoleIdentity: WebConsoleIdentity = {
+    ...(build === undefined ? {} : { build }),
     hostName,
     displayName: resolveWebConsoleName(options.name) ?? hostName,
     theme,

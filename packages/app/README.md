@@ -838,6 +838,12 @@ the lease directories themselves.
 
 ### Validation, recovery, and managed logs
 
+The app publishes a bounded running build identity in trace-source metadata,
+operator `/v1/info`, and console bootstrap. A successful workspace build embeds
+its source commit and clean/dirty state in `dist`, so those facts travel with
+packed installs and managed runtimes. A package-only build clears that stamp.
+The identity never consults the current checkout or an npm dist-tag.
+
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker
 whose freshly recomputed installed closure and coherent current manifest validate

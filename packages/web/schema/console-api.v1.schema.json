@@ -1349,6 +1349,37 @@
       ],
       "additionalProperties": false
     },
+    "BuildIdentity": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "description": "Full Git commit, when recorded by the workspace build."
+        },
+        "sourceState": {
+          "type": "string",
+          "enum": [
+            "clean",
+            "dirty"
+          ]
+        },
+        "closureId": {
+          "type": "string",
+          "description": "Short fingerprint of a verified managed runtime closure."
+        },
+        "nodeAbi": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": false,
+      "description": "Bounded, display-safe identity for the code loaded by an app process."
+    },
     "CapabilityActionId": {
       "type": "string",
       "enum": [
@@ -4704,6 +4735,10 @@
     "WebAgentSummary": {
       "type": "object",
       "properties": {
+        "build": {
+          "$ref": "#/definitions/BuildIdentity",
+          "description": "Live build identity from the matching process generation."
+        },
         "sourceId": {
           "type": "string"
         },
@@ -5163,6 +5198,10 @@
     "WebConsoleIdentity": {
       "type": "object",
       "properties": {
+        "build": {
+          "$ref": "#/definitions/BuildIdentity",
+          "description": "Build of the running console server, not its service worker."
+        },
         "hostName": {
           "type": "string",
           "description": "Machine hostname; the default display name and the LAN identity operators recognise."

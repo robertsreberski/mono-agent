@@ -311,7 +311,10 @@ export {
 export type { AgentAttachment } from "./attachments.js";
 
 export {
+  type BuildIdentity,
   MAX_INFO_BODY_BYTES,
+  MAX_INFO_BUILD_BYTES,
+  parseBuildIdentity,
   MAX_INFO_PROVIDER_ID_BYTES,
   MAX_INFO_PROVIDER_ITEMS,
   MAX_INFO_PROVIDER_LABEL_BYTES,

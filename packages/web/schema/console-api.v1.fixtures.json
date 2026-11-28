@@ -500,7 +500,12 @@
         "console": {
           "hostName": "console.example.ts.net",
           "displayName": "Example console",
-          "theme": "evergreen"
+          "theme": "evergreen",
+          "build": {
+            "version": "1.2.3",
+            "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "sourceState": "clean"
+          }
         },
         "push": {
           "applicationServerKey": "fictional-public-key",
@@ -510,6 +515,13 @@
         "agents": [
           {
             "sourceId": "agent-example",
+            "build": {
+              "version": "1.2.3",
+              "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceState": "dirty",
+              "closureId": "cccccccccccccccc",
+              "nodeAbi": "137"
+            },
             "label": "Example agent",
             "status": "online",
             "pinned": false,
