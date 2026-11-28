@@ -388,8 +388,13 @@ describe("update inventory", () => {
     write("comet.json", `${manifest("comet").slice(0, -2)}, "padding": "${"x".repeat(70 * 1024)}"}\n`);
     write("delta-target.txt", manifest("delta"));
     symlinkSync(join(registry, "delta-target.txt"), join(registry, "delta.json"));
-    const ids = async () => (await readTrustedTraceSources(registry, uid))?.map((source) => (source as { sourceId?: string }).sourceId);
+    // A valid, owner-private file that claims another file's source id is ignored.
+    write("echo.json", manifest("atlas"));
+    const ids = async () => (await readTrustedTraceSources(registry, uid))?.map((source) => source.configPath?.split("/").at(-2));
     expect(await ids()).toEqual(["atlas"]);
+    expect((await readTrustedTraceSources(registry, uid))?.[0]).toMatchObject({ pid: 4242, health: "running", metadata: { build: { version: "0.27.1" } } });
+    // The heartbeat window matches the shared reader.
+    expect((await readTrustedTraceSources(registry, uid, () => Date.now() + 60_000))?.[0]?.health).toBe("stale");
     expect(await readTrustedTraceSources(registry, uid + 1)).toBeUndefined();
     chmodSync(registry, 0o777);
     expect(await readTrustedTraceSources(registry, uid)).toBeUndefined();
