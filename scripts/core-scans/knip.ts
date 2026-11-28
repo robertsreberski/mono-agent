@@ -348,6 +348,28 @@ export const retainedExports = [
     "taggedNames": [
       "attestManagedBackgroundRuntime"
     ]
+  },
+  {
+    "file": "packages/app/src/service/update/apply-updater.ts",
+    "names": [
+      "admitUpdaterJob"
+    ],
+    "reason": "indirect: built-module update-apply fixture harness submitter (no command routes to admission yet)",
+    "citation": "packages/app/scripts/fixture-update-apply-harness.mjs",
+    "taggedNames": [
+      "admitUpdaterJob"
+    ]
+  },
+  {
+    "file": "packages/app/src/service/update/apply-runner-launch.ts",
+    "names": [
+      "materializeRunnerLaunch"
+    ],
+    "reason": "indirect: built-module update-apply fixture harness submitter (no command routes to admission yet)",
+    "citation": "packages/app/scripts/fixture-update-apply-harness.mjs",
+    "taggedNames": [
+      "materializeRunnerLaunch"
+    ]
   }
 ] as const;
 
@@ -412,8 +434,9 @@ export default {
     "packages/app": {
       paths,
       entry: [
-        "src/{index,cli}.ts!",
+        "src/{index,cli,update-apply-runner-entry}.ts!",
         "scripts/smoke-continuity-pack.mjs",
+        "scripts/fixture-update-apply-harness.mjs",
         "scripts/smoke-subagent-stop.mjs",
         "scripts/smoke-subagent-steer.mjs",
         "src/__tests__/fixtures/managed-subagent-proof.mjs",
