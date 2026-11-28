@@ -24,8 +24,10 @@ export interface ApplyRunnerLog {
 export function scrubRunnerLogMessage(message: string): string {
   return message
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
-    .replace(/\b(token|secret|password|api[-_]?key|authorization)\s*[=:]\s*\S+/giu, "$1=<redacted>")
-    .replace(/\bBearer\s+\S+/giu, "Bearer <redacted>")
+    // An authorization value may carry a scheme word before the credential.
+    .replace(/\b(authorization)\s*[=:]\s*(?:(?:Bearer|Basic|Token)\s+)?\S+/giu, "$1=<redacted>")
+    .replace(/\b(token|secret|password|api[-_]?key)\s*[=:]\s*\S+/giu, "$1=<redacted>")
+    .replace(/\b(Bearer|Basic)\s+(?!<redacted>)\S+/giu, "$1 <redacted>")
     .replace(/(?:\/[A-Za-z0-9._~!$&'()+,;=:@%<>-]+){2,}/gu, "<path>")
     .replace(/\s+/gu, " ")
     .trim()

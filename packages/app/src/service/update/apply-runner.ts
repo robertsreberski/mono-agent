@@ -1,6 +1,6 @@
 import { WEB_LAUNCHD_LABEL } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
-import type { WebReplacementApplyPolicy } from "../web/service.js";
+import type { WebReplacementApplyPolicy, WebReplacementStep } from "../web/service.js";
 import type { RunWebCommandOptions } from "../web/types.js";
 import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal.js";
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
@@ -35,6 +35,21 @@ export interface WebReplacementDeps {
   readonly sleep: (ms: number) => Promise<void>;
   readonly readinessTimeoutMs?: number;
   readonly mutate?: typeof mutateApplyJournalLocked;
+  /** Path-free runner log line (step timings). */
+  readonly note?: (message: string) => void;
+  /** Monotonic milliseconds for step timings. */
+  readonly clock?: () => number;
+}
+
+/** `step <name> +<ms since previous step>ms (<ms since start>ms)`; path-free by construction. */
+export function stepTimer(note: ((message: string) => void) | undefined, clock: () => number = () => performance.now()): (step: string) => void {
+  const start = clock();
+  let previous = start;
+  return (step) => {
+    const now = clock();
+    note?.(`step ${step} +${String(Math.round(now - previous))}ms (${String(Math.round(now - start))}ms)`);
+    previous = now;
+  };
 }
 
 const WEB_SERVICE_ID = "web";
@@ -71,6 +86,7 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
     });
   };
 
+  const mark = stepTimer(deps.note, deps.clock);
   const before = await probeLaunchdLabelStrict(deps.runner, WEB_LAUNCHD_LABEL, deps.uid);
   const binding = await deps.readWebBinding();
   if (before.state !== "loaded" || before.pid === undefined || binding === undefined) {
@@ -81,6 +97,7 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
   if (environment === undefined) {
     return await finish(false, "the loaded web definition environment could not be read; nothing was changed");
   }
+  mark("web-inspected");
   const startedAt = deps.now().toISOString();
   await record((journal) => withApplyPhase(
     withApplyService(journal, webEntry(startedAt, "restarting", { previousPid })),
@@ -98,12 +115,14 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
     ...(binding.name === undefined ? {} : { name: binding.name }),
   }, {
     suppressRestoreAfterMainLaunch: true,
+    onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();
       await record((journal) => withApplyPhase(journal, "web:launch-boundary", at));
       launchBoundary = true;
     },
   });
+  mark("web-lifecycle-returned");
   if (code !== 0) {
     return await finish(false, launchBoundary
       ? `the web lifecycle failed after the replacement may have started (exit ${String(code)}); the previous worker was not restored`
@@ -122,6 +141,7 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
     served = await deps.fetchServedBuild(binding.host, binding.port);
     if (served === undefined) await deps.sleep(250);
   }
+  mark("served-build-probed");
   if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", { newPid: after.pid });
   if (binding.name !== undefined && served.displayName !== binding.name) {
     return await finish(false, "the answering console is not this scope's console", { newPid: after.pid });

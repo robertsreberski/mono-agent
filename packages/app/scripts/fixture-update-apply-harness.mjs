@@ -23,7 +23,7 @@
 // names and shallow directory metadata), not proof that nothing changed.
 
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
@@ -32,6 +32,8 @@ import { userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+
+import { compareEvidence, downtimeFromProbes, labelEvidence, parseLaunchctlList, summarizeEvidence } from "./fixture-harness-evidence.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appRoot, "..", "..");
@@ -156,7 +158,7 @@ function runCapture(executable, args, env = process.env, timeoutMs = 60_000) {
 async function loadedLabels() {
   const listed = await runCapture("/bin/launchctl", ["list"]);
   if (listed.code !== 0) throw new Error(`launchctl list exited ${String(listed.code)}`);
-  return listed.stdout.split("\n").slice(1).map((line) => line.split("\t")[2]).filter((label) => label !== undefined && label.length > 0).sort();
+  return parseLaunchctlList(listed.stdout);
 }
 
 function entryType(details) {
@@ -178,45 +180,27 @@ function directoryListing(path, detail) {
 }
 
 async function snapshot(allow, real) {
-  const labels = (await loadedLabels()).filter((label) => !allow.labels.includes(label));
   return {
-    labels,
+    ...labelEvidence(await loadedLabels(), allow.labels),
     launchAgents: directoryListing(real.launchAgents, "metadata"),
     stateRoot: directoryListing(real.stateRoot, "types"),
   };
 }
 
-function digest(lines) {
-  return createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16);
-}
-
-/** Counts and digests only: the owner's label and file names never enter the output. */
-function summarizeSnapshot(snap) {
-  return {
-    loadedGuiLabelsOutsideAllowlist: { count: snap.labels.length, digest: digest(snap.labels) },
-    realLaunchAgentsNamesSizesMtimes: { count: snap.launchAgents.length, digest: digest(snap.launchAgents) },
-    realMonoAgentTopLevelNamesTypes: { count: snap.stateRoot.length, digest: digest(snap.stateRoot) },
-  };
-}
+const summarizeSnapshot = summarizeEvidence;
 
 function describeSnapshot(name, snap) {
-  const s = summarizeSnapshot(snap);
-  log(`  ${name} (limited evidence — label names and shallow entry metadata only): `
-    + `${String(s.loadedGuiLabelsOutsideAllowlist.count)} loaded gui labels outside the allowlist (digest ${s.loadedGuiLabelsOutsideAllowlist.digest}), `
-    + `${String(s.realLaunchAgentsNamesSizesMtimes.count)} real LaunchAgents entries by name/size/mtime (digest ${s.realLaunchAgentsNamesSizesMtimes.digest}), `
-    + `${String(s.realMonoAgentTopLevelNamesTypes.count)} real ~/.mono-agent top-level entries by name/type (digest ${s.realMonoAgentTopLevelNamesTypes.digest})`);
+  const { strict, informational } = summarizeEvidence(snap);
+  log(`  ${name} (limited evidence — label names, PIDs and shallow entry metadata only):`);
+  log(`    strict: ${String(strict.monoAgentNamespaceLabels.count)} mono-agent namespace labels outside the allowlist, `
+    + `${String(strict.monoAgentNamespaceLabels.running)} with a PID (digest ${strict.monoAgentNamespaceLabels.digest}); `
+    + `${String(strict.realLaunchAgentsNamesSizesMtimes.count)} real LaunchAgents entries by name/size/mtime (digest ${strict.realLaunchAgentsNamesSizesMtimes.digest}); `
+    + `${String(strict.realMonoAgentTopLevelNamesTypes.count)} real ~/.mono-agent top-level entries by name/type (digest ${strict.realMonoAgentTopLevelNamesTypes.digest})`);
+  log(`    informational (never fails the run): ${String(informational.otherLoadedGuiLabels.count)} other loaded gui labels (digest ${informational.otherLoadedGuiLabels.digest})`);
 }
 
 function compareSnapshots(before, after) {
-  const problems = [];
-  for (const key of ["labels", "launchAgents", "stateRoot"]) {
-    const left = new Set(before[key]);
-    const right = new Set(after[key]);
-    const added = [...right].filter((item) => !left.has(item)).length;
-    const removed = [...left].filter((item) => !right.has(item)).length;
-    if (added + removed > 0) problems.push(`${key}: ${String(added)} added/changed, ${String(removed)} removed/changed`);
-  }
-  return problems;
+  return compareEvidence(before, after).problems;
 }
 
 function ephemeralLoopbackPort() {
@@ -278,6 +262,7 @@ function stepsFor(allow, uid) {
       ],
     },
     oldWeb: { kind: "launchctl", args: ["print", target(webLabel)], detail: "record the old web PID (+ ps lstart)" },
+    downtimeProbe: { kind: "launchctl", args: ["print", target(webLabel)], detail: "probe GET http://127.0.0.1:<port>/healthz (redirect: error) every ~250 ms from before submission until a success follows a failure; sample the web PID at that success (console downtime)" },
     submit: {
       kind: "spawn", env, argv: [process.execPath, fileURLToPath(import.meta.url), "--submit-child"],
       detail: "submitting process: materialize the runner closure, admit the updater job, exit (pid and exit time recorded)",
@@ -293,6 +278,7 @@ function stepsFor(allow, uid) {
     updaterAfterSubmit: { kind: "launchctl", args: ["print", target(updaterLabel)], detail: "sample the updater right after the submitter exited (proof it outlives it)" },
     poll: { kind: "launchctl", args: ["print", target(updaterLabel)], detail: "poll journal (fixture file) and updater PID / last exit code (read-only)" },
     newWeb: { kind: "launchctl", args: ["print", target(webLabel)], detail: "record the new web PID (+ ps lstart); GET /api/v1/bootstrap with redirect: error" },
+    copyRunnerLog: { kind: "validate", detail: `copy ${join(updates, "apply-runner.log")} (scrubbed, path- and secret-free) into the transcript before cleanup` },
     cleanupUpdater: { kind: "launchctl", args: ["bootout", target(updaterLabel)], detail: "cleanup: remove the updater job if still loaded" },
     webStop: {
       kind: "spawn", env, argv: [process.execPath, cliPath, "web", "stop"], detail: "cleanup: stop the fixture console",
@@ -481,11 +467,20 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
     return result;
   })());
 
+  let stopProbe = async () => undefined;
   let finished = false;
   const finish = async (reason) => {
     if (finished) return;
     finished = true;
     if (reason !== undefined) transcript.failures.push(reason);
+    await stopProbe().catch(() => undefined);
+    // Path- and secret-free by construction (scrubbed at write; pinned by test).
+    try {
+      const runnerLog = join(home, ".mono-agent", "updates", "apply-runner.log");
+      if (existsSync(runnerLog) && lstatSync(runnerLog).isFile() && lstatSync(runnerLog).size <= 256 * 1024) {
+        transcript.runnerLog = readFileSync(runnerLog, "utf8").split("\n").filter((line) => line.length > 0);
+      }
+    } catch (error) { transcript.runnerLogError = String(error); }
     transcript.cleanup = await cleanup();
     if (Object.values(transcript.cleanup.labels).some((entry) => entry.state !== "absent")) {
       transcript.failures.push("a fixture label could not be proven absent; the fixture root was kept");
@@ -530,6 +525,39 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
     const oldWeb = await printLabel(webLabel);
     transcript.oldWeb = { pid: oldWeb.pid, startedAt: await startTime(oldWeb.pid) };
 
+    // Console downtime: probe the console port every ~250 ms from before submission
+    // until a success follows a failure (the new console) or the run ends.
+    const probes = [];
+    let probing = true;
+    const probeLoop = (async () => {
+      while (probing) {
+        const at = new Date().toISOString();
+        let ok = false;
+        try {
+          const response = await fetch(`http://127.0.0.1:${String(allow.port)}/healthz`, { signal: AbortSignal.timeout(1_000), redirect: "error" });
+          ok = response.ok;
+          await response.arrayBuffer().catch(() => undefined);
+        } catch { ok = false; }
+        const failedBefore = probes.some((probe) => !probe.ok);
+        const entry = { at, ok };
+        if (ok && failedBefore) {
+          entry.pid = (await printLabel(webLabel)).pid;
+          probes.push(entry);
+          break;
+        }
+        probes.push(entry);
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+      }
+    })();
+    stopProbe = async () => {
+      probing = false;
+      await probeLoop;
+      transcript.consoleDowntime = downtimeFromProbes(probes);
+      if (transcript.consoleDowntime.pidAtFirstSuccessAfterFailure !== undefined
+        && transcript.consoleDowntime.pidAtFirstSuccessAfterFailure === transcript.oldWeb?.pid) {
+        transcript.failures.push("the console that answered after the outage still has the old PID");
+      }
+    };
     const submitted = await spawnStep(steps.submit);
     transcript.submitter = { pid: submitted.pid, exitCode: submitted.code, exitedAt: submitted.exitedAt, output: submitted.stdout.trim().slice(0, 400) };
     const sample = await printLabel(updaterLabel);
@@ -559,6 +587,13 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
     }
     transcript.outcome = journal?.outcome ?? null;
+    // Give the probe a bounded chance to see the new console answer.
+    const probeDeadline = Date.now() + 30_000;
+    while (transcript.consoleDowntime === undefined && Date.now() < probeDeadline) {
+      if (probes.some((probe) => !probe.ok) && probes.at(-1)?.ok === true) break;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+    }
+    await stopProbe();
     transcript.services = journal?.services ?? [];
     const newWeb = await printLabel(webLabel);
     transcript.newWeb = { pid: newWeb.pid, startedAt: await startTime(newWeb.pid) };

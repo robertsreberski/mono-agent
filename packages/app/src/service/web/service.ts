@@ -200,7 +200,17 @@ export interface WebReplacementApplyPolicy {
   readonly suppressRestoreAfterMainLaunch: true;
   /** Called immediately before the replacement main bootstrap is attempted. */
   readonly onMainLaunchBoundary?: () => void | Promise<void>;
+  /** Path-free lifecycle milestones for the updater's step timings; never throws into the lifecycle. */
+  readonly onStep?: (step: WebReplacementStep) => void;
 }
+
+export type WebReplacementStep =
+  | "runtime-ready"
+  | "previous-stopped"
+  | "published"
+  | "helper-bootstrapped"
+  | "main-bootstrapped"
+  | "ready";
 
 export async function startWebBackground(
   options: RunWebCommandOptions,
@@ -247,6 +257,9 @@ export async function startWebBackground(
   let replacementLaunchAttempted = false;
   const replacementWriters = new LaunchdWriterHistory();
   let mainLaunchAttempted = false;
+  const step = (name: WebReplacementStep): void => {
+    try { apply?.onStep?.(name); } catch { /* timing hooks never affect the lifecycle */ }
+  };
   let publicationAttempted = false;
   let publicationSnapshot: WebPublicationSnapshot | undefined;
   let pendingMaintenanceIntent: Awaited<ReturnType<typeof readLaunchdLogMaintenanceIntent>>;
@@ -478,6 +491,7 @@ export async function startWebBackground(
     } catch (error) {
       return await fail("Could not install the durable web runtime", error);
     }
+    step("runtime-ready");
     let launcherPath: string | undefined;
     try {
       const home = deps.homeDir ?? accountHomeDirectory();
@@ -552,6 +566,7 @@ export async function startWebBackground(
         return 1;
       }
       previousStopped = restart && previous !== undefined;
+      step("previous-stopped");
     }
 
     const host = effectiveHost(options, prior?.host);
@@ -627,12 +642,14 @@ export async function startWebBackground(
       return await fail("Could not publish the web LaunchAgent definition", error);
     }
 
+    step("published");
     replacementLaunchAttempted = true;
     const helperBootstrapped = await bootstrap(launchctl, paths.maintenancePlistPath, uid);
     if (helperBootstrapped.code !== 0) {
       writeCommandDetail(stderr, helperBootstrapped);
       return await fail(`launchctl could not start mono-agent web maintenance (exit ${String(helperBootstrapped.code)})`);
     }
+    step("helper-bootstrapped");
     if (apply?.onMainLaunchBoundary !== undefined) {
       try {
         await apply.onMainLaunchBoundary();
@@ -646,11 +663,13 @@ export async function startWebBackground(
       writeCommandDetail(stderr, bootstrapped);
       return await fail(`launchctl could not start mono-agent web (exit ${String(bootstrapped.code)})`);
     }
+    step("main-bootstrapped");
     const ready = await waitForWebReady(host, port, launchctl, uid, deps, replacementWriters);
     if (!ready) {
       stderr.write(ui.hint("Inspect `mono-agent web logs`, then retry `mono-agent web restart`."));
       return await fail("mono-agent web did not become healthy before the startup timeout");
     }
+    step("ready");
     if (pendingMaintenanceIntent !== undefined) {
       try {
         await inspectInstalledWebMaintenanceHelper(paths, undefined, deps.verifyMaintenanceEntrypoint);

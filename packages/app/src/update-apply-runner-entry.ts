@@ -37,6 +37,8 @@ async function main(argv: readonly string[]): Promise<number> {
   const log = await openApplyRunnerLog(paths, args.operationId);
   const note = (message: string): void => log?.write(message);
   note(`runner started (pid ${String(process.pid)})`);
+  const started = performance.now();
+  const elapsed = (): string => `${String(Math.round(performance.now() - started))}ms`;
   try {
     try {
       await verifyRunnerLaunch({ currentEntrypointPath: fileURLToPath(import.meta.url), launchProof: args.launchProof });
@@ -44,6 +46,7 @@ async function main(argv: readonly string[]): Promise<number> {
       note(`refused before authentication: runner closure verification failed: ${errorText(error)}`);
       throw error;
     }
+    note(`step runner-closure-verified (${elapsed()})`);
     return await authenticatedRun(args, paths, homeDir, note);
   } finally {
     log?.close();
@@ -97,7 +100,11 @@ async function authenticatedRun(
     throw error;
   }
   note("authenticated; journal running");
+  const buildStarted = performance.now();
+  // Inside a managed closure this verifies the whole closure (re-hashes every
+  // installed file); its duration is logged because it precedes web:restarting.
   const build = await processBuildIdentity();
+  note(`step build-identity-verified +${String(Math.round(performance.now() - buildStarted))}ms`);
   const silent = { write: (): void => undefined };
   const journal = await runWebReplacement({
     paths,
@@ -146,6 +153,7 @@ async function authenticatedRun(
       ...(build.commit === undefined ? {} : { commit: build.commit }),
     },
     sleep: async (ms) => await new Promise((resolve) => { setTimeout(resolve, ms); }),
+    note,
     mutate: async (journalPaths, operationId, change) => {
       const next = await mutateApplyJournalLocked(journalPaths, operationId, change);
       note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);

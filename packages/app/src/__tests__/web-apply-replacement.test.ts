@@ -112,3 +112,12 @@ describe("Apply-only web replacement policy", () => {
     expect(run.errors).not.toContain("deliberately not restored");
   });
 });
+
+describe("Apply step milestones", () => {
+  it("reports path-free lifecycle steps in order and stages the runtime before stopping the previous worker", async () => {
+    const steps: string[] = [];
+    const run = await restartScenario("readiness", { suppressRestoreAfterMainLaunch: true, onStep: (step) => { steps.push(step); } });
+    expect(run.code).toBe(1);
+    expect(steps).toEqual(["runtime-ready", "previous-stopped", "published", "helper-bootstrapped", "main-bootstrapped"]);
+  });
+});
