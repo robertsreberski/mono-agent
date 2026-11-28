@@ -100,3 +100,24 @@ it("wraps a long unbroken service name and commit subject at 390px", async () =>
     expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(390);
   }
 });
+
+it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
+  "shows the not-confirmed state at %ipx after a host check never settles", async (width, height, layout) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.spyOn(api, "hostUpdate").mockResolvedValue(view(availableNightly, true));
+      render(<UpdatesPreview layout={layout} />);
+      await screen.findByRole("button", { name: "Checking…" });
+      await vi.advanceTimersByTimeAsync(3_100 * 41);
+      expect(await screen.findByText(/Status not confirmed/u)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Refresh status" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
+      const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
+      expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
+      if (screenshots) await page.screenshot({ path: `${screenshots}/updates-not-confirmed-${width}.png` });
+    } finally { vi.useRealTimers(); }
+  },
+);
