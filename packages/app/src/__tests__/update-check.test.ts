@@ -167,7 +167,7 @@ describe("update check — nightly on a source checkout", () => {
     const f = fixture();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     f.writePolicy();
-    for (const [key, value] of settings) f.git(f.checkout, "config", key, value);
+    for (const [key, value] of settings as [string, string][]) f.git(f.checkout, "config", key, value);
     // A refmap that would mirror every upstream ref (and tag) into local namespaces.
     f.git(f.checkout, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/mirror/*");
     f.git(f.checkout, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*");
