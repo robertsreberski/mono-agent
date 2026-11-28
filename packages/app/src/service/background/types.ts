@@ -167,12 +167,17 @@ export type BackgroundLaunchResult =
   | {
       readonly ok: false;
       readonly action: "start" | "restart";
-      readonly reason: "runtime" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout";
+      readonly reason: "runtime" | "source-blocked" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout";
     };
 
 export interface LaunchdControllerOptions {
-  /** False only when the originally installed controller checkout disappeared. */
+  /** False when checkout adoption is blocked or the original CLI is unavailable; target uses the helper CLI. */
   readonly sourceAvailable: boolean;
+  readonly checkoutSource?: {
+    readonly fingerprint: string;
+    readonly readFingerprint: () => Promise<string | undefined>;
+    readonly privateCliPath: string;
+  };
   readonly controlPoll?: PollOptions;
   readonly readinessPoll?: PollOptions;
   /** Full structural validation, invoked only after fast proof identifies recovery work. */
@@ -181,6 +186,9 @@ export interface LaunchdControllerOptions {
 
 export interface BackgroundReadyInternalOptions {
   readonly unattendedMaintenance?: MaintenanceActivityRequest;
+  readonly checkoutRecovery?: NonNullable<LaunchdControllerOptions["checkoutSource"]> & {
+    readonly upgradeOnly: boolean;
+  };
   /** Recovery helpers cannot boot out and wait for their own launchd process. */
   readonly preserveMaintenanceService?: boolean;
   /** Scheduled recovery keeps both definitions so the calendar schedule can retry. */

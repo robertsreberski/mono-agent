@@ -40,6 +40,9 @@ import {
   writeLaunchdLogMonitorStatus,
 } from "../service/launchd/launchd-log-monitor-status.js";
 
+import { inspectMaintenanceSource } from "../service/update/maintenance-source.js";
+import { checkoutBlockers, updateMaintenanceFixture } from "./fixtures/update-maintenance-source-fixture.js";
+
 const POLL = { timeoutMs: 5_000, intervalMs: 100 };
 const CLOCK_START = 1_000_000;
 const execFileAsync = promisify(execFile);
@@ -1690,6 +1693,71 @@ describe("LaunchAgent private filesystem boundary", () => {
 });
 
 describe("maintainLaunchdController", () => {
+  const recoveryKinds = ["unhealthy worker", "snapshot drift", "definition drift", "runtime upgrade"] as const;
+  const checkoutStates = ["complete dirty build", ...checkoutBlockers, "marker replaced during staging", "checkout staging failed"] as const;
+  it.each(checkoutStates.flatMap((checkoutState) => recoveryKinds.map((reason) => [checkoutState, reason] as const)))(
+    "%s: %s never adopts an unproven checkout",
+    async (checkoutState, reason) => {
+      const f = await updateMaintenanceFixture();
+      try {
+        if (checkoutState !== "complete dirty build" && checkoutState !== "marker replaced during staging"
+          && checkoutState !== "checkout staging failed") await f.block(checkoutState);
+        const source = await inspectMaintenanceSource(f.cliPath, f.home);
+        const privateCliPath = "/home/example/runtimes/helper/dist/cli.js";
+        const original = makeTarget({ cliPath: source.kind === "unavailable" ? privateCliPath : source.cliPath,
+          controllerCliPath: f.cliPath });
+        const target = reason === "definition drift" ? { ...original, environment: { ...original.environment, PATH: "/usr/bin:/bin:/fixture" } } : original;
+        const prior = reason === "snapshot drift" ? makeSnapshot(original, "prior") : original.expectedSnapshot!;
+        const { runner, calls } = makeRunner({ loaded: true, initialPid: 4321, bootstrapPid: 5432,
+          maintenanceLoaded: true, maintenancePid: process.pid, mainPrintOutput: managedLaunchctlPrint(original, { snapshot: prior }) });
+        const stage = vi.fn<BackgroundDeps["ensureManagedRuntime"]>(async ({ currentCliPath, nodePath }) => {
+          const isCheckout = currentCliPath === f.cliPath;
+          if (isCheckout && checkoutState === "marker replaced during staging") {
+            await f.writeMarker("2030-01-02T00:00:01.000Z");
+          }
+          if (isCheckout && checkoutState === "checkout staging failed") throw new Error("fixture changed during copy");
+          return {
+            cliPath: isCheckout ? "/home/example/runtimes/checkout/dist/cli.js" : privateCliPath,
+            installRoot: "/home/example/runtimes/selected", nodePath, packageVersion: "0.8.1", cliSha256: "b".repeat(64),
+            nodeAbi: "137", verificationMode: "installed", launchProof: isCheckout ? "checkout-proof" : "private-proof",
+          };
+        });
+        const inspect = vi.fn(async () => ({ packageVersion: "0.8.1", cliSha256: "b".repeat(64) }));
+        const harness = makeHarness({ runner, currentPid: () => process.pid, inspectManagedRuntimeSourceIdentity: inspect, ensureManagedRuntime: stage,
+          list: listReturning(() => calls.some((call) => call[0] === "bootstrap") ? [makeSource(target, { pid: 5432 })] : [
+            makeSource(original, { pid: 4321, ...(reason === "unhealthy worker" ? { health: "stale" } : {}), metadata: { backgroundSnapshot: prior } }),
+          ]),
+        });
+        const allowUnattendedStop = vi.fn<NonNullable<BackgroundDeps["allowUnattendedStop"]>>(async () => true);
+        expect(await maintainLaunchdController(target, { ...harness.deps, allowUnattendedStop }, {
+          sourceAvailable: source.kind !== "unavailable",
+          ...(source.kind === "checkout" ? { checkoutSource: { ...source, privateCliPath } } : {}),
+          controlPoll: POLL, readinessPoll: POLL,
+        }), harness.err.join(" ")).toBe(0);
+        const staged = stage.mock.calls.map(([input]) => input.currentCliPath);
+        const complete = checkoutState === "complete dirty build";
+        const stagedSource = complete || checkoutState === "marker replaced during staging" || checkoutState === "checkout staging failed";
+        const repairs = reason !== "runtime upgrade";
+        expect(staged).toEqual(complete ? [f.cliPath] : [...(stagedSource ? [f.cliPath] : []), ...(repairs ? [privateCliPath] : [])]);
+        if (!stagedSource) expect(inspect).not.toHaveBeenCalled();
+        const activityReasons = allowUnattendedStop.mock.calls.flatMap(([, request]) => request.reasons);
+        expect(activityReasons.includes("runtime-upgrade")).toBe(complete);
+        if (complete || repairs) {
+          expect(harness.written[0]?.data).toContain(complete ? "checkout-proof" : "private-proof");
+          expect(harness.written[1]?.data).toContain(f.cliPath); // Keep the original controller pinned.
+        } else {
+          expect(harness.written).toEqual([]);
+          expect(calls.some(([verb]) => verb === "bootout" || verb === "bootstrap")).toBe(false);
+        }
+        // No helper ever claims the build lock, including during staging.
+        if (checkoutState === "build lock") expect((await lstat(f.lockPath)).isSymbolicLink()).toBe(true);
+        else await expect(lstat(f.lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await f.cleanup();
+      }
+    },
+  );
+
   it("treats a console-approved effective snapshot as healthy despite unchanged loaded argv", async () => {
     const target = makeTarget();
     const anchor = makeSnapshot(target, "original");
@@ -3742,6 +3810,8 @@ describe("unattended maintenance activity protection", () => {
     expect(gate.status()?.lastDecision?.reasons).toContain(drift === "runtime" ? "runtime-upgrade" : drift === "snapshot" ? "snapshot-drift" : "definition-drift");
     expect(calls.some((call) => call[0] === "bootout" || call[0] === "bootstrap")).toBe(false);
     expect(harness.written).toEqual([]);
+    expect(runner.isLoaded("com.mono-agent-maintenance.demo-0a1b2c3d")).toBe(true);
+    expect(runner.isAlive(process.pid)).toBe(true);
   });
 
   it("a live but unready worker recovers immediately even with unknown activity", async () => {

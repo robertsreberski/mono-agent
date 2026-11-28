@@ -27,15 +27,31 @@ interface MaintenanceRuntimeMarker {
   readonly installedAt: string;
 }
 
-/**
- * Verify the lightweight executable against the same path-free launch proof
- * and private managed-runtime marker carried by the main worker definition.
- */
-export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
+interface MaintenanceEntrypointProof {
   readonly currentEntrypointPath: string;
   readonly launchProof: string;
   readonly homeDir?: string;
-}): Promise<void> {
+}
+
+/** Verify the lightweight executable against the worker's private runtime proof. */
+export async function verifyManagedRuntimeMaintenanceEntrypoint(input: MaintenanceEntrypointProof): Promise<void> {
+  await readVerifiedMaintenanceEntrypoint(input);
+}
+
+/** Read only the declaration in the exact entry bytes authenticated by a loaded helper's proof. */
+export async function readManagedRuntimeUpdateCapabilities(input: MaintenanceEntrypointProof): Promise<readonly string[]> {
+  const entry = await readVerifiedMaintenanceEntrypoint(input);
+  const declarations = [...entry.toString("utf8").matchAll(/^\/\/ mono-agent-runtime-update-capabilities: (.*)$/gmu)];
+  if (declarations.length === 0) return [];
+  const list = declarations[0]?.[1];
+  if (declarations.length !== 1 || list === undefined
+    || !/^[a-z0-9]+(?:-[a-z0-9]+)+(?: [a-z0-9]+(?:-[a-z0-9]+)+)*$/u.test(list)) {
+    throw new Error("The managed runtime update capability declaration is malformed.");
+  }
+  return list.split(" ");
+}
+
+async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointProof): Promise<Buffer> {
   const proof = decodeManagedRuntimeLaunchProof(input.launchProof);
   const entryPath = resolve(input.currentEntrypointPath);
   const home = resolve(input.homeDir ?? accountHomeDirectory());
@@ -129,6 +145,7 @@ export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
     || !sameStats(manifestFinal.stats, manifestInitial.stats)) {
     throw new Error("The managed runtime maintenance entry changed during launch attestation.");
   }
+  return entryFinal.bytes;
 }
 
 async function verifyManagedPackageDirectories(installRoot: string, packageRoot: string): Promise<void> {

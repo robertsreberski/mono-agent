@@ -5,7 +5,7 @@ import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { readServiceRecord } from "../web/record.js";
 import { managedWebPaths } from "../web/web-maintenance-paths.js";
-import type { LaunchctlRunner } from "../launchd/launchd.js";
+import { readUpdateHold } from "./apply-hold.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -13,7 +13,7 @@ import type { GitRunner } from "./git.js";
 import { defaultPackageRoot, detectInstall, installSummary } from "./install.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
-import type { UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
+import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
@@ -80,7 +80,7 @@ export interface HostUpdateEnvironment {
   readonly git: GitRunner | undefined;
   readonly metadata: UpdateMetadataFetcher;
   /** Read-only `launchctl print` runner. */
-  readonly launchctl: LaunchctlRunner;
+  readonly launchctl: LaunchctlPrinter;
   readonly now: () => Date;
   /** Read-only inventory seams (plist reads, listing, web record, trace sources, console process). */
   readonly inventory?: Omit<UpdateInventoryDeps, "platform" | "homeDir" | "uid" | "launchctl">;
@@ -105,7 +105,7 @@ export async function defaultHostUpdateEnvironment(signal?: AbortSignal): Promis
     uid,
     git: executable === undefined ? undefined : createGitRunner(executable, gitChildEnvironment(process.env, homeDir), signal),
     metadata: createHttpsMetadataFetcher(undefined, undefined, signal),
-    launchctl: createLaunchctlPrinter(),
+    launchctl: createLaunchctlPrinter(undefined, signal),
     now: () => new Date(),
     inventory: defaultInventorySources(homeDir, process.env, uid),
     ...(signal === undefined ? {} : { signal }),
@@ -230,7 +230,10 @@ function applyAvailability(allowConsoleApply: boolean): UpdateApplyAvailability 
 }
 
 /** Local-only snapshot: policy, install, cached check and launchd roster. */
-export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<HostUpdateReport> {
+export async function readHostUpdateStatus(
+  env: HostUpdateEnvironment,
+  options: { readonly includeUpdateGuard?: boolean } = {},
+): Promise<HostUpdateReport> {
   const paths = updatePaths(env.homeDir);
   const install = await detectInstall(env.packageRoot, env.git);
   const enrollment = enrollmentFor(await readUpdatePolicy(paths), install);
@@ -240,10 +243,12 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
     homeDir: env.homeDir,
     uid: env.uid,
     launchctl: env.launchctl,
+    includeHelperCapabilities: options.includeUpdateGuard === true,
     ...(env.signal === undefined ? {} : { signal: env.signal }),
   });
   const trust = await trustInputs(env, install, enrollment);
   const cache = await readUpdateStatusCache(paths);
+  const updateHold = options.includeUpdateGuard === true ? (await readUpdateHold(paths, install.checkoutRoot)).state : undefined;
   // A cancelled owner (console stop) never receives a freshly built report.
   if (cancelled(env)) throw new HostUpdateCheckCancelled();
   const candidate = cache[enrollment.channel];
@@ -301,6 +306,7 @@ export async function readHostUpdateStatus(env: HostUpdateEnvironment): Promise<
       ...(install.checkoutRoot === undefined ? {} : { checkoutRoot: install.checkoutRoot }),
       policyPath: paths.policyPath,
       statusPath: paths.statusPath,
+      ...(updateHold === undefined ? {} : { updateHold }),
       ...(install.unsupportedReason === undefined ? {} : { unsupportedReason: install.unsupportedReason }),
       ...(enrollment.detail === undefined ? {} : { enrollmentDetail: enrollment.detail }),
       ...(entry?.lastError === null || entry?.lastError === undefined ? {} : { lastErrorDetail: diagnostic(entry.lastError.message) }),

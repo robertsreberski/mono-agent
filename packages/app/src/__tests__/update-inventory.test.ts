@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MANAGED_BACKGROUND_WORKER_ENV } from "../service/background/background-environment.js";
 import {
@@ -15,6 +15,8 @@ import {
 } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner, MaintenancePlistInput } from "../service/launchd/launchd.js";
 import { collectUpdateInventory, createLaunchctlPrinter, servingConsoleMatchesRecord } from "../service/update/inventory.js";
+import { ensureManagedBackgroundRuntime } from "../service/managed-runtime/background-runtime.js";
+import * as boundedProcess from "../service/update/bounded-process.js";
 import { readTrustedTraceSources } from "../service/update/trace-evidence.js";
 
 const roots: string[] = [];
@@ -29,6 +31,12 @@ interface Agent {
   readonly mainCli: string;
 }
 
+interface AgentOptions {
+  readonly controllerCli?: string;
+  readonly helper?: "valid" | "malformed" | "none";
+  readonly runtime?: { readonly cliPath: string; readonly launchProof: string };
+}
+
 interface Host {
   readonly root: string;
   readonly home: string;
@@ -39,7 +47,7 @@ interface Host {
   /** Exact `launchctl print` output per loaded label. */
   readonly printed: Map<string, string>;
   readonly launchctl: LaunchctlRunner;
-  addAgent(name: string, options?: { readonly controllerCli?: string; readonly helper?: "valid" | "malformed" | "none" }): Agent;
+  addAgent(name: string, options?: AgentOptions): Agent;
   /** Load the agent and its helper with definitions; overrides model another install's loaded state. */
   load(agent: Agent, overrides?: { readonly helperControllerCli?: string; readonly mainConfigPath?: string; readonly mainOutput?: string }): void;
 }
@@ -100,7 +108,7 @@ function host(): Host {
       writePrivate(join(launchAgents, `${label}.plist`), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>\n");
       const helperLabel = `com.mono-agent-maintenance.${suffix}`;
       const helperPath = join(launchAgents, `${helperLabel}.plist`);
-      const mainCli = join(home, ".mono-agent", "runtimes", "agent-app", "0.27.1", name, "dist", "cli.js");
+      const mainCli = options.runtime?.cliPath ?? join(home, ".mono-agent", "runtimes", "agent-app", "0.27.1", name, "dist", "cli.js");
       const helper: MaintenancePlistInput = {
         label: helperLabel,
         nodePath: "/usr/local/bin/node",
@@ -110,7 +118,7 @@ function host(): Host {
         controllerCliPath: options.controllerCli ?? ownCli,
         agentCwd: agentDir,
         agentPath: "/usr/bin:/bin",
-        expectedManagedRuntimeLaunch: "proof_abc123",
+        expectedManagedRuntimeLaunch: options.runtime?.launchProof ?? "proof_abc123",
         environment: { PATH: "/usr/bin:/bin" },
         calendarMinute: 7,
       };
@@ -428,6 +436,67 @@ describe("update inventory", () => {
     });
     expect(inventory).toEqual({ platform: "unsupported", services: [], details: [] });
     expect(h.launchctlCalls).toEqual([]);
+  });
+
+  it("takes the guard capability from the proof of the loaded helper, not from disk enrollment alone", async () => {
+    const h = host();
+    const makeRuntime = async (name: string, contents: string) => {
+      const packageRoot = join(h.root, name);
+      const cli = join(packageRoot, "dist", "cli.js");
+      mkdirSync(dirname(cli), { recursive: true });
+      writeFileSync(cli, "#!/usr/bin/env node\n");
+      writeFileSync(join(dirname(cli), "launchd-maintenance-entry.js"), `#!/usr/bin/env node\n${contents}`);
+      writeFileSync(join(packageRoot, "package.json"), JSON.stringify({
+        name: "@mono-agent/app", version: "1.2.3", type: "module", files: ["dist"],
+      }));
+      return await ensureManagedBackgroundRuntime({ currentCliPath: cli, homeDir: h.home, nodePath: process.execPath });
+    };
+    const guarded = await makeRuntime("guarded", "// mono-agent-runtime-update-capabilities: source-guard-1\n");
+    const legacy = await makeRuntime("legacy", "// no capabilities\n");
+    const installed = h.addAgent("atlas", { runtime: guarded });
+    h.load(installed);
+    h.load(h.addAgent("beacon", { runtime: legacy }));
+    h.addAgent("comet", { runtime: guarded }); // enrolled but not loaded
+    const read = async () => (await inventoryOf(h, { includeHelperCapabilities: true })).details.map((detail) => detail.helperSourceGuard);
+    expect(await read()).toEqual([true, false, null]);
+    expect((await inventoryOf(h)).details.every((detail) => detail.helperSourceGuard === undefined)).toBe(true);
+    writeFileSync(installed.helper.cliPath, "// tampered entry\n");
+    expect(await read()).toEqual([null, false, null]);
+  });
+
+  it("passes the remaining budget and cancels the launchctl probe already in flight", async () => {
+    const h = host();
+    h.addAgent("atlas");
+    const abort = new AbortController();
+    let probeStarted!: () => void;
+    const started = new Promise<void>((resolve) => { probeStarted = resolve; });
+    const launchctl = vi.fn<Parameters<typeof collectUpdateInventory>[1]["launchctl"]>(async (_args, options) => {
+      probeStarted();
+      return await new Promise((resolve) => {
+        // Bounded even if a regression stops passing the signal to the fake.
+        const timer = setTimeout(() => resolve({ code: 0, stdout: "", stderr: "" }), 200);
+        options?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          resolve({ code: 130, stdout: "", stderr: "cancelled" });
+        }, { once: true });
+      });
+    });
+    let clock = 0;
+    const pending = inventoryOf(h, { launchctl, budgetMs: 250, clock: () => clock++ === 0 ? 0 : 75, signal: abort.signal });
+    await started;
+    abort.abort();
+    expect(launchctl).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(["print"]), { timeoutMs: 175, signal: abort.signal });
+    expect((await pending).services[0]).toMatchObject({ loaded: null, ownership: "unknown" });
+  });
+
+  it("caps the print subprocess by the inventory's remaining timeout and forwards its signal", async () => {
+    const run = vi.spyOn(boundedProcess, "runBoundedProcess").mockResolvedValue({ code: 124, timedOut: true, truncated: false, stdout: "", stderr: "" });
+    try {
+      const signal = new AbortController().signal;
+      const printer = createLaunchctlPrinter(1_000);
+      await printer(["print", "gui/501/com.mono-agent.atlas"], { timeoutMs: 120, signal });
+      expect(run).toHaveBeenCalledExactlyOnceWith("/bin/launchctl", expect.any(Array), expect.objectContaining({ timeoutMs: 120, signal }));
+    } finally { run.mockRestore(); }
   });
 
   it("the production printer refuses every verb except print", async () => {

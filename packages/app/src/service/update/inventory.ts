@@ -13,7 +13,8 @@ import {
   serviceTarget,
   WEB_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
-import type { LaunchctlRunner } from "../launchd/launchd.js";
+import type { LaunchctlResult } from "../launchd/launchd.js";
+import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { runBoundedProcess } from "./bounded-process.js";
 import type {
@@ -42,7 +43,7 @@ export interface UpdateInventoryDeps {
   readonly platform: NodeJS.Platform;
   readonly homeDir: string;
   readonly uid: number;
-  readonly launchctl: LaunchctlRunner;
+  readonly launchctl: LaunchctlPrinter;
   readonly readPlist?: (path: string) => Promise<{ readonly contents: string }>;
   readonly listDirectory?: (path: string) => Promise<readonly string[]>;
   readonly canonicalPath?: (path: string) => Promise<string>;
@@ -58,8 +59,10 @@ export interface UpdateInventoryDeps {
   /** Overall launchctl budget for one inventory; services past it read as unreadable (unknown). */
   readonly budgetMs?: number;
   readonly clock?: () => number;
-  /** Aborts the inventory before the next launchctl probe. */
+  /** Cancels the inventory's current and subsequent launchctl probes. */
   readonly signal?: AbortSignal;
+  /** CLI-only: verify each owned loaded helper's immutable runtime declaration. */
+  readonly includeHelperCapabilities?: boolean;
 }
 
 export interface WebRecordBinding {
@@ -111,15 +114,22 @@ type PrintState =
   | { readonly state: "not-loaded" }
   | { readonly state: "unreadable" };
 
+export type LaunchctlPrinter = (
+  args: readonly string[],
+  options?: { readonly timeoutMs: number; readonly signal?: AbortSignal },
+) => Promise<LaunchctlResult>;
+
 /** Print-only, output-capped launchctl reader for the inventory. */
-export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS): LaunchctlRunner {
-  return async (args) => {
+export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS, ownerSignal?: AbortSignal): LaunchctlPrinter {
+  return async (args, options) => {
     if (args.length !== 2 || args[0] !== "print" || !/^gui\/\d+\/[A-Za-z0-9.-]+$/u.test(args[1] ?? "")) {
       throw new Error("The update inventory may only run `launchctl print <service>`.");
     }
+    const signal = options?.signal ?? ownerSignal;
     const printed = await runBoundedProcess("/bin/launchctl", args, {
       env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
-      timeoutMs,
+      timeoutMs: Math.min(timeoutMs, options?.timeoutMs ?? timeoutMs),
+      ...(signal === undefined ? {} : { signal }),
       maxOutputBytes: MAX_PRINT_BYTES,
     });
     if (printed.timedOut) return { code: 124, stdout: "", stderr: "" };
@@ -130,14 +140,18 @@ export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS): LaunchctlR
 
 export async function collectUpdateInventory(installCliPath: string, input: UpdateInventoryDeps): Promise<UpdateInventory> {
   if (input.platform !== "darwin") return { platform: "unsupported", services: [], details: [] };
-  const clock = input.clock ?? Date.now;
+  const clock = input.clock ?? (() => performance.now());
   const deadline = clock() + (input.budgetMs ?? INVENTORY_BUDGET_MS);
   const deps: UpdateInventoryDeps = {
     ...input,
     launchctl: async (args) => {
       input.signal?.throwIfAborted();
-      if (clock() >= deadline) throw new Error("The inventory time budget is spent.");
-      return await input.launchctl(args);
+      const remainingMs = deadline - clock();
+      if (remainingMs <= 0) throw new Error("The inventory time budget is spent.");
+      return await input.launchctl(args, {
+        timeoutMs: remainingMs,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
     },
   };
   const listDirectory = deps.listDirectory ?? (async (path: string) => await readdir(path));
@@ -202,6 +216,9 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       id,
       label,
       plistPath: join(launchAgentsDir, `${label}.plist`),
+      ...(deps.includeHelperCapabilities !== true || assessed.ownership !== "owned" ? {} : {
+        helperSourceGuard: await loadedHelperSourceGuard(assessed.loadedHelper, deps.homeDir),
+      }),
       ...(helper === undefined
         ? {}
         : { controllerCliPath: helper.controllerCliPath, configPath: helper.configPath, cwd: helper.agentCwd }),
@@ -244,6 +261,19 @@ interface AgentAssessment {
   readonly evidence: "loaded" | "on-disk";
   readonly reason: string;
   readonly helper?: HelperDefinition;
+  readonly loadedHelper?: HelperDefinition;
+}
+
+async function loadedHelperSourceGuard(helper: HelperDefinition | undefined, homeDir: string): Promise<boolean | null> {
+  if (helper === undefined) return null;
+  try {
+    const capabilities = await readManagedRuntimeUpdateCapabilities({
+      currentEntrypointPath: helper.entryPath, launchProof: helper.launchProof, homeDir,
+    });
+    return capabilities.includes("source-guard-1");
+  } catch {
+    return null;
+  }
 }
 
 async function assessAgent(input: {
@@ -270,8 +300,9 @@ async function assessAgent(input: {
   if (input.main.state === "unreadable" || helperState.state === "unreadable") {
     return unknown("launchd state could not be read", helper);
   }
+  let loadedHelper: HelperDefinition | undefined;
   if (helperState.state === "loaded") {
-    const loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
+    loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
     if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper);
     if (!sameHelper(loadedHelper, helper)) {
       return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper);
@@ -303,6 +334,7 @@ async function assessAgent(input: {
     evidence: live ? "loaded" : "on-disk",
     reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (${diskOnly})`,
     helper,
+    ...(loadedHelper === undefined ? {} : { loadedHelper }),
   };
 }
 
@@ -389,7 +421,7 @@ export function parseLoadedManagedWeb(output: string): ManagedWebArguments | und
  * matches the record, and this process runs that node and runtime CLI.
  */
 export async function servingConsoleMatchesRecord(input: {
-  readonly launchctl: LaunchctlRunner;
+  readonly launchctl: LaunchctlPrinter;
   readonly uid: number;
   readonly record: WebRecordBinding;
   readonly self: { readonly pid: number; readonly node: string; readonly cli: string | undefined };

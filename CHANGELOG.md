@@ -13,6 +13,13 @@
   disable with `mono-agent update auto-check disable`). Nothing is installed
   or restarted yet.
 
+- Keep scheduled agent recovery on its private runtime while a checkout is
+  building, has no valid build marker, or has an update hold. Show holds and
+  loaded helper guard capability in `mono-agent update status` (capability in
+  JSON).
+- Bound console update reads in older browsers and show neutral labels for
+  unfamiliar update status values.
+
 - Show the running agent and console builds in Agent settings, with a hint
   when package versions, known commits, or known source states differ.
 

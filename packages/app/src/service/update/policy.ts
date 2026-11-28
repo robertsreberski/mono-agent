@@ -51,6 +51,7 @@ export interface UpdatePaths {
   readonly directory: string;
   readonly policyPath: string;
   readonly statusPath: string;
+  readonly holdPath: string;
   /** Shared with the future apply command: every policy mutation holds it. */
   readonly policyLockPath: string;
   /** Cross-process single-flight for `update check`. */
@@ -69,6 +70,7 @@ export function updatePaths(homeDir: string): UpdatePaths {
     directory,
     policyPath: join(directory, "policy.json"),
     statusPath: join(directory, "status.json"),
+    holdPath: join(directory, "apply-hold.json"),
     policyLockPath: join(directory, ".policy.lock"),
     checkLockPath: join(directory, ".check.lock"),
     attemptPath: join(directory, "attempt.json"),

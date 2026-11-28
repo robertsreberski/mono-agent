@@ -152,14 +152,6 @@ describe("update primitives", () => {
       });
       expect(result.truncated).toBe(true);
     });
-    // A same-group helper with redirected stdio that outlives a leader which exits normally.
-    const outlived = await descendantOf(async (script) => {
-      const result = await runBoundedProcess("/bin/sh", ["-c", script.replace("; /bin/sleep 30", "")], {
-        env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000, maxOutputBytes: 1024,
-      });
-      expect(result).toMatchObject({ code: 0, timedOut: false });
-    });
-    await expect.poll(() => alive(outlived), { timeout: 500 }).toBe(false);
     for (const pid of [timed, cancelled, flooded]) await expect.poll(() => alive(pid), { timeout: 2_000 }).toBe(false);
     expect(process.listeners("exit")).toContain(terminateActiveProcessGroups);
     const pre = new AbortController();

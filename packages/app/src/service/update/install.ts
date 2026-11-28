@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, open, readFile, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -75,7 +76,7 @@ export async function detectInstall(packageRootInput: string, git: GitRunner | u
     if (reported.length === 0 || await canonicalOrLexical(reported) !== candidate) {
       return unsupported("the workspace containing the running CLI is not the root of a git repository");
     }
-    return { ...base, kind: "existing-checkout", checkoutRoot: candidate, build: await readBuildAttestation(candidate) };
+    return { ...base, kind: "existing-checkout", checkoutRoot: candidate, build: (await readBuildAttestation(candidate)).attestation };
   }
   return unsupported("the running CLI is neither a source checkout nor an npm installation");
 }
@@ -88,29 +89,52 @@ export function installSummary(install: DetectedInstall): InstallSummary {
   };
 }
 
+/** Recognize a source controller without invoking git on every helper tick. */
+export async function workspaceRootForControllerCli(cliPath: string): Promise<string | undefined> {
+  const dist = dirname(cliPath);
+  const app = dirname(dist);
+  const packages = dirname(app);
+  if (basename(cliPath) !== "cli.js" || basename(dist) !== "dist"
+    || basename(app) !== "app" || basename(packages) !== "packages") return undefined;
+  const root = dirname(packages);
+  if (await pathPresent(join(root, BUILD_LOCK_FILENAME)) || await pathPresent(join(root, BUILD_MARKER_FILENAME))) return root;
+  if (!await pathPresent(join(root, ".git")) && !await pathPresent(join(root, "pnpm-workspace.yaml"))) return undefined;
+  const manifest = await readJsonObject(join(root, "package.json"));
+  // A different known workspace can vendor an app at the same path. An
+  // unreadable manifest in a possible mono-agent workspace is not such proof.
+  return typeof manifest?.name === "string" && manifest.name !== "mono-agent" ? undefined : root;
+}
+
 /**
  * Read `.mono-agent-build.json` with the rules of scripts/lib/build-provenance.mjs:
  * no in-progress build lock, a single-link owner-only regular file, an exact
  * key set and canonical serialization. Any other state is unattested.
  */
-async function readBuildAttestation(repoRoot: string): Promise<BuildAttestation> {
+export async function readBuildAttestation(repoRoot: string): Promise<{
+  readonly attestation: BuildAttestation;
+  readonly fingerprint?: string;
+}> {
+  const unattested = (reason: Extract<BuildAttestation, { state: "unattested" }>["reason"]) => ({
+    attestation: { state: "unattested" as const, reason },
+  });
   const lockPath = join(repoRoot, BUILD_LOCK_FILENAME);
-  if (await pathPresent(lockPath)) return { state: "unattested", reason: "building" };
+  if (await pathPresent(lockPath)) return unattested("building");
   const markerPath = join(repoRoot, BUILD_MARKER_FILENAME);
   let handle;
   try {
     // Non-blocking, no-follow open: a FIFO or symlink can neither hang nor redirect the read.
     handle = await open(markerPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch (error) {
-    return { state: "unattested", reason: (error as { code?: unknown }).code === "ENOENT" ? "missing" : "unsafe" };
+    return unattested((error as { code?: unknown }).code === "ENOENT" ? "missing" : "unsafe");
   }
   let text: string;
+  let fingerprint: string;
   try {
     const before = await handle.stat({ bigint: true });
     const uid = typeof process.getuid === "function" ? BigInt(process.getuid()) : undefined;
     if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > BigInt(MAX_BUILD_MARKER_BYTES)
       || (before.mode & 0o077n) !== 0n || (uid !== undefined && before.uid !== uid)) {
-      return { state: "unattested", reason: "unsafe" };
+      return unattested("unsafe");
     }
     // Bounded descriptor read of exactly the stat'ed size.
     const size = Number(before.size);
@@ -118,25 +142,31 @@ async function readBuildAttestation(repoRoot: string): Promise<BuildAttestation>
     let offset = 0;
     while (offset < size) {
       const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
-      if (bytesRead === 0) return { state: "unattested", reason: "unsafe" };
+      if (bytesRead === 0) return unattested("unsafe");
       offset += bytesRead;
     }
     const after = await handle.stat({ bigint: true });
     const current = await lstat(markerPath, { bigint: true });
     if (!current.isFile() || [after, current].some((details) => details.ino !== before.ino || details.dev !== before.dev
       || details.size !== before.size || details.mtimeNs !== before.mtimeNs || details.ctimeNs !== before.ctimeNs
-      || details.nlink !== 1n)) {
-      return { state: "unattested", reason: "unsafe" };
+      || details.nlink !== 1n || details.mode !== before.mode || details.uid !== before.uid)) {
+      return unattested("unsafe");
     }
     text = bytes.toString("utf8");
+    // Include the file identity: even a same-byte atomic republication during
+    // a copy is a different build window.
+    fingerprint = createHash("sha256")
+      .update(`${before.dev}:${before.ino}:${before.mtimeNs}:${before.ctimeNs}:`)
+      .update(bytes).digest("hex");
   } catch {
-    return { state: "unattested", reason: "unsafe" };
+    return unattested("unsafe");
   } finally {
     await handle.close().catch(() => undefined);
   }
   // A build that started while we read can publish a new marker any moment.
-  if (await pathPresent(lockPath)) return { state: "unattested", reason: "building" };
-  return parseBuildMarkerText(text) ?? { state: "unattested", reason: "malformed" };
+  if (await pathPresent(lockPath)) return unattested("building");
+  const attestation = parseBuildMarkerText(text);
+  return attestation === undefined ? unattested("malformed") : { attestation, fingerprint };
 }
 
 const MARKER_KEYS = [
@@ -174,13 +204,27 @@ function parseBuildMarkerText(text: string): BuildAttestation | undefined {
 }
 
 async function readJsonObject(path: string): Promise<Record<string, unknown> | undefined> {
+  let handle;
   try {
-    const details = await lstat(path);
+    handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const details = await handle.stat();
     if (!details.isFile() || details.size > MAX_MANIFEST_BYTES) return undefined;
-    const value = JSON.parse(await readFile(path, "utf8")) as unknown;
+    const bytes = Buffer.alloc(details.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const current = await lstat(path);
+    if (offset !== details.size || current.dev !== details.dev || current.ino !== details.ino
+      || current.size !== details.size || current.mtimeMs !== details.mtimeMs || current.ctimeMs !== details.ctimeMs) return undefined;
+    const value = JSON.parse(bytes.subarray(0, offset).toString("utf8")) as unknown;
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   } catch {
     return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -196,8 +240,8 @@ async function pathPresent(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as { code?: unknown }).code !== "ENOENT"; // Unknown lock state is unsafe.
   }
 }
 

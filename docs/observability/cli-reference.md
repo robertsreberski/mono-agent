@@ -81,7 +81,13 @@ mono-agent update auto-check enable
   both the agent and its recovery helper are loaded and agree with the plist on
   disk. Running builds come only from owner-private trace manifests bound to
   the loaded PID. A console started before this version shows `unknown` until
-  it is restarted once with `mono-agent web restart`.
+  it is restarted once with `mono-agent web restart`. `update status --json`
+  adds `detail.services[].helperSourceGuard` for owned agents: `true` or
+  `false` when the loaded helper's runtime is verified, or `null` when it
+  cannot be proven.
+- **Update hold.** `update status` reports the checkout's update hold, including
+  whether the file is unreadable or unsafe. In JSON this is `detail.updateHold`.
+  This version does not create or remove holds.
 - **Policy.** `channel`, `console-apply` (recorded for a later console apply,
   off by default), and `auto-check` write one owner-private policy file under
   `~/.mono-agent/updates/`. The policy is bound to one install; another install
@@ -330,6 +336,13 @@ snapshot against launchd's current PID and OS process incarnation immediately
 before stopping; missing, unsafe, malformed, or mismatched snapshots are
 unknown and receive the same bounded protection as busy workers. A dead or
 unready worker still recovers immediately.
+
+For checkout-based installs, scheduled recovery uses the helper's private
+runtime when the checkout lacks a valid root build marker, a provenance build
+is in progress, or an update hold applies (including unreadable hold state).
+It keeps a healthy worker running when the only change would be an upgrade.
+A complete dirty development build is still eligible; the helper rechecks
+before adopting the staged runtime and does not take the build lock.
 
 Busy size checks record `deferred-busy` without waking the helper or increasing
 the request cooldown. Retries reuse the five-minute worker monitor and hourly

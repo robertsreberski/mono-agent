@@ -134,12 +134,24 @@ async function maintainLaunchdControllerWithLifecycleLease(
   let maintainLogsOnly = false;
   let resultCode = 1;
   try {
-    const [worker, sources, desiredIdentity, startupRefusal] = await Promise.all([
+    const [worker, sources, startupRefusal] = await Promise.all([
       launchdManagedWorkerInfo(deps.runner, target.label, uid),
       findInstances(target, deps),
-      deps.inspectManagedRuntimeSourceIdentity(target.cliPath),
       readLaunchdStartupRefusal(target.label, target.paths),
     ]);
+    let recoveryTarget = target;
+    let sourceAvailable = options.sourceAvailable;
+    let desiredIdentity: ManagedRuntimeSourceIdentity | undefined;
+    if (sourceAvailable) {
+      try {
+        desiredIdentity = await deps.inspectManagedRuntimeSourceIdentity(target.cliPath);
+      } catch (error) {
+        const checkout = options.checkoutSource;
+        if (checkout === undefined) throw error;
+        sourceAvailable = false;
+        recoveryTarget = { ...target, cliPath: checkout.privateCliPath };
+      }
+    }
     let loadedIdentity: ManagedRuntimeLaunchVerification | undefined;
     if (worker.definition !== undefined) {
       try {
@@ -167,31 +179,25 @@ async function maintainLaunchdControllerWithLifecycleLease(
     const workerHealthy = workerReady && snapshotMatches;
     const definitionMatches = worker.definition !== undefined
       && managedWorkerDefinitionMatchesTarget(worker.definition, target, deps);
-    const runtimeMatches = loadedIdentity !== undefined
+    const runtimeMatches = loadedIdentity !== undefined && desiredIdentity !== undefined
       && sameManagedRuntimeIdentity(loadedIdentity, desiredIdentity);
     const recoveryReasons: MaintenanceReason[] = [
       ...(!snapshotMatches ? ["snapshot-drift" as const] : []),
       ...(!definitionMatches ? ["definition-drift" as const] : []),
       ...(loadedIdentity === undefined ? ["runtime-unverified" as const] : []),
-      ...(options.sourceAvailable && !runtimeMatches ? ["runtime-upgrade" as const] : []),
+      ...(sourceAvailable && !runtimeMatches ? ["runtime-upgrade" as const] : []),
     ];
-    const needsRecovery = !workerHealthy
-      || !definitionMatches
-      || loadedIdentity === undefined
-      || (options.sourceAvailable && !runtimeMatches);
+    const repairsNeeded = !workerHealthy || !definitionMatches || loadedIdentity === undefined;
+    const needsRecovery = repairsNeeded || (sourceAvailable && !runtimeMatches);
     if (!needsRecovery) {
       maintainLogsOnly = true;
       resultCode = 0;
     } else {
       const preflightCode = await options.recoveryPreflight?.() ?? 0;
       if (preflightCode !== 0) return preflightCode;
-      if (!options.sourceAvailable) {
-        deps.stderr(ui.style.dim(
-          `The original controller CLI is unavailable; recovering ${target.label} from the helper's private closure without claiming an upgrade.`,
-        ) + "\n");
-      }
+      if (!sourceAvailable) reportPrivateRecovery(target, deps);
       const recovered = await ensureBackgroundReadyUnlocked(
-        target,
+        recoveryTarget,
         deps,
         options.controlPoll ?? DEFAULT_CONTROL_POLL,
         options.readinessPoll ?? DEFAULT_READINESS_POLL,
@@ -200,8 +206,11 @@ async function maintainLaunchdControllerWithLifecycleLease(
           preserveDefinitionsOnFailure: true,
           sharedLockMode: "automatic",
           unattendedMaintenance: { reasons: recoveryReasons },
+          ...(sourceAvailable && options.checkoutSource !== undefined
+            ? { checkoutRecovery: { ...options.checkoutSource, upgradeOnly: !repairsNeeded } } : {}),
         },
       );
+      maintainLogsOnly = !recovered.ok && recovered.reason === "source-blocked";
       resultCode = recovered.ok || recovered.reason === "shared-contention" || recovered.reason === "deferred-busy" ? 0 : 1;
     }
   } catch (error) {
@@ -216,6 +225,12 @@ async function maintainLaunchdControllerWithLifecycleLease(
         async () => await acquireSharedLaunchdLogLock(target, deps, "automatic"),
       )
     : resultCode;
+}
+
+function reportPrivateRecovery(target: InstanceTarget, deps: BackgroundDeps): void {
+  deps.stderr(ui.style.dim(
+    `The original controller CLI is unavailable or the checkout is not safe to adopt; recovering ${target.label} from the helper's private closure without claiming an upgrade.`,
+  ) + "\n");
 }
 
 function managedWorkerDefinitionMatchesTarget(
@@ -436,11 +451,10 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
   const runtimeStartedAt = deps.now();
   deps.stdout(ui.hint("Verifying the durable managed runtime…"));
   try {
-    const additionalPackages = await deps.resolveManagedRuntimePackages?.(target) ?? [];
-    const runtime = await deps.ensureManagedRuntime({
-      currentCliPath: target.cliPath,
-      nodePath: target.nodePath,
-      additionalPackages,
+    const stage = async (sourceTarget: InstanceTarget) => await deps.ensureManagedRuntime({
+      currentCliPath: sourceTarget.cliPath,
+      nodePath: sourceTarget.nodePath,
+      additionalPackages: await deps.resolveManagedRuntimePackages?.(sourceTarget) ?? [],
       onProgress: (progress) => {
         // The lifecycle wrapper already prints the initial hint and ready summary.
         if (progress.phase !== "ready" && !(progress.phase === "reuse" && progress.completed === 0)) {
@@ -448,6 +462,35 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
         }
       },
     });
+    const checkout = options.checkoutRecovery;
+    let runtime;
+    if (checkout === undefined) {
+      runtime = await stage(target);
+    } else {
+      // Do not copy from a checkout already known to have changed during
+      // preflight. After staging, reject any new build window before touching
+      // launchd; the immutable staged cache need not (and must not) be removed.
+      if (await checkout.readFingerprint() === checkout.fingerprint) {
+        try {
+          runtime = await stage(target);
+        } catch (error) {
+          // The closure copier may detect drift before it can return a staged
+          // result. An unprovable checkout must not block private recovery.
+          deps.stderr(ui.style.dim(`Scheduled checkout staging failed: ${maintenanceErrorMessage(error)}`) + "\n");
+        }
+      }
+      if (runtime === undefined || await checkout.readFingerprint() !== checkout.fingerprint) {
+        if (checkout.upgradeOnly) return { ok: false, action: "start", reason: "source-blocked" };
+        reportPrivateRecovery(target, deps);
+        runtime = await stage({ ...target, cliPath: checkout.privateCliPath });
+        const activity = options.unattendedMaintenance;
+        if (activity !== undefined) {
+          options = { ...options, unattendedMaintenance: {
+            ...activity, reasons: activity.reasons.filter((reason) => reason !== "runtime-upgrade"),
+          } };
+        }
+      }
+    }
     launchTarget = {
       ...target,
       cliPath: runtime.cliPath,
@@ -738,6 +781,8 @@ async function bootstrapOrRestart(
         .map((source) => source.pid),
     ]);
     // Outside unloadLaunchdService: a deferral is not a failed bootout.
+    // The only caller that can defer (scheduled reconciliation) always sets
+    // preserveMaintenanceService, so it has not unloaded its helper here.
     await options.checkUnattendedActivity?.();
     const mainStopped = await unloadLaunchdService(
       target.label,
