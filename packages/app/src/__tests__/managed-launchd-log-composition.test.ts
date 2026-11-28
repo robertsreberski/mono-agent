@@ -43,7 +43,7 @@ describe("managed launchd log driver composition", () => {
 
     const heavySource = await readFile(new URL("../cli/commands/cli-background-command.ts", import.meta.url), "utf8");
     const ownedStart = heavySource.indexOf("export async function runLaunchdLogMaintenanceCommandWithLifecycleLease");
-    const ownedEnd = heavySource.indexOf("async function controllerCliAvailable", ownedStart);
+    const ownedEnd = heavySource.indexOf("async function runForceRestart", ownedStart);
     const ownedBody = heavySource.slice(ownedStart, ownedEnd);
     expect(ownedBody).toContain("assertLaunchdMaintenanceLifecycleLease(ownership, lockTarget)");
     expect(ownedBody).not.toContain("withLaunchdMaintenanceControllerLock(");

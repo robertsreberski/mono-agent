@@ -1,7 +1,8 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as boundedProcess from "../service/update/bounded-process.js";
 import { renderHelp, renderHelpTopic } from "../cli/cli-help.js";
 import { parseCliArgs } from "../cli/cli-args.js";
 import { parseUpdateArgs, runUpdateCommand } from "../cli/commands/update-command.js";
@@ -23,6 +24,66 @@ afterEach(() => {
 const policyPath = (f: UpdateFixture) => join(f.home, ".mono-agent", "updates", "policy.json");
 
 describe("update policy", () => {
+  it("reports the hold only in CLI status detail, including an explicit unreadable condition", async () => {
+    const f = fixture();
+    const paths = updatePaths(f.home);
+    await ensurePrivateUpdatesDirectory(paths);
+    const command = async (...flags: string[]) => {
+      const output: string[] = [];
+      expect(await runUpdateCommand(["status", ...flags], f.env(), (text) => output.push(text))).toBe(0);
+      return output.join("");
+    };
+    expect(await command()).toContain("Update hold: not present");
+    writeFileSync(paths.holdPath, JSON.stringify({ schema: "mono-agent.update-apply-hold.v1", checkoutPath: f.checkout,
+      operationId: "fixture-operation", createdAt: "2030-01-02T00:00:00.000Z" }), { mode: 0o600 });
+    const present = JSON.parse(await command("--json"));
+    expect(present.detail.updateHold).toBe("present");
+    expect(present.status).not.toHaveProperty("updateHold");
+    expect((await readHostUpdateStatus(f.env())).detail).not.toHaveProperty("updateHold");
+    expect(await command()).toContain("Update hold: present for this checkout");
+    writeFileSync(paths.holdPath, JSON.stringify({ schema: "mono-agent.update-apply-hold.v1", checkoutPath: join(f.root, "removed"),
+      operationId: "fixture-operation", createdAt: "2030-01-02T00:00:00.000Z" }));
+    expect(JSON.parse(await command("--json")).detail.updateHold).toBe("other-checkout");
+    expect(await command()).toContain("Update hold: present for a different checkout");
+    writeFileSync(paths.holdPath, "{}");
+    expect(JSON.parse(await command("--json")).detail.updateHold).toBe("unreadable");
+    expect(await command()).toContain("Update hold: unreadable or unsafe");
+  });
+
+  it.each([
+    ["status"], ["channel", "stable"], ["console-apply", "disable"], ["auto-check", "disable"],
+  ])("forwards both signals for update %s while Git is in flight", async (...args) => {
+    const f = fixture();
+    const env = f.env();
+    const terminate = vi.spyOn(boundedProcess, "terminateActiveProcessGroups").mockImplementation(() => undefined);
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    try {
+      for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+        const prior = process.listenerCount(signal);
+        let signalled = false;
+        const git: NonNullable<typeof env.git> = async (argv, options) => {
+          if (!signalled) {
+            signalled = true;
+            const listeners = process.rawListeners(signal);
+            expect(listeners).toHaveLength(prior + 1);
+            listeners.at(-1)?.call(process, signal);
+          }
+          return await env.git!(argv, options);
+        };
+        expect(await runUpdateCommand(args, { ...env, git }, () => undefined)).toBe(0);
+        expect(exit).toHaveBeenCalledExactlyOnceWith(code);
+        expect(terminate).toHaveBeenCalledTimes(1);
+        expect(terminate.mock.invocationCallOrder[0]).toBeLessThan(exit.mock.invocationCallOrder[0]!);
+        expect(process.listenerCount(signal)).toBe(prior);
+        terminate.mockClear();
+        exit.mockClear();
+      }
+    } finally {
+      terminate.mockRestore();
+      exit.mockRestore();
+    }
+  });
+
   it("defaults a source checkout to nightly without writing anything", async () => {
     const f = fixture();
     const report = await readHostUpdateStatus(f.env());

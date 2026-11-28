@@ -1,5 +1,23 @@
 import type { HostUpdateService, HostUpdateStatus, HostUpdateView } from "./types";
 
+type AttestedBuild = Extract<HostUpdateStatus["install"]["build"], { state: "attested" }>;
+type Notes = Extract<HostUpdateStatus["changes"], { kind: "release-notes" }>;
+type Target = NonNullable<HostUpdateStatus["target"]>;
+type WithUnknown<T, K extends keyof T> = Omit<T, K> & { readonly [P in K]: T[P] | "unknown" };
+
+/** Browser-only sentinels for newer values; the wire DTO stays unchanged. */
+export interface DisplayUpdateStatus extends Omit<HostUpdateStatus, "channel" | "install" | "target" | "changes"> {
+  readonly channel: HostUpdateStatus["channel"] | "unknown";
+  readonly install: Omit<HostUpdateStatus["install"], "build"> & {
+    readonly build: Exclude<HostUpdateStatus["install"]["build"], AttestedBuild> | WithUnknown<AttestedBuild, "sourceState">;
+  };
+  readonly target: WithUnknown<Target, "channel"> | null;
+  readonly changes: Exclude<HostUpdateStatus["changes"], Notes> | WithUnknown<Notes, "source">;
+}
+
+type ParsedUpdate = Exclude<HostUpdateView["update"], { state: "ready" }>
+  | { readonly state: "ready"; readonly status: DisplayUpdateStatus };
+
 /**
  * Runtime normalisation of the host update envelope. A 200 response from an
  * older or newer server (or a test double) may not match this client's
@@ -33,9 +51,9 @@ const RESTART_STATES = ["no_target", "target_not_built", "restart_pending", "on_
 const STALE_REASONS = ["never_checked", "check_failed", "install_changed", "inputs_changed", "policy_unusable"] as const;
 const RUNNING_REASONS = ["build_identity_unavailable", "not_running", "no_live_source", "ambiguous_source"] as const;
 
-function build(value: unknown): HostUpdateStatus["install"]["build"] {
+function build(value: unknown): DisplayUpdateStatus["install"]["build"] {
   if (isObject(value) && value.state === "attested" && isString(value.commit) && isString(value.completedAt)) {
-    return { state: "attested", commit: value.commit, sourceState: pick(["clean", "dirty"], value.sourceState, "dirty"), completedAt: value.completedAt };
+    return { state: "attested", commit: value.commit, sourceState: pick(["clean", "dirty"], value.sourceState, "unknown"), completedAt: value.completedAt };
   }
   if (isObject(value) && value.state === "unattested") {
     return { state: "unattested", reason: pick(["missing", "malformed", "unsafe", "building"], value.reason, "missing") };
@@ -43,10 +61,10 @@ function build(value: unknown): HostUpdateStatus["install"]["build"] {
   return { state: "not-applicable" };
 }
 
-function target(value: unknown): HostUpdateStatus["target"] {
+function target(value: unknown): DisplayUpdateStatus["target"] {
   if (!isObject(value) || !isString(value.ref)) return null;
   return {
-    channel: pick(["stable", "nightly"], value.channel, "stable"),
+    channel: pick(["stable", "nightly"], value.channel, "unknown"),
     ref: value.ref,
     ...(isString(value.commit) ? { commit: value.commit } : {}),
     ...(isString(value.version) ? { version: value.version } : {}),
@@ -63,7 +81,7 @@ function availability(value: unknown, relationKnown: boolean): HostUpdateStatus[
   return UNRECOGNISED_AVAILABILITY;
 }
 
-function changes(value: unknown): HostUpdateStatus["changes"] {
+function changes(value: unknown): DisplayUpdateStatus["changes"] {
   if (!isObject(value)) return null;
   switch (value.kind) {
     case "none":
@@ -77,7 +95,7 @@ function changes(value: unknown): HostUpdateStatus["changes"] {
     case "release-notes":
       if (!isString(value.version) || !isString(value.text)) return null;
       return {
-        kind: "release-notes", version: value.version, source: pick(["changelog-at-tag", "github-release"], value.source, "github-release"),
+        kind: "release-notes", version: value.version, source: pick(["changelog-at-tag", "github-release"], value.source, "unknown"),
         text: value.text, truncated: bool(value.truncated, false),
       };
     case "unavailable":
@@ -118,7 +136,7 @@ function service(value: unknown): HostUpdateService | undefined {
   };
 }
 
-function status(value: unknown): HostUpdateStatus | undefined {
+function status(value: unknown): DisplayUpdateStatus | undefined {
   // Core shape: the objects and arrays the UI dereferences.
   if (!isObject(value) || !isObject(value.install) || !isObject(value.rollout) || !isObject(value.rollout.restart) || !Array.isArray(value.services)) {
     return undefined;
@@ -129,7 +147,7 @@ function status(value: unknown): HostUpdateStatus | undefined {
   const relationKnown = value.relation === null || value.relation === undefined || (RELATIONS as readonly unknown[]).includes(value.relation);
   const error = value.error;
   return {
-    channel: pick(["stable", "nightly"], value.channel, "stable"),
+    channel: pick(["stable", "nightly"], value.channel, "unknown"),
     channelSource: pick(["policy", "default"], value.channelSource, "default"),
     enrollment: pick(["enrolled", "default", "mismatch", "invalid"], value.enrollment, "default"),
     install: {
@@ -173,7 +191,7 @@ function status(value: unknown): HostUpdateStatus | undefined {
 }
 
 /** The normalised update envelope, or undefined when it is not one this client can show. */
-export function parseHostUpdateView(value: unknown): HostUpdateView | undefined {
+export function parseHostUpdateView(value: unknown): { readonly update: ParsedUpdate; readonly checking: boolean } | undefined {
   if (!isObject(value) || !isObject(value.update)) return undefined;
   const checking = bool(value.checking, false);
   const update = value.update;

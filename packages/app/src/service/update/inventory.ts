@@ -13,7 +13,8 @@ import {
   serviceTarget,
   WEB_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
-import type { LaunchctlRunner } from "../launchd/launchd.js";
+import type { LaunchctlResult } from "../launchd/launchd.js";
+import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { runBoundedProcess } from "./bounded-process.js";
 import type {
@@ -42,7 +43,7 @@ export interface UpdateInventoryDeps {
   readonly platform: NodeJS.Platform;
   readonly homeDir: string;
   readonly uid: number;
-  readonly launchctl: LaunchctlRunner;
+  readonly launchctl: LaunchctlPrinter;
   readonly readPlist?: (path: string) => Promise<{ readonly contents: string }>;
   readonly listDirectory?: (path: string) => Promise<readonly string[]>;
   readonly canonicalPath?: (path: string) => Promise<string>;
@@ -55,11 +56,13 @@ export interface UpdateInventoryDeps {
   readonly traceSources?: () => Promise<readonly RunningSource[] | undefined>;
   /** Set inside the console process: its own PID and build identity. */
   readonly consoleProcess?: { readonly pid: number; readonly build: BuildIdentity | undefined };
-  /** Overall launchctl budget for one inventory; services past it read as unreadable (unknown). */
+  /** Shared launchctl/capability budget; probes past it become unknown. */
   readonly budgetMs?: number;
   readonly clock?: () => number;
-  /** Aborts the inventory before the next launchctl probe. */
+  /** Cancels the inventory's current and subsequent launchctl probes. */
   readonly signal?: AbortSignal;
+  /** CLI-only: verify each owned loaded helper's immutable runtime declaration. */
+  readonly includeHelperCapabilities?: boolean;
 }
 
 export interface WebRecordBinding {
@@ -111,15 +114,22 @@ type PrintState =
   | { readonly state: "not-loaded" }
   | { readonly state: "unreadable" };
 
+export type LaunchctlPrinter = (
+  args: readonly string[],
+  options?: { readonly timeoutMs: number; readonly signal?: AbortSignal },
+) => Promise<LaunchctlResult>;
+
 /** Print-only, output-capped launchctl reader for the inventory. */
-export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS): LaunchctlRunner {
-  return async (args) => {
+export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS, ownerSignal?: AbortSignal): LaunchctlPrinter {
+  return async (args, options) => {
     if (args.length !== 2 || args[0] !== "print" || !/^gui\/\d+\/[A-Za-z0-9.-]+$/u.test(args[1] ?? "")) {
       throw new Error("The update inventory may only run `launchctl print <service>`.");
     }
+    const signal = options?.signal ?? ownerSignal;
     const printed = await runBoundedProcess("/bin/launchctl", args, {
       env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
-      timeoutMs,
+      timeoutMs: Math.min(timeoutMs, options?.timeoutMs ?? timeoutMs),
+      ...(signal === undefined ? {} : { signal }),
       maxOutputBytes: MAX_PRINT_BYTES,
     });
     if (printed.timedOut) return { code: 124, stdout: "", stderr: "" };
@@ -130,14 +140,18 @@ export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS): LaunchctlR
 
 export async function collectUpdateInventory(installCliPath: string, input: UpdateInventoryDeps): Promise<UpdateInventory> {
   if (input.platform !== "darwin") return { platform: "unsupported", services: [], details: [] };
-  const clock = input.clock ?? Date.now;
+  const clock = input.clock ?? (() => performance.now());
   const deadline = clock() + (input.budgetMs ?? INVENTORY_BUDGET_MS);
   const deps: UpdateInventoryDeps = {
     ...input,
     launchctl: async (args) => {
       input.signal?.throwIfAborted();
-      if (clock() >= deadline) throw new Error("The inventory time budget is spent.");
-      return await input.launchctl(args);
+      const remainingMs = deadline - clock();
+      if (remainingMs <= 0) throw new Error("The inventory time budget is spent.");
+      return await input.launchctl(args, {
+        timeoutMs: remainingMs,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
     },
   };
   const listDirectory = deps.listDirectory ?? (async (path: string) => await readdir(path));
@@ -175,6 +189,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   }
   const services: UpdateServiceEntry[] = [];
   const details: UpdateServiceDetail[] = [];
+  const helperCandidates: { readonly index: number; readonly helper: HelperDefinition }[] = [];
   for (const suffix of [...agents].sort()) {
     const label = `com.mono-agent.${suffix}`;
     const helperLabel = `com.mono-agent-maintenance.${suffix}`;
@@ -198,10 +213,15 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       needsRestart: false,
     });
     const helper = assessed.helper;
+    const reportCapability = deps.includeHelperCapabilities === true && assessed.ownership === "owned";
+    if (reportCapability && assessed.loadedHelper !== undefined) {
+      helperCandidates.push({ index: details.length, helper: assessed.loadedHelper });
+    }
     details.push({
       id,
       label,
       plistPath: join(launchAgentsDir, `${label}.plist`),
+      ...(reportCapability ? { helperSourceGuard: null } : {}),
       ...(helper === undefined
         ? {}
         : { controllerCliPath: helper.controllerCliPath, configPath: helper.configPath, cwd: helper.agentCwd }),
@@ -236,6 +256,26 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       ...(record?.controllerCli === undefined ? {} : { controllerCliPath: record.controllerCli }),
     });
   }
+  // CLI detail is lower priority than launchd ownership. Spend only the time
+  // left after the normal roster, and never probe on console refreshes.
+  if (helperCandidates.length > 0) {
+    const remainingMs = deadline - clock();
+    if (remainingMs > 0 && input.signal?.aborted !== true) {
+      const budget = new AbortController();
+      const timer = setTimeout(() => budget.abort(), Math.ceil(remainingMs));
+      const signal = input.signal === undefined ? budget.signal : AbortSignal.any([budget.signal, input.signal]);
+      try {
+        for (const { index, helper } of helperCandidates) {
+          if (signal.aborted || clock() >= deadline) break;
+          const guard = await loadedHelperSourceGuard(helper, deps.homeDir, signal);
+          if (signal.aborted || clock() >= deadline) break;
+          details[index] = { ...details[index]!, helperSourceGuard: guard };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
   return { platform: "launchd", services, details };
 }
 
@@ -244,6 +284,28 @@ interface AgentAssessment {
   readonly evidence: "loaded" | "on-disk";
   readonly reason: string;
   readonly helper?: HelperDefinition;
+  readonly loadedHelper?: HelperDefinition;
+}
+
+async function loadedHelperSourceGuard(helper: HelperDefinition, homeDir: string, signal: AbortSignal): Promise<boolean | null> {
+  if (signal.aborted) return null;
+  let onAbort!: () => void;
+  const stopped = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    // Stop waiting at the shared deadline even if an already-issued filesystem
+    // operation is slow. The verifier closes file handles and stops before
+    // issuing its next read when that operation returns.
+    return await Promise.race([stopped, readManagedRuntimeUpdateCapabilities({
+      currentEntrypointPath: helper.entryPath, launchProof: helper.launchProof, homeDir, signal,
+    }).then((capabilities) => capabilities.includes("source-guard-1"))]);
+  } catch {
+    return null;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 async function assessAgent(input: {
@@ -270,8 +332,9 @@ async function assessAgent(input: {
   if (input.main.state === "unreadable" || helperState.state === "unreadable") {
     return unknown("launchd state could not be read", helper);
   }
+  let loadedHelper: HelperDefinition | undefined;
   if (helperState.state === "loaded") {
-    const loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
+    loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
     if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper);
     if (!sameHelper(loadedHelper, helper)) {
       return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper);
@@ -303,6 +366,7 @@ async function assessAgent(input: {
     evidence: live ? "loaded" : "on-disk",
     reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (${diskOnly})`,
     helper,
+    ...(loadedHelper === undefined ? {} : { loadedHelper }),
   };
 }
 
@@ -389,7 +453,7 @@ export function parseLoadedManagedWeb(output: string): ManagedWebArguments | und
  * matches the record, and this process runs that node and runtime CLI.
  */
 export async function servingConsoleMatchesRecord(input: {
-  readonly launchctl: LaunchctlRunner;
+  readonly launchctl: LaunchctlPrinter;
   readonly uid: number;
   readonly record: WebRecordBinding;
   readonly self: { readonly pid: number; readonly node: string; readonly cli: string | undefined };

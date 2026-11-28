@@ -91,15 +91,23 @@ export async function runUpdateCommand(
     write(UPDATE_USAGE);
     return 0;
   }
-  const env = environment ?? await defaultHostUpdateEnvironment();
+  return await withChildGroupForwarding(async () =>
+    await executeUpdate(invocation, environment ?? await defaultHostUpdateEnvironment(), write));
+}
+
+async function executeUpdate(
+  invocation: Exclude<UpdateInvocation, { action: "help" }>,
+  env: HostUpdateEnvironment,
+  write: (text: string) => void,
+): Promise<number> {
   switch (invocation.action) {
     case "status": {
-      const report = await readHostUpdateStatus(env);
+      const report = await readHostUpdateStatus(env, { includeUpdateGuard: true });
       write(invocation.json ? `${JSON.stringify({ ok: true, operation: "status", ...report })}\n` : renderUpdateReport(report));
       return 0;
     }
     case "check": {
-      const outcome = await withChildGroupForwarding(async () => await runHostUpdateCheck(env, { trigger: "manual" }));
+      const outcome = await runHostUpdateCheck(env, { trigger: "manual" });
       // Inside the host-wide minimum interval nothing was fetched; the latest result is current.
       const recent = outcome.error?.code === "recently_checked";
       const failed = outcome.error !== null && !recent;
@@ -186,6 +194,14 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     lines.push(build.reason === "building"
       ? "Built: unattested (a provenance build is in progress)"
       : `Built: unattested (${build.reason} build provenance marker)`);
+  }
+
+  if (detail.updateHold !== undefined) {
+    const holds = {
+      absent: "not present", present: "present for this checkout", "other-checkout": "present for a different checkout",
+      unreadable: "unreadable or unsafe",
+    };
+    lines.push(`Update hold: ${holds[detail.updateHold]}`);
   }
 
   if (status.target === null) {

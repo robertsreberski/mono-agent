@@ -853,7 +853,9 @@ approved upstream, and lists managed launchd services as owned, managed
 elsewhere, or unknown with their running builds (bound to the loaded PID).
 The managed web console injects the same snapshot as a host-update adapter and
 checks in the background about every 6 hours unless `autoCheck` is disabled.
-Nothing is installed, built, or restarted.
+Nothing is installed, built, or restarted. CLI `update status` also reports
+whether a checkout update hold is present or unreadable; its JSON reports
+whether each owned agent's loaded recovery helper has the source guard.
 
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker
@@ -971,6 +973,11 @@ snapshot against launchd's current PID and OS process incarnation immediately
 before stopping; missing, unsafe, malformed, or mismatched snapshots are
 unknown and receive the same bounded protection as busy workers. A dead or
 unready worker still recovers immediately.
+
+The helper uses its private runtime for recovery when a source checkout lacks
+an owner-private build marker, a provenance build is in progress, or an update
+hold is present for the checkout or unreadable. The helper does not take the
+build lock or upgrade from a checkout whose guard changed during staging.
 
 Busy size checks record `deferred-busy` without waking the helper or increasing
 the request cooldown. Retries reuse the five-minute worker monitor and hourly

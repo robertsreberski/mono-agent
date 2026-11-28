@@ -11,6 +11,7 @@ import type {
   ManagedRuntimeLaunchVerification,
   ManagedRuntimeSourceIdentity,
 } from "../managed-runtime/types.js";
+import type { CheckoutSourceCheck } from "../update/maintenance-source.js";
 import type { BackgroundSnapshot } from "./background-snapshot.js";
 import type { OwnerPrivateLock } from "../../durable-state/owner-private-lock.js";
 import type {
@@ -73,6 +74,8 @@ export interface ResolveInstanceTargetInput {
 }
 
 export interface BackgroundDeps {
+  /** One fixed-text checkout guard diagnostic, independent of worker log descriptors. */
+  readonly logCheckoutSourceSkip?: (message: string) => Promise<void>;
   readonly maintenanceNotNeeded?: () => Promise<void>;
   readonly maintenanceCompleted?: () => Promise<void>;
   readonly clearMaintenanceDeferral?: (target: BackgroundLifecycleTarget) => Promise<void>;
@@ -167,12 +170,17 @@ export type BackgroundLaunchResult =
   | {
       readonly ok: false;
       readonly action: "start" | "restart";
-      readonly reason: "runtime" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout";
+      readonly reason: "runtime" | "source-blocked" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout";
     };
 
 export interface LaunchdControllerOptions {
-  /** False only when the originally installed controller checkout disappeared. */
+  /** False when checkout adoption is blocked or the original CLI is unavailable; target uses the helper CLI. */
   readonly sourceAvailable: boolean;
+  readonly checkoutSource?: {
+    readonly fingerprint: string;
+    readonly readCheckout: () => Promise<CheckoutSourceCheck>;
+    readonly privateCliPath: string;
+  };
   readonly controlPoll?: PollOptions;
   readonly readinessPoll?: PollOptions;
   /** Full structural validation, invoked only after fast proof identifies recovery work. */
@@ -181,6 +189,9 @@ export interface LaunchdControllerOptions {
 
 export interface BackgroundReadyInternalOptions {
   readonly unattendedMaintenance?: MaintenanceActivityRequest;
+  readonly checkoutRecovery?: NonNullable<LaunchdControllerOptions["checkoutSource"]> & {
+    readonly upgradeOnly: boolean;
+  };
   /** Recovery helpers cannot boot out and wait for their own launchd process. */
   readonly preserveMaintenanceService?: boolean;
   /** Scheduled recovery keeps both definitions so the calendar schedule can retry. */

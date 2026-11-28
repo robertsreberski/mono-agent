@@ -1,14 +1,14 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import process from "node:process";
 
 /**
  * Shell-free child execution with a hard deadline, output caps and
  * cancellation. Each child leads its own process group: on deadline, overflow
  * or abort the whole group (git plus any transport helper or ssh it started)
- * is SIGKILLed and the pipes are destroyed, so the promise always settles and
- * no descendant survives. When the group leader exits, the rest of its group
- * is killed synchronously right there (a helper that outlived git never
- * survives the call). The first spawn registers a synchronous
+ * is SIGKILLed while the leader is still live, and the pipes are destroyed so
+ * the promise always settles. Once the leader exits its numeric group ID is
+ * no longer safe to signal; drain any inherited pipes only for a bounded grace.
+ * The first spawn registers a synchronous
  * `process.on("exit")` sweep, so every entry point is covered; entry points
  * that handle SIGINT/SIGTERM (the CLI) call `terminateActiveProcessGroups`,
  * and the console adapter aborts its signal on stop.
@@ -32,13 +32,13 @@ export interface BoundedProcessOptions {
   readonly signal?: AbortSignal;
 }
 
-const activeGroups = new Set<number>();
+const activeGroups = new Set<ChildProcess>();
 let exitSweepRegistered = false;
 
-function killGroup(pid: number | undefined): void {
-  if (pid === undefined) return;
+function terminateGroup(child: ChildProcess): void {
+  if (!activeGroups.delete(child) || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   try {
-    process.kill(-pid, "SIGKILL");
+    process.kill(-child.pid, "SIGKILL");
   } catch {
     // The group is already gone.
   }
@@ -46,8 +46,7 @@ function killGroup(pid: number | undefined): void {
 
 /** Kill every process group this module still runs (CLI signal/exit forwarding). */
 export function terminateActiveProcessGroups(): void {
-  for (const pid of [...activeGroups]) killGroup(pid);
-  activeGroups.clear();
+  for (const child of activeGroups) terminateGroup(child);
 }
 
 /** Grace for pipes after the child itself exited (descendants may hold them). */
@@ -81,8 +80,7 @@ export function runBoundedProcess(
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const group = child.pid;
-    if (group !== undefined) activeGroups.add(group);
+    if (child.pid !== undefined) activeGroups.add(child);
     if (!exitSweepRegistered) {
       exitSweepRegistered = true;
       process.on("exit", terminateActiveProcessGroups);
@@ -99,7 +97,7 @@ export function runBoundedProcess(
       clearTimeout(deadline);
       if (graceTimer !== undefined) clearTimeout(graceTimer);
       options.signal?.removeEventListener("abort", onAbort);
-      if (group !== undefined) activeGroups.delete(group);
+      activeGroups.delete(child);
       child.stdout?.destroy();
       child.stderr?.destroy();
       resolvePromise({
@@ -111,7 +109,7 @@ export function runBoundedProcess(
       });
     };
     const abort = (): void => {
-      killGroup(group);
+      terminateGroup(child);
       settle(exitCode ?? 124);
     };
     const deadline = setTimeout(() => {
@@ -142,11 +140,11 @@ export function runBoundedProcess(
       settle(127);
     });
     child.on("exit", (code) => {
+      // Node has already reaped the leader. Retire the group capability even
+      // when a descendant still holds the pipes open.
+      activeGroups.delete(child);
+      if (settled) return;
       exitCode = code ?? 124;
-      // The leader is gone: end the rest of its group synchronously, before its
-      // pgid could ever be reused, and forget it. No later signal targets it.
-      killGroup(group);
-      if (group !== undefined) activeGroups.delete(group);
       graceTimer = setTimeout(() => settle(exitCode ?? 124), PIPE_GRACE_MS);
     });
     child.on("close", (code) => settle(code ?? exitCode ?? 124));

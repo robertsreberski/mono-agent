@@ -193,6 +193,8 @@ export interface UpdateServiceDetail {
   readonly controllerCliPath?: string;
   readonly configPath?: string;
   readonly cwd?: string;
+  /** Loaded helper guard capability: null when its definition or runtime cannot be proven. */
+  readonly helperSourceGuard?: boolean | null;
 }
 
 export interface UpdateInventory {
@@ -261,6 +263,9 @@ export interface HostUpdateStatus {
   readonly apply: UpdateApplyAvailability;
 }
 
+/** Only a valid hold for a different checkout may be ignored. */
+export type UpdateHoldState = "absent" | "present" | "other-checkout" | "unreadable";
+
 /** Host-local paths for the CLI. Not part of the HTTP-safe snapshot. */
 export interface HostUpdateDetail {
   readonly packageRoot: string;
@@ -268,6 +273,7 @@ export interface HostUpdateDetail {
   readonly checkoutRoot?: string;
   readonly policyPath: string;
   readonly statusPath: string;
+  readonly updateHold?: UpdateHoldState;
   readonly unsupportedReason?: string;
   readonly enrollmentDetail?: string;
   /** Diagnostic text of the cached error (may name paths or git output). */
