@@ -3,7 +3,7 @@
 Config-first mono-agent host. Reads one `mono-agent.config.json` in a folder,
 builds the configured responder, and starts every configured communication
 channel plus traceability. Ships the
-`mono-agent` CLI (`init`, `auth`, `sandbox`, `validate`, `memory`, `runs`, `web`, `start`) so an agent folder works without
+`mono-agent` CLI (`init`, `auth`, `sandbox`, `validate`, `memory`, `runs`, `web`, `start`, `update`) so an agent folder works without
 hand-written composition code.
 
 Setup has two deliberate wall-clock paths: flags or non-TTY input use the fast scaffold-only path (unless explicit `--auth` adds provider setup) and never claim readiness. Bare `mono-agent init` on a TTY makes one real no-tool model call per selected route before committing the scaffold, with timeouts of 90s for each cloud route and 240s for each local route.
@@ -843,6 +843,17 @@ operator `/v1/info`, and console bootstrap. A successful workspace build embeds
 its source commit and clean/dirty state in `dist`, so those facts travel with
 packed installs and managed runtimes. A package-only build clears that stamp.
 The identity never consults the current checkout or an npm dist-tag.
+
+`mono-agent update status|check|channel|console-apply|auto-check` is a
+read-only update check (`src/service/update/`). It detects the install from
+the CLI's own package root, compares the provenance-marked build with the
+nightly (`origin/main` by commit) or stable (npm `latest` plus its verified tag)
+target, fetches only into private `refs/mono-agent-update/*` refs of the
+approved upstream, and lists managed launchd services as owned, managed
+elsewhere, or unknown with their running builds (bound to the loaded PID).
+The managed web console injects the same snapshot as a host-update adapter and
+checks in the background about every 6 hours unless `autoCheck` is disabled.
+Nothing is installed, built, or restarted.
 
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker

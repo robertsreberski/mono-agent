@@ -243,6 +243,29 @@ the navigation shell, accent controls, browser chrome, and PWA background; text,
 online/degraded state, warnings, and destructive actions keep shared semantic
 colors. Theme choice is explicit rather than inferred from the hostname.
 
+## Console updates
+
+Settings → **Console updates** opens a host-level, read-only view of what the
+managed console's install offers: channel and source, installed build, target,
+last check, what changed (nightly commit subjects or stable release notes,
+shown as plain text), and the managed services grouped as this install /
+managed elsewhere / unknown, each with its running build and a **Needs
+restart** mark when an owned service still runs an older build. When an update
+is available or owned services wait for a restart, an update icon appears in
+the dashboard header and opens the same view. **Check now** asks the host to
+refresh; the button is disabled while a check runs.
+
+The console reads cached host state (`GET /api/v1/host/update`, no network)
+and only checks on **Check now** or on its background schedule: shortly after
+the managed console starts and then about every 6 hours, unless
+`mono-agent update auto-check disable` turned it off. Each check makes outbound
+requests to the trusted git upstream and the npm registry. Applying updates is
+a later CLI feature; channel, console-apply and background checks change only
+with `mono-agent update …` on the host. A foreground `web run`, a console on
+another platform, or a console started before this version (until one
+`mono-agent web restart`) reports that the view is unavailable. See the
+[`update` command](/observability/cli-reference/#update).
+
 ## Security boundary: trusted network, no login
 
 The console intentionally has no application authentication or multi-user accounts. Anyone who can reach its HTTP listener can read retained conversations, upload files, cancel turns, send instructions to every discovered agent, and operate provider-authentication flows. Treat the listener as an owner-equivalent operator surface:

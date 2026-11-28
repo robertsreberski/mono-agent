@@ -110,6 +110,14 @@ optional and include the package `version`, with a full Git `commit` and
 managed runtime can also include a short `closureId` and `nodeAbi`. Omission
 means unknown, not offline or out of date. Compare full commits, not display
 prefixes; the API version and `push.serviceWorkerVersion` are not build identity.
+`GET /api/v1/host/update` (claimed origin) returns `{ update, checking }`, where
+`update` is `{ state: "unsupported", reason }` or `{ state: "ready", status }`
+with the host's cached read-only update status; it never triggers network work.
+`POST /api/v1/host/update/check` (exact origin, body `{}`) runs one
+single-flight refresh and returns the same view plus `checkError` for this
+refresh. Messages are fixed texts keyed by `code`; commit subjects and release
+notes are untrusted plain text. `apply.available` is always `false` in this
+version.
 Follow page cursors rather than
 assuming bootstrap contains all conversations. Read the selected thread and its
 message pages; reconcile individual messages through their message GET route.
