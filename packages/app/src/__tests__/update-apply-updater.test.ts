@@ -135,6 +135,9 @@ describe("updater job definition", () => {
     expect(plist).toContain("<key>RunAtLoad</key>\n  <true/>");
     expect(plist).not.toContain("KeepAlive");
     expect(plist).not.toContain("StartCalendarInterval");
+    // Owner-initiated foreground work that builds: never launchd's throttled Background class.
+    expect(plist).toContain("<key>ProcessType</key>\n  <string>Standard</string>");
+    expect(plist).not.toContain("Background");
     expect(applyPaths(paths).updaterPlistPath.startsWith(paths.directory)).toBe(true);
     expect(applyPaths(paths).updaterPlistPath).not.toContain("LaunchAgents");
     expect(UPDATER_LAUNCHD_LABEL).toBe("com.mono-agent-update");
@@ -273,8 +276,14 @@ describe("admission", () => {
       calls.push([...args]);
       if (args[0] === "bootout") { booted = true; return { code: 0, stdout: "", stderr: "" }; }
       if (args[0] === "bootstrap") return { code: 0, stdout: "", stderr: "" };
-      return booted ? ABSENT : { code: 0, stdout: "\tstate = not running\n", stderr: "" };
+      return booted ? ABSENT : { code: 0, stdout: "\tstate = not running\n\tlast exit code = 0\n", stderr: "" };
     };
+    // Not running without a recorded exit (never spawned yet, or `(never exited)`) is not "ended".
+    for (const unproven of ["\tstate = not running\n", "\tstate = not running\n\tlast exit code = (never exited)\n"]) {
+      const fake = fakeLaunchctl({ print: () => ({ code: 0, stdout: unproven, stderr: "" }) });
+      expect(await admission(paths, fake.runner)).toMatchObject({ kind: "refused" });
+      expect(fake.calls.some((call) => call[0] === "bootout" || call[0] === "bootstrap")).toBe(false);
+    }
     expect(await admission(paths, ended)).toEqual({ kind: "submitted", reconciled: false });
     expect(calls.map((call) => call[0])).toEqual(["print", "print", "bootout", "print", "bootstrap"]);
     const read = await readApplyJournal(paths);
@@ -424,6 +433,37 @@ describe("phase-1 web replacement", () => {
     expect(late.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
   });
 
+  it("verifies the exact incarnation it launched, not just a different PID", async () => {
+    // Recorded at web:new: PID plus start identity.
+    const ok = await runningOperation();
+    let pid = 777;
+    const recorded = await runWebReplacement(deps(ok, {
+      webPid: () => pid,
+      restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); pid = 888; return 0; },
+      processStartedAt: async (candidate) => `posix-utc-lstart:start-of-${String(candidate)}`,
+    }));
+    expect(recorded.services).toMatchObject([{ state: "new", newPid: 888, newProcessStartedAt: "posix-utc-lstart:start-of-888" }]);
+    await rm(home!, { recursive: true, force: true });
+    // Something restarts the console while readiness is probed (same PID reused or a new PID): failed.
+    for (const restart of ["same-pid-new-start", "new-pid"] as const) {
+      const paths = await runningOperation();
+      let current = 777;
+      let starts = 0;
+      const result = await runWebReplacement(deps(paths, {
+        webPid: () => current,
+        restartWeb: async () => { current = 888; return 0; },
+        processStartedAt: async (candidate) => `start-${String(candidate)}-${String(starts++ === 0 ? 0 : restart === "same-pid-new-start" ? 1 : 0)}`,
+        fetchServedBuild: async () => {
+          if (restart === "new-pid") current = 999;
+          return { version: "0.0.0-example", commit: "a".repeat(40) };
+        },
+      }));
+      expect(result.outcome?.result).toBe("failed");
+      expect(result.outcome?.detail).toContain("not the incarnation this run launched");
+      await rm(home!, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a console that is not this scope's console", async () => {
     const paths = await runningOperation();
     let pid = 777;
@@ -535,9 +575,10 @@ describe("runner log", () => {
 describe("phase-2 plan in the journal", () => {
   const plan = {
     schema: "mono-agent.update-apply-plan.v1" as const, operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
+    checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/home/example/checkout/packages/app/dist/cli.js",
     channel: "nightly" as const, targetCommit: "c".repeat(40), currentCommit: "d".repeat(40), currentBranch: "main" as const,
     alreadyBuilt: false, tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
-    cohort: [], managedElsewhere: [], restartMode: "now" as const,
+    cohort: [], managedElsewhere: [], notRunning: [], restartMode: "now" as const,
   };
 
   it("admission pins the plan and its target; the strict reader rejects a disagreeing plan", async () => {
@@ -550,6 +591,13 @@ describe("phase-2 plan in the journal", () => {
     expect(read.kind === "valid" && read.journal.target).toEqual({ channel: "nightly", commit: "c".repeat(40) });
     expect(read.kind === "valid" && read.journal.plan).toEqual(plan);
     expect(typeof parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "e".repeat(40) } }), plan })).toBe("string");
+    // Exactly two operation kinds: a target without a plan is unreadable, never the harness path.
+    expect(parseApplyJournal(journal({ target: { channel: "nightly", commit: "c".repeat(40) } }))).toBe("an apply operation with a target has no plan");
+    expect(parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40) }, restartMode: "when-idle" }), plan }))
+      .toBe("the apply plan disagrees with its restart mode");
+    expect(parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40), version: "0.28.0" } }), plan }))
+      .toBe("the apply plan disagrees with its target");
+    expect(typeof parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40) } }), plan })).toBe("object");
   });
 
   it("status explains a failed build and how to recover", () => {

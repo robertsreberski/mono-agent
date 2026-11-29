@@ -2,15 +2,16 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { applyPaths, boundedDetail, withApplyPhase } from "./apply-journal.js";
+import { applyPaths, boundedDetail, buildFailureEffect, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import { writeUpdateHold } from "./apply-hold.js";
 import type { ApplyPlan } from "./apply-plan.js";
-import { inspectCheckout } from "./apply-preflight.js";
+import { inspectCheckout, MAIN_REF, pnpmPinAt } from "./apply-preflight.js";
+import type { ApplyRoster } from "./apply-preflight.js";
 import { acquireBuildLock, releaseBuildLock } from "./build-lock.js";
 import type { BuildLockHandle } from "./build-lock.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
-import { isAncestor } from "./check.js";
+import { isAncestor, packageVersionAt } from "./check.js";
 import type { GitRunner } from "./git.js";
 import { readBuildAttestation } from "./install.js";
 import { readUpdatePolicy, withUpdateLock } from "./policy.js";
@@ -18,12 +19,17 @@ import type { UpdatePaths } from "./policy.js";
 
 /**
  * Phase 2: the in-place build, run by the authenticated updater BEFORE any
- * service is touched. Failure policy is deliberately simple: the journal ends
- * `failed` naming the step, the hold is cleared (by the terminal journal
- * write), the checkout stays where it stopped with an INVALID build marker
- * (so scheduled helpers keep their private closures) and running services are
- * untouched. Nothing is rolled back in git; recovery is to run apply again or
- * build manually.
+ * service is touched. Every path after authentication ends deliberately: a
+ * returned failure or an exception both end the journal `failed` naming the
+ * active step; the hold is cleared by that terminal write; a build lock this
+ * run owns is always released. What the checkout is left as is true per step
+ * (`buildFailureEffect`): untouched before the marker is invalidated, at the
+ * reached commit with an invalid marker after. Nothing is rolled back in git;
+ * recovery is to run apply again or build manually.
+ *
+ * Outside the contract (documented, not defended): an owner who changes the
+ * checkout by hand while an update they started is building. The re-proofs
+ * below detect it at each boundary; they cannot exclude it in between.
  */
 
 /** Proposed from a measured warm install (~4 s no-op, cold store is network-bound) and a ~36 s root build on this host. */
@@ -36,6 +42,8 @@ export const APPLY_TIMEOUTS_MS = {
 /** Bounded diagnostic tail of each child's output kept for the runner log. */
 const OUTPUT_TAIL_BYTES = 8 * 1024;
 const BUILD_MARKER_FILENAME = ".mono-agent-build.json";
+/** Mutations never run owner-configured autostash or submodule recursion. */
+const MUTATION_CONFIG = ["-c", "merge.autostash=false", "-c", "submodule.recurse=false"] as const;
 
 export type ApplyBuildStep = "verify-plan" | "hold" | "drain" | "lock" | "checkout" | "install" | "build" | "attest";
 
@@ -45,7 +53,10 @@ export type ApplyBuildResult =
 
 export type BuildCommandRunner = (
   argv: readonly string[],
-  options: { readonly cwd: string; readonly env: Readonly<Record<string, string>>; readonly timeoutMs: number; readonly maxOutputBytes: number; readonly tail: true },
+  options: {
+    readonly cwd: string; readonly env: Readonly<Record<string, string>>; readonly timeoutMs: number;
+    readonly maxOutputBytes: number; readonly tail: true; readonly signal?: AbortSignal;
+  },
 ) => Promise<BoundedProcessResult>;
 
 export interface ApplyBuildDeps {
@@ -56,11 +67,15 @@ export interface ApplyBuildDeps {
   readonly run: BuildCommandRunner;
   /** Take and release one cohort agent's lifecycle lock (waits while its helper runs). */
   readonly drain: (label: string, timeoutMs: number) => Promise<boolean>;
+  /** Re-collect the strict roster at the hold (a change since the plan fails verify-plan). */
+  readonly roster?: () => Promise<ApplyRoster | string>;
   /** Serialized journal mutation (operation lock); the terminal write clears the hold. */
   readonly mutate: (change: (journal: ApplyJournal) => ApplyJournal) => Promise<ApplyJournal>;
   readonly note?: (message: string) => void;
   /** Owner's account home: the build children's HOME (pnpm store, ~/.npmrc). */
   readonly homeDir: string;
+  /** Aborted when the updater is told to stop (SIGTERM/SIGINT/SIGHUP): the active child group is killed. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -77,118 +92,218 @@ export function buildChildEnvironment(plan: ApplyPlan, homeDir: string): Readonl
   return { HOME: homeDir, PATH: `${dirname(plan.tools.node)}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C" };
 }
 
+class StepFailure extends Error {
+  constructor(readonly step: ApplyBuildStep, message: string) { super(message); }
+}
+
 export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildResult> {
   const { plan } = deps;
   const checkout = plan.checkoutPath;
   const note = (message: string): void => deps.note?.(message);
+  let active: ApplyBuildStep = "verify-plan";
+  let lock: BuildLockHandle | undefined;
   const phase = async (name: ApplyPhaseName, detail?: string): Promise<void> => {
     const at = deps.now().toISOString();
     await deps.mutate((journal) => withApplyPhase(journal, name, at, {}, detail));
   };
-  let lock: BuildLockHandle | undefined;
-  const fail = async (step: ApplyBuildStep, detail: string): Promise<ApplyBuildResult> => {
-    if (lock !== undefined && !lock.released) {
-      try { releaseBuildLock(checkout, lock); } catch { /* reported by the failure below */ }
-    }
-    note(`build failed at ${step}: ${detail}`);
-    return { ok: false, step, detail: boundedDetail(detail) };
+  const step = (next: ApplyBuildStep): void => {
+    if (deps.signal?.aborted === true) throw new StepFailure(active, "the updater was told to stop");
+    active = next;
+  };
+  const gitOptions = { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 64 * 1024 };
+  const child = async (name: "install" | "build", argv: readonly string[], timeoutMs: number): Promise<void> => {
+    const result = await deps.run(argv, {
+      cwd: checkout, env: buildChildEnvironment(plan, deps.homeDir), timeoutMs, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
+      ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+    });
+    noteTail(note, name, result);
+    const label = name === "install" ? "pnpm install" : "pnpm run build";
+    // A timeout or a stop is a failure whatever the exit code says.
+    if (deps.signal?.aborted === true) throw new StepFailure(name, `the updater was told to stop; ${label}'s process group was killed`);
+    if (result.timedOut) throw new StepFailure(name, `${label} timed out (its process group was killed)`);
+    if (result.code !== 0) throw new StepFailure(name, `${label} exited ${String(result.code)}`);
   };
 
-  // 1. Re-prove the plan against the checkout as it is now.
-  const reproof = await reproveApplyPlan(deps.git, deps.paths, plan);
-  if (reproof !== undefined) return await fail("verify-plan", reproof);
-  await phase("build:verified-plan");
-
-  // 2. Hold, then drain: every cohort agent's lifecycle lock is taken and
-  //    released once, so any helper already past its hold check has finished
-  //    before the first checkout write; later helpers see the hold.
   try {
+    // 1. Re-prove the plan against the checkout as it is now.
+    const reproof = await reproveApplyPlan(deps.git, deps.paths, plan);
+    if (reproof !== undefined) throw new StepFailure("verify-plan", reproof);
+    await phase("build:verified-plan");
+
+    // 2. Hold; re-check the roster at the hold; then drain: every cohort
+    //    agent's lifecycle lock is taken and released once, so any helper
+    //    already past its hold check has finished before the first checkout
+    //    write; later helpers see the hold.
+    step("hold");
     await withUpdateLock(applyPaths(deps.paths).operationLockPath, "The update apply operation", async () => {
       await writeUpdateHold(deps.paths, { checkoutPath: checkout, operationId: plan.operationId, createdAt: deps.now().toISOString() });
     });
+    if (deps.roster !== undefined) {
+      step("verify-plan");
+      const roster = await deps.roster();
+      const changed = typeof roster === "string" ? roster : rosterChange(plan, roster);
+      if (changed !== undefined) throw new StepFailure("verify-plan", changed);
+    }
+    step("drain");
+    for (const service of plan.cohort.filter((entry) => entry.kind === "agent")) {
+      if (!await deps.drain(service.label, APPLY_TIMEOUTS_MS.drain)) {
+        throw new StepFailure("drain", "a recovery helper did not finish in time; nothing in the checkout was changed");
+      }
+    }
+    await phase("build:hold");
+
+    if (plan.alreadyBuilt) {
+      step("attest");
+      const attested = await attestTarget(deps.git, checkout, plan.targetCommit);
+      if (attested !== undefined) throw new StepFailure("attest", attested);
+      await phase("build:attested", "already built");
+      return { ok: true, built: false };
+    }
+
+    // 3. Build lock; then, after the drain and under the lock, re-prove the
+    //    exact checkout immediately before its first write.
+    step("lock");
+    lock = acquireBuildLock(checkout);
+    const exact = await reproveCheckoutUnderLock(deps.git, plan);
+    if (exact !== undefined) throw new StepFailure("verify-plan", exact);
+
+    // 4. Invalidate the marker, then move the checkout to the exact commit;
+    //    never reset, clean or stash, and never overwrite an ignored file.
+    step("checkout");
+    invalidateBuildMarker(checkout);
+    const moved = plan.channel === "nightly"
+      ? await deps.git([...MUTATION_CONFIG, "merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", "--quiet", "--end-of-options", plan.targetCommit], gitOptions)
+      : await deps.git([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", plan.targetCommit], gitOptions);
+    if (moved.timedOut) throw new StepFailure("checkout", "git timed out moving the checkout");
+    if (moved.code !== 0) throw new StepFailure("checkout", `git exited ${String(moved.code)}: ${moved.stderr.slice(-300)}`);
+    const landed = await checkoutAt(deps.git, checkout, plan.targetCommit, plan.channel === "nightly" ? MAIN_REF : "detached");
+    if (landed !== undefined) throw new StepFailure("checkout", landed);
+    await phase("build:checkout");
+
+    // 5. Install exactly the lockfile.
+    step("install");
+    await child("install", [...plan.tools.pnpm, "install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], APPLY_TIMEOUTS_MS.install);
+    await phase("build:install");
+
+    // 6. Root build. It takes the build lock itself, so ours is released first.
+    //    Invariant for the gap: the marker is already invalid (step 4) and the
+    //    root build clears it again before publishing, so the 3a helper guard
+    //    keeps every helper on its private closure until step 7 re-attests.
+    step("build");
+    const before = await checkoutAt(deps.git, checkout, plan.targetCommit, undefined, true);
+    if (before !== undefined) throw new StepFailure("build", before);
+    releaseBuildLock(checkout, lock);
+    await child("build", [...plan.tools.pnpm, "run", "build"], APPLY_TIMEOUTS_MS.build);
+    await phase("build:build");
+
+    // 7. Attest: HEAD is the target and clean, the marker names exactly it, and no other build runs.
+    step("attest");
+    const attested = await attestTarget(deps.git, checkout, plan.targetCommit);
+    if (attested !== undefined) throw new StepFailure("attest", attested);
+    await phase("build:attested");
+    return { ok: true, built: true };
   } catch (error) {
-    return await fail("hold", errorText(error));
-  }
-  for (const service of plan.cohort.filter((entry) => entry.kind === "agent")) {
-    if (!await deps.drain(service.label, APPLY_TIMEOUTS_MS.drain)) {
-      return await fail("drain", "a recovery helper did not finish in time; nothing in the checkout was changed");
+    const failed = error instanceof StepFailure ? error.step : active;
+    const detail = errorText(error);
+    note(`build failed at ${failed}: ${detail}`);
+    return { ok: false, step: failed, detail: boundedDetail(detail) };
+  } finally {
+    if (lock !== undefined && !lock.released) {
+      try { releaseBuildLock(checkout, lock); } catch (error) { note(`could not release the build lock: ${errorText(error)}`); }
     }
   }
-  await phase("build:hold");
-
-  if (plan.alreadyBuilt) {
-    const attested = await attestTarget(checkout, plan.targetCommit);
-    if (attested !== undefined) return await fail("attest", attested);
-    await phase("build:attested", "already built");
-    return { ok: true, built: false };
-  }
-
-  // 3. Build lock, then invalidate the marker before the first checkout write.
-  try {
-    lock = acquireBuildLock(checkout);
-    invalidateBuildMarker(checkout);
-  } catch (error) {
-    return await fail("lock", errorText(error));
-  }
-
-  // 4. Move the checkout to the exact commit; never reset, clean or stash.
-  const moved = plan.channel === "nightly"
-    ? await deps.git(["merge", "--ff-only", "--no-stat", "--quiet", "--end-of-options", plan.targetCommit], { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 64 * 1024 })
-    : await deps.git(["checkout", "--quiet", "--detach", plan.targetCommit], { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 64 * 1024 });
-  if (moved.code !== 0) return await fail("checkout", `git exited ${String(moved.code)}: ${moved.stderr.slice(-300)}`);
-  const head = await deps.git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 1_024 });
-  if (head.code !== 0 || head.stdout.trim() !== plan.targetCommit) return await fail("checkout", "HEAD is not the target commit after the move");
-  await phase("build:checkout");
-
-  // 5. Install exactly the lockfile.
-  const env = buildChildEnvironment(plan, deps.homeDir);
-  const install = await deps.run([...plan.tools.pnpm, "install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], {
-    cwd: checkout, env, timeoutMs: APPLY_TIMEOUTS_MS.install, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
-  });
-  noteTail(note, "install", install);
-  if (install.code !== 0) return await fail("install", install.timedOut ? "pnpm install timed out (its process group was killed)" : `pnpm install exited ${String(install.code)}`);
-  await phase("build:install");
-
-  // 6. Root build. It takes the build lock itself, so ours is released first.
-  //    Invariant for the gap: the marker is already invalid (step 3) and the
-  //    root build clears it again before publishing, so the 3a helper guard
-  //    keeps every helper on its private closure until step 7 re-attests.
-  try {
-    releaseBuildLock(checkout, lock);
-  } catch (error) {
-    return await fail("lock", errorText(error));
-  }
-  const build = await deps.run([...plan.tools.pnpm, "run", "build"], {
-    cwd: checkout, env, timeoutMs: APPLY_TIMEOUTS_MS.build, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
-  });
-  noteTail(note, "build", build);
-  if (build.code !== 0) return await fail("build", build.timedOut ? "the build timed out (its process group was killed)" : `pnpm run build exited ${String(build.code)}`);
-  await phase("build:build");
-
-  // 7. Attest: the marker names exactly the target, clean, and no other build runs.
-  const attested = await attestTarget(checkout, plan.targetCommit);
-  if (attested !== undefined) return await fail("attest", attested);
-  await phase("build:attested");
-  return { ok: true, built: true };
 }
 
-/** Re-prove policy, checkout state and target before the first write. Returns a reason or undefined. */
+/**
+ * The whole planned operation: build, then end the journal deliberately. An
+ * exception from the terminal write itself is the only path left to
+ * reconciliation (the next admission records the operation abandoned).
+ */
+export async function runPlannedApply(deps: ApplyBuildDeps): Promise<ApplyJournal> {
+  const result = await runApplyBuild(deps);
+  const at = deps.now().toISOString();
+  return await deps.mutate((journal) => {
+    const failedStep = result.ok ? undefined : `${result.step}: ${result.detail}`;
+    const phased = failedStep === undefined ? journal : withApplyPhase(journal, "build:failed", at, {}, failedStep);
+    return withApplyPhase(phased, "terminal", at, {
+      state: "terminal",
+      outcome: result.ok
+        ? { result: "succeeded", at, detail: result.built ? "built in place; services are not restarted in this version" : "already built; services are not restarted in this version" }
+        : { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. ${buildFailureEffect(failedStep!)} Run apply again or build manually.`) },
+    });
+  });
+}
+
+function rosterChange(plan: ApplyPlan, roster: ApplyRoster): string | undefined {
+  const same = (left: readonly unknown[], right: readonly unknown[]): boolean => JSON.stringify(left) === JSON.stringify(right);
+  if (!same(plan.cohort, roster.cohort)) return "the services to update changed since the preflight (an agent or its helper started, stopped or changed)";
+  if (!same(plan.managedElsewhere, roster.managedElsewhere) || !same(plan.notRunning, roster.notRunning)) {
+    return "the services to update changed since the preflight";
+  }
+  return undefined;
+}
+
+/** Re-prove policy, checkout state and target before the hold. Returns a reason or undefined. */
 export async function reproveApplyPlan(git: GitRunner, paths: UpdatePaths, plan: ApplyPlan): Promise<string | undefined> {
   const policy = await readUpdatePolicy(paths);
   if (policy.kind !== "valid" || policy.policy.sourceKind !== "existing-checkout"
     || policy.policy.checkoutPath !== plan.checkoutPath || policy.policy.channel !== plan.channel) {
     return "the update policy changed since the preflight";
   }
-  const state = await inspectCheckout(git, plan.checkoutPath);
-  if (state.refusals.length > 0) return state.refusals.map((refusal) => refusal.message).join(" ");
-  if (state.head !== plan.currentCommit) return "the checkout moved since the preflight";
-  if ((state.branch === "main" ? "main" : null) !== plan.currentBranch) return "the checkout's branch changed since the preflight";
+  const checkout = await reproveCheckoutUnderLock(git, plan);
+  if (checkout !== undefined) return checkout;
   const present = await git(["cat-file", "-e", `${plan.targetCommit}^{commit}`], { cwd: plan.checkoutPath, timeoutMs: APPLY_TIMEOUTS_MS.git });
   if (present.code !== 0) return "the target commit is no longer present";
   if (plan.currentCommit !== plan.targetCommit && await isAncestor(git, plan.checkoutPath, plan.currentCommit, plan.targetCommit) !== true) {
     return "the target no longer moves the checkout forward";
   }
+  // The pinned SHA must still declare the pinned release (stable) and the pinned pnpm.
+  // A tag that moved upstream after admission does not invalidate the pin: the runner has no network.
+  if (plan.targetVersion !== undefined && await packageVersionAt(git, plan.checkoutPath, plan.targetCommit) !== plan.targetVersion) {
+    return "the target commit does not declare the pinned release version";
+  }
+  if (await pnpmPinAt(git, plan.checkoutPath, plan.targetCommit) !== plan.tools.pnpmVersion) {
+    return "the target commit pins a different pnpm version than the plan";
+  }
   // An unattested marker is fine here (apply rebuilds); a present build lock is refused by the lock step.
+  return undefined;
+}
+
+/**
+ * The exact checkout the plan admitted: same directory and git directory
+ * (dev+ino), same full symbolic ref (refs/heads/main, or detached for a
+ * stable start), same old SHA, clean including untracked files.
+ */
+async function reproveCheckoutUnderLock(git: GitRunner, plan: ApplyPlan): Promise<string | undefined> {
+  const state = await inspectCheckout(git, plan.checkoutPath);
+  if (state.refusals.length > 0) return state.refusals.map((refusal) => refusal.message).join(" ");
+  if (state.identity === undefined || state.identity.root !== plan.checkoutIdentity.root || state.identity.gitDir !== plan.checkoutIdentity.gitDir) {
+    return "the checkout directory was replaced since the preflight";
+  }
+  if (state.head !== plan.currentCommit) return "the checkout moved since the preflight";
+  const expected = plan.currentBranch === "main" ? MAIN_REF : "detached";
+  const actual = state.ref === undefined ? "unknown" : state.ref.kind === "branch" ? state.ref.ref : "detached";
+  if (actual !== expected) return "the checkout's branch changed since the preflight";
+  return undefined;
+}
+
+/** HEAD is exactly `commit` (and, when given, on `ref`), optionally with a clean tree. */
+async function checkoutAt(git: GitRunner, checkout: string, commit: string, ref?: string, clean = false): Promise<string | undefined> {
+  const head = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 1_024 });
+  if (head.code !== 0 || head.stdout.trim() !== commit) {
+    const short = head.code === 0 ? head.stdout.trim().slice(0, 12) : "an unknown commit";
+    return `the checkout was changed during the update; HEAD is ${short}, not the target`;
+  }
+  if (ref !== undefined) {
+    const symbolic = await git(["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 1_024 });
+    const actual = symbolic.code === 0 ? symbolic.stdout.trim() : symbolic.code === 1 ? "detached" : "unknown";
+    if (actual !== ref) return "the checkout is not on the expected branch after the move";
+  }
+  if (clean) {
+    const status = await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"], { cwd: checkout, timeoutMs: 60_000, maxOutputBytes: 64 * 1024 });
+    if (status.code !== 0 || status.truncated) return "the checkout's status could not be read";
+    if (status.stdout.trim().length > 0) return "the checkout was changed during the update; it has uncommitted or untracked changes";
+  }
   return undefined;
 }
 
@@ -214,13 +329,23 @@ export function invalidateBuildMarker(checkout: string): void {
 }
 
 /**
- * Attest after the root build released its lock: read the marker with the app
- * reader (lock absent, exact target, clean), then take the build lock (proving
- * no other build started) and re-read the marker's identity under it.
+ * Attest after the root build released its lock: HEAD is the target and the
+ * tree is clean; the marker (app reader: lock absent, exact target, clean);
+ * then take the build lock (proving no other build started) and re-read the
+ * marker's identity under it. A marker that truthfully attests ANOTHER
+ * complete clean build is left in place (the same state as the owner
+ * building another commit by hand, which the helper guard accepts by design)
+ * and the failure says so.
  */
-async function attestTarget(checkout: string, target: string): Promise<string | undefined> {
+async function attestTarget(git: GitRunner, checkout: string, target: string): Promise<string | undefined> {
   const first = await readBuildAttestation(checkout);
   const attestation = first.attestation;
+  const source = await checkoutAt(git, checkout, target, undefined, true);
+  if (source !== undefined) {
+    return attestation.state === "attested" && attestation.commit !== target && attestation.sourceState === "clean"
+      ? `the checkout was changed during the update; it now holds a complete build of ${attestation.commit.slice(0, 12)}`
+      : source;
+  }
   if (attestation.state !== "attested" || first.fingerprint === undefined) {
     return attestation.state === "unattested" ? `the build marker is ${attestation.reason}` : "the build marker is not applicable";
   }

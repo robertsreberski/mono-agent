@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,7 +9,7 @@ import type { ApplyPlanTools } from "../service/update/apply-plan.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "../service/update/inventory.js";
 import { writeApplyJournal } from "../service/update/apply-journal.js";
 import { writeUpdateHold } from "../service/update/apply-hold.js";
-import { updatePaths } from "../service/update/policy.js";
+import { updatePaths, withUpdateLock } from "../service/update/policy.js";
 import { createUpdateFixture, fakeMetadata, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -52,14 +52,21 @@ describe("apply preflight — nightly", () => {
     const f = setup();
     const before = headOf(f);
     const target = f.publish("feat: newer main");
+    const indexBefore = readFileSync(join(f.checkout, ".git", "index"));
+    const indexInode = statSync(join(f.checkout, ".git", "index"), { bigint: true }).ino;
     const result = await preflight(f);
     expect(result.kind).toBe("plan");
     if (result.kind !== "plan") return;
     expect(result.plan).toMatchObject({
       operationId: "op-0123456789", checkoutPath: f.checkout, channel: "nightly", targetCommit: target,
-      currentCommit: before, currentBranch: "main", alreadyBuilt: false, tools: TOOLS, cohort: [], managedElsewhere: [], restartMode: "when-idle",
+      currentCommit: before, currentBranch: "main", alreadyBuilt: false, tools: TOOLS, cohort: [], managedElsewhere: [], notRunning: [], restartMode: "when-idle",
+      controllerCli: join(f.packageRoot, "dist", "cli.js"),
     });
+    expect(result.plan.checkoutIdentity.root).toMatch(/^\d+:\d+$/u);
     expect(headOf(f)).toBe(before);
+    // The index is byte-for-byte and inode-identical (status ran with optional locks off).
+    expect(readFileSync(join(f.checkout, ".git", "index")).equals(indexBefore)).toBe(true);
+    expect(statSync(join(f.checkout, ".git", "index"), { bigint: true }).ino).toBe(indexInode);
     expect(f.git(f.checkout, "status", "--porcelain")).toBe("");
     expect(f.git(f.checkout, "rev-parse", APPLY_MAIN_REF)).toBe(target);
     expect(f.git(f.checkout, "rev-parse", "refs/heads/main")).toBe(before);
@@ -134,6 +141,42 @@ describe("apply preflight — nightly", () => {
     expect(codes(await preflight(f, { guiDomain: async () => false }))).toContain("no-gui-domain");
   });
 
+  it("refuses unsupported layouts before git status can run a configured filter", async () => {
+    const f = setup();
+    f.git(f.checkout, "config", "filter.example.clean", "cat");
+    f.git(f.checkout, "config", "core.sparseCheckout", "true");
+    const seen: string[][] = [];
+    const env = f.env({ platform: "darwin" });
+    const recording = { ...env, git: (async (args, options) => { seen.push([...args]); return await env.git!(args, options); }) as typeof env.git };
+    const result = await preflight(f, { env: recording });
+    expect(codes(result).filter((code) => code === "checkout-unsupported-layout")).toHaveLength(2);
+    expect(seen.some((args) => args[0] === "status")).toBe(false);
+  });
+
+  it("refuses submodules at HEAD and at the target", async () => {
+    const f = setup();
+    f.publish("chore: add a submodule file", { ".gitmodules": "[submodule \"x\"]\n\tpath = x\n\turl = ./x\n" });
+    expect(codes(await preflight(f))).toEqual(["checkout-unsupported-layout"]);
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    expect(codes(await preflight(f))).toContain("checkout-unsupported-layout");
+  });
+
+  it("resolves tools for the pnpm version the TARGET pins", async () => {
+    const f = setup();
+    f.publish("chore: newer pnpm", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, packageManager: "pnpm@11.19.0" })}\n` });
+    const pins: string[] = [];
+    await preflight(f, { resolveTools: async (_checkout, pinned) => { pins.push(pinned); return TOOLS; } });
+    expect(pins).toEqual(["11.19.0"]);
+  });
+
+  it("serializes the target fetch with the update-check lock", async () => {
+    const f = setup();
+    f.publish("feat: newer main");
+    const paths = updatePaths(f.home);
+    const result = await withUpdateLock(paths.checkLockPath, "The update check", async () => await preflight(f, { lockWaitMs: 100 }));
+    expect(result).toMatchObject({ kind: "refused", refusals: [expect.objectContaining({ code: "target-unresolved", message: expect.stringContaining("retry shortly") })] });
+  });
+
   it("refuses missing tools", async () => {
     const f = setup();
     const result = await preflight(f, { resolveTools: async () => ({ code: "pnpm-version-mismatch", message: "pnpm 9.0.0 is installed but the checkout pins pnpm 11.18.0" }) });
@@ -144,7 +187,8 @@ describe("apply preflight — nightly", () => {
 describe("apply preflight — stable", () => {
   function release(f: UpdateFixture, version: string): string {
     const commit = f.commitIn(f.work, `release: ${version}`, { "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version })}\n` });
-    f.git(f.work, "tag", `v${version}`);
+    // Annotated, so "peeled" is real: the tag object differs from its commit.
+    f.git(f.work, "tag", "-a", "-m", `release ${version}`, `v${version}`);
     f.git(f.work, "push", "-q", "origin", "main", `v${version}`);
     return commit;
   }
@@ -156,7 +200,33 @@ describe("apply preflight — stable", () => {
     const result = await preflight(f, {}, "0.28.0");
     expect(result.kind).toBe("plan");
     if (result.kind === "plan") expect(result.plan).toMatchObject({ channel: "stable", targetCommit: tagCommit, targetVersion: "0.28.0", currentCommit: before });
+    expect(f.git(f.work, "rev-parse", "v0.28.0")).not.toBe(tagCommit);
     expect(f.git(f.checkout, "rev-parse", "refs/heads/main")).toBe(before);
+  });
+
+  it("accepts a detached HEAD only when it IS the upstream release it declares (retry after a stable apply)", async () => {
+    const f = setup("stable");
+    const tagCommit = release(f, "0.28.0");
+    // The state a stable apply leaves: detached at the release, no local tag.
+    f.git(f.checkout, "fetch", "-q", "--no-tags", "origin", "main");
+    f.git(f.checkout, "checkout", "-q", "--detach", tagCommit);
+    expect(() => f.git(f.checkout, "rev-parse", "--verify", "--quiet", "refs/tags/v0.28.0")).toThrow();
+    f.writeMarker(tagCommit);
+    expect((await preflight(f, {}, "0.28.0")).kind).toBe("already-built");
+    // Retry after a failed install (marker invalid): a plan to build in place.
+    rmSync(join(f.checkout, ".mono-agent-build.json"));
+    const retry = await preflight(f, {}, "0.28.0");
+    expect(retry).toMatchObject({ kind: "plan", plan: { currentCommit: tagCommit, targetCommit: tagCommit, currentBranch: null } });
+
+    // A detached commit that merely declares the version is not that release.
+    f.git(f.checkout, "checkout", "-q", "-b", "scratch");
+    const impostor = f.commitIn(f.checkout, "local: same version, other commit", { "notes.txt": "impostor\n" });
+    f.git(f.checkout, "checkout", "-q", "--detach", impostor);
+    expect(codes(await preflight(f, {}, "0.28.0"))).toEqual(["checkout-not-at-release"]);
+    // A named branch other than main is refused as such.
+    f.git(f.checkout, "checkout", "-q", "scratch");
+    const named = await preflight(f, {}, "0.28.0");
+    expect(named).toMatchObject({ kind: "refused", refusals: [expect.objectContaining({ code: "checkout-not-at-release", message: expect.stringContaining("`scratch`") })] });
   });
 
   it("refuses a tag whose package version differs", async () => {
@@ -191,7 +261,10 @@ describe("apply preflight — stable", () => {
 });
 
 describe("strict inventory", () => {
-  const base = { platform: "darwin" as const, homeDir: "/home/example", uid: 501, launchctl: async () => ({ code: 113, stdout: "", stderr: "" }) };
+  const base = {
+    platform: "darwin" as const, homeDir: "/home/example", uid: 501,
+    launchctl: async () => ({ code: 113, stdout: "", stderr: "" }), listLoadedLabels: async () => [] as string[],
+  };
 
   it("throws on a listing failure but treats an absent directory as an empty roster", async () => {
     await expect(collectUpdateInventory("/opt/example/dist/cli.js", {
@@ -207,8 +280,11 @@ describe("strict inventory", () => {
     })).services).toEqual([]);
   });
 
-  it("throws on truncation and on unknown ownership", async () => {
-    const many = Array.from({ length: 300 }, (_, index) => `com.example.item-${String(index)}.plist`);
+  it("throws on truncation of the managed namespaces only, and on unknown ownership", async () => {
+    // Unrelated LaunchAgents never count toward the refusing cap.
+    const unrelated = Array.from({ length: 300 }, (_, index) => `com.example.item-${String(index)}.plist`);
+    expect((await collectUpdateInventory("/opt/example/dist/cli.js", { ...base, strict: true, listDirectory: async () => unrelated })).services).toEqual([]);
+    const many = Array.from({ length: 300 }, (_, index) => `com.mono-agent-maintenance.item-${String(index)}.plist`);
     await expect(collectUpdateInventory("/opt/example/dist/cli.js", { ...base, strict: true, listDirectory: async () => many }))
       .rejects.toMatchObject({ code: "listing-truncated" });
     const unknown = collectUpdateInventory("/opt/example/dist/cli.js", {
@@ -217,5 +293,23 @@ describe("strict inventory", () => {
       readPlist: async () => { throw new Error("unreadable"); },
     });
     await expect(unknown).rejects.toMatchObject({ code: "unknown-ownership", services: [{ label: "com.mono-agent.example-0123abcd" }] });
+  });
+
+  it("refuses a loaded mono-agent job whose plist is gone, and a failed live listing", async () => {
+    const orphaned = collectUpdateInventory("/opt/example/dist/cli.js", {
+      ...base, strict: true, listDirectory: async () => ["com.example.other.plist"],
+      listLoadedLabels: async () => ["com.example.other", "com.mono-agent.alpha-0123abcd", "com.mono-agent-maintenance.alpha-0123abcd", "com.mono-agent-web", "com.apple.example"],
+    });
+    await expect(orphaned).rejects.toMatchObject({
+      code: "loaded-without-definition",
+      services: [{ label: "com.mono-agent-maintenance.alpha-0123abcd" }, { label: "com.mono-agent-web" }, { label: "com.mono-agent.alpha-0123abcd" }],
+    });
+    await expect(collectUpdateInventory("/opt/example/dist/cli.js", {
+      ...base, strict: true, listDirectory: async () => [], listLoadedLabels: async () => { throw new Error("launchctl list failed"); },
+    })).rejects.toMatchObject({ code: "listing-failed" });
+    // Status and the console never list the live domain.
+    expect((await collectUpdateInventory("/opt/example/dist/cli.js", {
+      ...base, listDirectory: async () => [], listLoadedLabels: async () => { throw new Error("must not be called"); },
+    })).services).toEqual([]);
   });
 });

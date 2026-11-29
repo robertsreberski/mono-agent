@@ -195,6 +195,8 @@ export interface UpdateServiceDetail {
   readonly cwd?: string;
   /** Loaded helper guard capability: null when its definition or runtime cannot be proven. */
   readonly helperSourceGuard?: boolean | null;
+  /** Strict (apply) inventory only: whether the agent's recovery helper job is loaded. */
+  readonly helperLoaded?: boolean;
 }
 
 export interface UpdateInventory {

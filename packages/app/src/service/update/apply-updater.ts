@@ -109,7 +109,7 @@ ${argsXml}
   <key>StandardErrorPath</key>
   <string>/dev/null</string>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
 </dict>
 </plist>
 `;
@@ -171,6 +171,10 @@ export type AdmissionResult =
  */
 export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionResult> {
   const { paths } = input;
+  if (input.plan !== undefined && (input.plan.restartMode !== input.restartMode
+    || input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath)) {
+    throw new Error("The apply plan does not belong to this admission.");
+  }
   const apply = applyPaths(paths);
   await ensurePrivateUpdatesDirectory(paths);
   try {
@@ -279,8 +283,16 @@ type CleanupResult =
   | { readonly kind: "cleaned" }
   | { readonly kind: "refused"; readonly detail: string };
 
+/**
+ * Ended means launchd says `not running`, shows no pid AND records a numeric
+ * `last exit code`. A job that is alive prints `(never exited)`, and a job
+ * bootstrapped a moment ago that has not spawned yet has no exit code at all;
+ * neither may be reconciled as dead.
+ */
 function isProvenEnded(probe: Extract<StrictLabelProbe, { state: "loaded" }>): boolean {
-  return probe.pid === undefined && /^\tstate = not running$/mu.test(probe.output);
+  return probe.pid === undefined
+    && /^\tstate = not running$/mu.test(probe.output)
+    && /^\tlast exit code = -?\d+(?:: .*)?$/mu.test(probe.output);
 }
 
 /** Caller holds the operation lock and has proven the journal terminal. */

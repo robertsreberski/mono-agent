@@ -17,10 +17,12 @@ import {
   readLaunchdField,
   serviceTarget,
   WEB_LAUNCHD_LABEL,
+  WEB_MAINTENANCE_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
 import type { LaunchctlResult } from "../launchd/launchd.js";
 import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
+import { APPLY_MAX_ROSTER } from "./apply-plan.js";
 import { runBoundedProcess } from "./bounded-process.js";
 import type {
   UpdateInventory,
@@ -76,9 +78,16 @@ export interface UpdateInventoryDeps {
    * Status and the console never set it.
    */
   readonly strict?: boolean;
+  /**
+   * Strict only: the labels loaded in this GUI domain (one bounded
+   * `launchctl list`). A loaded mono-agent job without its definition on
+   * disk is a refusal, so a deleted-but-loaded agent or helper can never be
+   * missing from the cohort.
+   */
+  readonly listLoadedLabels?: () => Promise<readonly string[]>;
 }
 
-export type StrictInventoryRefusalCode = "listing-failed" | "listing-truncated" | "unknown-ownership";
+export type StrictInventoryRefusalCode = "listing-failed" | "listing-truncated" | "unknown-ownership" | "loaded-without-definition";
 
 export class StrictInventoryRefusal extends Error {
   constructor(
@@ -200,10 +209,19 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   const allLabels = names
     .filter((name) => name.endsWith(".plist") && !name.startsWith("."))
     .map((name) => name.slice(0, -".plist".length));
-  if (input.strict === true && allLabels.length > MAX_PLISTS) {
-    throw new StrictInventoryRefusal("listing-truncated", `The LaunchAgents directory lists more than ${String(MAX_PLISTS)} plists; the roster would be incomplete.`);
+  let labels: readonly string[];
+  if (input.strict === true) {
+    // Unrelated LaunchAgents never count toward the cap that refuses.
+    labels = allLabels.filter(isManagedNamespaceLabel);
+    // Every service derives from at least one listed label, so a roster within
+    // this cap always fits the plan parser's limits (admission can persist it).
+    if (labels.length > APPLY_MAX_ROSTER) {
+      throw new StrictInventoryRefusal("listing-truncated", `The LaunchAgents directory lists more than ${String(APPLY_MAX_ROSTER)} mono-agent plists; the roster would be incomplete.`);
+    }
+    await reconcileLoadedLabels(input, labels);
+  } else {
+    labels = allLabels.slice(0, MAX_PLISTS);
   }
-  const labels = allLabels.slice(0, MAX_PLISTS);
   const agents = new Set<string>();
   for (const label of labels) {
     const agent = AGENT_LABEL.exec(label)?.[1] ?? HELPER_LABEL.exec(label)?.[1];
@@ -257,6 +275,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       label,
       plistPath: join(launchAgentsDir, `${label}.plist`),
       ...(reportCapability ? { helperSourceGuard: null } : {}),
+      ...(input.strict === true && assessed.helperLoaded !== undefined ? { helperLoaded: assessed.helperLoaded } : {}),
       ...(helper === undefined
         ? {}
         : { controllerCliPath: helper.controllerCliPath, configPath: helper.configPath, cwd: helper.agentCwd }),
@@ -322,12 +341,49 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   return { platform: "launchd", services, details };
 }
 
+function isManagedNamespaceLabel(label: string): boolean {
+  return AGENT_LABEL.test(label) || HELPER_LABEL.test(label)
+    || label === WEB_LAUNCHD_LABEL || label === WEB_MAINTENANCE_LAUNCHD_LABEL;
+}
+
+/** Strict: every loaded job in the managed namespaces must have its definition in the listing. */
+async function reconcileLoadedLabels(input: UpdateInventoryDeps, onDisk: readonly string[]): Promise<void> {
+  let loaded: readonly string[];
+  try {
+    loaded = await (input.listLoadedLabels ?? listLoadedLaunchdLabels)();
+  } catch {
+    throw new StrictInventoryRefusal("listing-failed", "The loaded launchd jobs could not be listed.");
+  }
+  const present = new Set(onDisk);
+  const orphans = [...new Set(loaded.filter((label) => isManagedNamespaceLabel(label) && !present.has(label)))].sort();
+  if (orphans.length > 0) {
+    throw new StrictInventoryRefusal("loaded-without-definition",
+      "Some mono-agent jobs are loaded in launchd but their LaunchAgent plist is missing; stop them (or restore their plists) first.",
+      orphans.map((label) => ({ label, reason: "loaded without a LaunchAgent plist" })));
+  }
+}
+
+/** One bounded, read-only `launchctl list` of this GUI domain's labels. */
+async function listLoadedLaunchdLabels(): Promise<readonly string[]> {
+  const listed = await runBoundedProcess("/bin/launchctl", ["list"], {
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" }, timeoutMs: PRINT_TIMEOUT_MS, maxOutputBytes: 4 * 1024 * 1024,
+  });
+  if (listed.code !== 0 || listed.timedOut || listed.truncated) throw new Error("launchctl list failed");
+  const lines = listed.stdout.split("\n");
+  if (!/^PID\tStatus\tLabel$/u.test(lines[0] ?? "")) throw new Error("unexpected launchctl list header");
+  return lines.slice(1).flatMap((line) => {
+    const label = line.split("\t")[2];
+    return label === undefined || label.length === 0 ? [] : [label];
+  });
+}
+
 interface AgentAssessment {
   readonly ownership: UpdateServiceOwnership;
   readonly evidence: "loaded" | "on-disk";
   readonly reason: string;
   readonly helper?: HelperDefinition;
   readonly loadedHelper?: HelperDefinition;
+  readonly helperLoaded?: boolean;
 }
 
 async function loadedHelperSourceGuard(helper: HelperDefinition, homeDir: string, signal: AbortSignal): Promise<boolean | null> {
@@ -410,6 +466,7 @@ async function assessAgent(input: {
     reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (${diskOnly})`,
     helper,
     ...(loadedHelper === undefined ? {} : { loadedHelper }),
+    helperLoaded: helperState.state === "loaded",
   };
 }
 

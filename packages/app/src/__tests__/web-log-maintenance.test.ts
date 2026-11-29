@@ -1,5 +1,10 @@
-import { webPrintFixture } from "./fixtures/launchd-worker-print.js";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
+
+import { webPrintFixture } from "./fixtures/launchd-worker-print.js";
 
 import type { LaunchdLogMaintenanceDeps } from "../service/background/log-maintenance-types.js";
 import {
@@ -8,7 +13,10 @@ import {
   WEB_MAINTENANCE_LAUNCHD_LABEL,
   webMaintenanceCalendarMinute,
 } from "../service/launchd/launchd.js";
+import { inspectLaunchdLogs } from "../service/launchd/launchd-logs.js";
 import type { LaunchdLogInspection, LaunchdLogMaintenanceIntent } from "../service/launchd/launchd-logs.js";
+import { logPermissionRepairNeeded } from "../service/launchd/launchd-maintenance-activity.js";
+import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 import { managedWebLogMaintenanceEnvironment } from "../service/launchd/managed-web-maintenance-environment.js";
 import { runWebLogMaintenanceCommand } from "../service/web/web-log-maintenance.js";
 import type { WebLogMaintenanceStatus } from "../service/web/web-log-maintenance-status.js";
@@ -49,6 +57,7 @@ function harness(options: {
   readonly pendingIntent?: LaunchdLogMaintenanceIntent;
   readonly workerInitiallyLoaded?: boolean;
   readonly lockAvailable?: boolean;
+  readonly inspection?: LaunchdLogInspection;
 } = {}) {
   let workerLoaded = options.workerInitiallyLoaded ?? true;
   let workerPid = 700;
@@ -86,7 +95,7 @@ function harness(options: {
     now: () => { clock += 250; return clock; },
     sleep: async () => undefined,
     stderr: () => undefined,
-    inspectLaunchdLogs: async () => inspection(options.coreNeedsMaintenance ?? true),
+    inspectLaunchdLogs: async () => options.inspection ?? inspection(options.coreNeedsMaintenance ?? true),
     rotateStoppedLaunchdLogs: rotate,
     readLaunchdLogMaintenanceIntent: async () => intent,
     beginLaunchdLogMaintenanceIntent: async (_paths, next) => { intent = next; },
@@ -166,6 +175,47 @@ function harness(options: {
     },
   };
 }
+
+describe("first helper pass after a fresh console start", () => {
+  // launchd creates a job's StandardOutPath/StandardErrorPath itself when they
+  // do not exist, with mode 0644 (no Umask key in the plist). The owner-only
+  // log policy classifies those as "repairable", and permission repair is an
+  // immediate override: the helper's first RunAtLoad pass stops the console,
+  // repairs the modes and bootstraps it again — one restart, ~dispersion
+  // seconds after `web start` (see RESULT.md for run 2 of the fixture harness).
+  it("restarts the console exactly when launchd-created 0644 logs need permission repair", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-webfirst-")));
+    try {
+      const paths = managedWebPaths(home).launchd;
+      for (const directory of [join(home, ".mono-agent"), join(home, ".mono-agent", "web"), paths.logDir]) {
+        mkdirSync(directory, { mode: 0o700 });
+        chmodSync(directory, 0o700);
+      }
+      for (const file of [paths.stdoutPath, paths.stderrPath]) {
+        writeFileSync(file, "started\n");
+        chmodSync(file, 0o644);
+      }
+      const fresh = await inspectLaunchdLogs(paths);
+      expect(fresh).toMatchObject({ canMaintain: true, needsMaintenance: true, sharedDirectoryNeedsMaintenance: false });
+      expect(fresh.stdout.files[0]).toMatchObject({ state: "repairable", bytes: 8 });
+      expect(logPermissionRepairNeeded(fresh)).toBe(true);
+      const test = harness({ inspection: fresh });
+      await runWebLogMaintenanceCommand({ expectedManagedRuntimeLaunch: PROOF, expectedWebPlistIdentity: IDENTITY }, test.deps);
+      expect(test.calls.some((args) => args[0] === "bootout" && args.join(" ").includes(WEB_LAUNCHD_LABEL))).toBe(true);
+      expect(test.calls.some((args) => args[0] === "bootstrap")).toBe(true);
+
+      // Owner-only files (what any later start finds): no maintenance, no restart.
+      for (const file of [paths.stdoutPath, paths.stderrPath]) chmodSync(file, 0o600);
+      const settled = await inspectLaunchdLogs(paths);
+      expect(settled.needsMaintenance).toBe(false);
+      const quiet = harness({ inspection: settled });
+      await runWebLogMaintenanceCommand({ expectedManagedRuntimeLaunch: PROOF, expectedWebPlistIdentity: IDENTITY }, quiet.deps);
+      expect(quiet.calls.some((args) => args[0] === "bootout" || args[0] === "bootstrap")).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("runWebLogMaintenanceCommand", () => {
   it("authenticates the helper, rotates under the web lock, restores a live worker, and clears intent", async () => {

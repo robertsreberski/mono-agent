@@ -7,7 +7,7 @@ import {
   runHostUpdateCheck,
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
-import { readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
+import { buildFailureEffect, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
 import type { ApplyOperationSummary } from "../../service/update/apply-journal.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
 import { updatePaths } from "../../service/update/policy.js";
@@ -274,7 +274,7 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
   for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}`);
   if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
   if (summary.state === "terminal" && summary.result === "failed" && summary.lastFailedStep !== undefined) {
-    lines.push("  The checkout was left where the build stopped, with an invalid build marker; running services were not touched.");
+    lines.push(`  ${buildFailureEffect(summary.lastFailedStep)}`);
     lines.push("  Recover by running apply again (it rebuilds in place) or by running `pnpm install --frozen-lockfile && pnpm run build` in the checkout.");
   }
   if (summary.state === "submitting" || (summary.state === "terminal" && summary.result === "failed")) {

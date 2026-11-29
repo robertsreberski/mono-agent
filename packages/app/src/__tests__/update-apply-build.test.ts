@@ -1,12 +1,16 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { buildChildEnvironment, runApplyBuild } from "../service/update/apply-build.js";
+import { buildChildEnvironment, reproveApplyPlan, runApplyBuild, runPlannedApply } from "../service/update/apply-build.js";
 import type { ApplyBuildDeps, BuildCommandRunner } from "../service/update/apply-build.js";
 import { clearUpdateHold, readUpdateHoldRecord } from "../service/update/apply-hold.js";
-import { APPLY_JOURNAL_SCHEMA } from "../service/update/apply-journal.js";
+import { APPLY_JOURNAL_SCHEMA, buildFailureEffect, readApplyJournal, writeApplyJournal } from "../service/update/apply-journal.js";
+import { mutateApplyJournalLocked } from "../service/update/apply-updater.js";
+import { inspectMaintenanceSource } from "../service/update/maintenance-source.js";
+import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
+import { launchdPathsFor } from "../service/launchd/launchd.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan } from "../service/update/apply-plan.js";
 import { runApplyPreflight } from "../service/update/apply-preflight.js";
@@ -191,6 +195,8 @@ describe("in-place build — nightly", () => {
     const mismatch = { calls: [] } as Observed;
     expect(await runApplyBuild(deps(f, await planFor(f), mismatch, { run: fakePnpm(f, mismatch, { markerCommit: before }) })))
       .toMatchObject({ ok: false, step: "attest", detail: "the build marker attests a different commit" });
+    // Not invalidated: a truthful complete build is left where it is (R3); attestation just refuses it.
+    expect((await readBuildAttestation(f.checkout)).attestation).toMatchObject({ state: "attested", commit: before });
   });
 
   it("re-attests an already-built plan without running pnpm", async () => {
@@ -253,5 +259,183 @@ describe("hold file stays outside the checkout", () => {
     f.publish("feat: newer main");
     await runApplyBuild(deps(f, await planFor(f), { calls: [] }));
     expect(readFileSync(join(f.home, ".mono-agent", "updates", "apply-hold.json"), "utf8")).toContain(f.checkout);
+  });
+});
+
+describe("in-place build — corrections", () => {
+  const opLabel = "com.mono-agent.alpha-0123abcd";
+  const agentPlan = async (f: UpdateFixture): Promise<ApplyPlan> =>
+    ({ ...await planFor(f), cohort: [{ id: "a", kind: "agent" as const, label: opLabel, helperSourceGuard: true }] });
+
+  /** A real on-disk journal (operation lock and all), optionally rejecting the Nth mutation once. */
+  async function diskJournal(f: UpdateFixture, plan: ApplyPlan, rejectCall?: number) {
+    const paths = updatePaths(f.home);
+    await writeApplyJournal(paths, runningJournal(plan));
+    let calls = 0;
+    const mutate = async (change: (journal: ApplyJournal) => ApplyJournal): Promise<ApplyJournal> => {
+      calls += 1;
+      if (calls === rejectCall) throw new Error("injected journal write failure");
+      return await mutateApplyJournalLocked(paths, plan.operationId, change, 2_000);
+    };
+    return { paths, mutate };
+  }
+
+  it("passes mutation-safe git config and never overwrites an ignored file the target starts tracking", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    const before = f.git(f.checkout, "rev-parse", "HEAD");
+    f.publish("feat: track local.conf", { "local.conf": "upstream\n" });
+    writeFileSync(join(f.checkout, ".git", "info", "exclude"), "local.conf\n");
+    writeFileSync(join(f.checkout, "local.conf"), "owner's only copy\n");
+    const seen: string[][] = [];
+    const git = f.env().git!;
+    const run = deps(f, await planFor(f), { calls: [] }, { git: async (args, options) => { seen.push([...args]); return await git(args, options); } });
+    expect(await runApplyBuild(run)).toMatchObject({ ok: false, step: "checkout" });
+    expect(readFileSync(join(f.checkout, "local.conf"), "utf8")).toBe("owner's only copy\n");
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(before);
+    const merge = seen.find((args) => args.includes("merge"))!;
+    expect(merge.slice(0, 4)).toEqual(["-c", "merge.autostash=false", "-c", "submodule.recurse=false"]);
+    expect(merge).toContain("--no-overwrite-ignore");
+  });
+
+  it("re-proves the exact checkout after a real competing drain and under the build lock", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    const before = f.git(f.checkout, "rev-parse", "HEAD");
+    f.writeMarker(before);
+    f.publish("feat: newer main");
+    const plan = await agentPlan(f);
+    const { paths, mutate } = await diskJournal(f, plan);
+    const agent = { label: opLabel, paths: launchdPathsFor(opLabel, f.home) };
+    const competitor = await acquireFilesystemLifecycleLock(agent, { purpose: "lifecycle" });
+    expect(competitor).toBeDefined();
+    let drained = false;
+    const final = runPlannedApply({
+      ...deps(f, plan, { calls: [] }),
+      mutate,
+      drain: async (label, timeoutMs) => {
+        const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, f.home) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
+        drained = release !== undefined;
+        await release?.();
+        return drained;
+      },
+    });
+    // While the updater waits on the helper's lock: the hold is already written, and the owner switches branch (same commit).
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("valid");
+    f.git(f.checkout, "checkout", "-q", "-b", "elsewhere");
+    await competitor!();
+    const journal = await final;
+    expect(drained).toBe(true);
+    expect(journal).toMatchObject({ state: "terminal", outcome: { result: "failed" } });
+    expect(journal.phases.find((entry) => entry.name === "build:failed")?.detail).toBe("verify-plan: the checkout's branch changed since the preflight");
+    expect(journal.outcome?.detail).toContain("Nothing was changed");
+    const onDisk = await readApplyJournal(paths);
+    expect(onDisk.kind === "valid" && onDisk.journal.state).toBe("terminal");
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
+    expect(existsSync(join(f.checkout, ".mono-agent-build.lock"))).toBe(false);
+    // Nothing was touched: the old marker still attests the old commit; neither branch moved.
+    expect((await readBuildAttestation(f.checkout)).attestation).toMatchObject({ state: "attested", commit: before });
+    expect(f.git(f.checkout, "rev-parse", "refs/heads/main")).toBe(before);
+    expect(f.git(f.checkout, "rev-parse", "refs/heads/elsewhere")).toBe(before);
+  });
+
+  it("ends deliberately when a journal write fails after a successful git step: lock released, hold cleared, helper guard refuses", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const target = f.publish("feat: newer main");
+    const plan = await planFor(f);
+    // Mutations: 1 verified-plan, 2 hold, 3 checkout (rejected), 4 terminal.
+    const { paths, mutate } = await diskJournal(f, plan, 3);
+    const journal = await runPlannedApply({ ...deps(f, plan, { calls: [] }), mutate });
+    expect(journal.state).toBe("terminal");
+    expect(journal.phases.find((entry) => entry.name === "build:failed")?.detail).toBe("checkout: injected journal write failure");
+    expect(journal.outcome?.detail).toContain("invalid build marker");
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(target);
+    expect(existsSync(join(f.checkout, ".mono-agent-build.lock"))).toBe(false);
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
+    expect((await readBuildAttestation(f.checkout)).attestation).toEqual({ state: "unattested", reason: "missing" });
+    expect(await inspectMaintenanceSource(join(f.packageRoot, "dist", "cli.js"), f.home)).toMatchObject({ kind: "unavailable", reason: "build marker missing" });
+  });
+
+  it("fails the build step when the checkout changes during install, and names a foreign complete build at attestation without removing it", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    const before = f.git(f.checkout, "rev-parse", "HEAD");
+    f.publish("feat: newer main");
+    const moving: BuildCommandRunner = async (argv, options) => {
+      if (argv[2] === "install") f.git(f.checkout, "checkout", "-q", "--detach", before);
+      return await fakePnpm(f, { calls: [] })(argv, options);
+    };
+    const first = await runApplyBuild(deps(f, await planFor(f), { calls: [] }, { run: moving }));
+    expect(first).toMatchObject({ ok: false, step: "build" });
+    expect(first.ok === false && first.detail).toContain("the checkout was changed during the update");
+
+    // During the build: the owner checks out B and the root build truthfully attests B.
+    f.git(f.checkout, "checkout", "-q", "main");
+    await clearUpdateHold(updatePaths(f.home), "op-0123456789");
+    const other = f.commitIn(f.work, "feat: other", {});
+    f.git(f.work, "push", "-q", "origin", "main");
+    f.git(f.checkout, "fetch", "-q", "origin", "main");
+    const plan = await planFor(f);
+    const switching: BuildCommandRunner = async (argv, options) => {
+      if (argv[2] === "run") f.git(f.checkout, "checkout", "-q", "--detach", before);
+      return await fakePnpm(f, { calls: [] })(argv, options);
+    };
+    const second = await runApplyBuild(deps(f, plan, { calls: [] }, { run: switching }));
+    expect(plan.targetCommit).toBe(other);
+    expect(second).toMatchObject({ ok: false, step: "attest", detail: `the checkout was changed during the update; it now holds a complete build of ${before.slice(0, 12)}` });
+    expect((await readBuildAttestation(f.checkout)).attestation).toMatchObject({ state: "attested", commit: before, sourceState: "clean" });
+  });
+
+  it("treats a timeout as a failure even with exit code 0", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.publish("feat: newer main");
+    const run: BuildCommandRunner = async () => ({ code: 0, stdout: "", stderr: "", timedOut: true, truncated: false });
+    expect(await runApplyBuild(deps(f, await planFor(f), { calls: [] }, { run }))).toMatchObject({ ok: false, step: "install", detail: expect.stringContaining("timed out") });
+  });
+
+  it.skipIf(process.platform === "win32")("a stop signal kills the active child's process group and fails the step", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.publish("feat: newer main");
+    const stop = new AbortController();
+    let grandchild = 0;
+    const run: BuildCommandRunner = async (_argv, options) => {
+      setTimeout(() => stop.abort(), 300);
+      const result = await runBoundedProcess("/bin/sh", ["-c", "sleep 30 & echo $!; wait"], { ...options, env: { PATH: "/usr/bin:/bin" } });
+      grandchild = Number(result.stdout.trim());
+      return result;
+    };
+    const started = Date.now();
+    const result = await runApplyBuild(deps(f, await planFor(f), { calls: [] }, { run, signal: stop.signal }));
+    expect(result).toMatchObject({ ok: false, step: "install", detail: expect.stringContaining("told to stop") });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Number.isSafeInteger(grandchild) && grandchild > 0).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(() => process.kill(grandchild, 0)).toThrow();
+    expect(existsSync(join(f.checkout, ".mono-agent-build.lock"))).toBe(false);
+  });
+
+  it("re-checks the version the pinned stable SHA declares", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.publish("feat: newer main");
+    const plan = await planFor(f);
+    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...plan, channel: "stable", targetVersion: "9.9.9" }))
+      .toBe("the update policy changed since the preflight");
+    f.writePolicy({ channel: "stable" });
+    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...plan, channel: "stable", targetVersion: "9.9.9", currentBranch: "main" }))
+      .toBe("the target commit does not declare the pinned release version");
+  });
+});
+
+describe("status text is true per failed step", () => {
+  it("says untouched before marker invalidation and invalid marker after", () => {
+    for (const step of ["verify-plan", "hold", "drain", "lock"]) expect(buildFailureEffect(`${step}: x`)).toContain("Nothing was changed");
+    for (const step of ["checkout", "install", "build"]) expect(buildFailureEffect(`${step}: x`)).toContain("invalid build marker");
+    expect(buildFailureEffect("attest: x")).toContain("not attested");
   });
 });

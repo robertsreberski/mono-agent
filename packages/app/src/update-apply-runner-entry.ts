@@ -102,7 +102,7 @@ async function authenticatedRun(
   }
   note("authenticated; journal running");
   if (running.plan !== undefined) {
-    return await planRun(running.plan, paths, homeDir, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
+    return await planRun(running.plan, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
   }
   // PHASE-1 HARNESS PATH ONLY (target: null): replace the web console from the
   // runner's own closure. By the end of 3b the runner has no harness-only branch.
@@ -136,6 +136,7 @@ async function authenticatedRun(
     isAlive: (pid) => {
       try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
     },
+    processStartedAt: async (pid) => (await readProcessIncarnation(pid))?.processStartId,
     fetchServedBuild: async (host, port) => {
       try {
         const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
@@ -179,54 +180,79 @@ if (process.argv[1] !== undefined && basename(process.argv[1]) === UPDATE_APPLY_
     });
 }
 
-/** Phase 2: build in place, then end the operation (service cutover arrives in phase 3). */
+/**
+ * Phase 2: build in place, then end the operation (service cutover arrives in
+ * phase 3). SIGTERM/SIGINT/SIGHUP (e.g. launchd booting the updater out)
+ * abort the active child's process group; the step then fails and the journal
+ * still ends deliberately.
+ */
 async function planRun(
   plan: import("./service/update/apply-plan.js").ApplyPlan,
   paths: import("./service/update/policy.js").UpdatePaths,
   homeDir: string,
+  uid: number,
   note: (message: string) => void,
   mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>,
 ): Promise<number> {
-  const [{ runApplyBuild }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { acquireFilesystemLifecycleLock }, { launchdPathsFor }, { withApplyPhase, boundedDetail }] = await Promise.all([
+  const [
+    { runPlannedApply }, { applyRosterFromInventory }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess },
+    { acquireFilesystemLifecycleLock }, { launchdPathsFor }, { collectUpdateInventory, createLaunchctlPrinter }, { defaultInventorySources },
+  ] = await Promise.all([
     import("./service/update/apply-build.js"),
+    import("./service/update/apply-preflight.js"),
     import("./service/update/git.js"),
     import("./service/update/bounded-process.js"),
     import("./service/launchd/launchd-lifecycle-lock.js"),
     import("./service/launchd/launchd.js"),
-    import("./service/update/apply-journal.js"),
+    import("./service/update/inventory.js"),
+    import("./service/update/host-update.js"),
   ]);
-  const now = (): Date => new Date();
-  const logged = async (change: Parameters<typeof mutate>[0]) => {
-    const next = await mutate(change);
-    note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
-    return next;
+  const stop = new AbortController();
+  const onSignal = (signal: NodeJS.Signals): void => {
+    note(`received ${signal}; stopping the active step`);
+    stop.abort();
   };
-  const result = await runApplyBuild({
-    paths,
-    plan,
-    now,
-    homeDir,
-    note,
-    mutate: logged,
-    git: createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir)),
-    run: async (argv, options) => await runBoundedProcess(argv[0]!, argv.slice(1), options),
-    drain: async (label, timeoutMs) => {
-      const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, homeDir) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
-      if (release === undefined) return false;
-      await release();
-      return true;
-    },
-  });
-  const at = now().toISOString();
-  const final = await logged((journal) => {
-    const phased = result.ok ? journal : withApplyPhase(journal, "build:failed", at, {}, `${result.step}: ${result.detail}`);
-    return withApplyPhase(phased, "terminal", at, {
-      state: "terminal",
-      outcome: result.ok
-        ? { result: "succeeded", at, detail: result.built ? "built in place; services are not restarted in this version" : "already built; services are not restarted in this version" }
-        : { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. The checkout was left where it stopped with an invalid build marker; running services were not touched. Run apply again or build manually.`) },
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, onSignal);
+  try {
+    const logged = async (change: Parameters<typeof mutate>[0]) => {
+      const next = await mutate(change);
+      note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
+      return next;
+    };
+    const final = await runPlannedApply({
+      paths,
+      plan,
+      now: () => new Date(),
+      homeDir,
+      note,
+      mutate: logged,
+      signal: stop.signal,
+      git: createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir), stop.signal),
+      run: async (argv, options) => await runBoundedProcess(argv[0]!, argv.slice(1), options),
+      roster: async () => {
+        try {
+          const inventory = await collectUpdateInventory(plan.controllerCli, {
+            ...defaultInventorySources(homeDir, {}, uid),
+            platform: process.platform, homeDir, uid, launchctl: createLaunchctlPrinter(undefined, stop.signal),
+            includeHelperCapabilities: true, strict: true, signal: stop.signal,
+          });
+          const assessed = applyRosterFromInventory(inventory);
+          return assessed.refusals.length > 0 ? assessed.refusals.map((refusal) => refusal.message).join(" ") : assessed.roster;
+        } catch (error) {
+          return `the service roster could not be re-read completely: ${errorText(error)}`;
+        }
+      },
+      drain: async (label, timeoutMs) => {
+        const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, homeDir) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
+        if (release === undefined) return false;
+        await release();
+        return true;
+      },
     });
-  });
-  note(`outcome ${final.outcome?.result ?? "none"}`);
-  return result.ok ? 0 : 1;
+    note(`outcome ${final.outcome?.result ?? "none"}`);
+    return final.outcome?.result === "succeeded" ? 0 : 1;
+  } finally {
+    for (const signal of signals) process.off(signal, onSignal);
+  }
 }

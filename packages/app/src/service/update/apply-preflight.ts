@@ -1,12 +1,12 @@
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, open, readFile, realpath, statfs } from "node:fs/promises";
+import { access, lstat, open, realpath, statfs } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
 import { readApplyJournal } from "./apply-journal.js";
 import type { ApplyRestartMode } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
-import type { ApplyPlan, ApplyPlanService, ApplyPlanTools } from "./apply-plan.js";
+import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools } from "./apply-plan.js";
 import { describeBuildLock, inspectBuildLock } from "./build-lock.js";
 import {
   fetchPrivateRef,
@@ -22,7 +22,8 @@ import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall, readBuildAttestation } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
-import { readUpdatePolicy, updatePaths } from "./policy.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
+import type { UpdateInventory } from "./types.js";
 import { compareSemver, isExactSemver } from "./semver.js";
 import { APP_PACKAGE_NAME, DEFAULT_NPM_REGISTRY, DEFAULT_TRUSTED_UPSTREAMS } from "./upstream.js";
 
@@ -36,6 +37,8 @@ import { APP_PACKAGE_NAME, DEFAULT_NPM_REGISTRY, DEFAULT_TRUSTED_UPSTREAMS } fro
 
 export const APPLY_MAIN_REF = `${UPDATE_PRIVATE_REF_PREFIX}apply/main`;
 export const APPLY_STABLE_REF = `${UPDATE_PRIVATE_REF_PREFIX}apply/stable`;
+/** The release a detached checkout claims to be (stable retry). */
+export const APPLY_RELEASE_REF = `${UPDATE_PRIVATE_REF_PREFIX}apply/release`;
 
 export type ApplyRefusalCode =
   | "unsupported-platform"
@@ -52,6 +55,7 @@ export type ApplyRefusalCode =
   | "checkout-dirty"
   | "checkout-not-on-main"
   | "checkout-not-at-release"
+  | "checkout-unsupported-layout"
   | "build-lock-present"
   | "apply-hold-present"
   | "apply-operation-pending"
@@ -98,7 +102,10 @@ export interface ApplyPreflightInput {
   readonly restartMode: ApplyRestartMode;
   /** Tests: a fixed approved endpoint (otherwise resolved from the checkout's origin). */
   readonly upstream?: UpstreamResolution;
-  readonly resolveTools?: (checkout: string) => Promise<ApplyPlanTools | ApplyRefusal>;
+  /** Resolve the build tools for the pnpm version the TARGET commit pins. */
+  readonly resolveTools?: (checkout: string, pinnedPnpm: string) => Promise<ApplyPlanTools | ApplyRefusal>;
+  /** Wait for the update-check lock (fetch/resolve serialization). */
+  readonly lockWaitMs?: number;
   readonly freeBytes?: (path: string) => Promise<{ readonly device: string; readonly free: number }>;
   readonly guiDomain?: () => Promise<boolean>;
 }
@@ -161,8 +168,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const attestation = (await readBuildAttestation(checkout)).attestation;
 
   // Strict cohort.
-  const cohort: ApplyPlanService[] = [];
-  const managedElsewhere: string[] = [];
+  let roster: ApplyRoster | undefined;
   try {
     const inventory = await collectUpdateInventory(install.cliPath, {
       ...env.inventory,
@@ -174,24 +180,9 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
       strict: true,
       ...(env.signal === undefined ? {} : { signal: env.signal }),
     });
-    const notCapable: string[] = [];
-    const capabilityUnknown: string[] = [];
-    inventory.services.forEach((service, index) => {
-      const detail = inventory.details[index]!;
-      if (service.ownership === "managed-elsewhere") { managedElsewhere.push(detail.label); return; }
-      const guard = service.kind === "agent" ? detail.helperSourceGuard ?? null : null;
-      if (service.kind === "agent" && guard === false) notCapable.push(detail.label);
-      if (service.kind === "agent" && guard === null) capabilityUnknown.push(detail.label);
-      cohort.push({ id: service.id, kind: service.kind, label: detail.label, helperSourceGuard: guard });
-    });
-    if (notCapable.length > 0) {
-      refusals.push(refusal("helper-not-guard-capable",
-        "These agents' recovery helpers predate the build guard; restart each once with `mono-agent restart` (from its folder), then retry.", notCapable));
-    }
-    if (capabilityUnknown.length > 0) {
-      refusals.push(refusal("helper-capability-unknown",
-        "The recovery helper of these agents could not be verified (not loaded or not readable in time); restart each once, then retry.", capabilityUnknown));
-    }
+    const assessed = applyRosterFromInventory(inventory);
+    roster = assessed.roster;
+    refusals.push(...assessed.refusals);
   } catch (error) {
     if (error instanceof StrictInventoryRefusal) {
       refusals.push(refusal("inventory-incomplete", `${error.message} Apply needs a complete roster.`, error.services.map((service) => service.label)));
@@ -199,10 +190,6 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
       refusals.push(refusal("inventory-incomplete", "The launchd roster could not be read completely; retry shortly."));
     }
   }
-
-  // Tools.
-  const tools = await (input.resolveTools ?? defaultResolveTools)(checkout);
-  if ("code" in tools) refusals.push(tools);
 
   // Disk space.
   const free = input.freeBytes ?? defaultFreeBytes;
@@ -224,16 +211,43 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   // Checkout state (read-only: GIT_OPTIONAL_LOCKS=0 keeps status from refreshing the index).
   const state = await inspectCheckout(git, checkout);
   refusals.push(...state.refusals);
-  if (state.head === undefined) return { kind: "refused", refusals };
-  if (channel === "nightly" && state.branch !== "main") {
-    refusals.push(refusal("checkout-not-on-main", "Nightly applies fast-forward local `main`; check out `main` first."));
+  if (state.head === undefined || state.ref === undefined || state.identity === undefined) return { kind: "refused", refusals };
+  if (channel === "nightly" && !(state.ref.kind === "branch" && state.ref.ref === MAIN_REF)) {
+    refusals.push(refusal("checkout-not-on-main", state.ref.kind === "branch"
+      ? `Nightly applies fast-forward local \`main\`; the checkout is on \`${shortRef(state.ref.ref)}\`. Check out \`main\` first.`
+      : "Nightly applies fast-forward local `main`; the checkout is detached. Check out `main` first."));
   }
 
-  // Target.
-  const target = await resolveTarget(input, git, checkout, channel, policy?.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS,
-    policy?.registry ?? DEFAULT_NPM_REGISTRY, state);
+  // Target: fetch and resolve under the update-check lock, so two preflights
+  // (or a preflight and `update check`) never interleave on the private refs.
+  // After resolution only peeled SHAs are used.
+  let target: TargetResult;
+  try {
+    await ensurePrivateUpdatesDirectory(paths);
+    target = await withUpdateLock(paths.checkLockPath, "The update check", async () => await resolveTarget(input, git, checkout, channel,
+      policy?.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS, policy?.registry ?? DEFAULT_NPM_REGISTRY, state), input.lockWaitMs);
+  } catch (error) {
+    if (!(error instanceof UpdateLockBusyError)) throw error;
+    target = { refusals: [refusal("target-unresolved", "Another update check or apply preflight is running; retry shortly.")] };
+  }
   if ("refusals" in target) refusals.push(...target.refusals);
-  if (refusals.length > 0 || "refusals" in target || "code" in tools) return { kind: "refused", refusals };
+
+  // Layout at the target, then tools pinned by the TARGET (that is what gets installed).
+  let tools: ApplyPlanTools | undefined;
+  if (!("refusals" in target)) {
+    if (await hasSubmodules(git, checkout, target.commit)) {
+      refusals.push(refusal("checkout-unsupported-layout", "The target commit contains submodules (.gitmodules); apply does not update submodules."));
+    }
+    const pinned = await pnpmPinAt(git, checkout, target.commit);
+    if (pinned === undefined) {
+      refusals.push(refusal("tool-unavailable", "The target commit does not pin a pnpm version (root package.json packageManager)."));
+    } else {
+      const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned);
+      if ("code" in resolved) refusals.push(resolved);
+      else tools = resolved;
+    }
+  }
+  if (refusals.length > 0 || "refusals" in target || tools === undefined || roster === undefined) return { kind: "refused", refusals };
 
   const alreadyBuilt = state.head === target.commit && attestation.state === "attested"
     && attestation.commit === target.commit && attestation.sourceState === "clean";
@@ -241,25 +255,83 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     schema: "mono-agent.update-apply-plan.v1",
     operationId: input.operationId,
     checkoutPath: checkout,
+    checkoutIdentity: state.identity,
+    controllerCli: install.cliPath,
     channel,
     targetCommit: target.commit,
     ...(target.version === undefined ? {} : { targetVersion: target.version }),
     currentCommit: state.head,
-    currentBranch: state.branch === "main" ? "main" : null,
+    currentBranch: state.ref.kind === "branch" && state.ref.ref === MAIN_REF ? "main" : null,
     alreadyBuilt,
     tools,
-    cohort,
-    managedElsewhere,
+    cohort: roster.cohort,
+    managedElsewhere: roster.managedElsewhere,
+    notRunning: roster.notRunning,
     restartMode: input.restartMode,
   };
   return alreadyBuilt ? { kind: "already-built", plan } : { kind: "plan", plan };
 }
 
+/** The roster lists a plan pins; the runner re-derives and compares them at the hold. */
+export interface ApplyRoster {
+  readonly cohort: readonly ApplyPlanService[];
+  readonly managedElsewhere: readonly string[];
+  readonly notRunning: readonly string[];
+}
+
+/**
+ * Cohort policy. Guard capability is required only of LOADED helpers: an
+ * owned agent with no loaded job is excluded (it uses the new build when it
+ * starts); a loaded main job without a loaded helper is included (there is
+ * no helper to protect against); a loaded helper whose capability is false
+ * or unreadable is a refusal. The console is always included.
+ */
+export function applyRosterFromInventory(inventory: UpdateInventory): { readonly roster: ApplyRoster; readonly refusals: readonly ApplyRefusal[] } {
+  const cohort: ApplyPlanService[] = [];
+  const managedElsewhere: string[] = [];
+  const notRunning: string[] = [];
+  const notCapable: string[] = [];
+  const capabilityUnknown: string[] = [];
+  inventory.services.forEach((service, index) => {
+    const detail = inventory.details[index]!;
+    if (service.ownership === "managed-elsewhere") { managedElsewhere.push(detail.label); return; }
+    if (service.kind !== "agent") {
+      cohort.push({ id: service.id, kind: service.kind, label: detail.label, helperSourceGuard: null });
+      return;
+    }
+    const helperLoaded = detail.helperLoaded === true;
+    if (!helperLoaded && service.loaded === false) { notRunning.push(detail.label); return; }
+    if (!helperLoaded) {
+      cohort.push({ id: service.id, kind: "agent", label: detail.label, helperSourceGuard: null });
+      return;
+    }
+    const guard = detail.helperSourceGuard ?? null;
+    if (guard === false) notCapable.push(detail.label);
+    else if (guard === null) capabilityUnknown.push(detail.label);
+    else cohort.push({ id: service.id, kind: "agent", label: detail.label, helperSourceGuard: true });
+  });
+  const refusals: ApplyRefusal[] = [];
+  if (notCapable.length > 0) {
+    refusals.push(refusal("helper-not-guard-capable",
+      "These agents' recovery helpers predate the build guard; restart each once with `mono-agent restart` (from its folder), then retry.", notCapable));
+  }
+  if (capabilityUnknown.length > 0) {
+    refusals.push(refusal("helper-capability-unknown",
+      "The loaded recovery helper of these agents could not be verified in time; retry, or restart each once.", capabilityUnknown));
+  }
+  return { roster: { cohort, managedElsewhere, notRunning }, refusals };
+}
+
+export const MAIN_REF = "refs/heads/main";
+
+export type CheckoutRef = { readonly kind: "branch"; readonly ref: string } | { readonly kind: "detached" };
+
 interface CheckoutState {
   readonly refusals: ApplyRefusal[];
   readonly head?: string;
-  readonly branch?: string | null;
-  readonly releaseTags: readonly string[];
+  /** Full symbolic ref, or a real detach; absent when the probe failed (a refusal says so). */
+  readonly ref?: CheckoutRef;
+  readonly identity?: ApplyCheckoutIdentity;
 }
 
 async function isShallow(git: GitRunner, root: string): Promise<boolean> {
@@ -268,7 +340,12 @@ async function isShallow(git: GitRunner, root: string): Promise<boolean> {
   return answer.code !== 0 || answer.stdout.trim() !== "false";
 }
 
-/** Read-only checkout inspection shared by the preflight and the runner's re-proof. */
+/**
+ * Read-only checkout inspection shared by the preflight and the runner's
+ * re-proofs. Unsupported layouts (custom content filters, sparse checkout,
+ * submodules) are refused BEFORE `git status` runs, so status can never
+ * launch a configured filter.
+ */
 export async function inspectCheckout(git: GitRunner, checkout: string): Promise<CheckoutState> {
   const refusals: ApplyRefusal[] = [];
   if (await isShallow(git, checkout)) {
@@ -285,25 +362,83 @@ export async function inspectCheckout(git: GitRunner, checkout: string): Promise
       }
     }
   }
-  const status = await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"], {
-    cwd: checkout, timeoutMs: 60_000, maxOutputBytes: 64 * 1024,
-  });
-  if (status.code !== 0 || status.truncated) {
-    refusals.push(refusal("checkout-dirty", "The checkout's status could not be read."));
-  } else if (status.stdout.trim().length > 0) {
-    refusals.push(refusal("checkout-dirty", "The checkout has uncommitted or untracked changes; commit, stash or remove them first (ignored files are fine)."));
+  const layout = await unsupportedLayout(git, checkout);
+  refusals.push(...layout);
+  if (layout.length === 0) {
+    const status = await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"], {
+      cwd: checkout, timeoutMs: 60_000, maxOutputBytes: 64 * 1024,
+    });
+    if (status.code !== 0 || status.truncated) {
+      refusals.push(refusal("checkout-dirty", "The checkout's status could not be read."));
+    } else if (status.stdout.trim().length > 0) {
+      refusals.push(refusal("checkout-dirty", "The checkout has uncommitted or untracked changes; commit, stash or remove them first (ignored files are fine)."));
+    }
   }
   const head = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
   const headCommit = head.code === 0 && /^[0-9a-f]{40,64}$/u.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
   if (headCommit === undefined) refusals.push(refusal("target-unresolved", "The checkout's HEAD does not resolve to a commit."));
-  const branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
-  const tags = await git(["tag", "--points-at", "HEAD", "--list", "v*"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 16 * 1024 });
+  const symbolic = await git(["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  let ref: CheckoutRef | undefined;
+  // Exit 0: on a branch (full ref name); exit 1: HEAD is detached; anything else: unknown.
+  if (symbolic.code === 0 && /^refs\/heads\/\S+$/u.test(symbolic.stdout.trim())) ref = { kind: "branch", ref: symbolic.stdout.trim() };
+  else if (symbolic.code === 1 && !symbolic.timedOut) ref = { kind: "detached" };
+  else refusals.push(refusal("target-unresolved", "The checkout's branch could not be read."));
+  let identity: ApplyCheckoutIdentity | undefined;
+  if (isAbsolute(dir)) {
+    try {
+      const [root, gitDirStats] = await Promise.all([lstat(checkout, { bigint: true }), lstat(dir, { bigint: true })]);
+      identity = { root: `${String(root.dev)}:${String(root.ino)}`, gitDir: `${String(gitDirStats.dev)}:${String(gitDirStats.ino)}` };
+    } catch {
+      refusals.push(refusal("target-unresolved", "The checkout's directory identity could not be read."));
+    }
+  }
   return {
     refusals,
     ...(headCommit === undefined ? {} : { head: headCommit }),
-    branch: branch.code === 0 ? branch.stdout.trim() : null,
-    releaseTags: tags.code === 0 ? tags.stdout.split("\n").map((tag) => tag.trim()).filter((tag) => /^v\d+\.\d+\.\d+$/u.test(tag)) : [],
+    ...(ref === undefined ? {} : { ref }),
+    ...(identity === undefined ? {} : { identity }),
   };
+}
+
+async function unsupportedLayout(git: GitRunner, checkout: string): Promise<ApplyRefusal[]> {
+  const refusals: ApplyRefusal[] = [];
+  // Global and system config are disabled for every child (gitChildEnvironment); this reads local/worktree config.
+  const filters = await git(["config", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 16 * 1024 });
+  // Exit 1 is git's "no such key"; anything else (a match, or a failure) refuses.
+  if (filters.code !== 1 || filters.timedOut) {
+    refusals.push(refusal("checkout-unsupported-layout", filters.code === 0
+      ? "The checkout's git config defines a content filter (filter.*.clean, smudge or process); apply never runs custom filters. Remove it first."
+      : "The checkout's git configuration could not be read."));
+  }
+  const sparse = await git(["config", "--type=bool", "--get", "core.sparseCheckout"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 });
+  if (sparse.code === 0 && sparse.stdout.trim() === "true") {
+    refusals.push(refusal("checkout-unsupported-layout", "The checkout uses sparse checkout; apply needs a full working tree."));
+  }
+  if (await hasSubmodules(git, checkout, "HEAD")) {
+    refusals.push(refusal("checkout-unsupported-layout", "The checkout contains submodules (.gitmodules); apply does not update submodules."));
+  }
+  return refusals;
+}
+
+async function hasSubmodules(git: GitRunner, checkout: string, revision: string): Promise<boolean> {
+  const probe = await git(["cat-file", "-e", "--end-of-options", `${revision}:.gitmodules`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  return probe.code === 0;
+}
+
+/** `packageManager: pnpm@X.Y.Z` of the root package.json at an exact commit. */
+export async function pnpmPinAt(git: GitRunner, checkout: string, commit: string): Promise<string | undefined> {
+  const shown = await git(["show", "--no-color", "--end-of-options", `${commit}:package.json`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 256 * 1024 });
+  if (shown.code !== 0 || shown.truncated) return undefined;
+  try {
+    const manifest = JSON.parse(shown.stdout) as { packageManager?: unknown };
+    return typeof manifest.packageManager === "string" ? /^pnpm@(\d+\.\d+\.\d+)(?:\+.*)?$/u.exec(manifest.packageManager)?.[1] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function shortRef(ref: string): string {
+  return ref.replace(/^refs\/heads\//u, "");
 }
 
 type TargetResult = { readonly commit: string; readonly version?: string } | { readonly refusals: ApplyRefusal[] };
@@ -332,9 +467,9 @@ async function resolveTarget(
       }
       return { commit: mainCommit };
     }
-    if (state.branch !== "main" && !state.releaseTags.some((tag) => /^v/u.test(tag))) {
-      return { refusals: [refusal("checkout-not-at-release", "Stable applies start from `main` or a detached release tag (vX.Y.Z); check one out first.")] };
-    }
+    const headVersion = await packageVersionAt(git, checkout, head);
+    const startRefusal = await stableStartingPoint(git, checkout, upstream.endpoint, state, head, headVersion);
+    if (startRefusal !== undefined) return { refusals: [startRefusal] };
     let version: unknown;
     try {
       version = await input.env.metadata.latestVersion({ registry, packageName: APP_PACKAGE_NAME });
@@ -344,6 +479,7 @@ async function resolveTarget(
     if (!isExactSemver(version)) return { refusals: [refusal("target-unresolved", "The npm registry returned no valid `latest` version.")] };
     const tag = `v${version}`;
     await fetchPrivateRef(git, checkout, upstream.endpoint, `refs/tags/${tag}`, APPLY_STABLE_REF, tag);
+    // Peel once; from here only the SHA is used (the private ref may be replaced by a later fetch).
     const tagCommit = await resolveCommit(git, checkout, APPLY_STABLE_REF, tag);
     const refusals: ApplyRefusal[] = [];
     const onMain = await isAncestor(git, checkout, tagCommit, mainCommit);
@@ -351,12 +487,11 @@ async function resolveTarget(
       refusals.push(refusal(onMain === false ? "stable-tag-not-on-main" : "target-unresolved",
         onMain === false ? `The upstream tag ${tag} is not on the trusted main history; refusing it.` : `Could not prove that ${tag} is on the trusted main history.`));
     }
-    const tagVersion = await packageVersionAt(git, checkout, APPLY_STABLE_REF);
+    const tagVersion = await packageVersionAt(git, checkout, tagCommit);
     if (tagVersion !== version) {
       refusals.push(refusal("stable-tag-version-mismatch", `The upstream tag ${tag} does not declare @mono-agent/app ${version}.`));
     }
     const forward = head === tagCommit ? true : await isAncestor(git, checkout, head, tagCommit);
-    const headVersion = await packageVersionAt(git, checkout, head);
     if (forward !== true || headVersion === undefined || compareSemver(version, headVersion) < 0) {
       refusals.push(refusal(forward === undefined || headVersion === undefined ? "target-unresolved" : "stable-downgrade",
         forward === undefined || headVersion === undefined
@@ -366,6 +501,43 @@ async function resolveTarget(
     return refusals.length > 0 ? { refusals } : { commit: tagCommit, version };
   } catch (error) {
     if (error instanceof UpdateCheckFailure) return { refusals: [refusal("target-unresolved", error.message)] };
+    throw error;
+  }
+}
+
+/**
+ * Stable starts from local `main` or from a detached HEAD that IS the
+ * approved upstream's release for the version the checkout declares (the
+ * state a previous stable apply leaves). The manifest only names which tag
+ * to fetch; identity is the peeled upstream tag SHA equalling HEAD. Local
+ * tags are never trusted for this.
+ */
+async function stableStartingPoint(
+  git: GitRunner,
+  checkout: string,
+  endpoint: Parameters<typeof fetchPrivateRef>[2],
+  state: CheckoutState,
+  head: string,
+  headVersion: string | undefined,
+): Promise<ApplyRefusal | undefined> {
+  const ref = state.ref!;
+  if (ref.kind === "branch") {
+    return ref.ref === MAIN_REF ? undefined : refusal("checkout-not-at-release",
+      `Stable applies start from \`main\` or a detached release; the checkout is on \`${shortRef(ref.ref)}\`. Check out \`main\` first.`);
+  }
+  if (headVersion === undefined) {
+    return refusal("checkout-not-at-release", "The detached checkout declares no @mono-agent/app version, so it cannot be a release; check out `main` first.");
+  }
+  const tag = `v${headVersion}`;
+  try {
+    await fetchPrivateRef(git, checkout, endpoint, `refs/tags/${tag}`, APPLY_RELEASE_REF, tag);
+    const released = await resolveCommit(git, checkout, APPLY_RELEASE_REF, tag);
+    return released === head ? undefined : refusal("checkout-not-at-release",
+      `The detached checkout is not the upstream release ${tag}; check out \`main\` or that exact release first.`);
+  } catch (error) {
+    if (error instanceof UpdateCheckFailure) {
+      return refusal("checkout-not-at-release", `The detached checkout could not be matched to the upstream release ${tag} (${error.message}).`);
+    }
     throw error;
   }
 }
@@ -399,27 +571,19 @@ async function defaultFreeBytes(path: string): Promise<{ readonly device: string
  * trusted git. JS entrypoints run through the recorded Node, so no `env node`
  * lookup happens.
  */
-export async function defaultResolveTools(checkout: string): Promise<ApplyPlanTools | ApplyRefusal> {
+export async function defaultResolveTools(_checkout: string, pinned: string): Promise<ApplyPlanTools | ApplyRefusal> {
   const node = await realpath(process.execPath).catch(() => undefined);
   const { resolveGitExecutable } = await import("./git.js");
   const gitCandidate = await resolveGitExecutable();
   const git = gitCandidate === undefined ? undefined : await realpath(gitCandidate).catch(() => undefined);
   if (node === undefined || git === undefined) return refusal("tool-unavailable", "Node or git could not be resolved to a trusted absolute path.");
-  let pinned: string | undefined;
-  try {
-    const manifest = JSON.parse(await readFile(join(checkout, "package.json"), "utf8")) as { packageManager?: unknown };
-    pinned = typeof manifest.packageManager === "string" ? /^pnpm@(\d+\.\d+\.\d+)(?:\+.*)?$/u.exec(manifest.packageManager)?.[1] : undefined;
-  } catch {
-    pinned = undefined;
-  }
-  if (pinned === undefined) return refusal("tool-unavailable", "The checkout does not pin a pnpm version (packageManager).");
   for (const candidate of [join(dirname(process.execPath), "pnpm"), "/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"]) {
     const resolved = await realpath(candidate).catch(() => undefined);
     if (resolved === undefined || !await trustedExecutable(resolved)) continue;
     const argv = await isNodeScript(resolved) ? [node, resolved] : [resolved];
     const version = await pnpmVersion(argv, node);
     if (version === undefined) continue;
-    if (version !== pinned) return refusal("pnpm-version-mismatch", `pnpm ${version} is installed but the checkout pins pnpm ${pinned}; install that version first.`);
+    if (version !== pinned) return refusal("pnpm-version-mismatch", `pnpm ${version} is installed but the target commit pins pnpm ${pinned}; install pnpm ${pinned} first.`);
     return { node, pnpm: argv, pnpmVersion: version, git };
   }
   return refusal("tool-unavailable", "pnpm was not found next to this Node or in /opt/homebrew/bin or /usr/local/bin.");
@@ -452,7 +616,10 @@ async function isNodeScript(path: string): Promise<boolean> {
 
 async function pnpmVersion(argv: readonly string[], node: string): Promise<string | undefined> {
   const { runBoundedProcess } = await import("./bounded-process.js");
+  // Explicit neutral cwd: pnpm must not pick up (or try to switch to) a
+  // project's packageManager while reporting its own version.
   const result = await runBoundedProcess(argv[0]!, [...argv.slice(1), "--version"], {
+    cwd: "/",
     env: { PATH: `${dirname(node)}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/", LANG: "C" },
     timeoutMs: 15_000,
     maxOutputBytes: 1_024,

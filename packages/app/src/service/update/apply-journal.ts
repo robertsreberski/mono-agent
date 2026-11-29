@@ -80,6 +80,8 @@ export interface ApplyServiceEntry {
   readonly updatedAt: string;
   readonly previousPid?: number;
   readonly newPid?: number;
+  /** Start identity of `newPid` (process-incarnation start id): the exact incarnation this run launched. */
+  readonly newProcessStartedAt?: string;
   readonly detail?: string;
 }
 
@@ -218,7 +220,10 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   const ids = new Set<string>();
   for (const service of value.services as unknown[]) {
     if (!isObject(service)
-      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "detail"])
+      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "detail"])
+      || (service.newProcessStartedAt !== undefined && (typeof service.newProcessStartedAt !== "string"
+        || service.newProcessStartedAt.length === 0 || service.newProcessStartedAt.length > 64 || CONTROL.test(service.newProcessStartedAt)
+        || service.newPid === undefined))
       || typeof service.id !== "string" || !LABEL.test(service.id) || ids.has(service.id)
       || (service.kind !== "web" && service.kind !== "agent")
       || typeof service.label !== "string" || !LABEL.test(service.label)
@@ -242,11 +247,18 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
       return "the apply outcome is invalid";
     }
   }
-  if (value.plan !== undefined) {
+  // Exactly two operation kinds: no plan <=> target null (the phase-1 harness
+  // web replacement); a plan pins every target field and the restart mode.
+  // Anything else is unreadable, never silently a different action.
+  if (value.plan === undefined) {
+    if (target !== null) return "an apply operation with a target has no plan";
+  } else {
     const plan = parseApplyPlan(value.plan);
     if (typeof plan === "string") return plan;
     if (plan.operationId !== value.operationId || plan.checkoutPath !== value.checkoutPath) return "the apply plan names another operation";
-    if (target === null || target.commit !== plan.targetCommit || target.channel !== plan.channel) return "the apply plan disagrees with its target";
+    if (target === null || target.commit !== plan.targetCommit || target.channel !== plan.channel
+      || target.version !== plan.targetVersion) return "the apply plan disagrees with its target";
+    if (plan.restartMode !== value.restartMode) return "the apply plan disagrees with its restart mode";
   }
   if ((value.state === "terminal") !== (outcome !== null)) return "the apply outcome does not match its state";
   if (value.state === "submitting" && updater.pid !== undefined) return "a submitting apply already names an updater process";
@@ -318,6 +330,24 @@ export interface ApplyOperationSummary {
   readonly detail?: string;
   /** The `build:failed` phase detail (step: reason), when the build failed. */
   readonly lastFailedStep?: string;
+}
+
+/** Steps whose failure happens before the marker is invalidated or the checkout moves. */
+const UNTOUCHED_BUILD_STEPS = new Set(["verify-plan", "hold", "drain", "lock"]);
+
+/**
+ * What a failed in-place build left behind, true per step (the `build:failed`
+ * detail starts with `<step>:`). Shared by the runner's outcome and status.
+ */
+export function buildFailureEffect(failedStep: string): string {
+  const step = /^([a-z-]+):/u.exec(failedStep)?.[1] ?? "";
+  if (UNTOUCHED_BUILD_STEPS.has(step)) {
+    return "Nothing was changed: the checkout and its build were not touched, and running services were not touched.";
+  }
+  if (step === "attest") {
+    return "The checkout was not attested as the target build; running services were not touched.";
+  }
+  return "The checkout was left where the build stopped, with an invalid build marker; running services were not touched.";
 }
 
 export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSummary {

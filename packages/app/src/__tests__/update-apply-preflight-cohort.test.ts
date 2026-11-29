@@ -15,8 +15,8 @@ const { runApplyPreflight } = await import("../service/update/apply-preflight.js
 let fixture: UpdateFixture | undefined;
 afterEach(() => { fixture?.cleanup(); fixture = undefined; });
 
-function service(id: string, kind: "agent" | "web-console", ownership: "owned" | "managed-elsewhere") {
-  return { id, kind, displayName: id, ownership, ownershipEvidence: "loaded", ownershipReason: "fixture", loaded: true, runningBuild: null, needsRestart: false };
+function service(id: string, kind: "agent" | "web-console", ownership: "owned" | "managed-elsewhere", loaded = true) {
+  return { id, kind, displayName: id, ownership, ownershipEvidence: "loaded", ownershipReason: "fixture", loaded, runningBuild: null, needsRestart: false };
 }
 
 const preflightInput = (f: UpdateFixture) => ({
@@ -29,18 +29,23 @@ const preflightInput = (f: UpdateFixture) => ({
 });
 
 describe("apply preflight cohort", () => {
-  it("names agents whose helper lacks the guard, excludes services managed elsewhere and keeps the console", async () => {
+  it("requires guard capability only of LOADED helpers; stopped agents are excluded and listed", async () => {
     fixture = createUpdateFixture();
     fixture.writePolicy();
     const services = [
       service("a", "agent", "owned"), service("b", "agent", "owned"), service("c", "agent", "owned"),
-      service("d", "agent", "managed-elsewhere"), service("w", "web-console", "owned"),
+      service("d", "agent", "managed-elsewhere"), service("e", "agent", "owned", false), service("m", "agent", "owned"),
+      service("w", "web-console", "owned"),
     ] as unknown as UpdateInventory["services"];
     const details: UpdateInventory["details"] = [
-      { id: "a", label: "com.mono-agent.alpha-0123abcd", plistPath: "/home/example/a.plist", helperSourceGuard: true },
-      { id: "b", label: "com.mono-agent.bravo-0123abcd", plistPath: "/home/example/b.plist", helperSourceGuard: false },
-      { id: "c", label: "com.mono-agent.charlie-0123abcd", plistPath: "/home/example/c.plist", helperSourceGuard: null },
+      { id: "a", label: "com.mono-agent.alpha-0123abcd", plistPath: "/home/example/a.plist", helperSourceGuard: true, helperLoaded: true },
+      { id: "b", label: "com.mono-agent.bravo-0123abcd", plistPath: "/home/example/b.plist", helperSourceGuard: false, helperLoaded: true },
+      { id: "c", label: "com.mono-agent.charlie-0123abcd", plistPath: "/home/example/c.plist", helperSourceGuard: null, helperLoaded: true },
       { id: "d", label: "com.mono-agent.delta-0123abcd", plistPath: "/home/example/d.plist" },
+      // No loaded job at all: not a refusal (it uses the new build when started).
+      { id: "e", label: "com.mono-agent.echo-0123abcd", plistPath: "/home/example/e.plist", helperSourceGuard: null, helperLoaded: false },
+      // Main loaded, helper not loaded: included (no helper to protect against).
+      { id: "m", label: "com.mono-agent.morgan-0123abcd", plistPath: "/home/example/m.plist", helperSourceGuard: null, helperLoaded: false },
       { id: "w", label: "com.mono-agent-web", plistPath: "/home/example/w.plist" },
     ];
     inventory.next = { platform: "launchd", services, details };
@@ -56,8 +61,13 @@ describe("apply preflight cohort", () => {
     const ok = await runApplyPreflight(preflightInput(fixture));
     expect(ok.kind).toBe("plan");
     if (ok.kind === "plan") {
-      expect(ok.plan.cohort.map((entry) => entry.label)).toEqual(["com.mono-agent.alpha-0123abcd", "com.mono-agent-web"]);
+      expect(ok.plan.cohort).toEqual([
+        { id: "a", kind: "agent", label: "com.mono-agent.alpha-0123abcd", helperSourceGuard: true },
+        { id: "m", kind: "agent", label: "com.mono-agent.morgan-0123abcd", helperSourceGuard: null },
+        { id: "w", kind: "web-console", label: "com.mono-agent-web", helperSourceGuard: null },
+      ]);
       expect(ok.plan.managedElsewhere).toEqual(["com.mono-agent.delta-0123abcd"]);
+      expect(ok.plan.notRunning).toEqual(["com.mono-agent.echo-0123abcd"]);
     }
   });
 });

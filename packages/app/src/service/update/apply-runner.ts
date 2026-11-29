@@ -28,6 +28,8 @@ export interface WebReplacementDeps {
   /** The existing in-process web lifecycle (`startWebBackground(..., true, policy)`). */
   readonly restartWeb: (options: RunWebCommandOptions, policy: WebReplacementApplyPolicy) => Promise<number>;
   readonly isAlive: (pid: number) => boolean;
+  /** Start identity of a live PID (process incarnation); undefined when it cannot be read. */
+  readonly processStartedAt?: (pid: number) => Promise<string | undefined>;
   /** GET `/api/v1/bootstrap` on the bound port; `undefined` when not ready. */
   readonly fetchServedBuild: (host: string, port: number) => Promise<ServedConsoleBuild | undefined>;
   /** Build identity the replacement must serve (the runner's attested closure build). */
@@ -135,6 +137,16 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
   if (after.state !== "loaded" || after.pid === undefined || after.pid === previousPid) {
     return await finish(false, "launchd does not own a new web worker PID");
   }
+  // The exact incarnation this run launched: PID plus its start identity.
+  // Everything below verifies THAT process, not "some different PID answers".
+  const launchedPid = after.pid;
+  const launchedStart = await deps.processStartedAt?.(launchedPid);
+  const launched = { newPid: launchedPid, ...(launchedStart === undefined ? {} : { newProcessStartedAt: launchedStart }) };
+  const sameIncarnation = async (): Promise<boolean> => {
+    const now = await probeLaunchdLabelStrict(deps.runner, WEB_LAUNCHD_LABEL, deps.uid);
+    if (now.state !== "loaded" || now.pid !== launchedPid) return false;
+    return deps.processStartedAt === undefined || (launchedStart !== undefined && await deps.processStartedAt(launchedPid) === launchedStart);
+  };
   const deadline = Date.now() + (deps.readinessTimeoutMs ?? 20_000);
   let served: ServedConsoleBuild | undefined;
   while (served === undefined && Date.now() < deadline) {
@@ -142,14 +154,17 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
     if (served === undefined) await deps.sleep(250);
   }
   mark("served-build-probed");
-  if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", { newPid: after.pid });
+  if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", launched);
   if (binding.name !== undefined && served.displayName !== binding.name) {
-    return await finish(false, "the answering console is not this scope's console", { newPid: after.pid });
+    return await finish(false, "the answering console is not this scope's console", launched);
   }
   if (deps.expectedBuild === undefined || served.commit !== deps.expectedBuild.commit || served.version !== deps.expectedBuild.version) {
-    return await finish(false, "the replacement console serves an unexpected build identity", { newPid: after.pid });
+    return await finish(false, "the replacement console serves an unexpected build identity", launched);
   }
-  return await finish(true, "replaced", { newPid: after.pid });
+  if (!await sameIncarnation()) {
+    return await finish(false, "the console that answered is not the incarnation this run launched (it was restarted during verification)", launched);
+  }
+  return await finish(true, "replaced", launched);
 }
 
 /** Extract `env -i` assignments from a loaded launchctl definition's arguments. */

@@ -20,15 +20,37 @@ export interface ApplyPlanService {
   readonly id: string;
   readonly kind: "agent" | "web-console";
   readonly label: string;
-  /** Helper closure declares `source-guard-1` (agents); null for the console. */
+  /**
+   * Agents: the LOADED helper's closure declares `source-guard-1` (always
+   * true in an admitted plan). null: the console, or an agent whose main job
+   * is loaded without a loaded helper (no helper to protect against).
+   */
   readonly helperSourceGuard: boolean | null;
 }
+
+/** Filesystem identity (`dev:ino`, decimal) of the checkout root and its git directory. */
+export interface ApplyCheckoutIdentity {
+  readonly root: string;
+  readonly gitDir: string;
+}
+
+/**
+ * Upper bound on every roster list in a plan. The strict inventory refuses
+ * more managed plists than this, and every service derives from at least one
+ * plist, so a roster the preflight accepts always fits a plan admission can
+ * persist.
+ */
+export const APPLY_MAX_ROSTER = 256;
 
 export interface ApplyPlan {
   readonly schema: "mono-agent.update-apply-plan.v1";
   readonly operationId: string;
   readonly checkoutPath: string;
+  readonly checkoutIdentity: ApplyCheckoutIdentity;
+  /** Canonical controller CLI of this install (the runner re-collects the roster with it). */
+  readonly controllerCli: string;
   readonly channel: UpdateChannel;
+  /** Peeled commit SHA; never a ref name. */
   readonly targetCommit: string;
   /** Exact release version (stable only). */
   readonly targetVersion?: string;
@@ -40,12 +62,15 @@ export interface ApplyPlan {
   readonly tools: ApplyPlanTools;
   readonly cohort: readonly ApplyPlanService[];
   readonly managedElsewhere: readonly string[];
+  /** Owned agents with no loaded job: excluded; they use the new build when started. */
+  readonly notRunning: readonly string[];
   readonly restartMode: "when-idle" | "now";
 }
 
 const COMMIT = /^[0-9a-f]{40,64}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/u;
+const IDENTITY = /^\d{1,20}:\d{1,20}$/u;
 
 function isCanonicalPath(value: unknown): value is string {
   return typeof value === "string" && isAbsolute(value) && resolve(value) === value && !CONTROL.test(value);
@@ -63,12 +88,17 @@ function exactKeys(value: Record<string, unknown>, required: readonly string[], 
 /** Strict structural parser; returns a reason on any anomaly. */
 export function parseApplyPlan(value: unknown): ApplyPlan | string {
   if (!isObject(value) || !exactKeys(value, [
-    "schema", "operationId", "checkoutPath", "channel", "targetCommit", "currentCommit", "currentBranch",
-    "alreadyBuilt", "tools", "cohort", "managedElsewhere", "restartMode",
+    "schema", "operationId", "checkoutPath", "checkoutIdentity", "controllerCli", "channel", "targetCommit", "currentCommit", "currentBranch",
+    "alreadyBuilt", "tools", "cohort", "managedElsewhere", "notRunning", "restartMode",
   ], ["targetVersion"])) return "the apply plan has unexpected fields";
   if (value.schema !== "mono-agent.update-apply-plan.v1") return "the apply plan schema is unsupported";
   if (typeof value.operationId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/u.test(value.operationId)) return "the plan operation id is invalid";
   if (!isCanonicalPath(value.checkoutPath)) return "the plan checkout is not canonical";
+  const identity = value.checkoutIdentity;
+  if (!isObject(identity) || !exactKeys(identity, ["root", "gitDir"])
+    || typeof identity.root !== "string" || !IDENTITY.test(identity.root)
+    || typeof identity.gitDir !== "string" || !IDENTITY.test(identity.gitDir)) return "the plan checkout identity is invalid";
+  if (!isCanonicalPath(value.controllerCli)) return "the plan controller CLI is not canonical";
   if (!(UPDATE_CHANNELS as readonly unknown[]).includes(value.channel)) return "the plan channel is invalid";
   if (typeof value.targetCommit !== "string" || !COMMIT.test(value.targetCommit)
     || typeof value.currentCommit !== "string" || !COMMIT.test(value.currentCommit)) return "the plan commits are invalid";
@@ -83,14 +113,16 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
     || !isCanonicalPath(tools.node) || !isCanonicalPath(tools.git)
     || !Array.isArray(tools.pnpm) || tools.pnpm.length < 1 || tools.pnpm.length > 2 || !tools.pnpm.every(isCanonicalPath)
     || typeof tools.pnpmVersion !== "string" || !/^\d+\.\d+\.\d+$/u.test(tools.pnpmVersion)) return "the plan tools are invalid";
-  if (!Array.isArray(value.cohort) || value.cohort.length > 64 || !value.cohort.every((service: unknown) => isObject(service)
+  if (!Array.isArray(value.cohort) || value.cohort.length > APPLY_MAX_ROSTER || !value.cohort.every((service: unknown) => isObject(service)
     && exactKeys(service, ["id", "kind", "label", "helperSourceGuard"])
     && typeof service.id === "string" && service.id.length > 0 && service.id.length <= 128
     && (service.kind === "agent" || service.kind === "web-console")
     && typeof service.label === "string" && LABEL.test(service.label)
     && (service.helperSourceGuard === null || typeof service.helperSourceGuard === "boolean"))) return "the plan cohort is invalid";
-  if (!Array.isArray(value.managedElsewhere) || value.managedElsewhere.length > 64
-    || !value.managedElsewhere.every((label: unknown) => typeof label === "string" && LABEL.test(label))) return "the plan exclusions are invalid";
+  for (const list of [value.managedElsewhere, value.notRunning]) {
+    if (!Array.isArray(list) || list.length > APPLY_MAX_ROSTER
+      || !list.every((label: unknown) => typeof label === "string" && LABEL.test(label))) return "the plan exclusions are invalid";
+  }
   if (value.restartMode !== "when-idle" && value.restartMode !== "now") return "the plan restart mode is invalid";
   return value as unknown as ApplyPlan;
 }
