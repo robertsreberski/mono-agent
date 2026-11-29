@@ -45,10 +45,20 @@ function setDelta(before, after) {
 }
 
 /**
- * Strict: identical mono-agent namespace label set; every such label that had
- * a PID before has the same PID after (no PID before ⇒ not compared, helpers
- * run on a calendar); identical real LaunchAgents name/size/mtime listing;
- * identical real ~/.mono-agent top-level name/type listing. Counts only.
+ * PIDs are compared only for long-running jobs: main agent labels and the
+ * console. Helpers (`com.mono-agent-maintenance.*`, the console helper) and
+ * the updater run on a calendar or once, so a helper that happens to run in
+ * the window is not a change; those labels are compared by presence only.
+ */
+export function isPidComparedLabel(label) {
+  return /^com\.mono-agent\.[^\s]+$/u.test(label) || label === "com.mono-agent-web";
+}
+
+/**
+ * Strict: identical mono-agent namespace label set; every PID-compared label
+ * (see isPidComparedLabel) that had a PID before has the same PID after (no
+ * PID before ⇒ not compared); identical real LaunchAgents name/size/mtime
+ * listing; identical real ~/.mono-agent top-level name/type listing. Counts only.
  */
 export function compareEvidence(before, after) {
   const problems = [];
@@ -57,8 +67,8 @@ export function compareEvidence(before, after) {
     problems.push(`mono-agent namespace labels: ${String(labels.added)} added, ${String(labels.removed)} removed`);
   }
   const afterPid = new Map(after.mono.map((entry) => [entry.label, entry.pid]));
-  const changedPids = before.mono.filter((entry) => entry.pid !== undefined && afterPid.has(entry.label)
-    && afterPid.get(entry.label) !== entry.pid).length;
+  const changedPids = before.mono.filter((entry) => isPidComparedLabel(entry.label) && entry.pid !== undefined
+    && afterPid.has(entry.label) && afterPid.get(entry.label) !== entry.pid).length;
   if (changedPids > 0) problems.push(`mono-agent namespace labels: ${String(changedPids)} changed PID`);
   for (const [key, name] of [["launchAgents", "real LaunchAgents entries"], ["stateRoot", "real ~/.mono-agent top-level entries"]]) {
     const delta = setDelta(before[key], after[key]);
@@ -82,21 +92,86 @@ export function summarizeEvidence(snap) {
 }
 
 /**
- * Console downtime from a series of probes `{ at, ok }` (ordered): the last
- * success before the first failure, the first failure, and the first success
- * after it. `undefined` fields mean "not observed".
+ * Every console outage in an ordered probe series `{ at, ok, pid? }` (pid is
+ * launchd's PID sampled right after a successful probe): the last success
+ * before it (and its PID), the first failure, and the first success after it
+ * (and its PID). An outage still open at the end has no recovery fields.
  */
-export function downtimeFromProbes(probes) {
-  const firstFailure = probes.findIndex((probe) => !probe.ok);
-  if (firstFailure < 0) return { probes: probes.length, firstFailureAt: undefined, firstSuccessAfterFailureAt: undefined };
-  const lastSuccessBefore = probes.slice(0, firstFailure).reverse().find((probe) => probe.ok);
-  const recovered = probes.slice(firstFailure).find((probe) => probe.ok);
+export function outagesFromProbes(probes) {
+  const outages = [];
+  let lastSuccess;
+  let open;
+  for (const probe of probes) {
+    if (probe.ok) {
+      if (open !== undefined) {
+        outages.push({ ...open, firstSuccessAt: probe.at, pidAfter: probe.pid, downtimeMs: Date.parse(probe.at) - Date.parse(open.firstFailureAt) });
+        open = undefined;
+      }
+      lastSuccess = probe;
+    } else if (open === undefined && lastSuccess !== undefined) {
+      open = { lastSuccessAt: lastSuccess.at, pidBefore: lastSuccess.pid, firstFailureAt: probe.at };
+    }
+  }
+  if (open !== undefined) outages.push(open);
+  return outages;
+}
+
+/** Web-maintenance status phases that mean the helper stopped (or was stopping/restoring) the console. */
+const HELPER_RESTART_PHASES = new Set(["stopping", "stopped", "rotating", "restoring", "complete"]);
+
+/**
+ * Classify each outage: `replacement` when it brackets the journal's
+ * `web:launch-boundary`; `web-maintenance-pass` when a sampled helper status
+ * shows a stop/rotate/restore pass inside it (±slack) while the helper job was
+ * running; otherwise `unexplained` (fails the run).
+ */
+export function classifyOutages(outages, { launchBoundaryAt, helperStatuses = [], helperRunning = [], slackMs = 5_000 }) {
+  const boundary = launchBoundaryAt === undefined ? undefined : Date.parse(launchBoundaryAt);
+  return outages.map((outage) => {
+    const start = Date.parse(outage.lastSuccessAt) - slackMs;
+    const end = (outage.firstSuccessAt === undefined ? Number.POSITIVE_INFINITY : Date.parse(outage.firstSuccessAt)) + slackMs;
+    const inside = (at) => { const time = Date.parse(at); return time >= start && time <= end; };
+    if (boundary !== undefined && boundary >= Date.parse(outage.lastSuccessAt)
+      && (outage.firstSuccessAt === undefined || boundary <= Date.parse(outage.firstSuccessAt))) {
+      return { ...outage, explanation: "replacement" };
+    }
+    const pass = helperStatuses.some((status) => HELPER_RESTART_PHASES.has(status.phase) && inside(status.updatedAt ?? status.at));
+    const running = helperRunning.some((sample) => inside(sample.at));
+    if (pass && running) return { ...outage, explanation: "web-maintenance-pass" };
+    return { ...outage, explanation: "unexplained" };
+  });
+}
+
+/** Last lines of a text, bounded by line count and bytes, each line passed through `scrub`. */
+export function boundedTail(text, scrub, maxLines = 40, maxBytes = 8 * 1024) {
+  const lines = text.split("\n").filter((line) => line.length > 0).slice(-maxLines).map((line) => scrub(line));
+  while (lines.length > 0 && Buffer.byteLength(lines.join("\n")) > maxBytes) lines.shift();
+  return lines;
+}
+
+/** `launchctl print` excerpt: only pid, state, last exit code and runs. */
+export function printExcerpt(stdout) {
+  const field = (name) => new RegExp(`^\\t${name} = (.+)$`, "mu").exec(stdout)?.[1];
+  const runs = field("runs");
+  const pid = field("pid");
   return {
-    probes: probes.length,
-    lastSuccessBeforeFailureAt: lastSuccessBefore?.at,
-    firstFailureAt: probes[firstFailure].at,
-    firstSuccessAfterFailureAt: recovered?.at,
-    ...(recovered?.pid === undefined ? {} : { pidAtFirstSuccessAfterFailure: recovered.pid }),
-    downtimeMs: recovered === undefined ? undefined : Date.parse(recovered.at) - Date.parse(probes[firstFailure].at),
+    ...(pid === undefined ? {} : { pid: Number(pid) }),
+    ...(field("state") === undefined ? {} : { state: field("state") }),
+    ...(field("last exit code") === undefined ? {} : { lastExit: field("last exit code") }),
+    ...(runs === undefined ? {} : { runs: Number(runs) }),
   };
+}
+
+const SECRET_KEY = /token|secret|password|api[-_]?key|authorization|cookie/iu;
+
+/** Scrub a parsed JSON value: every string through `scrub`, secret-named keys redacted, depth and size bounded. */
+export function scrubJson(value, scrub, depth = 0) {
+  if (depth > 6) return "<truncated>";
+  if (typeof value === "string") return scrub(value);
+  if (Array.isArray(value)) return value.slice(0, 32).map((item) => scrubJson(item, scrub, depth + 1));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).slice(0, 32).map(([key, item]) =>
+      [scrub(key), SECRET_KEY.test(key) ? "<redacted>" : scrubJson(item, scrub, depth + 1)]));
+  }
+  return value;
 }

@@ -11,8 +11,17 @@ interface EvidenceModule {
   labelEvidence(entries: readonly Entry[], allowlist: readonly string[]): { mono: Entry[]; other: string[] };
   compareEvidence(before: Snapshot, after: Snapshot): { problems: string[]; informational: { otherLabelsAdded: number; otherLabelsRemoved: number } };
   summarizeEvidence(snap: Snapshot): unknown;
-  downtimeFromProbes(probes: readonly { at: string; ok: boolean; pid?: number }[]): Record<string, unknown>;
+  isPidComparedLabel(label: string): boolean;
+  outagesFromProbes(probes: readonly Probe[]): Outage[];
+  classifyOutages(outages: readonly Outage[], input: {
+    launchBoundaryAt?: string; helperStatuses?: readonly { phase: string; updatedAt?: string }[]; helperRunning?: readonly { at: string }[]; slackMs?: number;
+  }): (Outage & { explanation: string })[];
+  boundedTail(text: string, scrub: (line: string) => string, maxLines?: number, maxBytes?: number): string[];
+  printExcerpt(stdout: string): Record<string, unknown>;
+  scrubJson(value: unknown, scrub: (line: string) => string): unknown;
 }
+interface Probe { readonly at: string; readonly ok: boolean; readonly pid?: number }
+interface Outage { readonly lastSuccessAt: string; readonly firstFailureAt: string; readonly firstSuccessAt?: string; readonly pidBefore?: number; readonly pidAfter?: number }
 
 const evidence = async (): Promise<EvidenceModule> =>
   await import(new URL("../../scripts/fixture-harness-evidence.mjs", import.meta.url).href) as EvidenceModule;
@@ -48,7 +57,7 @@ describe("harness evidence", () => {
     expect(before.other).toEqual(["com.example.transient"]);
   });
 
-  it("ignores drift of unrelated labels but fails on namespace label or PID changes", async () => {
+  it("ignores drift of unrelated labels but fails on namespace label or main/console PID changes", async () => {
     const module = await evidence();
     const before = await snap(LIST);
     const drift = await snap(LIST.replace("999\t0\tcom.example.transient", "1000\t0\tcom.example.other"));
@@ -56,8 +65,16 @@ describe("harness evidence", () => {
     // A calendar helper without a PID before may start without failing the run.
     const helperRan = await snap(LIST.replace("-\t0\tcom.mono-agent-maintenance.example-0123abcd", "4200\t0\tcom.mono-agent-maintenance.example-0123abcd"));
     expect(module.compareEvidence(before, helperRan).problems).toEqual([]);
+    // A helper running at the before-snapshot that finishes (or reruns) is presence-only too (run 2).
+    const helperBusy = await snap(LIST.replace("-\t0\tcom.mono-agent-maintenance.example-0123abcd", "4200\t0\tcom.mono-agent-maintenance.example-0123abcd"));
+    expect(module.compareEvidence(helperBusy, before).problems).toEqual([]);
+    expect(module.compareEvidence(helperBusy, await snap(LIST.replace("-\t0\tcom.mono-agent-maintenance.example-0123abcd", "4999\t0\tcom.mono-agent-maintenance.example-0123abcd"))).problems).toEqual([]);
+    expect(module.isPidComparedLabel("com.mono-agent-update")).toBe(false);
+    expect(module.isPidComparedLabel("com.mono-agent-web-maintenance")).toBe(false);
     const restarted = await snap(LIST.replace("4101\t0\tcom.mono-agent.example", "4300\t0\tcom.mono-agent.example"));
     expect(module.compareEvidence(before, restarted).problems).toEqual(["mono-agent namespace labels: 1 changed PID"]);
+    const consoleRestarted = await snap(LIST.replace("4102\t0\tcom.mono-agent-web\n", "4400\t0\tcom.mono-agent-web\n"));
+    expect(module.compareEvidence(before, consoleRestarted).problems).toEqual(["mono-agent namespace labels: 1 changed PID"]);
     const unloaded = await snap(LIST.replace("4102\t0\tcom.mono-agent-web\n", ""));
     expect(module.compareEvidence(before, unloaded).problems).toEqual(["mono-agent namespace labels: 0 added, 1 removed"]);
   });
@@ -69,22 +86,42 @@ describe("harness evidence", () => {
     expect(text).not.toContain("logs");
   });
 
-  it("derives console downtime from ordered probes", async () => {
+  it("finds every outage and explains each one (replacement, helper pass) or flags it", async () => {
     const module = await evidence();
-    expect(module.downtimeFromProbes([
-      { at: "2026-01-01T00:00:00.000Z", ok: true },
-      { at: "2026-01-01T00:00:00.250Z", ok: false },
-      { at: "2026-01-01T00:00:00.500Z", ok: false },
-      { at: "2026-01-01T00:00:03.250Z", ok: true, pid: 4300 },
-    ])).toEqual({
-      probes: 4,
-      lastSuccessBeforeFailureAt: "2026-01-01T00:00:00.000Z",
-      firstFailureAt: "2026-01-01T00:00:00.250Z",
-      firstSuccessAfterFailureAt: "2026-01-01T00:00:03.250Z",
-      pidAtFirstSuccessAfterFailure: 4300,
-      downtimeMs: 3000,
+    const t = (seconds: number): string => new Date(Date.UTC(2026, 10, 28, 23, 22, 0) + seconds * 1_000).toISOString();
+    // Shape of run 2: a helper pass ~46 s after start, then the replacement.
+    const probes: Probe[] = [
+      { at: t(0), ok: true, pid: 100 }, { at: t(41), ok: true, pid: 100 }, { at: t(41.5), ok: false }, { at: t(51), ok: true, pid: 200 },
+      { at: t(78), ok: true, pid: 200 }, { at: t(79), ok: false }, { at: t(89), ok: true, pid: 300 }, { at: t(95), ok: false },
+    ];
+    const outages = module.outagesFromProbes(probes);
+    expect(outages).toEqual([
+      { lastSuccessAt: t(41), pidBefore: 100, firstFailureAt: t(41.5), firstSuccessAt: t(51), pidAfter: 200, downtimeMs: 9_500 },
+      { lastSuccessAt: t(78), pidBefore: 200, firstFailureAt: t(79), firstSuccessAt: t(89), pidAfter: 300, downtimeMs: 10_000 },
+      { lastSuccessAt: t(89), pidBefore: 300, firstFailureAt: t(95) },
+    ]);
+    const classified = module.classifyOutages(outages, {
+      launchBoundaryAt: t(79.2),
+      helperStatuses: [{ phase: "stopping", updatedAt: t(41.4) }, { phase: "complete", updatedAt: t(50) }],
+      helperRunning: [{ at: t(40) }, { at: t(45) }],
     });
-    expect(module.downtimeFromProbes([{ at: "2026-01-01T00:00:00.000Z", ok: true }]).firstFailureAt).toBeUndefined();
+    expect(classified.map((outage) => outage.explanation)).toEqual(["web-maintenance-pass", "replacement", "unexplained"]);
+    // Without helper evidence the first outage is unexplained.
+    expect(module.classifyOutages(outages.slice(0, 1), { launchBoundaryAt: t(79.2) })[0]?.explanation).toBe("unexplained");
+  });
+
+  it("keeps bounded, scrubbed log tails, status JSON and launchctl excerpts", async () => {
+    const module = await evidence();
+    const log = Array.from({ length: 100 }, (_, index) => `line ${String(index)} /home/example/.mono-agent/web/logs/web.out.log token=s3cr3t`).join("\n");
+    const tail = module.boundedTail(log, scrubRunnerLogMessage, 40, 1_024);
+    expect(tail.length).toBeLessThanOrEqual(40);
+    expect(tail.at(-1)).toBe("line 99 <path> token=<redacted>");
+    expect(Buffer.byteLength(tail.join("\n"))).toBeLessThanOrEqual(1_024);
+    expect(JSON.stringify(module.scrubJson({
+      state: "failed", detail: "could not stop /home/example/.mono-agent/web/logs: Bearer abc.def", apiKey: "k-123", nested: [{ token: "x" }],
+    }, scrubRunnerLogMessage))).toBe(JSON.stringify({ state: "failed", detail: "could not stop <path> Bearer <redacted>", apiKey: "<redacted>", nested: [{ token: "<redacted>" }] }));
+    expect(module.printExcerpt("\tpath = /home/example/x\n\tstate = not running\n\truns = 3\n\tlast exit code = 0\n"))
+      .toEqual({ state: "not running", lastExit: "0", runs: 3 });
   });
 });
 

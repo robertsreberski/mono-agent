@@ -25,7 +25,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { userInfo } from "node:os";
@@ -33,7 +33,9 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { compareEvidence, downtimeFromProbes, labelEvidence, parseLaunchctlList, summarizeEvidence } from "./fixture-harness-evidence.mjs";
+import {
+  boundedTail, classifyOutages, compareEvidence, labelEvidence, outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
+} from "./fixture-harness-evidence.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appRoot, "..", "..");
@@ -49,6 +51,7 @@ const {
   resolveFixtureAccountScope,
   scopedFixedServiceLabel,
 } = await import(dist("host/fixture-account-home.js"));
+const { scrubRunnerLogMessage } = await import(dist("service/update/apply-runner-log.js"));
 
 const TEMP_PARENT_INPUT = "/tmp";
 const READ_ONLY_LAUNCHCTL = new Set(["print", "list"]);
@@ -262,7 +265,8 @@ function stepsFor(allow, uid) {
       ],
     },
     oldWeb: { kind: "launchctl", args: ["print", target(webLabel)], detail: "record the old web PID (+ ps lstart)" },
-    downtimeProbe: { kind: "launchctl", args: ["print", target(webLabel)], detail: "probe GET http://127.0.0.1:<port>/healthz (redirect: error) every ~250 ms from before submission until a success follows a failure; sample the web PID at that success (console downtime)" },
+    downtimeProbe: { kind: "launchctl", args: ["print", target(webLabel)], detail: "probe GET http://127.0.0.1:<port>/healthz (redirect: error) every ~250 ms through the WHOLE run, sampling the web PID after each success; every outage is classified (replacement | web-maintenance-pass | unexplained → fail)" },
+    sample: { kind: "launchctl", args: ["print", target("<each fixture label>")], detail: `about once a second, changes only: pid/state/last exit code/runs of the three fixture labels, name/mode/size of the files in ${join(home, ".mono-agent", "web")} and logs/, and the helper's log-maintenance-status.json (scrubbed)` },
     submit: {
       kind: "spawn", env, argv: [process.execPath, fileURLToPath(import.meta.url), "--submit-child"],
       detail: "submitting process: materialize the runner closure, admit the updater job, exit (pid and exit time recorded)",
@@ -279,6 +283,8 @@ function stepsFor(allow, uid) {
     poll: { kind: "launchctl", args: ["print", target(updaterLabel)], detail: "poll journal (fixture file) and updater PID / last exit code (read-only)" },
     newWeb: { kind: "launchctl", args: ["print", target(webLabel)], detail: "record the new web PID (+ ps lstart); GET /api/v1/bootstrap with redirect: error" },
     copyRunnerLog: { kind: "validate", detail: `copy ${join(updates, "apply-runner.log")} (scrubbed, path- and secret-free) into the transcript before cleanup` },
+    copyConsoleEvidence: { kind: "validate", detail: `copy (scrubbed, bounded) the console's web.out.log/web.err.log tails, log-maintenance-status.json, log-monitor-status.json and any maintenance intent from ${join(home, ".mono-agent", "web")} into the transcript before cleanup` },
+    crossCheck: { kind: "validate", detail: "fail unless the journal's web newPid AND newProcessStartedAt equal launchd's final PID and its UTC ps lstart, and that PID answered the last probe" },
     cleanupUpdater: { kind: "launchctl", args: ["bootout", target(updaterLabel)], detail: "cleanup: remove the updater job if still loaded" },
     webStop: {
       kind: "spawn", env, argv: [process.execPath, cliPath, "web", "stop"], detail: "cleanup: stop the fixture console",
@@ -428,9 +434,63 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
     };
   };
   const startTime = async (pid) => (pid === undefined ? undefined : (await runCapture("/bin/ps", ["-o", "lstart=", "-p", String(pid)])).stdout.trim() || undefined);
+  // Same form as the runner's process-incarnation start id (UTC `ps lstart`).
+  const startIdentity = async (pid) => {
+    if (pid === undefined) return undefined;
+    const printed = await runCapture("/bin/ps", ["-p", String(pid), "-o", "lstart="], { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" });
+    const normalized = printed.stdout.trim().replace(/\s+/gu, " ");
+    return printed.code === 0 && normalized.length > 0 ? `posix-utc-lstart:${normalized}` : undefined;
+  };
   const spawnStep = async (step) => {
     assertAllowed(allow, step);
     return await runCapture(step.argv[0], step.argv.slice(1), env, 600_000);
+  };
+  // Read-only, fixture-only evidence about the console's logs and maintenance state.
+  const webState = join(home, ".mono-agent", "web");
+  const fixtureWebFiles = () => {
+    const files = [];
+    for (const directory of [webState, join(webState, "logs")]) {
+      let names = [];
+      try { names = readdirSync(directory); } catch { continue; }
+      for (const name of names.sort().slice(0, 64)) {
+        try {
+          const details = lstatSync(join(directory, name));
+          if (!details.isFile()) continue;
+          files.push({ name: `${directory === webState ? "" : "logs/"}${name}`, mode: (details.mode & 0o777).toString(8), size: details.size });
+        } catch { /* raced with a rename */ }
+      }
+    }
+    return files;
+  };
+  const readSmallJson = (path) => {
+    try {
+      const details = lstatSync(path);
+      if (!details.isFile() || details.size > 4_096) return undefined;
+      return scrubJson(JSON.parse(readFileSync(path, "utf8")), scrubRunnerLogMessage);
+    } catch { return undefined; }
+  };
+  const consoleEvidence = async () => {
+    const tail = (name) => {
+      const path = join(webState, "logs", name);
+      try {
+        const details = lstatSync(path);
+        if (!details.isFile()) return undefined;
+        const bytes = Math.min(details.size, 64 * 1024);
+        const buffer = Buffer.alloc(bytes);
+        const fd = openSync(path, "r");
+        try { readSync(fd, buffer, 0, bytes, details.size - bytes); } finally { closeSync(fd); }
+        return boundedTail(buffer.toString("utf8"), scrubRunnerLogMessage);
+      } catch { return undefined; }
+    };
+    const intents = fixtureWebFiles().filter((file) => /^logs\/\.mono-agent-launchd-log-.*-maintenance\.v1\.json$/u.test(file.name));
+    return {
+      files: fixtureWebFiles(),
+      consoleStdoutTail: tail("web.out.log"),
+      consoleStderrTail: tail("web.err.log"),
+      maintenanceStatus: readSmallJson(join(webState, "log-maintenance-status.json")),
+      monitorStatus: readSmallJson(join(webState, "log-monitor-status.json")),
+      maintenanceIntents: intents.map((file) => ({ name: file.name, content: readSmallJson(join(webState, file.name)) })),
+    };
   };
 
   let cleanupPromise;
@@ -481,6 +541,7 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
         transcript.runnerLog = readFileSync(runnerLog, "utf8").split("\n").filter((line) => line.length > 0);
       }
     } catch (error) { transcript.runnerLogError = String(error); }
+    try { transcript.consoleEvidence = await consoleEvidence(); } catch (error) { transcript.consoleEvidenceError = String(error); }
     transcript.cleanup = await cleanup();
     if (Object.values(transcript.cleanup.labels).some((entry) => entry.state !== "absent")) {
       transcript.failures.push("a fixture label could not be proven absent; the fixture root was kept");
@@ -525,9 +586,12 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
     const oldWeb = await printLabel(webLabel);
     transcript.oldWeb = { pid: oldWeb.pid, startedAt: await startTime(oldWeb.pid) };
 
-    // Console downtime: probe the console port every ~250 ms from before submission
-    // until a success follows a failure (the new console) or the run ends.
+    // Probe the console every ~250 ms through the WHOLE run (every outage, with
+    // launchd's PID right after each success), and sample the three fixture
+    // labels plus the console's log/maintenance files about once a second,
+    // keeping only changes. Together they explain every outage.
     const probes = [];
+    const samples = [];
     let probing = true;
     const probeLoop = (async () => {
       while (probing) {
@@ -538,24 +602,45 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
           ok = response.ok;
           await response.arrayBuffer().catch(() => undefined);
         } catch { ok = false; }
-        const failedBefore = probes.some((probe) => !probe.ok);
         const entry = { at, ok };
-        if (ok && failedBefore) {
-          entry.pid = (await printLabel(webLabel)).pid;
-          probes.push(entry);
-          break;
-        }
-        probes.push(entry);
+        if (ok) entry.pid = (await printLabel(webLabel)).pid;
+        if (probes.length < 4_000) probes.push(entry);
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
       }
     })();
+    let lastSample = "";
+    const sampleLoop = (async () => {
+      while (probing) {
+        const sample = { labels: {}, files: fixtureWebFiles(), status: readSmallJson(join(home, ".mono-agent", "web", "log-maintenance-status.json")) };
+        for (const label of allow.labels) {
+          const printed = await launchctl(["print", `gui/${String(uid)}/${label}`]).catch(() => undefined);
+          sample.labels[label] = printed === undefined ? { state: "unknown" } : printed.code === 0 ? printExcerpt(printed.stdout) : { state: "absent" };
+        }
+        const key = JSON.stringify(sample);
+        if (key !== lastSample && samples.length < 600) { samples.push({ at: new Date().toISOString(), ...sample }); lastSample = key; }
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_000));
+      }
+    })();
     stopProbe = async () => {
+      if (!probing) return;
       probing = false;
-      await probeLoop;
-      transcript.consoleDowntime = downtimeFromProbes(probes);
-      if (transcript.consoleDowntime.pidAtFirstSuccessAfterFailure !== undefined
-        && transcript.consoleDowntime.pidAtFirstSuccessAfterFailure === transcript.oldWeb?.pid) {
-        transcript.failures.push("the console that answered after the outage still has the old PID");
+      await Promise.all([probeLoop, sampleLoop]);
+      transcript.samples = samples;
+      const helperLabel = allow.labels[1];
+      const outages = classifyOutages(outagesFromProbes(probes), {
+        launchBoundaryAt: transcript.phases.find((phase) => phase.name === "web:launch-boundary")?.at,
+        helperStatuses: samples.flatMap((sample) => (sample.status === undefined ? [] : [sample.status])),
+        helperRunning: samples.filter((sample) => sample.labels[helperLabel]?.pid !== undefined).map((sample) => ({ at: sample.at })),
+      });
+      transcript.consoleOutages = { probes: probes.length, outages };
+      for (const outage of outages) {
+        if (outage.explanation === "unexplained") transcript.failures.push(`an unexplained console outage began at ${outage.firstFailureAt}`);
+        if (outage.firstSuccessAt === undefined) transcript.failures.push(`the console did not answer again after the outage at ${outage.firstFailureAt}`);
+      }
+      const replacements = outages.filter((outage) => outage.explanation === "replacement");
+      if (replacements.length !== 1) transcript.failures.push(`expected exactly one outage bracketing web:launch-boundary, saw ${String(replacements.length)}`);
+      if (replacements[0]?.pidAfter !== undefined && replacements[0].pidAfter === replacements[0].pidBefore) {
+        transcript.failures.push("the console that answered after the replacement outage still has the previous PID");
       }
     };
     const submitted = await spawnStep(steps.submit);
@@ -587,16 +672,25 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
     }
     transcript.outcome = journal?.outcome ?? null;
-    // Give the probe a bounded chance to see the new console answer.
+    // Keep probing a few seconds past terminal so the last outage is seen closed.
     const probeDeadline = Date.now() + 30_000;
-    while (transcript.consoleDowntime === undefined && Date.now() < probeDeadline) {
-      if (probes.some((probe) => !probe.ok) && probes.at(-1)?.ok === true) break;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 3_000));
+    while (probes.at(-1)?.ok !== true && Date.now() < probeDeadline) {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
     }
     await stopProbe();
     transcript.services = journal?.services ?? [];
     const newWeb = await printLabel(webLabel);
-    transcript.newWeb = { pid: newWeb.pid, startedAt: await startTime(newWeb.pid) };
+    transcript.newWeb = { pid: newWeb.pid, startedAt: await startTime(newWeb.pid), startIdentity: await startIdentity(newWeb.pid) };
+    // The runner's recorded incarnation must be the console answering at the end.
+    const recorded = transcript.services.find((service) => service.id === "web");
+    const answeredLast = probes.filter((probe) => probe.ok).at(-1)?.pid;
+    if (recorded?.newPid === undefined || recorded.newPid !== newWeb.pid || answeredLast !== recorded.newPid) {
+      transcript.failures.push("the console answering at the end is not the PID the journal recorded as newPid");
+    }
+    if (recorded?.newProcessStartedAt === undefined || recorded.newProcessStartedAt !== transcript.newWeb.startIdentity) {
+      transcript.failures.push("the console answering at the end is not the incarnation the journal recorded (start identity differs)");
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${String(allow.port)}/api/v1/bootstrap`, {
         signal: AbortSignal.timeout(5_000),
