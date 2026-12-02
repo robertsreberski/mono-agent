@@ -531,6 +531,7 @@ export type RuntimeSubagentsOptions = {
       turnToken: string;
     }, text: string): Promise<{
       jobId: string;
+      offerId?: string;
       delivery: "consumed" | "offered" | "rejected" | "unsupported";
       reason?: string;
     }>;

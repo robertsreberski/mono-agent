@@ -55,9 +55,9 @@ const command = processJob({
   wake: { ...processJob().wake, state: "pending", attempts: 0, lastAttemptAt: null },
 });
 
-const shelf = (jobs: readonly ProcessJobProjection[]) => (
+const shelf = (jobs: readonly ProcessJobProjection[], parentCalls = calls) => (
   <main style={{ width: "100%", maxWidth: 880, margin: "0 auto", padding: "0 8px", boxSizing: "border-box" }}>
-    <ProcessJobPresentationProvider threadId="thread" messages={[]} historyIsBounded={false} parentCalls={calls}
+    <ProcessJobPresentationProvider threadId="thread" messages={[]} historyIsBounded={false} parentCalls={parentCalls}
       jobs={jobs.map((job) => ({ messageId: `message-${job.jobId}`, part: { type: "process-job" as const, job } }))}>
       <ProcessJobStack />
     </ProcessJobPresentationProvider>
@@ -107,6 +107,35 @@ describe("agent groups in Chromium", () => {
     expect(researcher).toContainElement(turn);
     expect(turn).toHaveAccessibleName("AgentManage background job succeeded");
     expect(turn).toHaveAttribute("open");
+  });
+
+  it.each([{ width: 1280, height: 850 }, { width: 390, height: 844 }])("updates the same pending steer row at width $width", async ({ width, height }) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    const offerId = "11111111-1111-4111-8111-111111111111";
+    const steering = collectProcessJobParentCalls([parentMessage("m-steer", minutesAgo(1), [
+      manageCall("steer", { id: "researcher-1", steer: "Keep it to one printed page with large type." },
+        { instanceId: "researcher-1", jobId: windows.jobId, offerId, status: "pending", delivery: "offered", reason: "not_settled", applied: false }),
+    ])], "thread");
+    const launch = calls.find(({ launchedJobId }) => launchedJobId === windows.jobId)!;
+    const parentCalls = [launch, ...steering];
+    const view = render(shelf([windows], parentCalls));
+    fireEvent.click(shelfToggle());
+    const researcher = group("researcher-1");
+    fireEvent.click(researcher.querySelector(":scope > summary")!);
+    const row = within(researcher).getByRole("button", { name: /AgentManage steer/u });
+    const shots = import.meta.env.VITE_JOB_STEER_SHOTS as string | undefined;
+    expect(within(row).getByText("pending", { exact: true })).toBeVisible();
+    await frames(3);
+    if (shots) await page.screenshot({ path: `${shots}/steer-pending-${width}.png` });
+    view.rerender(shelf([{ ...windows, steerSettlements: [{ offerId, status: "applied" as const, settledAt: new Date().toISOString() }] }], parentCalls));
+    await expect.poll(() => within(row).queryByText("applied", { exact: true })).not.toBeNull();
+    expect(within(row).getByText("applied", { exact: true })).toBeVisible();
+    await frames(3);
+    if (shots) await page.screenshot({ path: `${shots}/steer-applied-${width}.png` });
+    view.rerender(shelf([windows], parentCalls));
+    await frames();
+    expect(within(row).getByText("applied", { exact: true })).toBeVisible();
   });
 
   it.each([

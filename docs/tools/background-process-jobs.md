@@ -914,6 +914,13 @@ operation is bounded at six seconds. The receipt reports only what this offer di
 | `not_applied` | Refused. `not_started` means the turn is still queued with no provider loop yet, and is the only retryable reason. `inactive` means the turn has started but can no longer take input — it settled, was cancelled, moved on to its wrap-up continuation, or lost its mailbox to a host restart. `cancelled`, `closed`, `full`, `too_large` and `invalid` come from the mailbox itself. |
 | `unsupported` | This child's runtime route cannot take live input at all. |
 
+Host receipts include an `offerId`. For an accepted offer, the job records the
+final delivery outcome by that ID, not the steer text. The console updates the
+original pending row when that outcome arrives. The parent completion wake
+lists any accepted offers that were not applied. An offer still unsettled when
+the job ends (including restart recovery) is recorded as `not_applied` with
+reason `closed`.
+
 The mailbox is in-process and never persisted: it is created with the detached
 turn and closed and removed at every termination path, including cancellation,
 reporting, release and host shutdown. After a host restart there is no mailbox,

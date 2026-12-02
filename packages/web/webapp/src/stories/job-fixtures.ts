@@ -216,8 +216,10 @@ export const plannerRetry = turn("job-planner-3", "running", "Finish the seed or
     step("p7", "Write", "~/garden/orders/spring-2026.csv", "running"),
   ]) });
 
+const soilSteerOfferId = "11111111-1111-4111-8111-111111111111";
 export const soilStopped = settledTurn("job-soil-1", "Compare soil test results across beds", 1_560, 235, "Agent", {
   cancelRequested: true,
+  steerSettlements: [{ offerId: soilSteerOfferId, status: "applied", settledAt: ago(1_455) }],
   subagentProgress: progressOf("analyst", [step("s1", "Read", "~/garden/soil/north.csv", "complete", 30), step("s2", "Bash", "python soil_summary.py", "complete", 3_300)],
     { route: ranRoute, costUsd: 0.05 }),
 }, "soil-analyst", "cancelled");
@@ -275,7 +277,7 @@ export const groupMessages: readonly WebMessage[] = [
   parent("m4", 1_510, [launch(plannerPriced, { id: "seed-planner", message: "Include the heirloom tomatoes, but keep the whole order under €60.", background: true, description: plannerPriced.summary })]),
   parent("m5", 1_570, [launch(soilStopped, { prompt: "Compare the soil test results for all four beds (~/garden/soil/*.csv): pH, nitrogen, phosphorus, potassium and organic matter. Recommend amendments per bed for the spring.", name: "analyst", id: "soil-analyst", persist: true, background: true, description: soilStopped.summary })]),
   parent("m6", 1_460, [manage("call-soil-steer", { id: "soil-analyst", steer: "Skip the south bed; its sample is being re-tested this week." },
-    { instanceId: "soil-analyst", jobId: "job-soil-1", status: "applied", applied: true, delivery: "consumed" })]),
+    { instanceId: "soil-analyst", jobId: "job-soil-1", offerId: soilSteerOfferId, status: "pending", applied: false, delivery: "offered", reason: "not_settled" })]),
   parent("m7", 1_330, [manage("call-soil-stop", { id: "soil-analyst", stop: true },
     { instanceId: "soil-analyst", jobId: "job-soil-1", status: "stopped", instanceStatus: "idle", turns: 1, disposition: "cancelled", stopRequested: true, childStillBusy: false, resumable: true })]),
   parent("m8", 1_300, [manage("call-soil-close", { id: "soil-analyst", close: true }, "<subagent: analyst · instance soil-analyst · turn 1 · closed>")]),

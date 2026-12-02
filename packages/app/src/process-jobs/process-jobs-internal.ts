@@ -35,6 +35,7 @@ export interface SubagentStopProof {
 /** Delivery is an observation of this offer only, never a claim about the child's answer. */
 export interface SubagentSteerProof {
   readonly jobId: string;
+  readonly offerId: string;
   readonly delivery: "consumed" | "offered" | "rejected" | "unsupported";
   readonly reason?: string;
 }

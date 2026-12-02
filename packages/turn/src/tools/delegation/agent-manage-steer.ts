@@ -1,5 +1,7 @@
 // @ts-check
 
+const OFFER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
 /**
  * Steering offers text to a turn already in progress. It is a host-owned
  * operation, never a new child turn, and never a claim that the child obeyed.
@@ -43,6 +45,7 @@ export async function steerSubagent(subagents: import("../../contracts/runtime.j
       if (!proof || proof.jobId !== jobId || !["consumed", "offered", "rejected", "unsupported"].includes(proof.delivery)) return error("subagent_steer_unavailable");
       const status = proof.delivery === "consumed" ? "applied" : proof.delivery === "offered" ? "pending" : proof.delivery === "unsupported" ? "unsupported" : "not_applied";
       return receipt({ instanceId: record.id, jobId, status, applied: status === "applied", delivery: proof.delivery,
+        ...(typeof proof.offerId === "string" && OFFER_ID.test(proof.offerId) ? { offerId: proof.offerId } : {}),
         ...(proof.reason === undefined ? {} : { reason: proof.reason }) });
     } catch (cause: any) {
       const code = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "";

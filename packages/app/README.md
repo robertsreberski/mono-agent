@@ -740,7 +740,8 @@ What older binaries see after an upgrade:
 
 Rolling back to an older binary on macOS: stop every upgraded agent first. An
 older binary quarantines a pending process-job transaction that carries new
-evidence and then refuses to open that store. Remove the process-job
+evidence and then refuses to open that store. Older binaries likewise cannot
+read newer job records that carry detached child steer evidence. Remove the process-job
 `stateDir` only if you accept discarding its job records and output.
 Web-control state is shared by every agent on the account, so mixed versions
 are normal there. If an agent reports web coordination as unavailable, run
