@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix dependency vulnerabilities in `cross-spawn` and `ws` across the
+  framework and bundled web console dependency graphs.
+
 - Add `mono-agent update status|check|channel|console-apply|auto-check`: a
   read-only update check that shows the install's channel (nightly by commit,
   stable by npm release), built version, target, what changed, and which
