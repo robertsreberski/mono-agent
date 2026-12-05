@@ -87,6 +87,8 @@ export interface ProcessJobParentCall {
   readonly launchedJobId?: string;
   /** The job a steer or stop reached, from its validated receipt. */
   readonly targetJobId?: string;
+  /** Stable offer id for a steer receipt, if the host supplied one. */
+  readonly offerId?: string;
   /** A steer's or stop's validated receipt status; unknown values are dropped. */
   readonly outcome?: ProcessJobControlOutcome;
   /** A message that also asks to close the instance once its turn succeeds. */
@@ -278,11 +280,13 @@ const peerStartedJobId = (result: unknown, peer: string, thread: string | undefi
 const controlReceipt = (
   result: unknown,
   instanceId: string,
-  outcomes: ReadonlySet<string>,
-): { readonly outcome?: ProcessJobControlOutcome; readonly targetJobId?: string } => {
+  kind: "steer" | "stop",
+): { readonly outcome?: ProcessJobControlOutcome; readonly targetJobId?: string; readonly offerId?: string } => {
   const record = wholeResultRecord(result);
   if (record === undefined || record.instanceId !== instanceId) return {};
+  const outcomes = kind === "steer" ? STEER_OUTCOMES : STOP_OUTCOMES;
   return {
+    ...(kind === "steer" && typeof record.offerId === "string" && JOB_UUID.test(record.offerId) ? { offerId: record.offerId } : {}),
     ...(typeof record.status === "string" && outcomes.has(record.status) ? { outcome: record.status as ProcessJobControlOutcome } : {}),
     ...(typeof record.jobId === "string" && record.jobId.length > 0 ? { targetJobId: record.jobId } : {}),
   };
@@ -447,10 +451,10 @@ export const collectProcessJobParentCalls = (
       const steer = nonEmptyText(args?.steer);
       if (steer !== undefined) {
         calls.push({ ...base, tool: part.toolName, family: "agent", instanceId: id, action: "steer", text: steer,
-          ...controlReceipt(part.result, id, STEER_OUTCOMES) });
+          ...controlReceipt(part.result, id, "steer") });
       } else if (args?.stop === true) {
         calls.push({ ...base, tool: part.toolName, family: "agent", instanceId: id, action: "stop",
-          ...controlReceipt(part.result, id, STOP_OUTCOMES) });
+          ...controlReceipt(part.result, id, "stop") });
       } else if (text !== undefined) {
         calls.push({ ...base, ...turnInConversation, tool: part.toolName, family: "agent", instanceId: id, action: "message", text,
           ...(args?.close === true ? { closes: true } : {}),

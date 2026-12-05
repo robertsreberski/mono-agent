@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix pending `AgentManage` steers to detached children: update the console
+  job card when delivery settles, and identify missed steers in the parent
+  completion wake.
+
 - Add `mono-agent update status|check|channel|console-apply|auto-check`: a
   read-only update check that shows the install's channel (nightly by commit,
   stable by npm release), built version, target, what changed, and which

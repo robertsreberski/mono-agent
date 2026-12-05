@@ -148,6 +148,11 @@ export const mergeProcessJobProjection = (
     ...(current.kind === "internal" && next.kind === "internal" && current.subagentProgress
       && (next.subagentProgress === undefined || current.subagentProgress.revision > next.subagentProgress.revision)
       ? { subagentProgress: current.subagentProgress } : {}),
+    // A job's immutable steer facts only accumulate. A stale poll or retained
+    // card snapshot must not turn a settled row back to pending.
+    ...(current.kind === "internal" && next.kind === "internal" && current.steerSettlements
+      && current.steerSettlements.length >= (next.steerSettlements?.length ?? 0)
+      ? { steerSettlements: current.steerSettlements } : {}),
     timestamps: {
       ...next.timestamps,
       startedAt: preserveFact(current.timestamps.startedAt, next.timestamps.startedAt),

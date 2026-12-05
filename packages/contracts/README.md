@@ -476,6 +476,7 @@ ProcessJobErrorCode
 ProcessJobOperator
 ProcessJobProjection
 ProcessJobState
+ProcessJobSteerSettlement
 ProcessJobSubagentProgress
 ProcessJobWakeDeliveryResult
 ProcessJobWakeDisposition
@@ -554,6 +555,7 @@ isNativeNotifyRequest
 isPeerProcessJobQuestion
 isProcessJobErrorCode
 isProcessJobState
+isProcessJobSteerSettlement
 isProcessJobSubagentProgress
 isProcessJobSubagentRoute
 isProviderUsageId
@@ -690,7 +692,8 @@ Process-job projection v1 is a local owner API deployed lockstep with its operat
 clients. New readers continue to accept old external Exec/Bash stored records
 without a `kind` field. Mixed-version network clients are not promised compatibility
 with internal Agent/AgentManage projections, whose discriminant and instance identity
-are required.
+are required. Detached subagent projections optionally carry `steerSettlements`:
+final delivery facts keyed by offer ID, without the steer text.
 
 The browser-safe `@mono-agent/contracts/provider-usage` entrypoint exposes
 the same strict parser and usage DTOs without the Node-only root helpers.

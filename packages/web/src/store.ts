@@ -2510,6 +2510,13 @@ export class WebStore {
       projection = { ...projection, subagentProgress: priorPart.job.subagentProgress };
       projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
     }
+    // Surface updates may arrive out of order. Settlements are immutable facts
+    // from one job owner, so a shorter snapshot is stale.
+    if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.steerSettlements
+      && priorPart.job.steerSettlements.length >= (projection.steerSettlements?.length ?? 0)) {
+      projection = { ...projection, steerSettlements: priorPart.job.steerSettlements };
+      projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
+    }
     const hasPriorWakeResponse = existing.response_text !== null || priorReplyParts.length > 0;
     if (hasPriorWakeResponse
       && input.responseText !== undefined

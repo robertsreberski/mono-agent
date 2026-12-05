@@ -25,6 +25,9 @@ import {
   isProcessJobSubagentProgress,
   isPeerProcessJobQuestion,
   type PeerProcessJobQuestion,
+  AGENT_LIVE_INPUT_MAX_MESSAGES,
+  isProcessJobSteerSettlement,
+  type ProcessJobSteerSettlement,
   type InternalProcessJobTool,
   type ProcessJobSubagentProgress,
   processJobPublicError,
@@ -106,6 +109,8 @@ export interface DurableProcessJobRecord {
   subagentCommandReceipts?: SubagentCommandReceipts;
   subagentVerification?: SubagentVerificationTarget;
   subagentObservation?: SubagentVerificationObservation;
+  /** Accepted mailbox offers only. A bare UUID is pending; never retain steer text. */
+  subagentSteers?: (string | ProcessJobSteerSettlement)[];
   subagentProgress?: ProcessJobSubagentProgress;
   subagentQuestion?: { readonly question: string; readonly options?: string[] };
   peerQuestion?: PeerProcessJobQuestion;
@@ -734,10 +739,18 @@ export function processJobOperatorToken(secret: Uint8Array): string {
 }
 
 export function projectProcessJob(record: DurableProcessJobRecord): ProcessJobProjection {
+  const steerSettlements = record.subagentSteers?.filter((entry) => typeof entry !== "string");
   return {
     schema: "mono-agent.process-job-projection.v1",
     jobId: record.jobId,
-    ...(record.kind === "internal" ? { tool: record.tool as InternalProcessJobTool, kind: record.kind, instanceId: record.instanceId!, childStillBusy: hasUnresolvedSubagentOwnership(record), ...(record.tool !== "PeerAgent" && record.subagentProgress ? { subagentProgress: record.subagentProgress } : {}), ...(record.tool !== "PeerAgent" && record.subagentQuestion ? { subagentQuestion: record.subagentQuestion } : {}), ...(record.peerQuestion ? { peerQuestion: record.peerQuestion } : {}) } : { tool: record.tool as "Exec" | "Bash" }),
+    ...(record.kind === "internal" ? {
+      tool: record.tool as InternalProcessJobTool, kind: record.kind, instanceId: record.instanceId!,
+      childStillBusy: hasUnresolvedSubagentOwnership(record),
+      ...(record.tool !== "PeerAgent" && record.subagentProgress ? { subagentProgress: record.subagentProgress } : {}),
+      ...(record.tool !== "PeerAgent" && record.subagentQuestion ? { subagentQuestion: record.subagentQuestion } : {}),
+      ...(record.peerQuestion ? { peerQuestion: record.peerQuestion } : {}),
+      ...(steerSettlements?.length ? { steerSettlements } : {}),
+    } : { tool: record.tool as "Exec" | "Bash" }),
     state: record.state,
     summary: record.summary,
     origin: {
@@ -1264,11 +1277,22 @@ function assertPrivateFile(info: Stats, path: string, mode: number, links = 1): 
   }
 }
 
+function validSubagentSteers(value: unknown, terminal: boolean): boolean {
+  const ids = new Set<string>();
+  if (!Array.isArray(value) || value.length > AGENT_LIVE_INPUT_MAX_MESSAGES) return false;
+  for (const entry of value) {
+    const id = isProcessJobSteerSettlement(entry) ? entry.offerId : !terminal && isUuid(entry) ? entry : undefined;
+    if (id === undefined || ids.has(id)) return false;
+    ids.add(id);
+  }
+  return true;
+}
+
 function assertDurableRecord(value: unknown): asserts value is DurableProcessJobRecord {
   if (!isRecord(value)
     || !hasExactKeys(value, [
       "schemaVersion", "generation", "jobId", "tool", "state", "summary", "agentIncarnation",
-      ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "peerQuestion", "subagentProgress", "subagentOwnership", "rejectedAdmission", "subagentCommandReceipts", "subagentVerification", "subagentObservation"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)),
+      ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "peerQuestion", "subagentProgress", "subagentOwnership", "subagentSteers", "rejectedAdmission", "subagentCommandReceipts", "subagentVerification", "subagentObservation"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)),
       ...(Object.prototype.hasOwnProperty.call(value, "processIncarnation") ? ["processIncarnation"] : []),
       "pid", "pgid", "sandboxSettingsPath", "argvSummary", "cwd", "envKeys", "origin", "chainDepth",
       ...(Object.prototype.hasOwnProperty.call(value, "wakeOnCompletion") ? ["wakeOnCompletion"] : []),
@@ -1288,12 +1312,14 @@ function assertDurableRecord(value: unknown): asserts value is DurableProcessJob
       || (value.subagentObservation !== undefined && (value.kind !== "internal" || !value.subagentOwnership || !isSubagentVerificationObservation(value.subagentObservation)))
       || (value.subagentCommandReceipts !== undefined && (value.kind !== "internal" || value.subagentOwnership === undefined || !isSubagentCommandReceipts(value.subagentCommandReceipts)))
     || (value.subagentOwnership !== undefined && !isSubagentExecutionOwnership(value.subagentOwnership))
+      || (value.subagentSteers !== undefined && (value.tool === "PeerAgent" || !value.subagentOwnership
+        || !validSubagentSteers(value.subagentSteers, isProcessJobState(value.state) && isTerminalProcessJobState(value.state))))
       || (value.subagentProgress !== undefined && !isProcessJobSubagentProgress(value.subagentProgress))
       || typeof value.childStillBusy !== "boolean" || (value.subagentQuestion !== undefined && !validSubagentJobQuestion(value.subagentQuestion))
       || (value.peerQuestion !== undefined && (value.tool !== "PeerAgent" || !isPeerProcessJobQuestion(value.peerQuestion)))
       || value.pid !== null || value.pgid !== null
       || value.processIncarnation !== undefined || value.sandboxSettingsPath !== null
-      : value.subagentOwnership !== undefined || value.kind !== undefined || value.instanceId !== undefined || value.childStillBusy !== undefined || value.subagentQuestion !== undefined || value.subagentProgress !== undefined || value.peerQuestion !== undefined
+      : value.subagentOwnership !== undefined || value.kind !== undefined || value.instanceId !== undefined || value.childStillBusy !== undefined || value.subagentQuestion !== undefined || value.subagentProgress !== undefined || value.peerQuestion !== undefined || value.subagentSteers !== undefined
         || (value.tool !== "Exec" && value.tool !== "Bash"))
     || !isProcessJobState(value.state)
     || !boundedString(value.summary, 8_000)

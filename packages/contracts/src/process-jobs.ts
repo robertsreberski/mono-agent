@@ -1,3 +1,5 @@
+import { AGENT_LIVE_INPUT_MAX_MESSAGES } from "./request.js";
+
 /** Durable lifecycle states shared by process-job hosts and operator clients. */
 export const PROCESS_JOB_STATES = [
   "queued",
@@ -351,10 +353,42 @@ export function peerQuestionStateLabel(state: PeerProcessJobQuestion["state"]): 
     : state === "answered" ? "Answered" : state === "expired" ? "Expired" : "Interrupted";
 }
 
+/** A final observation of one steer offer, not a claim that the child obeyed it. */
+export type ProcessJobSteerSettlement = { readonly offerId: string; readonly settledAt: string } & (
+  | { readonly status: "applied" }
+  | { readonly status: "unsupported"; readonly reason: "unsupported" }
+  | { readonly status: "not_applied"; readonly reason: "closed" | "failed" | "cancelled" | "delivery_uncertain" }
+);
+
+export function isProcessJobSteerSettlement(value: unknown): value is ProcessJobSteerSettlement {
+  if (!isRecord(value) || typeof value.offerId !== "string"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(value.offerId)
+    || !validDate(value.settledAt)) return false;
+  const keys = ["offerId", "settledAt", "status"];
+  if (value.status === "applied") return hasExactlyKeys(value, keys);
+  return hasExactlyKeys(value, [...keys, "reason"]) && (
+    (value.status === "unsupported" && value.reason === "unsupported")
+    || (value.status === "not_applied" && (value.reason === "closed" || value.reason === "failed"
+      || value.reason === "cancelled" || value.reason === "delivery_uncertain"))
+  );
+}
+
+function validSteerSettlements(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > AGENT_LIVE_INPUT_MAX_MESSAGES) return false;
+  const ids = new Set<string>();
+  for (const entry of value) {
+    if (!isProcessJobSteerSettlement(entry) || ids.has(entry.offerId)) return false;
+    ids.add(entry.offerId);
+  }
+  return true;
+}
+
 export type ProcessJobProjection = ProcessJobProjectionBase & (
   | { readonly tool: "Exec" | "Bash"; readonly kind?: never }
   | { readonly tool: InternalProcessJobTool; readonly kind: "internal"; readonly instanceId: string;
-      readonly childStillBusy: boolean; readonly subagentProgress?: ProcessJobSubagentProgress; readonly subagentQuestion?: { readonly question: string; readonly options?: string[] }; readonly peerQuestion?: PeerProcessJobQuestion }
+      readonly childStillBusy: boolean; readonly subagentProgress?: ProcessJobSubagentProgress;
+      readonly subagentQuestion?: { readonly question: string; readonly options?: string[] }; readonly peerQuestion?: PeerProcessJobQuestion;
+      readonly steerSettlements?: readonly ProcessJobSteerSettlement[] }
 );
 
 interface ProcessJobProjectionBase {
@@ -403,7 +437,7 @@ const PROJECTION_KEYS = [
 
 /** Strictly parse one projection, rejecting unknown keys at every depth. */
 export function parseProcessJobProjection(value: unknown): ProcessJobProjection {
-  if (!isRecord(value) || !hasExactlyKeys(value, [...PROJECTION_KEYS, ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "subagentProgress", "peerQuestion"].filter((key) => Object.prototype.hasOwnProperty.call(value, key))])) {
+  if (!isRecord(value) || !hasExactlyKeys(value, [...PROJECTION_KEYS, ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "subagentProgress", "peerQuestion", "steerSettlements"].filter((key) => Object.prototype.hasOwnProperty.call(value, key))])) {
     throw invalid("envelope");
   }
   if (value.schema !== "mono-agent.process-job-projection.v1"
@@ -411,10 +445,11 @@ export function parseProcessJobProjection(value: unknown): ProcessJobProjection 
     || (value.kind === "internal" ? !INTERNAL_PROCESS_JOB_TOOLS.includes(String(value.tool) as InternalProcessJobTool)
       || typeof value.instanceId !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/u.test(value.instanceId)
       || (value.tool === "PeerAgent" && (value.subagentProgress !== undefined || value.subagentQuestion !== undefined))
+      || (value.steerSettlements !== undefined && (value.tool === "PeerAgent" || !validSteerSettlements(value.steerSettlements)))
       || (value.peerQuestion !== undefined && (value.tool !== "PeerAgent" || !isPeerProcessJobQuestion(value.peerQuestion)))
       || (value.subagentProgress !== undefined && !isProcessJobSubagentProgress(value.subagentProgress))
       || typeof value.childStillBusy !== "boolean" || (value.subagentQuestion !== undefined && !validSubagentJobQuestion(value.subagentQuestion))
-      : value.kind !== undefined || value.instanceId !== undefined || value.childStillBusy !== undefined || value.subagentQuestion !== undefined || value.subagentProgress !== undefined || value.peerQuestion !== undefined
+      : value.kind !== undefined || value.instanceId !== undefined || value.childStillBusy !== undefined || value.subagentQuestion !== undefined || value.subagentProgress !== undefined || value.peerQuestion !== undefined || value.steerSettlements !== undefined
         || (value.tool !== "Exec" && value.tool !== "Bash"))
     || !isProcessJobState(value.state)
     || !boundedString(value.summary, 8_000)

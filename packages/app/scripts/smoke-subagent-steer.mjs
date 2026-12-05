@@ -12,6 +12,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   return resolved.url.startsWith(turnSourceRoot)
     ? { ...resolved, url: turnDistRoot + resolved.url.slice(turnSourceRoot.length) } : resolved;
 } });
+const { parseProcessJobProjection } = await import("@mono-agent/contracts");
 const { resolveJsonMonoAgentConfig } = await import("@mono-agent/config");
 const { createMonoRuntime, monoRuntimeSupportsLiveInput } = await import("@mono-agent/turn/host");
 const { buildSubagentsOptions } = await import("../dist/composition/configured-subagents.js");
@@ -78,15 +79,14 @@ try {
   const context = { cwd: root, model: config.runtime.model };
   const agent = createAgentTool(subagents, context); const send = createAgentManageTool(subagents, context);
 
-  const midTurn = deferred(); const offerIssued = deferred(); releaseStep = offerIssued.resolve;
+  const midTurn = deferred(); const resumeTurn = deferred(); releaseStep = resumeTurn.resolve;
   let finalContext;
   faux.setResponses([
     async () => {
       midTurn.resolve();
-      // Hold the first provider step until the parent's offer is in flight, then
-      // let the loop reach its next step, where live input is injected.
-      await offerIssued.promise;
-      await sleep(500);
+      // Hold the provider step past the parent's bounded receipt wait, then
+      // let the real loop reach its next step and consume the late input.
+      await resumeTurn.promise;
       return fauxAssistantMessage([fauxToolCall("Read", { file_path: "evidence.txt" }, { id: "smoke-read" })]);
     },
     (stepContext) => { finalContext = stepContext; return fauxAssistantMessage([fauxText(`acted on: ${STEER_TEXT}`)]); },
@@ -94,25 +94,29 @@ try {
 
   const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "work on the original brief" });
   await midTurn.promise;
-  const steering = send.execute("steer", { id: "helper", steer: STEER_TEXT });
-  offerIssued.resolve();
-  const steered = await steering;
+  const steered = await send.execute("steer", { id: "helper", steer: STEER_TEXT });
   assert.equal(steered.isError, undefined, "a real steer must not be an error receipt");
-  assert.ok(["applied", "pending"].includes(steered.details.steer.status), `unexpected steer status ${steered.details.steer.status}`);
+  assert.equal(steered.details.steer.status, "pending");
   assert.equal(steered.details.steer.jobId, started.details.jobId);
-  assert.equal(steered.details.steer.applied, steered.details.steer.status === "applied");
+  assert.equal(steered.details.steer.applied, false);
+  const { offerId } = steered.details.steer;
+  assert.ok(offerId, "the receipt must carry an offer id");
 
   const rejected = await send.execute("multi", { id: "helper", steer: "x", description: "label" });
   assert.equal(rejected.details.steer.code, "subagent_steer_unexpected_parameters");
   await assert.rejects(() => send.execute("busy", { id: "helper", message: "next" }), /busy/);
 
+  resumeTurn.resolve();
   await until(async () => (await service.get(started.details.jobId))?.wake.state === "delivered", "detached turn settlement");
   const transcript = JSON.stringify(finalContext?.messages ?? []);
   const steeredInTranscript = transcript.includes(STEER_TEXT);
   assert.equal(childLiveInput, "supplied", "the child run must receive the steering mailbox");
   assert.equal(steeredInTranscript, true, "the steered text must appear in the child's own turn");
   assert.equal(monoRuntimeSupportsLiveInput(), true);
-  const settled = await service.get(started.details.jobId);
+  const settled = parseProcessJobProjection(await service.get(started.details.jobId));
+  assert.equal(settled.kind, "internal");
+  const settlement = settled.steerSettlements?.find((entry) => entry.offerId === offerId);
+  assert.equal(settlement?.status, "applied", "the pending receipt must join to the real settled projection");
   assert.match(settled.output.preview, /acted on: steered mid-turn/);
 
   // The mailbox is removed at settlement: a later steer is refused, never queued.
@@ -122,7 +126,7 @@ try {
   await send.execute("close", { id: "helper", close: true });
   assert.equal((await instances.get("helper")).status, "closed");
 
-  console.log(JSON.stringify({ scenario: "built-native-steer-running-detached-child", receipt: steered.details.steer,
+  console.log(JSON.stringify({ scenario: "built-native-steer-running-detached-child", receipt: steered.details.steer, settlement,
     jobId: started.details.jobId, childReceivedMailbox: childLiveInput, steeredTextInChildTranscript: steeredInTranscript,
     childAnswerPreview: settled.output.preview.slice(0, 120), multiModeRejected: rejected.details.steer.code,
     afterSettlement: late.details.steer.code, finalStatus: "closed" }, null, 2));
