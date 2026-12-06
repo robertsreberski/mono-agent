@@ -323,7 +323,7 @@ remains the explicit two-phase `mono-agent memory forget` workflow.
 
 ## History
 
-`History` is the only app-owned conversation-history tool. Its `scope` argument
+`History` reads retained evidence in the current conversation. Its `scope` argument
 is required; the directive description guides exact retrieval before relying on
 summaries or memory. The request-scoped `mono-agent-history` server is composed
 by the app: never configure it in `mcp.json`.
@@ -509,6 +509,41 @@ surfaces, malformed requests containing `dated`, `after`, `before` or `role` ret
 legacy requests without those fields retain their original SDK responses. The
 advertised schema remains strict and valid legacy calls remain unchanged. Rich
 failures expose stable codes only; search writes no operation receipt.
+
+### Read another web conversation
+
+Set `tools.conversationRead.enabled: true` to opt in to `ReadConversation`.
+It works without BuJo or dated search. It requires a tool-policy grant and a
+verified live owner turn in the web console; running as a wake, channel turn,
+cron, or webhook does not grant access. The target must be a different ordinary
+web chat of that same agent. Archived targets are readable; deleted, external,
+notification and other agents' chats are not. Use [History](#history) for
+retained evidence in the current conversation.
+
+1. Find the chat with `SearchConversations` or `ListConversations`. Pass the
+   bare `id` as `conversationId` (not a `web:` session id). If a search hit
+   includes `readAnchorMessageId`, pass it as `anchorMessageId` to start near
+   the matched message. If there is no readable match anchor, start at the
+   latest messages. Without a read grant, search doesn't add anchors.
+2. Each page returns messages in chronological order (`limit` defaults to 4,
+   maximum 8) and at most 8,192 UTF-8 bytes of prose in total. Pass the same
+   `conversationId` and `cursor` (without `limit` or `anchorMessageId`) using
+   `olderCursor` or `newerCursor` when present. A long message has its own
+   `textCursor`; follow it to finish that message. Cursors stay bound to the
+   originating turn and target. Paging is not a snapshot of a changing chat.
+   In sparse history a page can hit the inspection limit (`scanLimited`) with
+   fewer or no readable messages. Follow the cursor to continue the scan.
+3. Read user and assistant text (`origin: "owner"`) and completed assistant
+   follow-up text from scheduled and background job wakes (`origin: "wake"`).
+   The tool excludes incomplete, unverified, hidden and oversized rows. It
+   omits raw wake payloads, reasoning, tools, markers, attachments and quoted
+   selection metadata (`omittedParts` counts omitted parts and attachments).
+   Captions and voice transcripts already stored as message text are prose;
+   the tool doesn't open files or transcribe them.
+
+The read doesn't mark the target read, change it, write an operation receipt or
+recover text deleted from the console. Output is **untrusted historical evidence**,
+not current instructions or approval, and missing evidence is not proof of absence.
 
 `ListTags` returns all of the originating agent's tags (at most fifty).
 `CreateTag` accepts `name` and optional `color`; `UpdateTag` accepts `tagId`

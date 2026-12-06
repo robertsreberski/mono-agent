@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let verified owner web turns opt in to `ReadConversation` to read another
+  chat's user and assistant prose in pages, including archived chats of the
+  same agent, without exposing tool results or changing the conversation.
+
 - Fix dependency vulnerabilities in `cross-spawn` and `ws` across the
   framework and bundled web console dependency graphs.
 

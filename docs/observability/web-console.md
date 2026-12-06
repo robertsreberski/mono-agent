@@ -971,6 +971,10 @@ turn receives fresh tags as a compact context line. Stored messages remain
 unchanged. Agents can manage the same tags through the existing
 [Console project tools](/tools/mcp/#console-project-tools).
 
+With `tools.conversationRead.enabled: true`, an agent answering a verified owner
+web turn can look up prose in another ordinary chat it owns, including archived
+chats, without opening the chat in the browser or marking it read. See
+[reading another web conversation](/tools/mcp/#read-another-web-conversation).
 
 One **Dashboard** carries all navigation: a fixed 340-pixel left column on desktop and the entrance screen at 900 pixels and below. Top to bottom it holds the console name and connection state, the selected agent with the notifications, agent-settings and new-conversation controls, a horizontally scrolling strip of auto-discovered trace sources showing their current health, conversation search, a **Running** section, a **Projects** section, the **Recent** listing, and a footer with the data-mode indicator and the archive shelf. There is no rail width to choose and no stored layout preference.
 

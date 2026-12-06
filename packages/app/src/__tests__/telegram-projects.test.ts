@@ -253,7 +253,7 @@ describe("console project tools on Telegram turns", () => {
     const { service, beginTurn, revoke } = fakeService({ call });
     const input = telegramRequest();
     bindTelegramProjectTurn(input.request.metadata!, { service, conversationId: "telegram:-1001:77", human: true });
-    const bound = await createConsoleProjectsRuntimeExtension({ sourceId: "agent-one", channelProjects: true,
+    const bound = await createConsoleProjectsRuntimeExtension({ sourceId: "agent-one", channelProjects: true, readConversation: true,
       policy: { allowedTools: ["*"], disallowedTools: ["DeleteProject"] } })(input);
     expect(beginTurn).toHaveBeenCalledWith(expect.objectContaining({ tools: true }));
     const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-console-projects"]!;
