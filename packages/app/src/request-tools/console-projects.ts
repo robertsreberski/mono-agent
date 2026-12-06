@@ -267,6 +267,7 @@ function presentConversationRead(result: Record<string, unknown>) {
   const body = { ...result, untrusted: true, notice: READ_NOTICE };
   return { content: [
     ...splitRequestScopedModelText(["Conversation navigation (tool-authored guidance):", READ_NOTICE,
+      ...(result.scanLimited === true ? ["The inspection limit was reached. Follow the relevant cursor even if the page contains no prose."] : []),
       ...(actions.length === 0 ? ["No further cursor on this page."] : actions)].join("\n")),
     ...splitRequestScopedModelText(`Historical evidence (quoted JSON):\n${JSON.stringify(body)}`),
   ], structuredContent: body };

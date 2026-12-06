@@ -6,6 +6,8 @@ import { sqliteTextQuery } from "./sqlite-text.js";
 const TEXT_BYTES = 8192;
 const SOURCE_BYTES = 2 * 1024 * 1024;
 const PAGE_MAX = 8;
+/** Shared by the main scan and opposite-direction probe, excluding cheap key lookahead. */
+const INSPECTION_MAX = 128;
 const CURSOR_MAX = 2048;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const HEX_DIGEST = /^[a-f0-9]{64}$/u;
@@ -20,7 +22,7 @@ const hash = (value: string | Buffer) => createHash("sha256").update(value).dige
 interface ReadScope { readonly sourceId: string; readonly threadId: string; readonly turnId: string }
 interface ReadTarget { readonly sourceId: string; readonly conversationId: string }
 type Direction = "older" | "newer";
-type Cursor = { readonly kind: Direction; readonly id: string; readonly limit: number }
+type Cursor = { readonly kind: Direction; readonly id: string; readonly limit: number; readonly checkpoint?: true }
   | { readonly kind: "text"; readonly id: string; readonly offset: number; readonly digest: string };
 interface Key {
   readonly id: string;
@@ -29,8 +31,8 @@ interface Key {
   readonly createdAt: string;
   readonly rank: number;
   readonly rowId: number;
-  readonly origin: "owner" | "wake";
 }
+type EligibleKey = Key & { readonly origin: "owner" | "wake" };
 interface Prose { readonly text: string; readonly omittedParts: number }
 
 const coordinate = (row: Key) => [row.orderedAt, row.rank, row.createdAt, row.rowId] as const;
@@ -45,10 +47,12 @@ function decodeCursor(scope: ReadScope, id: string, raw: unknown): Cursor {
   let parsed: unknown;
   try { parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")); } catch { throw invalidCursor(); }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalidCursor();
-  const { v, kind, id: message, binding, limit, offset, digest } = parsed as Record<string, unknown>;
+  const { v, kind, id: message, binding, limit, offset, digest, checkpoint } = parsed as Record<string, unknown>;
   if (v !== 1 || !isId(message)) throw invalidCursor();
   let result: Cursor;
-  if ((kind === "older" || kind === "newer") && validLimit(limit)) result = { kind, id: message, limit };
+  if ((kind === "older" || kind === "newer") && validLimit(limit) && (checkpoint === undefined || checkpoint === true)) {
+    result = { kind, id: message, limit, ...(checkpoint === true ? { checkpoint } : {}) };
+  }
   else if (kind === "text" && typeof offset === "number" && Number.isSafeInteger(offset) && offset > 0 && offset <= SOURCE_BYTES
     && typeof digest === "string" && HEX_DIGEST.test(digest)) result = { kind, id: message, offset, digest };
   else throw invalidCursor();
@@ -61,51 +65,107 @@ function decodeCursor(scope: ReadScope, id: string, raw: unknown): Cursor {
 // Keep this independent of owner-tool authorization: payload adornments do not
 // disqualify an actual user turn as historical evidence. Assistant-only rows
 // require explicit wake provenance, not merely an assistant role/turn id.
-const partsFit = (alias: string) => `length(CAST(${alias}.parts_json AS BLOB)) <= ${SOURCE_BYTES} AND json_valid(${alias}.parts_json)`;
-const safeParts = (alias: string) => `CASE WHEN ${partsFit(alias)} THEN ${alias}.parts_json ELSE '[]' END`;
+// SQLite can determine a column's octet length from record metadata without
+// loading overflow pages for an oversized payload.
+const partsSize = (alias: string) => `octet_length(${alias}.parts_json)`;
+// CASE selects its branches lazily; JSON is not validated for oversized rows.
+const safeParts = (alias: string) => `CASE WHEN ${partsSize(alias)} > ${SOURCE_BYTES} THEN '[]'
+  WHEN json_valid(${alias}.parts_json) THEN ${alias}.parts_json ELSE '[]' END`;
 const partObject = "CASE WHEN part.type = 'object' THEN part.value ELSE '{}' END";
 const partType = `json_extract(${partObject}, '$.type')`;
 const prosePart = `${partType} = 'text' AND json_type(${partObject}, '$.text') = 'text'
   AND COALESCE(json_extract(${partObject}, '$.interruptedQuestion'), 0) <> 1`;
 const wakePart = `${partType} IN ('process-job-wake', 'scheduled-wake')`;
-const wakeParts = (alias: string) => `EXISTS (SELECT 1 FROM json_each(${safeParts(alias)}) part WHERE ${wakePart})`;
+const wakeParts = (parts: string) => `EXISTS (SELECT 1 FROM json_each(${parts}) part WHERE ${wakePart})`;
 // The message row for a steer is marked complete even while its own admission
 // is pending, or after cancellation. Only a consumed steer is conversation prose.
-const ownerParts = (alias: string) => `NOT EXISTS (SELECT 1 FROM json_each(${safeParts(alias)}) part
+const ownerParts = (parts: string) => `NOT EXISTS (SELECT 1 FROM json_each(${parts}) part
   WHERE ${wakePart} OR (${partType} = 'telemetry' AND json_extract(${partObject}, '$.event') = 'live_input'
     AND COALESCE(json_extract(${partObject}, '$.data.status'), '') <> 'applied'))`;
 
-/** Only transcript keys enter the sorter, never raw parts or shaped UI messages. */
-function keys(db: DatabaseSync, target: ReadTarget, options:
-  { readonly id: string } | { readonly direction: Direction; readonly boundary?: Key; readonly inclusive?: boolean; readonly limit: number }): Key[] {
-  const lookup = "id" in options;
-  const after = !lookup && options.direction === "newer";
-  const order = after ? "ASC" : "DESC";
-  const tuple = `(orderedAt, rank, createdAt, rowId)`;
-  const where = lookup ? "AND m.id = ?" : "";
-  const boundary = !lookup && options.boundary !== undefined
-    ? `AND ${tuple} ${after ? ">" : "<"}${options.inclusive === true ? "=" : ""} (?, ?, ?, ?)` : "";
-  const values = lookup ? [options.id] : options.boundary === undefined ? [] : coordinate(options.boundary);
-  return db.prepare(`WITH candidates AS (
-    SELECT m.id, m.role, turn.started_at AS orderedAt, m.created_at AS createdAt,
-      CASE WHEN m.role = 'user' THEN 0 ELSE 2 END AS rank, m.rowid AS rowId,
-      CASE WHEN m.role = 'user' AND ${ownerParts("m")} THEN 'owner'
-           WHEN m.role = 'assistant' AND turn.assistant_message_id = m.id THEN
-             CASE WHEN ${wakeParts("m")} THEN 'wake'
-                  WHEN EXISTS (SELECT 1 FROM messages owner
-                       WHERE owner.turn_id = turn.id AND owner.thread_id = target.id
-                         AND owner.role = 'user' AND owner.status = 'complete' AND owner.cron_suppressed = 0
-                         AND ${ownerParts("owner")}) THEN 'owner' END
-      END AS origin
-    FROM threads target
-    JOIN messages m ON m.thread_id = target.id
+const roleRank = "CASE WHEN m.role = 'user' THEN 0 ELSE 2 END";
+const keyColumns = (start: string) => `m.id, m.role, ${start} AS orderedAt,
+    m.created_at AS createdAt, ${roleRank} AS rank, m.rowid AS rowId`;
+const keyScope = `target.id = ? AND target.source_id = ? AND target.trigger_kind IS NULL
+    AND turn.status = 'complete' AND turn.finished_at IS NOT NULL
+    AND m.status = 'complete' AND m.cron_suppressed = 0 AND m.role IN ('user', 'assistant')`;
+const fallbackStart = "COALESCE(turn.started_at, m.created_at)";
+
+function findKey(db: DatabaseSync, target: ReadTarget, id: string): Key | undefined {
+  // An exact message/anchor lookup starts from the message primary key.
+  return db.prepare(`SELECT ${keyColumns(fallbackStart)} FROM messages m
+    JOIN threads target ON target.id = m.thread_id
     JOIN turns turn ON turn.id = m.turn_id AND turn.thread_id = target.id
-    WHERE target.id = ? AND target.source_id = ? AND target.trigger_kind IS NULL ${where}
-      AND turn.status = 'complete' AND turn.finished_at IS NOT NULL
-      AND m.status = 'complete' AND m.cron_suppressed = 0 AND m.role IN ('user', 'assistant') AND ${partsFit("m")}
-  ) SELECT * FROM candidates WHERE origin IS NOT NULL ${boundary}
-    ORDER BY orderedAt ${order}, rank ${order}, createdAt ${order}, rowId ${order} LIMIT ?`)
-    .all(target.conversationId, target.sourceId, ...values, lookup ? 1 : options.limit) as unknown as Key[];
+    WHERE ${keyScope} AND m.id = ?`).get(target.conversationId, target.sourceId, id) as Key | undefined;
+}
+
+/** No parts_json access or provenance parsing in the thread sort or key probes. */
+function keyBatch(db: DatabaseSync, target: ReadTarget, hasMissingStart: boolean,
+  direction: Direction, boundary: Key | undefined, inclusive: boolean, limit: number): Key[] {
+  const after = direction === "newer";
+  const order = after ? "ASC" : "DESC";
+  const comparison = after ? ">" : "<";
+  // The actual schema has NOT NULL started_at. Where no historical start is
+  // missing, the first ordering term and its bound can walk the turn index;
+  // only sort the rest within a start-time tie. COALESCE would disable that
+  // order and force SQLite to visit all the target's message rows on each page.
+  const start = hasMissingStart ? fallbackStart : "turn.started_at";
+  const startBound = hasMissingStart || boundary === undefined ? "" : `AND turn.started_at ${comparison}= ?`;
+  const tupleBound = boundary === undefined ? "" : `AND (${start}, ${roleRank}, m.created_at, m.rowid) ${comparison}${inclusive ? "=" : ""} (?, ?, ?, ?)`;
+  return db.prepare(`SELECT ${keyColumns(start)} FROM threads target
+    CROSS JOIN turns turn INDEXED BY turns_by_thread_started ON turn.thread_id = target.id
+    CROSS JOIN messages m INDEXED BY messages_by_turn ON m.turn_id = turn.id AND m.thread_id = target.id
+    WHERE ${keyScope} ${startBound} ${tupleBound}
+    ORDER BY orderedAt ${order}, rank ${order}, m.created_at ${order}, m.rowid ${order} LIMIT ?`)
+    .all(target.conversationId, target.sourceId, ...(startBound === "" ? [] : [boundary!.orderedAt]),
+      ...(boundary === undefined ? [] : coordinate(boundary)), limit) as unknown as Key[];
+}
+
+function classifier(db: DatabaseSync): (key: Key) => EligibleKey | undefined {
+  const statement = db.prepare(`SELECT CASE
+    WHEN ${partsSize("m")} > ${SOURCE_BYTES} THEN NULL
+    WHEN NOT json_valid(m.parts_json) THEN NULL
+    WHEN m.role = 'user' AND ${ownerParts("m.parts_json")} THEN 'owner'
+    WHEN m.role = 'assistant' AND turn.assistant_message_id = m.id THEN
+      CASE WHEN ${wakeParts("m.parts_json")} THEN 'wake'
+           WHEN EXISTS (SELECT 1 FROM messages owner
+             WHERE owner.turn_id = turn.id AND owner.thread_id = m.thread_id
+               AND owner.role = 'user' AND owner.status = 'complete' AND owner.cron_suppressed = 0
+               AND ${ownerParts(safeParts("owner"))}) THEN 'owner' END
+    END AS origin
+    FROM messages m JOIN turns turn ON turn.id = m.turn_id WHERE m.rowid = ?`);
+  const seen = new Map<number, EligibleKey | undefined>();
+  return (key) => {
+    if (seen.has(key.rowId)) return seen.get(key.rowId);
+    // This rowid was scoped before reaching the classifier, in the same store read.
+    const origin = statement.get(key.rowId)?.origin;
+    const row: EligibleKey | undefined = origin === "owner" || origin === "wake" ? { ...key, origin } : undefined;
+    seen.set(key.rowId, row);
+    return row;
+  };
+}
+
+/** Scan sorted keys in small batches; a cheap extra key tells us when the range is exhausted. */
+function scanKeys(db: DatabaseSync, target: ReadTarget, classify: ReturnType<typeof classifier>, budget: { left: number },
+  hasMissingStart: boolean, direction: Direction, boundary: Key | undefined, inclusive: boolean, count: number): { rows: EligibleKey[]; checkpoint?: Key } {
+  const rows: EligibleKey[] = [];
+  let last = boundary;
+  for (;;) {
+    const width = Math.min(4 * count, budget.left);
+    const batch = keyBatch(db, target, hasMissingStart, direction, last, inclusive, width + 1);
+    for (const candidate of batch.slice(0, width)) {
+      last = candidate;
+      budget.left--;
+      const key = classify(candidate);
+      if (key !== undefined) rows.push(key);
+      if (rows.length === count) return { rows };
+    }
+    if (batch.length <= width) return { rows };
+    // Continue after the last inspected key, even if it wasn't eligible. A
+    // probe can arrive with no budget left; its known boundary still resumes.
+    if (budget.left === 0) return { rows, checkpoint: last! };
+    inclusive = false;
+  }
 }
 
 function prose(db: DatabaseSync, target: ReadTarget, key: Key): Prose {
@@ -124,7 +184,9 @@ function prose(db: DatabaseSync, target: ReadTarget, key: Key): Prose {
 }
 
 export function readableConversationAnchor(db: DatabaseSync, target: ReadTarget, messageId: string): boolean {
-  return isId(messageId) && isId(target.conversationId) && keys(db, target, { id: messageId }).length === 1;
+  if (!isId(messageId) || !isId(target.conversationId)) return false;
+  const key = findKey(db, target, messageId);
+  return key !== undefined && classifier(db)(key) !== undefined;
 }
 
 function chunkFrom(bytes: Buffer, offset: number) {
@@ -145,31 +207,37 @@ export function readConversation(db: DatabaseSync, scope: ReadScope, args: Recor
   const cursor = raw === undefined ? undefined : decodeCursor(scope, id, raw);
   const anchorId = cursor?.id ?? anchorMessageId;
   if (anchorId !== undefined && !isId(anchorId)) throw invalid("conversation_anchor_unavailable", 404);
-  const boundary = anchorId === undefined ? undefined : keys(db, target, { id: anchorId })[0];
+  const classify = classifier(db);
+  const key = anchorId === undefined ? undefined : findKey(db, target, anchorId);
+  const checkpoint = cursor?.kind !== "text" && cursor?.checkpoint === true;
+  const eligible = key === undefined || checkpoint ? undefined : classify(key);
+  const boundary = checkpoint ? key : eligible;
   if (anchorId !== undefined && boundary === undefined) throw cursor === undefined ? invalid("conversation_anchor_unavailable", 404) : invalidCursor();
 
-  const render = (row: Key, value: Prose, bytes: Buffer, offset: number, digest = hash(bytes)) => {
+  const render = (row: EligibleKey, value: Prose, bytes: Buffer, offset: number, digest = hash(bytes)) => {
     const { text, end } = chunkFrom(bytes, offset);
     return { id: row.id, role: row.role, origin: row.origin, createdAt: row.createdAt, text, offset,
       ...(value.omittedParts === 0 ? {} : { omittedParts: value.omittedParts }),
       ...(end < bytes.length ? { textCursor: encodeCursor(scope, id, { kind: "text", id: row.id, offset: end, digest }) } : {}) };
   };
-  const result = (messages: ReturnType<typeof render>[], paging: Record<string, string> = {}) => {
+  const result = (messages: ReturnType<typeof render>[], paging: { olderCursor?: string; newerCursor?: string; scanLimited?: true } = {}) => {
     const page = { conversationId: id, messages, ...paging, untrusted: true };
     // Even sixfold JSON escaping of 8192 raw bytes fits with bounded metadata.
     if (Buffer.byteLength(JSON.stringify({ result: page })) > 56 * 1024) throw invalid("conversation_read_failed", 500);
     return page;
   };
   if (cursor?.kind === "text") {
-    if (boundary === undefined) throw invalidCursor();
-    const value = prose(db, target, boundary), bytes = Buffer.from(value.text), digest = hash(bytes);
+    if (eligible === undefined) throw invalidCursor();
+    const value = prose(db, target, eligible), bytes = Buffer.from(value.text), digest = hash(bytes);
     if (digest !== cursor.digest || cursor.offset >= bytes.length || (bytes[cursor.offset]! & 0xc0) === 0x80) throw invalidCursor();
-    return result([render(boundary, value, bytes, cursor.offset, digest)]);
+    return result([render(eligible, value, bytes, cursor.offset, digest)]);
   }
   const pageSize = cursor?.limit ?? limit ?? 4;
   const direction = cursor?.kind === "newer" ? "newer" : "older";
-  const candidates = keys(db, target, { direction, ...(boundary === undefined ? {} : { boundary }),
-    inclusive: cursor === undefined && boundary !== undefined, limit: pageSize + 1 });
+  const hasMissingStart = db.prepare("SELECT 1 FROM turns WHERE thread_id = ? AND started_at IS NULL LIMIT 1").get(id) !== undefined;
+  const budget = { left: INSPECTION_MAX - (eligible === undefined ? 0 : 1) };
+  const scan = scanKeys(db, target, classify, budget, hasMissingStart, direction, boundary, cursor === undefined && boundary !== undefined, pageSize + 1);
+  const candidates = scan.rows;
   const messages: ReturnType<typeof render>[] = [];
   let remaining = TEXT_BYTES;
   for (const row of candidates.slice(0, pageSize)) {
@@ -181,14 +249,23 @@ export function readConversation(db: DatabaseSync, scope: ReadScope, args: Recor
     remaining -= returnedBytes;
   }
   const first = candidates[0], last = candidates[messages.length - 1];
-  if (first === undefined || last === undefined) return result([]);
-  const more = candidates.length > messages.length;
-  const oldest = direction === "older" ? last : first;
-  const newest = direction === "older" ? first : last;
-  const moreOlder = direction === "older" ? more : keys(db, target, { direction: "older", boundary: oldest, limit: 1 }).length > 0;
-  const moreNewer = direction === "newer" ? more : boundary !== undefined && keys(db, target, { direction: "newer", boundary: newest, limit: 1 }).length > 0;
+  const pageCursor = (kind: Direction, position: Key, scanned = false) => encodeCursor(scope, id, {
+    kind, id: position.id, limit: pageSize, ...(scanned ? { checkpoint: true } : {}),
+  });
+  // Don't skip eligible messages held back by the message limit or byte budget.
+  const onward = last !== undefined && candidates.length > messages.length
+    ? pageCursor(direction, last)
+    : scan.checkpoint === undefined ? undefined : pageCursor(direction, scan.checkpoint, true);
+  const opposite = direction === "older" ? "newer" : "older";
+  const probe = first === undefined || (direction === "older" && boundary === undefined) ? undefined
+    : scanKeys(db, target, classify, budget, hasMissingStart, opposite, first, false, 1);
+  const back = probe?.checkpoint !== undefined ? pageCursor(opposite, probe.checkpoint, true)
+    : probe?.rows.length && first !== undefined ? pageCursor(opposite, first) : undefined;
+  const olderCursor = direction === "older" ? onward : back;
+  const newerCursor = direction === "newer" ? onward : back;
   return result(direction === "older" ? messages.reverse() : messages, {
-    ...(moreOlder ? { olderCursor: encodeCursor(scope, id, { kind: "older", id: oldest.id, limit: pageSize }) } : {}),
-    ...(moreNewer ? { newerCursor: encodeCursor(scope, id, { kind: "newer", id: newest.id, limit: pageSize }) } : {}),
+    ...(olderCursor === undefined ? {} : { olderCursor }),
+    ...(newerCursor === undefined ? {} : { newerCursor }),
+    ...(scan.checkpoint === undefined && probe?.checkpoint === undefined ? {} : { scanLimited: true }),
   });
 }

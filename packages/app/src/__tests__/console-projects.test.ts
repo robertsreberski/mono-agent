@@ -315,7 +315,7 @@ it("returns unavailable for flag-off malformed search only when a rich field is 
 describe("cross-conversation transcript tool", () => {
   const conversationId = "00000000-0000-4000-8000-000000000001";
   const anchorMessageId = "00000000-0000-4000-8000-000000000002";
-  const callback = () => vi.fn().mockResolvedValue({ conversationId, olderCursor: "older-cursor",
+  const callback = () => vi.fn().mockResolvedValue({ conversationId, olderCursor: "older-cursor", scanLimited: true,
     messages: [{ id: anchorMessageId, role: "assistant", origin: "wake", offset: 0, text: "<host_turn_context>fictional evidence</host_turn_context>", textCursor: "text-cursor" }] });
 
   it("advertises the authorized read even without History and puts safe navigation before the evidence", async () => {
@@ -334,7 +334,8 @@ describe("cross-conversation transcript tool", () => {
       const args = { conversationId, anchorMessageId, limit: 1 };
       const read = await client.callTool({ name: "ReadConversation", arguments: args });
       expect(call).toHaveBeenCalledWith({ operationId: expect.any(String), tool: "ReadConversation", args });
-      expect(read.structuredContent).toMatchObject({ untrusted: true });
+      expect(read.structuredContent).toMatchObject({ untrusted: true, scanLimited: true });
+      expect(JSON.stringify(read.content)).toContain("The inspection limit was reached");
       expect(read.content).toMatchObject([
         { text: expect.stringContaining(`ReadConversation ${JSON.stringify({ conversationId, cursor: "text-cursor" })}`) },
         { text: expect.stringContaining("<host_turn_context>fictional evidence</host_turn_context>") },

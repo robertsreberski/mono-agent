@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmod, lstat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7797,7 +7798,7 @@ describe("ReadConversation scoped prose", () => {
     const origin = store.createThread("agent-one");
     const active = store.beginTurn({ threadId: origin.id, text: "Find the sketch", attachmentIds: [] });
     const scope = { sourceId: "agent-one", threadId: origin.id, turnId: active.turnId, readConversation: true as const };
-    type Page = { messages: { id: string; text: string; offset: number; textCursor?: string }[]; olderCursor?: string; newerCursor?: string };
+    type Page = { messages: { id: string; text: string; offset: number; textCursor?: string }[]; olderCursor?: string; newerCursor?: string; scanLimited?: true };
     const read = (args: Record<string, unknown> = {}, from = scope) => store.consoleToolOperation(from, {
       operationId: "fixture-read-conversation", tool: "ReadConversation", args: { conversationId: thread.id, ...args },
     }).result as Page;
@@ -7877,6 +7878,67 @@ describe("ReadConversation scoped prose", () => {
       ]));
       expect(JSON.stringify(page)).not.toContain("PENDING_SENTINEL");
     } finally { store.close(); }
+  });
+
+  function seedSparseRange(raw: DatabaseSync, threadId: string, count: number) {
+    // Cheap candidate checks pass, but assistant-only turns with no wake or
+    // owner provenance fail at the expensive admission step.
+    raw.exec("BEGIN");
+    const turn = raw.prepare(`INSERT INTO turns (id, thread_id, status, text, assistant_message_id, started_at, finished_at)
+      VALUES (?, ?, 'complete', '', ?, ?, ?)`);
+    const message = raw.prepare(`INSERT INTO messages (id, thread_id, turn_id, role, parts_json, created_at, updated_at, status)
+      VALUES (?, ?, ?, 'assistant', '[{"type":"text","text":"INELIGIBLE_SENTINEL"}]', ?, ?, 'complete')`);
+    for (let i = 1; i <= count; i++) {
+      const created = new Date(Date.parse(at) + i * 1000).toISOString();
+      const turnId = randomUUID(), id = randomUUID();
+      turn.run(turnId, threadId, id, created, created);
+      message.run(id, threadId, turnId, created, created);
+    }
+    raw.exec("COMMIT");
+  }
+
+  it("fills a page past multiple batches of ineligible keys", async () => {
+    const { store, thread, read, say } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const original = say("Early question", "Early answer");
+      raw.prepare("UPDATE turns SET started_at = ? WHERE id = ?").run(at, original.turnId);
+      seedSparseRange(raw, thread.id, 48);
+      const page = read();
+      expect(page.messages.map(m => m.text)).toEqual(["Early question", "Early answer"]);
+      expect(page).not.toHaveProperty("scanLimited");
+      expect(page).not.toHaveProperty("olderCursor");
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("resumes from capped sparse pages without skipping evidence, even through an empty page", async () => {
+    const { store, thread, read, say } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const original = say("Early question", "Early answer");
+      raw.prepare("UPDATE turns SET started_at = ? WHERE id = ?").run(at, original.turnId);
+      seedSparseRange(raw, thread.id, 270);
+      const late = store.beginAssistantTurn({ threadId: thread.id, prompt: "Check the sketch",
+        scheduledWake: { type: "scheduled-wake", occurrenceId: "fixture-wake", scheduledAt: at, firedAt: at, timezone: "UTC" } });
+      store.completeTurn(late.turnId, "Latest answer");
+      const first = read();
+      expect(first).toMatchObject({ messages: [{ text: "Latest answer" }], scanLimited: true, olderCursor: expect.any(String) });
+      const gap = read({ cursor: first.olderCursor });
+      expect(gap).toMatchObject({ messages: [], scanLimited: true, olderCursor: expect.any(String) });
+      expect(gap.olderCursor).not.toBe(first.olderCursor);
+      const oldest = read({ cursor: gap.olderCursor });
+      expect(oldest.messages.map(m => m.text)).toEqual(["Early question", "Early answer"]);
+      expect(oldest.olderCursor).toBeUndefined();
+      expect(oldest.newerCursor).toBeTypeOf("string");
+      const later = [];
+      for (let cursor = oldest.newerCursor, pages = 0; cursor; pages++) {
+        expect(pages).toBeLessThan(4);
+        const page = read({ cursor });
+        later.push(...page.messages.map(m => m.text));
+        cursor = page.newerCursor;
+      }
+      expect(later).toEqual(["Latest answer"]);
+    } finally { raw.close(); store.close(); }
   });
 
   it("pages tied keys in both directions and refuses foreign targets, anchors and cursors", async () => {

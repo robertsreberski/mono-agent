@@ -531,6 +531,8 @@ retained evidence in the current conversation.
    `olderCursor` or `newerCursor` when present. A long message has its own
    `textCursor`; follow it to finish that message. Cursors stay bound to the
    originating turn and target. Paging is not a snapshot of a changing chat.
+   In sparse history a page can hit the inspection limit (`scanLimited`) with
+   fewer or no readable messages. Follow the cursor to continue the scan.
 3. Read user and assistant text (`origin: "owner"`) and completed assistant
    follow-up text from scheduled and background job wakes (`origin: "wake"`).
    The tool excludes incomplete, unverified, hidden and oversized rows. It
