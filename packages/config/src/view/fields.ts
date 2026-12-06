@@ -83,6 +83,7 @@ export const CORE_CONFIG_FIELD_IDS = {
   "tools.filesystem.readableRoots": true,
   "tools.filesystem.writableRoots": true,
   "tools.conversationSearch.datedSnippets": true,
+  "tools.conversationRead.enabled": true,
   "tools.computerUse.backend": true,
   "tools.computerUse.command": true,
   "tools.mcpConfigPath": true,

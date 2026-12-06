@@ -402,6 +402,7 @@ export interface MonoAgentConfig {
     };
     /** BuJo-only, owner-web dated conversation evidence; absent means disabled. */
     readonly conversationSearch?: { readonly datedSnippets: boolean };
+    readonly conversationRead?: { readonly enabled: boolean };
     /** Opt-in local desktop control via the separately installed cua-driver. */
     readonly computerUse?: {
       readonly backend: "cua-driver";

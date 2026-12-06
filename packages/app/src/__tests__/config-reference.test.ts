@@ -103,6 +103,7 @@ const EXPECTED_CORE_FIELD_TYPES: Record<keyof typeof CORE_CONFIG_FIELD_IDS, Conf
   "tools.filesystem.readableRoots": "string[]",
   "tools.filesystem.writableRoots": "string[]",
   "tools.conversationSearch.datedSnippets": "boolean",
+  "tools.conversationRead.enabled": "boolean",
   "tools.computerUse.backend": "string",
   "tools.computerUse.command": "string",
   "tools.mcpConfigPath": "string",

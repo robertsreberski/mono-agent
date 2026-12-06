@@ -7786,3 +7786,179 @@ it("opens shipped interruption rows without repeating attempted wakes, and carri
     finally { database.close(); }
   } finally { reopened.close(); }
 });
+
+describe("ReadConversation scoped prose", () => {
+  const at = "2001-01-01T00:00:00.000Z";
+  async function fixture() {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent(), agent("agent-two")]);
+    const thread = store.createThread("agent-one");
+    const origin = store.createThread("agent-one");
+    const active = store.beginTurn({ threadId: origin.id, text: "Find the sketch", attachmentIds: [] });
+    const scope = { sourceId: "agent-one", threadId: origin.id, turnId: active.turnId, readConversation: true as const };
+    type Page = { messages: { id: string; text: string; offset: number; textCursor?: string }[]; olderCursor?: string; newerCursor?: string };
+    const read = (args: Record<string, unknown> = {}, from = scope) => store.consoleToolOperation(from, {
+      operationId: "fixture-read-conversation", tool: "ReadConversation", args: { conversationId: thread.id, ...args },
+    }).result as Page;
+    const say = (text: string, answer: string, threadId = thread.id) => {
+      const turn = store.beginTurn({ threadId, text, attachmentIds: [] });
+      store.completeTurn(turn.turnId, answer);
+      return turn;
+    };
+    return { store, thread, active, read, say, scope };
+  }
+
+  it("returns archived owner and wake prose, never other parts, attachment metadata or unprovenanced rows", async () => {
+    const { store, thread, read, say, scope } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const first = say("Draft the sketch", "First answer");
+      const upload = store.createUpload({ name: "FILE_SENTINEL.png", contentType: "image/png", kind: "image", declaredSize: 5 });
+      await writeFile(store.attachmentPath(upload), "asset", { mode: 0o600 });
+      store.markUploadComplete(upload.id, 5);
+      const voiceText = 'Audio transcript 1 ("voice.webm"):\nUse the blue tile.';
+      const owner = store.beginTurn({ threadId: thread.id, text: voiceText, attachmentIds: [upload.id],
+        quote: { messageId: first.assistantMessageId, text: "QUOTE_SENTINEL" } });
+      store.completeTurn(owner.turnId, "Second answer");
+      const wake = store.beginAssistantTurn({ threadId: thread.id, prompt: "PROMPT_SENTINEL",
+        scheduledWake: { type: "scheduled-wake", occurrenceId: "fictional-wake", scheduledAt: at, firedAt: at,
+          timezone: "UTC", message: "WAKE_SENTINEL" } });
+      store.completeTurn(wake.turnId, "Mosaic confirmed by the morning check.");
+      const put = raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?");
+      const ownerParts = raw.prepare("SELECT parts_json FROM messages WHERE id = ?").get(owner.userMessageId)!.parts_json as string;
+      put.run(JSON.stringify([...JSON.parse(ownerParts),
+        { type: "telemetry", event: "fixture-adornment", data: "NONPROSE_SENTINEL" }]), owner.userMessageId);
+      put.run(JSON.stringify([...store.getThreadDetail(thread.id)!.messages.find(m => m.id === wake.assistantMessageId)!.parts,
+        { type: "process-job-wake", jobId: "JOB_SENTINEL", deliveryKey: "DELIVERY_SENTINEL", disposition: "follow_up" },
+        { type: "tool-call", toolCallId: "tool-fixture", toolName: "Read", result: "RESULT_SENTINEL", status: "complete" },
+        { type: "reasoning", text: "REASONING_SENTINEL" }, { type: "text", text: "NOTE_SENTINEL", interruptedQuestion: true }]), wake.assistantMessageId);
+      raw.prepare(`INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status)
+        VALUES ('imported-fixture', ?, 'assistant', ?, ?, ?, 'complete')`)
+        .run(thread.id, JSON.stringify([{ type: "text", text: "IMPORT_SENTINEL" }]), at, at);
+      store.recordManualCompaction(thread.id, { status: "failed", trigger: "manual", operationId: "fictional-compaction" });
+      const running = store.beginTurn({ threadId: thread.id, text: "RUNNING_SENTINEL", attachmentIds: [] });
+      expect(JSON.stringify(read({ limit: 8 }))).not.toContain("RUNNING_SENTINEL");
+      store.interruptTurn(running.turnId);
+      store.patchThread(thread.id, { archived: true });
+      const before = store.getThread(thread.id);
+      const page = read({ limit: 8 });
+      expect(page.messages).toHaveLength(5);
+      expect(page.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: owner.userMessageId, role: "user", origin: "owner", text: voiceText, omittedParts: 3 }),
+        expect.objectContaining({ id: owner.assistantMessageId, role: "assistant", origin: "owner", text: "Second answer" }),
+        expect.objectContaining({ id: wake.assistantMessageId, role: "assistant", origin: "wake", text: "Mosaic confirmed by the morning check.", omittedParts: expect.any(Number) }),
+      ]));
+      expect(JSON.stringify(page)).not.toContain("_SENTINEL");
+      const search = store.consoleToolOperation(scope, { operationId: "fixture-search-conversation", tool: "SearchConversations", args: { query: "mosaic" } });
+      expect(search.result).toMatchObject({ conversations: [{ id: thread.id, readAnchorMessageId: wake.assistantMessageId }] });
+      expect(read({ anchorMessageId: wake.assistantMessageId, limit: 1 }).messages).toMatchObject([{ id: wake.assistantMessageId, origin: "wake" }]);
+      expect(raw.prepare("SELECT count(*) AS n FROM console_tool_operations").get()).toEqual({ n: 0 });
+      expect(store.getThread(thread.id)).toEqual(before);
+      expect(() => store.consoleToolOperation({ kind: "external", channel: "telegram", sourceId: scope.sourceId,
+        turnKey: "fixture-external-turn", pid: 123 }, { operationId: "fixture-external-read", tool: "ReadConversation",
+        args: { conversationId: thread.id } })).toThrowError(expect.objectContaining({ code: "console_tool_unavailable" }));
+      raw.prepare("UPDATE threads SET trigger_kind = 'cron' WHERE id = ?").run(thread.id);
+      expect(() => read()).toThrowError(expect.objectContaining({ code: "thread_not_found" }));
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("shows applied steer prose and omits delivery telemetry and unconsumed inputs", async () => {
+    const { store, thread, read } = await fixture();
+    try {
+      const turn = store.beginTurn({ threadId: thread.id, text: "Start a draft", attachmentIds: [] });
+      const applied = store.reserveLiveInput(thread.id, "Use the smaller frame");
+      store.markLiveInputApplied(applied.input.id);
+      store.reserveLiveInput(thread.id, "PENDING_SENTINEL");
+      store.completeTurn(turn.turnId, "The draft fits.");
+      const page = read({ limit: 8 });
+      expect(page.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: applied.message.id, role: "user", origin: "owner", text: "Use the smaller frame", omittedParts: 1 }),
+      ]));
+      expect(JSON.stringify(page)).not.toContain("PENDING_SENTINEL");
+    } finally { store.close(); }
+  });
+
+  it("pages tied keys in both directions and refuses foreign targets, anchors and cursors", async () => {
+    const { store, thread, read, active, say, scope } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const first = say("On the workbench", "Keep the sketch");
+      say("What about the color?", "Blue tile");
+      const last = say("Anything else?", "No further edits");
+      // Make creation and turn timestamps identical; role and storage tie-breaks still make progress.
+      raw.prepare("UPDATE turns SET started_at = ? WHERE thread_id = ?").run(at, thread.id);
+      raw.prepare("UPDATE messages SET created_at = ? WHERE thread_id = ?").run(at, thread.id);
+      const order = store.getThreadDetail(thread.id)!.messages.filter(m => m.role !== "system").map(m => m.id);
+      const anchor = read({ anchorMessageId: first.assistantMessageId, limit: 1 });
+      expect(anchor.messages.map(m => m.id)).toEqual([first.assistantMessageId]);
+      expect(anchor).toMatchObject({ olderCursor: expect.any(String), newerCursor: expect.any(String) });
+      const older = [];
+      for (let cursor = anchor.olderCursor; cursor;) {
+        const page = read({ cursor }); older.unshift(...page.messages.map(m => m.id)); cursor = page.olderCursor;
+        expect(older.length).toBeLessThan(order.length);
+      }
+      const newer = [];
+      for (let cursor = anchor.newerCursor; cursor;) {
+        const page = read({ cursor }); newer.push(...page.messages.map(m => m.id)); cursor = page.newerCursor;
+        expect(newer.length).toBeLessThan(order.length);
+      }
+      expect([...older, first.assistantMessageId, ...newer]).toEqual(order);
+      expect(read({ limit: 1 }).messages.map(m => m.id)).toEqual([last.assistantMessageId]);
+      expect(read({ limit: 8 }).messages.map(m => m.id)).toEqual(order);
+      expect(read({ limit: 8 })).not.toHaveProperty("olderCursor");
+      const other = store.createThread("agent-one");
+      const foreign = store.createThread("agent-two");
+      say("Another agent", "FOREIGN_SENTINEL", foreign.id);
+      const webhook = store.createThread("agent-one");
+      raw.prepare("UPDATE threads SET trigger_kind = 'webhook' WHERE id = ?").run(webhook.id);
+      for (const id of [scope.threadId, foreign.id, webhook.id, "00000000-0000-4000-8000-000000000001", `web:${thread.id}`]) {
+        expect(() => read({ conversationId: id })).toThrowError(expect.objectContaining({ code: "thread_not_found" }));
+      }
+      expect(() => read({ anchorMessageId: active.userMessageId })).toThrowError(expect.objectContaining({ code: "conversation_anchor_unavailable" }));
+      for (const args of [{ conversationId: other.id, cursor: anchor.olderCursor }, { cursor: "bad" },
+        { cursor: anchor.olderCursor, limit: 1 }, { cursor: anchor.olderCursor, anchorMessageId: active.userMessageId }]) {
+        expect(() => read(args)).toThrowError(expect.objectContaining({ code: "invalid_conversation_cursor" }));
+      }
+      expect(() => read({ limit: 9 })).toThrowError(expect.objectContaining({ code: "invalid_console_tool" }));
+      const next = store.beginTurn({ threadId: other.id, text: "Another owner request", attachmentIds: [] });
+      expect(() => read({ cursor: anchor.olderCursor }, { ...scope, threadId: other.id, turnId: next.turnId }))
+        .toThrowError(expect.objectContaining({ code: "invalid_conversation_cursor" }));
+      store.patchThread(thread.id, { archived: true });
+      await store.deleteArchivedThread(thread.id);
+      expect(() => read({ cursor: anchor.olderCursor })).toThrowError(expect.objectContaining({ code: "thread_not_found" }));
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("bounds escaped UTF-8 bytes, resumes an exact long message, and excludes oversized source rows", async () => {
+    const { store, thread, read, say } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const contents = "\0".repeat(8191) + "🌿" + "é".repeat(5000);
+      const first = say("Start with a long answer", contents);
+      const oversized = say("A valid user prompt", "Answer to omit");
+      raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([
+        { type: "text", text: "OVERSIZE_SENTINEL" }, { type: "tool-call", result: "x".repeat(2 * 1024 * 1024) },
+      ]), oversized.assistantMessageId);
+      const anchored = read({ anchorMessageId: first.assistantMessageId });
+      expect(anchored.messages.map(m => m.id)).toEqual([first.assistantMessageId]);
+      expect(anchored.messages[0]?.text).toBe("\0".repeat(8191));
+      expect(Buffer.byteLength(JSON.stringify({ result: anchored }))).toBeLessThan(64 * 1024);
+      let restored = "";
+      for (let message = anchored.messages[0]; message;) {
+        expect(message.offset).toBe(Buffer.byteLength(restored));
+        expect(Buffer.byteLength(message.text)).toBeLessThanOrEqual(8192);
+        restored += message.text;
+        expect(restored.length).toBeLessThanOrEqual(contents.length);
+        message = message.textCursor === undefined ? undefined : read({ cursor: message.textCursor }).messages[0];
+      }
+      expect(restored).toBe(contents);
+      expect(read({ cursor: anchored.newerCursor }).messages.map(m => m.text)).toEqual(["A valid user prompt"]);
+      expect(read({ cursor: anchored.olderCursor }).messages.map(m => m.text)).toEqual(["Start with a long answer"]);
+      expect(() => read({ anchorMessageId: oversized.assistantMessageId })).toThrowError(expect.objectContaining({ code: "conversation_anchor_unavailable" }));
+      raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([{ type: "text", text: "Changed" }]), first.assistantMessageId);
+      expect(() => read({ cursor: anchored.messages[0]?.textCursor })).toThrowError(expect.objectContaining({ code: "invalid_conversation_cursor" }));
+      expect(JSON.stringify(read({ conversationId: thread.id, limit: 8 }))).not.toContain("OVERSIZE_SENTINEL");
+    } finally { raw.close(); store.close(); }
+  });
+});

@@ -154,6 +154,14 @@ startup and validate with a file and line. Identity, skills and subagent prompt
 references receive doctor warnings. No config, prompt or retained data is rewritten.
 
 
+## ReadConversation
+
+`ReadConversation` requires `tools.conversationRead.enabled: true` and a verified
+owner web turn. Allow `ReadConversation`, `mcp__mono-agent-console-projects__ReadConversation`,
+`mcp__mono-agent-console-projects__*`, or `*`; an exact, server or global deny wins.
+This grant does not change `History` permissions or add channel access. See
+[reading another web conversation](/tools/mcp/#read-another-web-conversation).
+
 ## MemoryJournal
 
 `MemoryJournal` is the app-owned, read-only chronological view over curated local
