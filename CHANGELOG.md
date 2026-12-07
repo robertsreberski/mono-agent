@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix supervised restarts from the console timing out on agents with large
+  tool-history databases. `mono-agent validate` still runs the full integrity
+  check.
 - Let web console users collapse Activity while a turn is still running.
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)

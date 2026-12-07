@@ -47,6 +47,8 @@ export interface ValidateMonoAgentFolderOptions extends MonoAgentAppConfigInput 
   readonly subprocessProbes?: boolean;
   /** Start preflight remains permissive for duplicates; validate/doctor defaults to error. */
   readonly ignoreDuplicateKeys?: boolean;
+  /** Skip only the full tool-history integrity scan while the old worker is serving. */
+  readonly supervisedRestartPreflight?: boolean;
   /** Model refs whose credentials were proven by a successful live turn. */
   readonly verifiedCredentialModelRefs?: readonly string[];
   /** Injectable subprocess seam for deterministic local tool version checks. */

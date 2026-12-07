@@ -14,7 +14,8 @@ import { wordRuns, literals } from "../lib/continuity-overlap-text.mjs";
 import { externalDirectory, readJson, externalFile, jsonBytes, CHECKOUT, sha256 } from "../lib/continuity-holdout-files.mjs";
 
 const dirs = [];
-afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
+// Recursively removing frozen fixture trees is I/O-bound and can exceed 10 s on loaded runners.
+afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); }, 120_000);
 async function scratch() { const dir = await mkdtemp(join(tmpdir(), "holdout-fixture-")); dirs.push(dir); return dir; }
 const seeds = { ordinary: 12345, distractor: 98765 };
 const emptyAllowlist = { schema: "holdout-overlap-allowlist-v1", entries: [] };

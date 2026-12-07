@@ -74,7 +74,12 @@ describe("operator restart", () => {
   it("keeps /v1/info live and refuses POST when injected supervisor inspection never settles", async () => {
     const f = fixture();
     f.verify.mockImplementation(() => new Promise(() => undefined));
-    const authority = { ...f.authority, verifyFresh: () => new Promise<never>(() => undefined) };
+    let freshStarted!: () => void;
+    const fresh = new Promise<void>((resolve) => { freshStarted = resolve; });
+    const authority = { ...f.authority, verifyFresh: () => {
+      freshStarted();
+      return new Promise<never>(() => undefined);
+    } };
     running = await startTuiAdapter({ apiKey: "owner", responder: { respond: async () => ({ text: "unused" }) }, restart: authority });
     const started = Date.now();
     const info = await fetch(running.infoUrl, { headers: { authorization: "Bearer owner" } });
@@ -82,7 +87,13 @@ describe("operator restart", () => {
     expect((await info.json() as { capabilities: { restart: unknown } }).capabilities.restart)
       .toEqual({ supported: false, reason: "Supervisor verification timed out." });
     expect(Date.now() - started).toBeLessThan(1_000);
-    const refused = await f.request();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const request = f.request();
+    await fresh;
+    await vi.advanceTimersByTimeAsync(8_999);
+    expect(f.authority.accept).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const refused = await request;
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ error: { message: "Supervisor verification timed out." } });
     expect(f.stop).not.toHaveBeenCalled();

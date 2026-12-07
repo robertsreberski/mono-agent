@@ -223,7 +223,8 @@ export async function verifySupervisedRestartInputs(input: {
         ...(input.args.envFile === undefined ? {} : { envFile: input.args.envFile }),
         operationalEnvironment: selectSystemdBackgroundOperationalEnvironment(input.env) }); }
       catch { return { supported: false, reason: "Startup .env is invalid or unreadable. The old worker is still serving." }; }
-      const preflight = await ensureStartable(input.args, effective, { cwd: input.cwd, configPath: input.configPath });
+      const preflight = await ensureStartable(input.args, effective, { cwd: input.cwd,
+        configPath: input.configPath, supervisedRestartPreflight: true });
       if (!preflight.ok) return { supported: false, reason: preflightRestartReason(preflight) };
     }
     return { supported: true };
@@ -295,7 +296,8 @@ export async function prepareSupervisedRestartInputs(input: {
       env: candidate.environment, ...(input.managedRoot === undefined ? {} : { runtimeRoot: resolve(input.managedRoot, "runtime-inputs") }) });
     try {
       const preflight = await ensureStartable(input.args, materialized.environment, { cwd: input.cwd,
-        configPath: materialized.configPath, verifiedRuntimeProvenanceDetail: verified.provenanceDetail });
+        configPath: materialized.configPath, verifiedRuntimeProvenanceDetail: verified.provenanceDetail,
+        supervisedRestartPreflight: true });
       if (!preflight.ok) return await refuse(preflightRestartReason(preflight));
     } finally { await materialized.dispose(); }
     const final = await captureDurableBackgroundInputs({ cwd: input.cwd, configPath: input.configPath,

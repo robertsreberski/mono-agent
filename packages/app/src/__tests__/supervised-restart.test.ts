@@ -5,7 +5,7 @@ import {
 } from "../service/restart/supervised-restart.js";
 import { systemdUnitName } from "../service/systemd/systemd.js";
 import { createSupervisedRestartAuthority } from "../service/restart/supervised-restart-authority.js";
-import { createSupervisedRestartLatch } from "../service/restart/supervised-restart-latch.js";
+import { AGENT_RESTART_EXIT_CODE, createSupervisedRestartLatch } from "../service/restart/supervised-restart-latch.js";
 
 const CONFIG_PATH = "/work/demo/mono-agent.config.json";
 // The fragment check compares the loaded unit's basename against the unit name
@@ -69,13 +69,79 @@ describe("verifySupervisedRestart", () => {
         verifyStartupInputs: () => new Promise(() => undefined),
       }, latch);
       const fresh = authority.verifyFresh!();
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(7_500);
       const verdict = await fresh;
       expect(verdict).toMatchObject({ supported: false, reason: expect.stringContaining("timed out") });
       expect(authority.accept(verdict).kind).toBe("refused");
       expect(latch.exitCode).toBe(0);
     } finally { vi.useRealTimers(); }
   });
+  it.each([false, true])("verifies a slow preparation and accepts only while fresh (expired=%s)", async (expired) => {
+    vi.useFakeTimers();
+    try {
+      const latch = createSupervisedRestartLatch();
+      const publish = vi.fn();
+      const dispose = vi.fn(async () => undefined);
+      const authority = createSupervisedRestartAuthority({
+        configPath: CONFIG_PATH, startedAt: "boot-1", platform: "darwin", pid: 4321,
+        getuid: () => 501, launchdRunner: launchdRunner(launchctlPrint({ pid: 4321 })),
+        prepareStartupInputs: () => new Promise((resolve) => {
+          setTimeout(() => resolve({ supported: true, publish, dispose }), 7_000);
+        }),
+      }, latch);
+      const fresh = authority.verifyFresh!();
+      await vi.advanceTimersByTimeAsync(7_000);
+      const verdict = await fresh;
+      expect(verdict).toEqual({ supported: true });
+      if (expired) {
+        // The handoff is capped by the remaining preparation deadline (500 ms).
+        await vi.advanceTimersByTimeAsync(500);
+        expect(authority.accept(verdict)).toEqual({ kind: "refused", reason: "Supervisor verification is no longer current." });
+        expect(publish).not.toHaveBeenCalled();
+        expect(latch.exitCode).toBe(0);
+      } else {
+        expect(authority.accept(verdict).kind).toBe("accepted");
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(latch.exitCode).toBe(AGENT_RESTART_EXIT_CODE);
+      }
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("aborts timed-out preparation and disposes a late result without publishing or stopping", async () => {
+    vi.useFakeTimers();
+    try {
+      const latch = createSupervisedRestartLatch();
+      const stop = vi.fn();
+      latch.onStop(stop);
+      const publish = vi.fn();
+      const dispose = vi.fn(async () => undefined);
+      const abort = vi.fn();
+      const authority = createSupervisedRestartAuthority({
+        configPath: CONFIG_PATH, startedAt: "boot-1", platform: "darwin", pid: 4321,
+        getuid: () => 501, launchdRunner: launchdRunner(launchctlPrint({ pid: 4321 })),
+        prepareStartupInputs: (signal) => new Promise((resolve) => {
+          signal.addEventListener("abort", abort);
+          setTimeout(() => resolve({ supported: true, publish, dispose }), 7_501);
+        }),
+      }, latch);
+      const fresh = authority.verifyFresh!();
+      await vi.advanceTimersByTimeAsync(7_499);
+      expect(abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(abort).toHaveBeenCalledTimes(1);
+      const verdict = await fresh;
+      expect(authority.accept(verdict)).toEqual({
+        kind: "refused", reason: "Startup input validation timed out. The old worker is still serving.",
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(publish).not.toHaveBeenCalled();
+      expect(latch.exitCode).toBe(0);
+      expect(stop).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("re-checks a changed supervisor policy at POST and refuses stale acceptance", async () => {
     let policy = "on-failure";
     const latch = createSupervisedRestartLatch();

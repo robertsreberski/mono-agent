@@ -26,6 +26,39 @@ describe("actual host acceptance across operator HTTP", () => {
       expect(latch.exitCode).toBe(0);
     } finally { await adapter.stop(); }
   });
+  it("accepts a slow startup-input check through the operator POST", async () => {
+    const latch = createSupervisedRestartLatch();
+    const stop = vi.fn();
+    latch.onStop(stop);
+    let preparationStarted!: () => void;
+    const preparation = new Promise<void>((resolve) => { preparationStarted = resolve; });
+    const authority = createSupervisedRestartAuthority({ configPath: CONFIG, startedAt: "boot-1", platform: "linux",
+      pid: 777, systemdRun: async () => ({ code: 0, stderr: "", stdout: [
+        "LoadState=loaded", "ActiveState=active", "MainPID=777",
+        `FragmentPath=/home/u/.config/systemd/user/${systemdUnitName(CONFIG)}`,
+        `ExecStart=argv[]=/node /cli start --foreground --config ${CONFIG} --expected-background-snapshot proof`,
+        "Restart=on-failure",
+      ].join("\n") }),
+      verifyStartupInputs: () => new Promise((resolve) => {
+        setTimeout(() => resolve({ supported: true }), 7_000);
+        preparationStarted();
+      }),
+    }, latch);
+    const adapter = await startTuiAdapter({ apiKey: "owner", responder: { respond: async () => ({ text: "unused" }) }, restart: authority });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const request = fetch(`${adapter.baseUrl}/v1/restart`, {
+        method: "POST", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: "{}",
+      });
+      await preparation;
+      await vi.advanceTimersByTimeAsync(7_000);
+      const response = await request;
+      expect(response.status).toBe(202);
+      await expect(response.json()).resolves.toMatchObject({ process: { pid: 777 } });
+      expect(latch.exitCode).toBe(AGENT_RESTART_EXIT_CODE);
+      expect(stop).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); await adapter.stop(); }
+  });
   it("gives concurrent callers one committed operation, one 202, one 409 and one stop", async () => {
     const latch = createSupervisedRestartLatch();
     const stop = vi.fn();
