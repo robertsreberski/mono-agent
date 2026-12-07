@@ -1,6 +1,5 @@
-// Shared Pi 1.6.0 Codex wire validation. No authority, transport, or pricing.
+// Shared Pi 1.8.0 Codex wire validation. No authority, transport, or pricing.
 const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const CACHE_ANCHOR_EFFORT = "medium";
 const exactKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
@@ -12,25 +11,31 @@ export function validCodexOutputLimit(body, outputMax) {
     || Number.isSafeInteger(cap) && cap >= 16 && cap <= outputMax;
 }
 
+function isReplayedAssistantOutput(item) {
+  return item?.type === "reasoning" || item?.type === "function_call"
+    || item?.type === "message" && item.role === "assistant";
+}
+
 export function validCodexReasoning(body, expectedEffort) {
   const items = body.input;
   if (!Array.isArray(items)) return false;
-  let configured = false;
+  let effective = body.reasoning?.effort;
+  if (effective !== undefined && !EFFORTS.has(effective)) return false;
+  let replayedAssistantOutput = false;
   for (const [index, item] of items.entries()) {
-    if (item?.type !== "configuration_update") continue;
-    configured = true;
-    if (!exactKeys(item, ["type", "reasoning"]) || !exactKeys(item.reasoning, ["effort"]) || !EFFORTS.has(item.reasoning.effort)) return false;
-    // Historical updates prefix replayed assistant output. Only the last
-    // item can select the next inference effort; an update in a user/tool
-    // position or a second consecutive update is not a Pi wire shape.
-    if (index < items.length - 1) {
-      const next = items[index + 1];
-      if (!(next?.type === "reasoning" || next?.type === "function_call" || next?.type === "message" && next.role === "assistant")) return false;
+    if (item?.type !== "configuration_update") {
+      if (isReplayedAssistantOutput(item)) replayedAssistantOutput = true;
+      continue;
     }
+    // Pi puts the first effort at the top level, never in an update before
+    // replayed assistant output has established a baseline.
+    if (!replayedAssistantOutput || !exactKeys(item, ["type", "reasoning"]) || !exactKeys(item.reasoning, ["effort"])
+      || effective === undefined || !EFFORTS.has(item.reasoning.effort) || effective === item.reasoning.effort) return false;
+    // Historical updates prefix replayed assistant output. The last update
+    // stays in force even if the request does not need a terminal update.
+    if (index < items.length - 1 && !isReplayedAssistantOutput(items[index + 1])) return false;
+    effective = item.reasoning.effort;
   }
-  const final = items.at(-1);
-  if (configured && (body.reasoning?.effort !== CACHE_ANCHOR_EFFORT || final?.type !== "configuration_update")) return false;
   if (expectedEffort === undefined) return true;
-  const effective = configured ? final.reasoning.effort : body.reasoning?.effort;
   return expectedEffort === "off" ? effective === undefined || effective === "none" : effective === expectedEffort;
 }

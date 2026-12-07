@@ -15,8 +15,8 @@ export function effectivePayloadEffort(payload: any, model: any): string | undef
     return bounded(payload.reasoning_effort) ?? (payload.thinking?.type === "disabled" || payload.enable_thinking === false || !model.reasoning ? "none" : undefined);
   }
   if (["openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api)) {
-    // Pi sends a fixed cache anchor at the top level when the transcript
-    // carries the actual reasoning effort as configuration updates.
+    // Codex starts at the initial effort and emits updates on changes. For
+    // OpenAI the top-level effort can still be a fixed cache anchor.
     const active = Array.isArray(payload.input)
       ? payload.input.findLast((item: any) => item?.type === "configuration_update")
       : undefined;

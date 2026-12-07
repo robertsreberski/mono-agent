@@ -388,7 +388,7 @@ evidence rather than comparing their own model-selector state.
 
 ```text
 ⏳ Retrying openai-codex:gpt-5.6-sol — attempt 2 (overloaded)
-⚠️ Failed over: openai-codex:gpt-5.6-sol → opencode-go:kimi-k2.7-code (overloaded)
+⚠️ Failed over: openai-codex:gpt-5.6-sol → opencode-go:kimi-k3.1-pro (overloaded)
 ```
 
 Chat channels (Slack, Telegram) render these alongside tool activity; the web
@@ -399,7 +399,7 @@ a channel with hints turned off shows neither.
 line:
 
 ```text
-⚠️ Answered by opencode-go:kimi-k2.7-code, not the configured openai-codex:gpt-5.6-sol (overloaded).
+⚠️ Answered by opencode-go:kimi-k3.1-pro, not the configured openai-codex:gpt-5.6-sol (overloaded).
 ```
 
 This is attached to the output it explains, so it survives on every surface the

@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+- Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
+  Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
+  starting effort on OpenAI Codex. Routes that use retired catalog model IDs
+  must select a current model explicitly.
 - Give native `Agent` and `AgentManage` turns a four-hour default budget, in
   foreground or detached. Keep explicit child timeouts and process-job caps,
   and leave the default ceiling for Bash/Exec and `PeerAgent` jobs unchanged.
-
 - Fix `AgentManage` steers to detached children: record offers before delivery,
   update the console job card as delivery settles, and identify unconfirmed
   steers in the parent completion wake.

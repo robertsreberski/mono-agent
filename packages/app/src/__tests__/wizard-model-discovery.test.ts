@@ -42,7 +42,7 @@ describe("supported wizard model catalog", () => {
     });
     expect(result.candidates.find((row) => row.value === "google:gemini-4-neon")).toMatchObject({
       label: "Pi Google · Gemini 4 Neon", source: "pi", authState: "credential_detected",
-      supportedEfforts: ["low", "medium", "high"],
+      supportedEfforts: ["low", "medium", "high", "xhigh"],
     });
     expect(result.candidates.find((row) => row.value === "github-copilot:gemini-4-neon")).toMatchObject({
       label: "Pi GitHub Copilot · Gemini 4 Neon", source: "pi", authState: "auth_required",

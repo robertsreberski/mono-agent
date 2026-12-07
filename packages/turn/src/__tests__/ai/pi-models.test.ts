@@ -16,7 +16,7 @@ import { estimateCost } from "../../telemetry/cost.js";
 
 // Exercise the real pinned chat catalog, not a mock or a copied row:
 // pricing, dispatch, advertised effort and listing must agree.
-describe("Pi 1.6.0 native model integration", () => {
+describe("Pi 1.8.0 native model integration", () => {
   const rows = [
     ["anthropic", "claude-haiku-5-5", 1_000_000, ["none", "low", "medium", "high", "xhigh", "max"], 0.1, 0.5],
     ["anthropic", "claude-opus-5-5", 1_000_000, ["low", "medium", "high", "xhigh", "max"], 4, 20],
@@ -34,8 +34,8 @@ describe("Pi 1.6.0 native model integration", () => {
     ["opencode-go", "kimi-k3.1-pro", 1_048_576, ["low", "high", "max"], 2, 10],
     ["opencode-go", "hy4", 1_048_576, ["none", "high"], 0.834, 2.501],
     ["opencode-go", "minimax-m3.1-flash", 1_000_000, ["low", "medium", "high", "xhigh", "max"], 0.15, 0.6],
-    ["opencode-go", "gemini-4-argon", 1_048_576, ["low", "medium", "high"], 2, 10],
-    ["opencode", "gemini-4-argon", 1_048_576, ["low", "medium", "high"], 2, 10],
+    ["opencode-go", "gemini-4-argon", 1_048_576, ["low", "medium", "high"], 4, 20],
+    ["opencode", "gemini-4-argon", 1_048_576, ["low", "medium", "high"], 4, 20],
     ["opencode", "muse-ember-1.0", 1_048_576, ["minimal", "low", "medium", "high", "xhigh", "max"], 0.1, 0.5],
     ["opencode", "muse-wonder-1.0", 1_048_576, ["minimal", "low", "medium", "high", "xhigh", "max"], 4, 20],
   ] as const;

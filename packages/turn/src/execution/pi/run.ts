@@ -50,7 +50,6 @@ import { createApprovalManager } from "../../agent/approval.js";
 import { buildCapabilitiesUsed, toolCompactionAppliedFromWarnings } from "../../telemetry/capabilities-used.js";
 import { withContext1M, withContext1MModels } from "../../providers/pi/context-1m.js";
 import { reasoningLevelsForPiModel, resolvePiRuntimeModel } from "../../providers/pi/models.js";
-import { withGoogleAdapterThinkingLevels } from "../../providers/pi/builtin-models.js";
 import {
   thinkingFromContent,
   toAgentMessages,
@@ -235,13 +234,6 @@ export function buildRunModels(runtime: PiRuntime, options: PiOptions, runtimeWa
           ? {}
           : { authContext: options.providerCheckAuthContext }),
       });
-      const google = models.getProvider("google");
-      if (google !== undefined) {
-        models.setProvider({
-          ...google,
-          getModels: () => google.getModels().map(withGoogleAdapterThinkingLevels),
-        });
-      }
     }
   }
   // Decorate only after ordinary credential construction; OAuth stays Models-owned.

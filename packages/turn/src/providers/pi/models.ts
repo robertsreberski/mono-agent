@@ -1,5 +1,5 @@
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { getNativePiModel, withGoogleAdapterThinkingLevels } from "./builtin-models.js";
+import { getNativePiModel } from "./builtin-models.js";
 import { withContext1M } from "./context-1m.js";
 import { DEFAULT_RUNTIME_BRAND } from "../../runtime-brand.js";
 
@@ -166,7 +166,7 @@ export function resolvePiRuntimeModel(resolved: any, options: any): {
     // a transient provider_unavailable failure.
     throw new Error(`pi model not found: ${provider}:${model}`);
   }
-  const catalogModel = structuredClone(withGoogleAdapterThinkingLevels(nativeModel));
+  const catalogModel = structuredClone(nativeModel);
   const reasoningLevels = reasoningLevelsForPiModel(catalogModel);
   return {
     model: withContext1M(catalogModel, options.context1MModels),

@@ -85,7 +85,8 @@ it("captures the installed Codex Sol serializer through options.fetch: serialize
   expect(capture.url).toBe("https://chatgpt.com/backend-api/codex/responses"); expect(capture.method).toBe("POST");
   expect(capture.encoding).toBe("zstd"); // Node 24 exercises the real compressed-body path.
   expect(capture.payload.model).toBe("gpt-6.1-sol");
-  expect(capture.payload.input).toContainEqual({ type: "configuration_update", reasoning: { effort: "high" } });
+  expect(capture.payload.reasoning.effort).toBe("high");
+  expect(capture.payload.input.some(item => item.type === "configuration_update")).toBe(false);
   expect(maxOutputFields(capture.payload)).toEqual(["max_output_tokens"]);
   expect(capture.payload.max_output_tokens).toBe(17);
 });

@@ -4,8 +4,8 @@ import path from "node:path";
 import { DEPENDENCY_SECTIONS } from "./package-graph.mjs";
 
 export const PINNED_RUNTIME_DEPENDENCIES = Object.freeze({
-  "@earendil-works/pi-agent-core": "1.6.0",
-  "@earendil-works/pi-ai": "1.6.0",
+  "@earendil-works/pi-agent-core": "1.8.0",
+  "@earendil-works/pi-ai": "1.8.0",
 });
 
 export function releaseDependencyPinIssues(packages) {
@@ -82,9 +82,8 @@ function assertResolvedVersion({
     );
   }
 
-  // pi-agent-core declares pi-ai with a floating compatible-minor range while
-  // turn owns Core and an exact known-compatible Pi AI copy. Verify resolution
-  // from Core too so a host package or later Pi patch cannot silently rewire it.
+  // Verify Pi AI resolution from Core as well as turn. A manifest pin alone
+  // does not prove which copy a packed consumer actually loads.
   if (name === "@earendil-works/pi-agent-core") {
     const piAi = "@earendil-works/pi-ai";
     assertResolvedVersion({

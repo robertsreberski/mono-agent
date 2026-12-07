@@ -1,7 +1,7 @@
 // Provider-free controller scan/serialization capacity alongside the runtime lane.
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { e2CodexSummaryInput, e2ProtectedSummaryPolicies, E2_PROTECTED_WIRE_EFFORT } from "./continuity-e2-summary-plan.mjs";
+import { e2CodexSummaryPrompt, e2ProtectedSummaryPolicies, E2_PROTECTED_WIRE_EFFORT } from "./continuity-e2-summary-plan.mjs";
 import { rehearseE2Protected } from "./continuity-e2-protected.mjs";
 import { bindE2Checkpoint, e2PhaseWork, verifyE2NativeLineage } from "./continuity-e2-lineage.mjs";
 import { bindE2NativeCompaction } from "./continuity-e2-journals.mjs";
@@ -31,8 +31,9 @@ export async function measureE2ControllerCapacity(root) {
         slot.compaction = { checkpoint: 0, operationDigest, nativeSnapshot: [{ retainedAdmission: true }] };
         const started = performance.now();
         for (let i = 0; i < 30; i++) {
+          const { input, requestEffort } = await e2CodexSummaryPrompt(state.summaryPolicies.models[0].wireModel, context, E2_PROTECTED_WIRE_EFFORT);
           const bytes = Buffer.from(JSON.stringify({ model: model.id, stream: true, store: false,
-            input: await e2CodexSummaryInput(state.summaryPolicies.models[0].wireModel, context, E2_PROTECTED_WIRE_EFFORT) }));
+            input, reasoning: { effort: requestEffort } }));
           maximumBytes = Math.max(maximumBytes, bytes.length);
           const hold = { model: `${model.provider}:${model.id}`, paidRole: "summary", checkpoint: 0, operationDigest, lineageScope: "proof", lineage: slot.lineages.proof, payloadDigest: digest(bytes) };
           hold.nativeCompaction = await bindE2NativeCompaction(e2PhaseWork(base, planned), operationDigest, hold.payloadDigest, readArtifact);

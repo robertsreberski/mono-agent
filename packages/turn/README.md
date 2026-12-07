@@ -1255,13 +1255,13 @@ defensively cloned built-in chat model snapshots; `getPiBuiltinModel(providerId,
 snapshot or `undefined`; and
 `reasoningLevelsForPiModel(model)` translates a Pi model into mono-agent's
 reasoning vocabulary, including `none` rather than Pi's `off`.
-Pi 1.6.0 supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
+Pi 1.8.0 supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
 `openai-codex` and `github-copilot`. The existing OpenAI and Codex references
 retain their pricing, effort ladders and `context1M` eligibility.
 `google:gemini-4-neon` uses Google AI Studio's Gemini API (`GEMINI_API_KEY` or a
 stored key); `github-copilot:gemini-4-neon` uses Copilot's account or token access.
-The native Google adapter accepts `low`, `medium`, and `high`; Copilot also
-accepts `xhigh`. Both use Pi's 1,048,576-token context and 65,536-token output cap.
+Both routes accept `low`, `medium`, `high`, and `xhigh` and use Pi's
+1,048,576-token context and 65,536-token output cap.
 
 Pi 0.87.0 exposes GPT-6 Astra on `openai` and `openai-codex`, and
 Pi 0.87.1 adds Opus 5.5 and GPT-6 Sol/Luna. Pi 0.99.1 also ships Sonnet 5.5

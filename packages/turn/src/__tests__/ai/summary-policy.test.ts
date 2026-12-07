@@ -80,11 +80,13 @@ it("gives level-based Gemini bounded answer headroom and no ignored budget contr
 });
 it("sends the enlarged cap with Gemini thinkingLevel, not an ignored thinkingBudget", async () => {
   const { streamSimple } = await import("@earendil-works/pi-ai/api/google-generative-ai");
-  const gemini = { ...model, id: "gemini-3.1-pro-preview", provider: "google", api: "google-generative-ai", input: ["text"],
+  const gemini: Model<"google-generative-ai"> = { id: "gemini-3.1-pro-preview", name: "Fictional Gemini",
+    provider: "google", api: "google-generative-ai", baseUrl: "https://example.invalid", input: ["text"], reasoning: true,
+    contextWindow: model.contextWindow, maxTokens: model.maxTokens, thinkingLevelMap: model.thinkingLevelMap,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   const policy = summaryRequestOptions(gemini, { messages: [] }, { maxTokens: 12000 });
   let payload: { config: { maxOutputTokens: number; thinkingConfig: { thinkingLevel: string; thinkingBudget?: number } } };
-  const stream = streamSimple(gemini as Model<"google-generative-ai">, { messages: [{ role: "user", content: "Fictional summary", timestamp: 0 }] } as Parameters<typeof streamSimple>[1], {
+  const stream = streamSimple(gemini, { messages: [{ role: "user", content: "Fictional summary", timestamp: 0 }] } as Parameters<typeof streamSimple>[1], {
     ...policy.options, apiKey: "fictional-test-key", onPayload: (value) => { payload = value as typeof payload; throw new Error("Captured before network"); } });
   expect((await stream.result()).errorMessage).toContain("Captured before network");
   expect(payload!.config.maxOutputTokens).toBe(18000);
