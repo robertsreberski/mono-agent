@@ -1,4 +1,5 @@
-import type { WebTheme } from "@mono-agent/web";
+import type { BuildIdentity } from "@mono-agent/contracts";
+import type { WebHostUpdateAdapter, WebTheme } from "@mono-agent/web";
 
 import type { ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import type { LaunchctlRunner, LaunchdPaths, LaunchdWebMaintenanceInfo } from "../launchd/launchd.js";
@@ -32,6 +33,8 @@ export interface WebServerHandle {
 }
 
 export interface StartWebServerOptions {
+  readonly build?: BuildIdentity;
+  readonly hostUpdate?: WebHostUpdateAdapter;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -75,6 +78,12 @@ export interface RunWebCommandDeps {
   readonly launchctl?: LaunchctlRunner;
   readonly tailscale?: CommandRunner;
   readonly startServer?: (options: StartWebServerOptions) => Promise<WebServerHandle>;
+  /** Host-update adapter for the managed console; tests inject or disable it. */
+  readonly createHostUpdate?: (input: {
+    readonly managed: boolean;
+    readonly homeDir?: string | undefined;
+    readonly build: BuildIdentity | undefined;
+  }) => import("../update/console-adapter.js").ConsoleHostUpdate | undefined;
   readonly resetState?: (options: ResetWebStateOptions) => Promise<void>;
   readonly prepareState?: (options: PrepareWebStateOptions) => Promise<void>;
   readonly waitForShutdown?: () => Promise<void>;
@@ -106,6 +115,16 @@ export interface WebServiceRecord {
   readonly theme?: WebTheme;
   /** Absent means the console labels itself with the machine hostname. */
   readonly name?: string;
+  /**
+   * Canonical controller CLI that published this console (the install `update`
+   * reports on) and the managed-runtime CLI written into its plist. Absent on
+   * records written before the update view; such a console's ownership stays
+   * unknown until the next managed start/restart.
+   */
+  readonly controllerCli?: string;
+  readonly runtimeCli?: string;
+  /** The node executable written into the plist beside `runtimeCli`. */
+  readonly runtimeNode?: string;
   readonly updatedAt: string;
 }
 

@@ -68,6 +68,29 @@ const payloads = {
   "push.pending": { eventId: "push-example", threadId: thread.id, ackToken: "fictional-ack-token" },
 } satisfies W.WebEventPayloadMap;
 
+const hostUpdateStatus = {
+  channel: "nightly", channelSource: "default", enrollment: "default",
+  install: { sourceKind: "existing-checkout", packageVersion: "1.2.3",
+    build: { state: "attested", commit: "a".repeat(40), sourceState: "clean", completedAt: at } },
+  target: { channel: "nightly", ref: "main", commit: "d".repeat(40) },
+  relation: "behind", availability: { state: "available" },
+  changes: { kind: "commits", from: "a".repeat(40), to: "d".repeat(40), total: 2, truncated: false,
+    commits: [{ commit: "d".repeat(40), subject: "feat: fictional example change" }, { commit: "e".repeat(40), subject: "fix: another example" }] },
+  rollout: { targetBuilt: false, restart: { state: "target_not_built", ownedRunning: 1, onTarget: 0, needsRestart: 0, unknown: 0 } },
+  inventory: "launchd",
+  services: [
+    { id: "svc_0123456789abcdef", kind: "agent", displayName: "atlas", ownership: "owned", ownershipEvidence: "loaded",
+      ownershipReason: "controlled by this install's CLI (verified against the loaded definitions)", loaded: true, needsRestart: false,
+      runningBuild: { state: "known", version: "1.2.3", commit: "a".repeat(40), sourceState: "clean", matchesInstall: true, matchesTarget: false } },
+    { id: "svc_fedcba9876543210", kind: "agent", displayName: "beacon", ownership: "managed-elsewhere", ownershipEvidence: "on-disk",
+      ownershipReason: "controlled by a different mono-agent install (recorded on disk; not loaded)", loaded: false, needsRestart: false,
+      runningBuild: { state: "unknown", reason: "not_running" } },
+  ],
+  lastCheckedAt: at, lastAttemptAt: at, stale: false, staleReason: null, error: null,
+  autoCheck: true, allowConsoleApply: false,
+  apply: { available: false, reasons: [{ code: "apply_unavailable", message: "Applying updates is not available in this version; this view is read-only." }] },
+} satisfies W.WebHostUpdateStatus;
+
 function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebApiDtos[K]) {
   return { name, type, value };
 }
@@ -102,11 +125,26 @@ export const FIXTURES = [
   fixture("upkeep-message", "ApiMessage", { message: { ...message, parts: [{ type: "telemetry", event: "runtime_telemetry", kind: "continuity_upkeep", data: { kind: "continuity_upkeep", data: { accounting: upkeep } } }] } }),
   fixture("upkeep-thread-usage", "ApiThreadUsage", { usage: { total: { costUsd: null, knownCostUsd: 0.01, costPartial: true }, upkeep: { operations: 1, pending: true, costUsd: null, knownCostUsd: 0, costPartial: true, tokensPartial: true }, byModel: [{ model: "fictional:answer-a", costUsd: 0.01 }, { model: upkeep.model, costUsd: null, knownCostUsd: 0 }], computedAt: at } }),
   fixture("upkeep-running", "ApiActiveThreads", { threads: [{ ...thread, runState: { status: "running", activity: { toolCallCount: 0, phase: "working", cumulativeUsd: null, knownCostUsd: 0.01, upkeep: { operations: 1, pending: true, models: [upkeep.model], costUsd: null, knownCostUsd: 0 } } } }], runningCounts: { [thread.sourceId]: 1 }, total: 1, truncated: false }),
-  fixture("bootstrap", "ApiBootstrap", { version: 1, console: { hostName: "console.example.ts.net", displayName: "Example console", theme: "evergreen" },
+  fixture("bootstrap", "ApiBootstrap", { version: 1, console: { hostName: "console.example.ts.net", displayName: "Example console", theme: "evergreen", build: { version: "1.2.3", commit: "a".repeat(40), sourceState: "clean" } },
     push: { applicationServerKey: "fictional-public-key", keyFingerprint: "example", serviceWorkerVersion: 2 },
-    agents: [{ sourceId: thread.sourceId, label: "Example agent", status: "online", pinned: false, supportsAttachments: true, runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: at }],
+    agents: [{ sourceId: thread.sourceId, build: { version: "1.2.3", commit: "b".repeat(40), sourceState: "dirty", closureId: "c".repeat(16), nodeAbi: "137" }, label: "Example agent", status: "online", pinned: false, supportsAttachments: true, runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: at }],
     threads: [thread], threadsSourceId: thread.sourceId, threadsNextCursor: null, tags: [tag], projects: [project], projectsSourceId: thread.sourceId,
     limits: { maxFileBytes: 20971520, maxFilesPerTurn: 10, maxTurnBytes: 67108864, accept: ["text/plain"] } }),
+  fixture("host-update-available", "ApiHostUpdate", { update: { state: "ready", status: hostUpdateStatus }, checking: false }),
+  fixture("host-update-stable-notes", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, channel: "stable", channelSource: "policy", enrollment: "enrolled",
+    target: { channel: "stable", ref: "v1.3.0", commit: "d".repeat(40), version: "1.3.0" },
+    changes: { kind: "release-notes", version: "1.3.0", source: "changelog-at-tag", text: "- Fictional release note.", truncated: false } } }, checking: false }),
+  fixture("host-update-restart-pending", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, relation: "equal", availability: { state: "up-to-date" }, changes: { kind: "none" },
+    rollout: { targetBuilt: true, restart: { state: "restart_pending", ownedRunning: 1, onTarget: 0, needsRestart: 1, unknown: 0 } },
+    services: [{ ...hostUpdateStatus.services[0]!, needsRestart: true, runningBuild: { state: "known", version: "1.2.3", commit: "e".repeat(40), sourceState: "clean", matchesInstall: false, matchesTarget: false } }] } }, checking: false }),
+  fixture("host-update-not-offered", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, relation: "ahead",
+    availability: { state: "not-available", reason: "stable_behind_installed", message: "Stable v1.2.0 is behind the installed build; downgrades are never offered." },
+    changes: { kind: "unavailable", code: "not_offered", reason: "Stable v1.2.0 is behind the installed build; downgrades are never offered." } } }, checking: true }),
+  fixture("host-update-unsupported", "ApiHostUpdate", { update: { state: "unsupported", reason: "not_managed" }, checking: false }),
+  fixture("host-update-unverified", "ApiHostUpdate", { update: { state: "unsupported", reason: "controller_unverified" }, checking: false }),
+  fixture("host-update-check-failed", "ApiHostUpdateCheck", { update: { state: "ready", status: { ...hostUpdateStatus, stale: true, staleReason: "check_failed",
+    error: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at } } }, checking: false,
+    checkError: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at } }),
   fixture("thread-page", "ApiThreadPage", { threads: [thread], nextCursor: "opaque-example-cursor" }),
   fixture("thread-detail", "ApiThreadDetail", { thread, messages }),
   fixture("message-page", "ApiMessagePage", { messages }),

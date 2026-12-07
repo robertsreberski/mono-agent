@@ -53,6 +53,8 @@ vi.mock("./api", async (importOriginal) => ({
     patchProject: vi.fn(),
     deleteProject: vi.fn(),
     projectThreads: vi.fn(),
+    hostUpdate: vi.fn(),
+    checkHostUpdate: vi.fn(),
   },
 }));
 
@@ -60,6 +62,8 @@ vi.mock("./notifications", () => ({ NotificationBell: () => null }));
 
 import { api } from "./api";
 import { App } from "./App";
+import { resetHostUpdateState } from "./host-update";
+import { availableNightly, view as hostUpdateView } from "./test/host-update-fixtures";
 
 class SyntheticEventSource {
   readonly url: string;
@@ -161,6 +165,9 @@ beforeEach(async () => {
   vi.mocked(api.messages).mockResolvedValue({ messages: [] });
   vi.mocked(api.cronRuns).mockResolvedValue({ runs: [] });
   vi.mocked(api.cronOverview).mockResolvedValue({ generatedAt: "2026-09-08T08:00:00.000Z", actionsEnabled: false, jobs: [] });
+  // The header's update indicator is present: header geometry is asserted with it.
+  resetHostUpdateState();
+  vi.mocked(api.hostUpdate).mockResolvedValue(hostUpdateView(availableNightly));
 });
 
 afterEach(async () => {
@@ -570,6 +577,7 @@ describe.each(statusBarViewports)("status-bar surface on $name", (viewport) => {
     const sampler = document.querySelector<HTMLElement>(".status-bar-surface")!;
     expectStatusBarSurface(shell);
     expectStatusBarSurface(dashboard);
+    await waitFor(() => expect(dashboard.querySelector(".dashboard-header .host-update-indicator")).not.toBeNull());
     for (const control of dashboard.querySelectorAll<HTMLElement>(".dashboard-header button")) {
       expect(control.getBoundingClientRect().top).toBeGreaterThanOrEqual(sampler.getBoundingClientRect().bottom);
     }

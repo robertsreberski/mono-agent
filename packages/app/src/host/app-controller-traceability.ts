@@ -1,3 +1,4 @@
+import type { BuildIdentity } from "@mono-agent/contracts";
 import { effectiveSandboxReport, inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import {
@@ -77,6 +78,7 @@ interface TraceabilityControllerPort {
   traceRefreshDirty: boolean;
   traceRefreshLatestReason: string | undefined;
   activeTransports(): readonly string[];
+  readonly buildIdentity?: BuildIdentity | undefined;
   traceMetadata(reason: string): Record<string, unknown>;
   refreshSelectedSkillsSnapshot(reason: string): Promise<void>;
   refreshMemoryHealthSnapshot(reason: string, lifecycleForce?: boolean): Promise<TraceSourceMemoryHealth>;
@@ -430,6 +432,7 @@ export function traceMetadata(controller: TraceabilityControllerPort, reason: st
   const protection = unsafeProcessJobsProtectionStatus(controller.processJobsProtectionPosture);
   return {
     reason,
+    ...(controller.buildIdentity === undefined ? {} : { build: controller.buildIdentity }),
     ...(controller.processJobsService !== undefined
       ? {
           processJobs: {

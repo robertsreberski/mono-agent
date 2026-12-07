@@ -295,6 +295,7 @@ export async function buildResponder(
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
     channelProjects: await telegramProjectsConfigured(controller.configReadPath),
     datedSnippets: datedConversationSearch,
+    readConversation: coreConfig.tools.conversationRead?.enabled === true,
     onUnavailable: () => { controller.logger?.warn?.(datedConversationSearch ? "conversation_search_unavailable" : "Console project tools could not authenticate the active turn; tools are unavailable."); },
   });
   const conversationTitleExtension = conversationTitleBase;

@@ -5,7 +5,8 @@ import { resolveAppSessionsRoot } from "../../composition/app-config.js";
 import { WorkerActivityTracker } from "../../durable-state/worker-activity.js";
 import { publishWorkerActivity } from "../../durable-state/activity-snapshot.js";
 import { readLaunchdMaintenanceActivityStatus } from "../../service/launchd/launchd-maintenance-activity.js";
-import { stat } from "node:fs/promises";
+import { accountHomeDirectory } from "../../host/account-home.js";
+import { inspectMaintenanceSource } from "../../service/update/maintenance-source.js";
 import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,7 @@ import { startVerifiedManagedMonoAgentApp } from "../../host/app-controller.js";
 import {
   forceRestartBackground,
   maintainLaunchdController,
+  reportCheckoutSourceSkip,
   restartBackground,
   startBackground,
   stopBackground,
@@ -706,18 +708,18 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       return 1;
     }
 
-    let sourceAvailable: boolean;
+    let source: Awaited<ReturnType<typeof inspectMaintenanceSource>>;
     try {
-      sourceAvailable = await controllerCliAvailable(controllerCliPathInput);
+      source = await inspectMaintenanceSource(controllerCliPathInput, accountHomeDirectory());
     } catch (error) {
       process.stderr.write(ui.errorLine(
         `Scheduled recovery could not inspect the original controller CLI: ${error instanceof Error ? error.message : String(error)}`,
       ));
       return 1;
     }
-    const controllerCliPath = sourceAvailable
-      ? resolve(controllerCliPathInput)
-      : fileURLToPath(new URL("../../cli.js", import.meta.url));
+    if (source.kind === "unavailable" && source.reason !== undefined) await reportCheckoutSourceSkip(deps, source.reason);
+    const privateCliPath = fileURLToPath(new URL("../../cli.js", import.meta.url));
+    const controllerCliPath = source.kind === "unavailable" ? privateCliPath : source.cliPath;
     let target: InstanceTarget;
     try {
       target = await resolveInstanceTarget({
@@ -766,7 +768,8 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       return 1;
     }
     return await maintainLaunchdController(target, deps, {
-      sourceAvailable,
+      sourceAvailable: source.kind !== "unavailable",
+      ...(source.kind === "checkout" ? { checkoutSource: { ...source, privateCliPath } } : {}),
       recoveryPreflight: async () => {
         const preflight = await ensureStartable(
           args,
@@ -783,19 +786,6 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       `Scheduled recovery failed inside its owned-lock boundary: ${error instanceof Error ? error.message : String(error)}`,
     ));
     return 1;
-  }
-}
-
-async function controllerCliAvailable(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    const code = typeof error === "object" && error !== null
-      ? (error as { readonly code?: unknown }).code
-      : undefined;
-    if (code === "ENOENT" || code === "ENOTDIR") return false;
-    throw error;
   }
 }
 

@@ -29,6 +29,11 @@ afterEach(async () => {
 });
 
 describe("launchd maintenance lightweight entry", () => {
+  it("keeps the source-guard declaration in the built executable", async () => {
+    const entry = await readFile(new URL("../../dist/launchd-maintenance-entry.js", import.meta.url), "utf8");
+    expect(entry).toMatch(/^\/\/ mono-agent-runtime-update-capabilities: source-guard-1$/mu);
+  });
+
   it("uses the exact web marker and private argv before its dispersed heavy import", async () => {
     const calls: string[] = [];
     const { deps } = entryHarness({

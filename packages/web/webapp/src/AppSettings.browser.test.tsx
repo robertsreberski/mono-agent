@@ -8,7 +8,7 @@ import { routeWriteState } from "./mobile-history";
 import "./styles.css";
 const storeMock = vi.hoisted(() => ({
   loading: false,
-  bootstrap: { console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const } },
+  bootstrap: { console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const, build: { version: "1.2.3", commit: "a".repeat(40) } } },
   error: null,
   actionError: null as string | null,
   clearActionError: vi.fn(),
@@ -132,17 +132,29 @@ describe("settings screen navigation", () => {
   });
   it("opens on desktop without writing history, closes on Escape and gates read marking", async () => {
     await page.viewport(1200, 800);
+    storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true },
+      build: { version: "1.2.3", commit: "b".repeat(40) } }) as never;
     const start = position();
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     expect(screen.getByRole("heading", { name: "Atlas", level: 1 })).toBeVisible();
-    await waitFor(() => expect(document.querySelectorAll(".settings-agent-fact-row .settings-row-value")).toHaveLength(3));
-    const factValues = [...document.querySelectorAll<HTMLElement>(".settings-agent-fact-row .settings-row-value")];
+    await screen.findByText("No recent restart");
+    const rows = [...document.querySelectorAll(".settings-agent-fact-row")];
+    const labels = rows.map((row) => row.querySelector(".settings-row-title")!);
+    expect(labels.map((label) => label.textContent)).toEqual(["Running now", "Last restart", "Agent build", "Console build", "Source"]);
+    const factValues = rows.map((row) => row.querySelector(".settings-row-value")!);
     const valueColumns = factValues.map((value) => Math.round(value.getBoundingClientRect().left));
     expect(new Set(valueColumns).size).toBe(1);
-    expect(valueColumns[0]).toBeGreaterThan(document.querySelector<HTMLElement>(".settings-agent-fact-row .settings-row-title")!.getBoundingClientRect().left + 100);
-    expect(getComputedStyle(factValues[0]!).fontSize).toBe("12px");
-    expect(getComputedStyle(factValues[2]!).fontFamily).toContain("mono");
+    for (const [i, label] of labels.entries()) {
+      expect(valueColumns[i]).toBeGreaterThan(label.getBoundingClientRect().left + 100);
+    }
+    for (const value of factValues.slice(0, -1)) expect(getComputedStyle(value).fontSize).toBe("12px");
+    expect(getComputedStyle(factValues[4]!).fontFamily).toContain("mono");
+    const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
+    const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
+    expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
+    expect(Math.round(agentBuild.left)).toBe(valueColumns[2]);
+    expect(Math.round(mismatch.left)).toBe(valueColumns[2]);
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(document.querySelector(".dashboard-panel")!.hasAttribute("inert")).toBe(false);
     expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(true);
@@ -643,4 +655,76 @@ it.each(["conversation", "project"] as const)("returns from an analytics %s dest
     expect(position()).toBe(usagePosition);
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("usage");
   } finally { local.mockRestore(); }
+});
+
+describe("console Updates navigation", () => {
+  const readyView = async () => {
+    const { upToDate, view } = await import("./test/host-update-fixtures");
+    return view(upToDate);
+  };
+
+  it("opens the ?settings=updates deep link without any selected agent", async () => {
+    await page.viewport(390, 844);
+    storeMock.selectedAgent = null;
+    window.history.replaceState(null, "", "/?settings=updates");
+    const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(await readyView());
+    try {
+      render(<App />);
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      expect(await screen.findByRole("heading", { name: "Up to date" })).toBeVisible();
+      expect(read).toHaveBeenCalled();
+    } finally { read.mockRestore(); }
+  });
+
+  it("keeps Updates on mobile Back/Forward and restores focus when closed on desktop", async () => {
+    const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(await readyView());
+    try {
+      await page.viewport(390, 844);
+      const view = render(<App />);
+      fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Console updates" }));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("updates"));
+      const updatesPosition = position();
+      window.history.back();
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
+      window.history.forward();
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      expect(position()).toBe(updatesPosition);
+      view.unmount();
+
+      window.history.replaceState(null, "", "/");
+      await page.viewport(1280, 900);
+      render(<App />);
+      const gear = screen.getByRole("button", { name: "Agent settings gear" });
+      gear.focus();
+      fireEvent.click(gear);
+      fireEvent.click(await screen.findByRole("button", { name: "Console updates" }));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+      fireEvent.click(screen.getByRole("button", { name: "Close updates" }));
+      await waitFor(() => expect(document.activeElement).toBe(gear));
+    } finally { read.mockRestore(); }
+  });
+});
+
+it("restores focus to a visible, non-inert target after palette-opened Updates closes over a phone conversation", async () => {
+  const { upToDate, view } = await import("./test/host-update-fixtures");
+  const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(upToDate));
+  try {
+    await page.viewport(390, 844);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
+    window.dispatchEvent(new Event("mono-agent:command"));
+    fireEvent.click(await screen.findByRole("option", { name: "Console updates" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Back from updates" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
+    await waitFor(() => {
+      const focused = document.activeElement as HTMLElement | null;
+      expect(focused).not.toBeNull();
+      expect(focused).not.toBe(document.body);
+      expect(focused!.getClientRects().length).toBeGreaterThan(0);
+      expect(focused!.closest("[inert]")).toBeNull();
+    });
+  } finally { read.mockRestore(); }
 });

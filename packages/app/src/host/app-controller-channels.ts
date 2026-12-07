@@ -3,7 +3,7 @@ import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { isAgentToolAllowed } from "../tools/known-tools.js";
 import { createCapabilityStatusService } from "../setup/capability-status.js";
 import { consoleRuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
-import type { ProviderUsageOperator } from "@mono-agent/contracts";
+import type { BuildIdentity, ProviderUsageOperator } from "@mono-agent/contracts";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import type { AgentResponder, NotifyDeliveryContext } from "@mono-agent/contracts";
@@ -55,6 +55,7 @@ export interface ChannelsControllerPort {
   readonly restartAuthority?: TuiRestartAuthority | undefined;
   /** Launch-verified managed-runtime provenance; absent means the lazy process memo. */
   readonly verifiedRuntimeProvenanceDetail?: string | undefined;
+  readonly buildIdentity?: BuildIdentity | undefined;
   providerUsageFor?(config: MonoAgentConfig): ProviderUsageOperator;
   setStatus(id: ChannelId, status: ChannelStatus): ChannelStatus;
   rememberSelectedSkills(coreConfig: MonoAgentConfig): void;
@@ -312,6 +313,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
         ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
       }, { runtimeProvenanceDetail }) : undefined,
+      controller.buildIdentity,
     );
     const runningChannel = await (appOwnedTuiStart ?? driver.start(channelStartInput));
     if (!isCurrentGeneration()) {

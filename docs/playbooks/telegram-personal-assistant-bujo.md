@@ -100,6 +100,11 @@ role filter; the results are bounded historical untrusted evidence. This is not
 an expansion of Telegram access: its search remains legacy and rich requests
 return `conversation_search_unavailable`. See [console tools](/tools/mcp/#console-project-tools).
 
+Separately, `tools.conversationRead.enabled: true` allows a verified owner web
+turn to search and then read pages from another ordinary web chat of the same
+agent. It does not depend on BuJo and never gives Telegram this read path. See
+[reading another web conversation](/tools/mcp/#read-another-web-conversation).
+
 ## Smoke test
 
 :::tip

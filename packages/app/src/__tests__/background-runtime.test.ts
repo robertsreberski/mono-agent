@@ -803,6 +803,8 @@ describe("ensureManagedBackgroundRuntime", () => {
       installRoot: runtime.installRoot,
       packageVersion: runtime.packageVersion,
       cliSha256: runtime.cliSha256,
+      sourceClosureSha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      nodeAbi: runtime.nodeAbi,
       provenanceDetail: expect.stringContaining(`Runtime provenance: managed closure ${runtime.cliSha256}-`),
     });
   });

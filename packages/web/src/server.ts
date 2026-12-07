@@ -3,8 +3,8 @@ import { registerCapabilityActionRoutes } from "./capability-action-routes.js";
 import { voiceFormat, WEB_VOICE_LIMITS } from "./transcription.js";
 import { readVoiceUpload } from "./voice-upload.js";
 import { browserCostWire } from "./cost-wire.js";
-import { isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
-import type { CreateWebTagInput, PatchWebTagInput } from "./contracts.js";
+import { type BuildIdentity, parseBuildIdentity, isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
+import type { CreateWebTagInput, PatchWebTagInput, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateView } from "./contracts.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { randomUUID } from "node:crypto";
@@ -130,6 +130,9 @@ const WEB_THEME_MANIFEST_COLORS: Readonly<
 };
 
 export interface StartWebServerOptions extends CreateWebServiceOptions {
+  readonly build?: BuildIdentity;
+  /** Host update view, injected by the managed console host. Absent: `unsupported`. */
+  readonly hostUpdate?: WebHostUpdateAdapter;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -223,7 +226,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   const staticDir = options.staticDir ?? defaultStaticDir();
   const theme = resolveWebTheme(options.theme);
   const hostName = systemHostname().trim() || "localhost";
+  const build = parseBuildIdentity(options.build);
   const consoleIdentity: WebConsoleIdentity = {
+    ...(build === undefined ? {} : { build }),
     hostName,
     displayName: resolveWebConsoleName(options.name) ?? hostName,
     theme,
@@ -315,6 +320,20 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
 
   registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);
+  // Before body parsing, so even a malformed-body rejection is never cached.
+  app.use("/api/v1/host/update", (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    next();
+  });
+  // The update subtree reads every body (any content type) and records the
+  // decoded byte count, so strictness is decided on actual bytes, not framing.
+  const hostUpdateBodyBytes = new WeakMap<Request, number>();
+  app.use("/api/v1/host/update", express.json({
+    limit: "1kb",
+    strict: true,
+    type: () => true,
+    verify: (req, _res, body) => { hostUpdateBodyBytes.set(req as Request, body.length); },
+  }));
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
 
   app.get("/healthz", (_req, res) => {
@@ -467,6 +486,52 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       }
       void trackOperation(service.providerUsage(pathParam(req.params.id), provider), activeOperations)
         .then((snapshot) => res.json(snapshot)).catch(next);
+    } catch (error) { next(error); }
+  });
+
+  // Host update view. Reads are cached host state (no network, no git fetch);
+  // only the explicit POST refreshes. Same exact-origin rules as restart.
+  const hostUpdate = options.hostUpdate;
+  const strictHostUpdateRequest = (req: Request, bodyRequired: boolean): void => {
+    if (req.originalUrl.includes("?")) {
+      throw new WebConsoleError("invalid_request", "The host update routes take no query parameters.", 400);
+    }
+    const bytes = hostUpdateBodyBytes.get(req) ?? 0;
+    if (!bodyRequired) {
+      if (bytes > 0) throw new WebConsoleError("invalid_request", "A host update read takes no body.", 400);
+      return;
+    }
+    if (bytes === 0 || req.is("application/json") !== "application/json" || req.body === null || typeof req.body !== "object"
+      || Array.isArray(req.body) || Object.keys(req.body as object).length !== 0) {
+      throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
+    }
+  };
+  app.get("/api/v1/host/update", (req, res, next) => {
+    try {
+      strictHostUpdateRequest(req, false);
+      sameOriginRead(req);
+      if (hostUpdate === undefined) {
+        res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false } satisfies WebHostUpdateView);
+        return;
+      }
+      // Inside the promise boundary: a synchronous adapter throw maps to the fixed 503 too.
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate.status()), activeOperations)
+        .then((update) => res.json({ update, checking: hostUpdate.checking() } satisfies WebHostUpdateView))
+        .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update status is unavailable.", 503)));
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/host/update/check", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      strictHostUpdateRequest(req, true);
+      if (hostUpdate === undefined) {
+        res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false, checkError: null } satisfies WebHostUpdateCheckResult);
+        return;
+      }
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate.check()), activeOperations)
+        // Another (for example scheduled) check may still be running after this one finished.
+        .then((outcome) => res.json({ update: outcome.update, checking: hostUpdate.checking(), checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
+        .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update check could not run.", 503)));
     } catch (error) { next(error); }
   });
 

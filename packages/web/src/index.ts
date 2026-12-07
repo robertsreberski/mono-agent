@@ -171,6 +171,10 @@ export type {
   SearchWebThreadsInput,
   WebThreadTrigger,
   WebTheme,
+  WebHostUpdate,
+  WebHostUpdateAdapter,
+  WebHostUpdateError,
+  WebHostUpdateStatus,
 } from "./contracts.js";
 
 export {

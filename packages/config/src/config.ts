@@ -131,6 +131,15 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
   if (datedSnippets && (memory?.mode !== "bujo" || memory.backend !== "bujo")) {
     throw new MonoAgentConfigError("invalid_json", "conversation_search_requires_bujo");
   }
+  const conversationReadJson = toolsJson?.conversationRead;
+  if (conversationReadJson !== undefined && (typeof conversationReadJson !== "object" || conversationReadJson === null
+    || Array.isArray(conversationReadJson) || Object.keys(conversationReadJson).some((key) => key !== "enabled"))) {
+    throw new MonoAgentConfigError("invalid_json", "conversation_read_invalid_config");
+  }
+  const conversationRead = (conversationReadJson as Record<string, unknown> | undefined)?.enabled;
+  if (conversationRead !== undefined && typeof conversationRead !== "boolean") {
+    throw new MonoAgentConfigError("invalid_json", "conversation_read_invalid_config");
+  }
   const computerUse = readComputerUseConfig(toolsJson?.computerUse, cwd);
   const mcpConfigPath = readOptionalPath(jsonString(toolsJson?.mcpConfigPath, "tools.mcpConfigPath"), cwd);
   const mcpRequestContextServers = jsonStringArray(toolsJson?.mcpRequestContextServers, "tools.mcpRequestContextServers");
@@ -273,6 +282,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
           },
         }),
     ...(datedSnippets ? { conversationSearch: { datedSnippets: true } } : {}),
+    ...(conversationRead === true ? { conversationRead: { enabled: true } } : {}),
     ...(computerUse === undefined ? {} : { computerUse }),
     ...(mcpConfigPath === undefined ? {} : { mcpConfigPath }),
     ...(mcpRequestContextServers.length === 0 ? {} : { mcpRequestContextServers }),

@@ -110,5 +110,7 @@ export interface WebApiDtos {
   readonly ApiEvent: W.WebTypedEvent;
   readonly ApiEventPayloadMap: W.WebEventPayloadMap;
   readonly ApiDeltaVectors: readonly { readonly name: string; readonly prev: readonly W.WebMessagePart[]; readonly next: readonly W.WebMessagePart[]; readonly ops: readonly W.WebMessageDeltaOp[] }[];
+  readonly ApiHostUpdate: W.WebHostUpdateView;
+  readonly ApiHostUpdateCheck: W.WebHostUpdateCheckResult;
   readonly ApiError: { readonly error: { readonly code: string; readonly message: string } | string };
 }
