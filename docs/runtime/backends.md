@@ -84,7 +84,7 @@ change the provider's model catalog or default route. For example, Pi's
 `openai-codex` also offers `minimal`. Confirm the exact model in your selected
 provider's catalog before editing a route.
 
-Pi 1.6.0 supplies `gpt-6.2-sol` and `gpt-6.2-astra` natively on `openai`,
+Pi 1.8.0 supplies `gpt-6.2-sol` and `gpt-6.2-astra` natively on `openai`,
 `openai-codex` and `github-copilot`. Existing OpenAI and Codex routes retain
 pricing and `context1M` eligibility. Sol costs $2/$10 and Astra $8/$40 per million
 input/output tokens; above 272K prompt tokens, input/cache rates double and
@@ -93,8 +93,7 @@ output is 1.5x for the whole request.
 Gemini 4 Neon is available through `google:gemini-4-neon` (Google AI Studio's
 Gemini API) or `github-copilot:gemini-4-neon` (depending on Copilot account
 access). Both offer a 1,048,576-token context, 65,536-token maximum output and
-`low`, `medium`, and `high` effort; Copilot also offers `xhigh`. To authenticate
-Google, run `mono-agent auth login google` for a masked key prompt or supply
+`low`, `medium`, `high`, and `xhigh` effort. To authenticate Google, run `mono-agent auth login google` for a masked key prompt or supply
 `GEMINI_API_KEY` in the agent environment. This route does not use Google OAuth.
 
 ```json

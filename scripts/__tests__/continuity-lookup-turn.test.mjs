@@ -36,8 +36,8 @@ it.each([false, true])("real host turn with reasoning replay/tool or outage refu
       expect(body.input.find(item => item.type !== "additional_tools")).toEqual({ role: "developer", content: "Fictional instructions." });
       expect(body.max_output_tokens).toBeGreaterThanOrEqual(16);
       expect(body.max_output_tokens).toBeLessThanOrEqual(128000);
-      expect(body.reasoning.effort).toBe("medium");
-      expect(body.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: "high" } });
+      expect(body.reasoning.effort).toBe("high");
+      expect(body.input.some(item => item.type === "configuration_update")).toBe(false);
       let output;
       if (rounds === 1) {
         const tool = codexWireTools(body).find(t => t.name.toLowerCase() === "read"); expect(tool).toBeTruthy();

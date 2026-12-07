@@ -15,6 +15,7 @@ describe("isContextLimitError", () => {
     // Newly-covered phrasings.
     "context window exceeded",
     "context budget exhausted",
+    "400: Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes",
     "prompt too long",
     "the request exceeds max context",
     "input tokens exceed the limit",
@@ -42,6 +43,7 @@ describe("isContextLimitError", () => {
     "maximum tokens for this model",
     "maximum output tokens for this model",
     "output tokens exceed the cap",
+    "plugin_request_too_large",
   ];
 
   for (const message of nonContextLimitMessages) {

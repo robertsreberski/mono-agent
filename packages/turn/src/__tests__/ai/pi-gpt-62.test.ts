@@ -71,11 +71,13 @@ for (const provider of providers) for (const variant of variants) {
         : init.body as string;
       const payload = JSON.parse(body);
       expect(payload.model).toBe(id);
-      expect(payload.reasoning.effort).toBeDefined();
-      // Native mid-conversation effort puts the selected level on the input,
-      // not on the fixed top-level reasoning cache anchor.
       expect(effectivePayloadEffort(payload, model)).toBe("high");
-      expect(payload.input).toContainEqual(expect.objectContaining({ type: "configuration_update", reasoning: { effort: "high" } }));
+      if (provider === "openai-codex") {
+        expect(payload.reasoning.effort).toBe("high");
+        expect(payload.input.filter((item: { type?: string }) => item.type === "configuration_update")).toEqual([]);
+      } else {
+        expect(payload.input).toContainEqual({ type: "configuration_update", reasoning: { effort: "high" } });
+      }
     });
   });
 }

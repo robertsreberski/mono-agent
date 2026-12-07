@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai/providers/all";
 import { getPiOAuthAuth, resolveOAuthApiKey, toAuthInteraction } from "./oauth-compat.js";
 import { reasoningLevelsForPiModel as resolveReasoningLevels } from "./models.js";
-import { getNativePiModel, withGoogleAdapterThinkingLevels } from "./builtin-models.js";
+import { getNativePiModel } from "./builtin-models.js";
 
 // Derive all catalog data fields from the pinned upstream model, including
 // optional thinking-map entries and new input/cache metadata. The facade has
@@ -112,7 +112,7 @@ function cloneInteropValue<T>(value: T): T {
  * Callers cannot mutate the upstream catalog's shared state.
  */
 export function listPiBuiltinModels(providerId: string): PiBuiltinModelSnapshot[] {
-  return cloneInteropValue(getBuiltinModels(providerId as BuiltinProvider).map(withGoogleAdapterThinkingLevels));
+  return cloneInteropValue(getBuiltinModels(providerId as BuiltinProvider));
 }
 
 /**
@@ -120,7 +120,7 @@ export function listPiBuiltinModels(providerId: string): PiBuiltinModelSnapshot[
  */
 export function getPiBuiltinModel(providerId: string, modelId: string): PiBuiltinModelSnapshot | undefined {
   const model = getNativePiModel(providerId, modelId);
-  return model === undefined ? undefined : cloneInteropValue(withGoogleAdapterThinkingLevels(model));
+  return model === undefined ? undefined : cloneInteropValue(model);
 }
 
 let builtinProviderLabels: Map<string, string> | undefined;

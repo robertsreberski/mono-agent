@@ -2082,7 +2082,7 @@ describe("context fit and provider dialect fallbacks", () => {
     executeMock.mockResolvedValueOnce({ error: "context window exceeded", failureKind: "context_limit", events: [] })
       .mockResolvedValueOnce({ text: "fitting reply", events: [] });
     const first = modelRef("anthropic", "claude-opus-4-7");
-    const small = modelRef("opencode-go", "kimi-k2.7-code");
+    const small = modelRef("openai-codex", "gpt-6-luna");
     const large = modelRef("anthropic", "claude-opus-5-5");
     const router = createRouterRuntime({ chain: [first, small, large] });
     const result = await router.run("sys", { messages: [{ role: "user", content: "x".repeat(1200000) }] });
@@ -2094,7 +2094,7 @@ describe("context fit and provider dialect fallbacks", () => {
   });
   it("preserves the real overflow when all known candidates are too small", async () => {
     executeMock.mockResolvedValueOnce({ error: "context window exceeded", failureKind: "context_limit", events: [] });
-    const router = createRouterRuntime({ chain: [modelRef("anthropic", "claude-opus-5-5"), modelRef("opencode-go", "kimi-k2.7-code")] });
+    const router = createRouterRuntime({ chain: [modelRef("anthropic", "claude-opus-5-5"), modelRef("openai-codex", "gpt-6-luna")] });
     const result = await router.run("sys", { messages: [{ role: "user", content: "x".repeat(1200000) }] });
     expect(result.failureKind).toBe("context_limit");
     expect(executeMock).toHaveBeenCalledTimes(1);
@@ -2102,7 +2102,7 @@ describe("context fit and provider dialect fallbacks", () => {
   it("advances after Moonshot missing-type rejection without retrying the same route", async () => {
     executeMock.mockResolvedValueOnce({ error: "400 tools.function.parameters is not a valid moonshot flavored json schema, details: <At path 'properties.options.items': type is not defined>", failureKind: "provider_unavailable", events: [] })
       .mockResolvedValueOnce({ text: "recovered", events: [] });
-    const router = createRouterRuntime({ chain: [modelRef("opencode-go", "kimi-k2.7-code"), modelRef("anthropic", "claude-opus-5-5")], retry: { primaryAttempts: 3 } });
+    const router = createRouterRuntime({ chain: [modelRef("opencode-go", "kimi-k3.1-pro"), modelRef("anthropic", "claude-opus-5-5")], retry: { primaryAttempts: 3 } });
     const result = await router.run("sys", { messages: [] });
     expect(result.text).toBe("recovered");
     expect(executeMock).toHaveBeenCalledTimes(2);
@@ -2113,7 +2113,7 @@ describe("context fit and provider dialect fallbacks", () => {
 it("does not replay tools after a provider-local schema rejection", async () => {
   executeMock.mockResolvedValueOnce({ error: "400 tools.function.parameters is not a valid moonshot flavored json schema: type is not defined", failureKind: "provider_unavailable",
     events: [{ type: "tool_execution_start", toolName: "FictionalEffect", toolCallId: "effect" }] });
-  const router = createRouterRuntime({ chain: [modelRef("opencode-go", "kimi-k2.7-code"), modelRef("anthropic", "claude-opus-5-5")] });
+  const router = createRouterRuntime({ chain: [modelRef("opencode-go", "kimi-k3.1-pro"), modelRef("anthropic", "claude-opus-5-5")] });
   await router.run("sys", { messages: [] });
   expect(executeMock).toHaveBeenCalledTimes(1);
 });

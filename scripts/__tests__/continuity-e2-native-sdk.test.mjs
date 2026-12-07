@@ -274,8 +274,8 @@ it.each(["quotation", "carry"].flatMap(carrier => ["summary", "two-split"].map(s
     expect(options.maxTokens).toBeGreaterThan(0); expect(options.maxTokens).toBeLessThan(128000);
     expect(route.report.summaryRequests[i].maxOutputTokens).toBe(options.maxTokens);
     const body = result.received[i+1];
-    expect(body.reasoning.effort).toBe("medium"); // Pi's fixed cache anchor is not effective effort.
-    expect(body.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: "low" } });
+    expect(body.reasoning.effort).toBe("low");
+    expect(body.input.some(item => item.type === "configuration_update")).toBe(false);
   }
   const holds = slot.holds.slice(1,1+count), messages = [];
   const expected = [SDK_RETAINED_HISTORY,SDK_RETAINED_PREFIX].slice(0,count);

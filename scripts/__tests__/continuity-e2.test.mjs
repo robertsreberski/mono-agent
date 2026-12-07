@@ -449,7 +449,7 @@ const E2_IMPORT_SHAPES = {
     "node:child_process": "{ execFileSync }", "node:crypto": "{ createHash }", "./memory-e2e-build.mjs": "{ sourceState }",
   },
   "scripts/lib/continuity-e2-capacity.mjs": {
-    "./continuity-e2-summary-plan.mjs": "{ e2CodexSummaryInput, e2ProtectedSummaryPolicies, E2_PROTECTED_WIRE_EFFORT }",
+    "./continuity-e2-summary-plan.mjs": "{ e2CodexSummaryPrompt, e2ProtectedSummaryPolicies, E2_PROTECTED_WIRE_EFFORT }",
     "./continuity-e2-summary-receipts.mjs": "{ writeE2SummaryResult }",
   },
   "scripts/lib/continuity-e2-progress.mjs": { "node:crypto": "{ randomUUID }", "node:os": "{ userInfo }" },
@@ -612,7 +612,7 @@ const E2_DYNAMIC_SHAPES = {
         "{sumKnownSummaryUsage}"
     ],
     "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js": [
-        "{convertResponsesMessages}"
+        "{prepareResponsesPrompt}"
     ],
     "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js": [
         "{clampThinkingLevel,normalizeContext}"

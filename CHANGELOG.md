@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
+  Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
+  starting effort on OpenAI Codex. Routes that use retired catalog model IDs
+  must select a current model explicitly.
+
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
 - **Upgrade note:** 0.28.0 contains one breaking change. The single `History`

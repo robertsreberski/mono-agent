@@ -6,7 +6,7 @@ import { join } from "node:path";
 import http from "node:http";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
-import { e2CodexSummaryInput, e2ProtectedSummaryPolicies } from "../lib/continuity-e2-summary-plan.mjs";
+import { e2CodexSummaryPrompt, e2ProtectedSummaryPolicies } from "../lib/continuity-e2-summary-plan.mjs";
 import { rehearseE2Protected, E2_PROTECTED_TEXT } from "../lib/continuity-e2-protected.mjs";
 import { bindE2Checkpoint, e2PhaseWork, E2_SUMMARY_PREFIX, E2_SUMMARY_SUFFIX, E2_BRANCH_PREFIX } from "../lib/continuity-e2-lineage.mjs";
 import { bindE2NativeCompaction } from "../lib/continuity-e2-journals.mjs";
@@ -44,8 +44,9 @@ it.each([["high", "high"], ["low", "low"], [undefined, "low"]])("projects native
   expect(result.errorMessage).toContain("offline serializer capture");
   expect(serialized).not.toHaveProperty("instructions");
   expect(serialized.input[0]).toEqual({ role: "developer", content: context.systemPrompt });
-  expect(serialized.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: effective } });
-  expect(await e2CodexSummaryInput(wireModel, context, requested)).toEqual(serialized.input);
+  expect(serialized.reasoning.effort).toBe(effective);
+  expect(serialized.input.some(item => item.type === "configuration_update")).toBe(false);
+  expect(await e2CodexSummaryPrompt(wireModel, context, requested)).toEqual({ input: serialized.input, requestEffort: serialized.reasoning.effort });
 });
 async function fixture(carrier, hooks = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "e2-retained-"))); roots.push(root); vi.stubEnv("HOME", root);
@@ -61,8 +62,8 @@ async function fixture(carrier, hooks = {}) {
       summaryReceipt: { ...receipt.evidence, verified: true, durable: false }, settlement: { kind: "settled", rawUsage, tier: "default" }, ...extra };
   };
   const wireModel = state.summaryPolicies.models[0].wireModel;
-  const wire = context => Buffer.from(JSON.stringify({ model: model.id, store: false, stream: true, reasoning: { effort: "medium" },
-    input: convertResponsesMessages(wireModel, normalizeContext(context), new Set(["openai-codex"]), { configurationUpdateEffort: "high" }) }));
+  const wire = context => Buffer.from(JSON.stringify({ model: model.id, store: false, stream: true, reasoning: { effort: "high" },
+    input: convertResponsesMessages(wireModel, normalizeContext(context), new Set(["openai-codex"]), { configurationUpdateEffort: "high", effortBaseline: "initial" }) }));
   const gate = async (raw, context, text = E2_PROTECTED_TEXT, mutate = () => {}) => {
     let bytes = wire(context); const operationId = [...raw.validator.openOperations].at(-1), operationDigest = digest(operationId);
     slot.compaction = { checkpoint: 0, operationDigest, nativeSnapshot: [{ retainedAdmission: true }] };
@@ -101,7 +102,7 @@ it.each(["quotation", "carry"].flatMap(carrier => ["altered", "forged", "origina
       if (kind === "forged") { const body = JSON.parse(bytes); body.input.find(item => item.role === "user").content[0].text = body.input.find(item => item.role === "user").content[0].text.replace(active.text, "Fictional forged predecessor."); return Buffer.from(JSON.stringify(body)); }
       if (kind === "wire-effort" || kind === "wire-instructions") {
         const body = JSON.parse(bytes);
-        if (kind === "wire-effort") body.input.at(-1).reasoning.effort = "low";
+        if (kind === "wire-effort") body.reasoning.effort = "low";
         else body.input.find(item => item.role === "developer").content += " Fictional extra instruction.";
         return Buffer.from(JSON.stringify(body));
       }

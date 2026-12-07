@@ -9,10 +9,11 @@ and is not evidence of import support. Import performs no cron or model turn and
 accepts at most 32 KiB of decoded UTF-8 text with a source-qualified 512-byte
 idempotency key and a 4096-byte conversation id.
 
-Pi 1.6.0 lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
+Pi 1.8.0 lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
 GitHub Copilot. Gemini 4 Neon is available as `google:gemini-4-neon` (Google
 AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
-`github-copilot:gemini-4-neon` (Copilot account access).
+`github-copilot:gemini-4-neon` (Copilot account access). Both routes offer
+`low`, `medium`, `high`, and `xhigh` effort.
 
 ## Runtime
 

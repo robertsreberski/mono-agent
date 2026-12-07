@@ -40,11 +40,11 @@ export async function e2DefaultSummaryPolicies(pilot) {
     }) };
 }
 // Codex's native serializer uses the catalog model, not the planning model.
-// Mirror Pi 1.6's exact effort projection after the phase adapter supplies its
+// Mirror Pi 1.8's initial effort and change-only updates after the phase adapter supplies its
 // "off" default. In particular, explicitly asking a model with off:null for
 // "off" clamps to the nearest supported level rather than serializing "none".
-export async function e2CodexSummaryInput(model, context, requestedEffort) {
-  const [{ convertResponsesMessages }, { clampThinkingLevel, normalizeContext }] = await Promise.all([
+export async function e2CodexSummaryPrompt(model, context, requestedEffort) {
+  const [{ prepareResponsesPrompt }, { clampThinkingLevel, normalizeContext }] = await Promise.all([
     import("../../packages/turn/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js"),
     import("../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js"),
   ]);
@@ -54,12 +54,17 @@ export async function e2CodexSummaryInput(model, context, requestedEffort) {
     if (level !== "off") configurationUpdateEffort = model.thinkingLevelMap?.[level] ?? level;
     else if (model.reasoning && model.thinkingLevelMap?.off !== null) configurationUpdateEffort = model.thinkingLevelMap?.off ?? "none";
   }
-  return convertResponsesMessages(model, normalizeContext(context), new Set([CODEX_PROVIDER]), {
+  const { input, requestEffortBaseline } = prepareResponsesPrompt(model, normalizeContext(context), new Set([CODEX_PROVIDER]), {
     supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages,
     supportsAdditionalTools: model.compat?.supportsAdditionalTools,
     supportsToolSearch: model.compat?.supportsToolSearch,
     configurationUpdateEffort,
+    effortBaseline: "initial",
   });
+  const requestEffort = requestEffortBaseline ?? (level === "off"
+    ? model.thinkingLevelMap?.off === undefined ? "none" : model.thinkingLevelMap.off
+    : model.thinkingLevelMap?.[level] ?? level);
+  return { input, requestEffort: requestEffort ?? undefined };
 }
 // Bounded cache of derived projections, never of an authorization supplied by a
 // child. Every use still authenticates the archive, native prefix and live tip.
@@ -125,7 +130,7 @@ export async function deriveE2SummaryRequest({ root, state, index, hold, native,
   need(fallback === (result.retainedAuthorityUsed === false));
   const { context, options } = requests[previous.length];
   const plan = { assembly: fallback ? "legacy-fallback" : accounting.splitTurn && (!budgetPlan.generateHistory || previous.length > 0) ? "split-prefix" : "summary",
-    input: await e2CodexSummaryInput(wireModel, context, protectedControl ? E2_PROTECTED_WIRE_EFFORT : options?.reasoning) };
+    ...await e2CodexSummaryPrompt(wireModel, context, protectedControl ? E2_PROTECTED_WIRE_EFFORT : options?.reasoning) };
   plans.set(key, plan); while (plans.size > 4) plans.delete(plans.keys().next().value);
   return plan;
 }

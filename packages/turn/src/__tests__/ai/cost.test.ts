@@ -28,18 +28,18 @@ describe("resolvePricing precedence", () => {
     const custom = { input: 42, cacheRead: 1, cacheWrite: 2, output: 84, source: "custom", priced: true };
     const resolveCustomPricing = vi.fn(() => custom);
     const pricing = resolvePricing({
-      model: "anthropic:claude-sonnet-4-5",
+      model: "anthropic:claude-sonnet-4-6",
       resolveCustomPricing,
     });
     expect(pricing).toEqual(custom);
-    expect(resolveCustomPricing).toHaveBeenCalledWith({ provider: "anthropic", model: "claude-sonnet-4-5" });
+    expect(resolveCustomPricing).toHaveBeenCalledWith({ provider: "anthropic", model: "claude-sonnet-4-6" });
     // Custom short-circuits before the catalog is ever consulted.
     expect(getBuiltinModel).not.toHaveBeenCalled();
   });
 
   it("2) pi catalog prices a model via its canonical provider (source pi-catalog)", () => {
-    const pricing = resolvePricing({ model: "anthropic:claude-sonnet-4-5" });
-    expect(getBuiltinModel).toHaveBeenCalledWith("anthropic", "claude-sonnet-4-5");
+    const pricing = resolvePricing({ model: "anthropic:claude-sonnet-4-6" });
+    expect(getBuiltinModel).toHaveBeenCalledWith("anthropic", "claude-sonnet-4-6");
     expect(pricing.source).toBe("pi-catalog");
     expect(pricing.priced).toBe(true);
     expect(pricing.input).toBe(3);
@@ -117,8 +117,8 @@ describe("estimateCost", () => {
   });
 
   it("computes cost from the resolved per-million rates", () => {
-    // claude-sonnet-4-5 via pi catalog: input 3/M, output 15/M.
-    const cost = estimateCost({ model: "anthropic:claude-sonnet-4-5", inputTokens: 1_000_000, outputTokens: 1_000_000 });
+    // claude-sonnet-4-6 via pi catalog: input 3/M, output 15/M.
+    const cost = estimateCost({ model: "anthropic:claude-sonnet-4-6", inputTokens: 1_000_000, outputTokens: 1_000_000 });
     expect(cost).toBeCloseTo(3 + 15, 6);
   });
 

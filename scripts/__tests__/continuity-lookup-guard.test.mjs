@@ -54,18 +54,26 @@ it("counts H across input, reasoning, tools, nested schema properties and instru
   const { H } = lookupInputEnvelope(p);
   expect(H).toBe(4096 + 2 * 256 + 1024 + 1024 + 2 * 256 + 4096);
 });
-const pi160Body = () => ({ model: C.model, store: false, stream: true, max_output_tokens: A.outputMax,
+const codexChangedEffortBody = () => ({ model: C.model, store: false, stream: true, max_output_tokens: A.outputMax,
   reasoning: { effort: "medium", summary: "auto" }, input: [
     { role: "developer", content: "Fictional instructions." },
     { role: "user", content: [{ type: "input_text", text: "Fictional input." }] },
     { type: "configuration_update", reasoning: { effort: "high" } },
   ] });
-it("admits Pi 1.6 Codex without changing the worst-case lookup hold", async () => {
-  const body = pi160Body(), f = fixture({ body });
+it("admits Pi 1.8 Codex with changed effort without changing the worst-case lookup hold", async () => {
+  const body = codexChangedEffortBody(), f = fixture({ body });
   expect(lookupInputEnvelope(body).H).toBe(A.framing.base + 3 * A.framing.inputItem + A.framing.instructions);
   await f.call();
   expect(f.send).toHaveBeenCalledOnce();
   expect(f.permit.events[0]).toMatchObject({ type: "admit", rmax: A.rmax });
+});
+it("keeps a historical effort change active without a redundant final update", async () => {
+  const body = codexChangedEffortBody();
+  body.input.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: "Fictional prior reply." }] },
+    { role: "user", content: [{ type: "input_text", text: "Fictional follow-up." }] });
+  const f = fixture({ body });
+  await f.call();
+  expect(f.send).toHaveBeenCalledOnce();
 });
 it.each([
   ["unknown body key", p => { p.fictional_key = true; }],
@@ -74,14 +82,14 @@ it.each([
   ["missing update effort", p => { p.input.at(-1).reasoning = {}; }],
   ["unknown update effort", p => { p.input.at(-1).reasoning.effort = "fictional"; }],
   ["wrong effective effort", p => { p.input.at(-1).reasoning.effort = "low"; }],
-  ["wrong cache anchor", p => { p.reasoning.effort = "high"; }],
+  ["redundant effort update", p => { p.reasoning.effort = "high"; }],
   ["update in user position", p => { p.input.splice(1, 0, { type: "configuration_update", reasoning: { effort: "low" } }); }],
-  ["no terminal update", p => { p.input.push({ type: "function_call", name: "Read", arguments: "{}" }); }],
+  ["missing initial effort", p => { delete p.reasoning; }],
   ["fractional cap", p => { p.max_output_tokens = 16.5; }],
   ["string cap", p => { p.max_output_tokens = "16"; }],
   ["over-budget cap", p => { p.max_output_tokens = A.outputMax + 1; }],
-])("refuses Pi 1.6 Codex with %s before a hold or send", async (_name, mutate) => {
-  const body = pi160Body(); mutate(body); const f = fixture({ body });
+])("refuses Pi 1.8 Codex with changed effort with %s before a hold or send", async (_name, mutate) => {
+  const body = codexChangedEffortBody(); mutate(body); const f = fixture({ body });
   await expect(f.call()).rejects.toThrow("lookup_payload_forbidden");
   expect(f.permit.events).toEqual([]); expect(f.send).not.toHaveBeenCalled();
 });

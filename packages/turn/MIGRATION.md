@@ -28,7 +28,30 @@ their original context.
 
 Contributors: run `pnpm run clean` once after updating a checkout built before this change.
 
-## Unreleased Pi 1.6.0 compatibility
+## Unreleased Pi 1.8.0 compatibility
+
+- Pi AI and Pi Agent Core are exact-pinned to `1.8.0`, including fixture pins
+  and packed-consumer resolution. Agent Core's low-level run loop has not
+  changed; the mono-agent engine still owns admission, steering, and storage.
+- The Google Gemini adapter now sends native `XHIGH` for Gemini 4 Neon and
+  Hydrogen. Neon offers `xhigh` on Google AI Studio and Copilot; the temporary
+  Google catalog filter is removed. Google auth is still API-key only.
+- Codex now starts at the initial transcript effort and emits
+  `configuration_update` items only on changes. Guarded lookup and summary
+  validation read the last active effort without treating serialization as
+  proof of backend enforcement. Admission bounds, pricing, and retry budgets
+  are unchanged. An OpenCode Go decoded-body size limit is treated as request
+  context overflow, not a transient service failure.
+- Pi removes retired catalog rows, including `anthropic:claude-sonnet-4-5`,
+  `opencode-go:kimi-k2.7-code`, `openai:gpt-5-chat-latest`,
+  `azure:gpt-5-chat-latest`, `groq:llama-3.1-8b-instant`, and
+  `mistral:mistral-medium-3.5` (use `mistral-medium-latest` or `mistral-medium-2604`).
+  Gemini 4 Argon on OpenCode and OpenCode Go is now $4 input / $20 output per
+  million tokens (previously $2 / $10).
+  Model refs are never silently rewritten. The OpenRouter image API rename and
+  new image/classifier rows do not change mono-agent's chat-only facade.
+
+## Pi 1.6.0 compatibility (0.28.0)
 
 - Pi AI and Pi Agent Core are exact-pinned to `1.6.0`. Existing GPT-6.2 Sol
   and Astra refs on `openai` and `openai-codex` now use native Pi entries;
@@ -254,7 +277,7 @@ The canonical adapter API is `resolveEngineTurnAdapter`,
 the optional resolver shares the same malformed-reference validation. Config,
 wire identifiers and the `"pi"` adapter id are unchanged.
 
-The runtime exact-pins Pi AI and Pi Agent Core at `1.6.0` (the terminal TUI
+The runtime exact-pins Pi AI and Pi Agent Core at `1.8.0` (the terminal TUI
 renderer is retired, so no Pi TUI pin remains). Pi Core removed its high-level
 harness. The Pi provider glue uses the runtime-owned engine for model-run admission,
 steering, journal/storage and compaction over upstream `runAgentLoop`; provider
@@ -1050,7 +1073,7 @@ falls back to its own env vars, exactly as returning `undefined` from the old ho
 did). **No host action needed** — `resolvePiApiKey` behaves as before.
 
 Current dependency pins: **`@earendil-works/pi-ai` and
-`@earendil-works/pi-agent-core` are both `1.2.0`** (the initial Pi 0.80
+`@earendil-works/pi-agent-core` are both `1.8.0`** (the initial Pi 0.80
 migration landed at `0.80.5`, from `^0.79.1`). Pi 0.85's durable lane harness is
 adapted behind the runtime's existing public API. Pi 0.86 folds request prompts
 and tool declarations into the transcript's leading system message (providers
@@ -1137,7 +1160,7 @@ Worklab's runtime fork:
    `@earendil-works/pi-ai`, its separate Pi version constraint, and local copies
    of provider bridge code. Move tests off Pi's faux-provider helpers too; until
    that is complete, isolate the fixture or pin its development-only dependencies
-  to the exact Pi AI `1.6.0` and Pi Agent Core `1.6.0` compatibility pins
+  to the exact Pi AI `1.8.0` and Pi Agent Core `1.8.0` compatibility pins
    rather than floating ranges. Do not restore the
    removed `pi-sdk.js` subpath.
 3. **Use the public Pi surfaces.** Run models through
@@ -1145,7 +1168,7 @@ Worklab's runtime fork:
    `listPiBuiltinModels`, `getPiBuiltinModel`,
    `reasoningLevelsForPiModel`, `resolvePiOAuthApiKey`, and `loginPiOAuth` for
    catalog and OAuth integration. Those façades keep Pi provider objects and the
-   exact Pi AI `1.6.0` and Pi Agent Core `1.6.0` compatibility pins inside the
+   exact Pi AI `1.8.0` and Pi Agent Core `1.8.0` compatibility pins inside the
    runtime and its engine dependency. OAuth login adapters
    must supply `onAuth`, `onDeviceCode`, `onPrompt`, and `onSelect`; the façade
    rejects an incomplete callback contract before starting provider login.

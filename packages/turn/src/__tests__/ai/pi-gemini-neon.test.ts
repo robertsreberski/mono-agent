@@ -9,7 +9,7 @@ const cost = { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 };
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
-  ["google", "google-generative-ai", ["low", "medium", "high"]],
+  ["google", "google-generative-ai", ["low", "medium", "high", "xhigh"]],
   ["github-copilot", "openai-completions", ["low", "medium", "high", "xhigh"]],
 ] as const)("lists, resolves and prices Neon via %s", (provider, api, levels) => {
   const reference = `${provider}:${id}`;
@@ -24,7 +24,7 @@ it.each([
 
 it.each([
   ["google", "medium", "medium"],
-  ["google", "xhigh", "high"], // An older or authored override still follows Pi's clamping.
+  ["google", "xhigh", "xhigh"],
   ["github-copilot", "xhigh", "xhigh"],
 ] as const)("dispatches %s Neon with requested %s and effective %s", async (provider, effort, effectiveEffort) => {
   const google = provider === "google";

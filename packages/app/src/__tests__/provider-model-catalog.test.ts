@@ -12,7 +12,7 @@ describe("provider-model-catalog", () => {
     ["openai", "gpt-6.2-astra", ["low", "medium", "high", "xhigh", "max"], 272_000],
     ["openai-codex", "gpt-6.2-sol", ["minimal", "low", "medium", "high", "xhigh", "max"], 500_000],
     ["openai-codex", "gpt-6.2-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
-    ["google", "gemini-4-neon", ["low", "medium", "high"], 1_048_576],
+    ["google", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["github-copilot", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["anthropic", "claude-fable-5-2", ["minimal", "low", "medium", "high", "xhigh", "max"], 1_000_000],
     ["anthropic", "claude-haiku-5-5", ["none", "low", "medium", "high", "xhigh", "max"], 1_000_000],
