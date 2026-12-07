@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
-  createAgentHarness,
+  createConversationHarness,
   createDurableHistoryStore,
-} from "../packages/agent-harness/dist/index.js";
+} from "../packages/conversation/dist/index.js";
 
 const root = await mkdtemp(join(tmpdir(), "mono-context-import-smoke-"));
 let runtimeCalls = 0;
@@ -18,7 +18,7 @@ try {
   await writeFile(identityPath, "You are the context import smoke fixture.\n", "utf8");
   const historyStore = createDurableHistoryStore({ root: join(root, "history") });
 
-  const harnessModule = pathToFileURL(join(process.cwd(), "packages/agent-harness/dist/index.js")).href;
+  const harnessModule = pathToFileURL(join(process.cwd(), "packages/conversation/dist/index.js")).href;
   const childCode = [
     `import { createDurableHistoryStore } from ${JSON.stringify(harnessModule)};`,
     "const store = createDurableHistoryStore({ root: process.argv[1] });",
@@ -52,7 +52,7 @@ try {
   }
   await recovered.append.commit();
 
-  const harness = createAgentHarness({
+  const harness = createConversationHarness({
     identityPath,
     cwd: root,
     model: { provider: "fixture", model: "fixture", reference: "fixture:fixture" },

@@ -1,4 +1,4 @@
-import type { MemoryBlock } from "@mono-agent/agent-contracts";
+import type { MemoryBlock } from "@mono-agent/contracts";
 import type { MemoryDb } from "../store/index.js";
 
 import { MARKER_FOR } from "./grammar.js";
@@ -36,7 +36,7 @@ export function selectPossiblyRelevantRecallHits<T extends {
   readonly record: PossiblyRelevantRecord;
 }>(
   hits: readonly T[],
-  options: { readonly maxLines?: number; readonly asOf?: string; readonly now?: string } = {},
+  options: { readonly maxLines?: number; readonly asOf?: string; readonly now?: string; readonly intentExpiry?: boolean } = {},
 ): readonly T[] {
   const top = hits[0]?.score;
   if (top === undefined || !Number.isFinite(top) || top < POSSIBLY_RELEVANT_MIN_SCORE) return [];
@@ -46,11 +46,12 @@ export function selectPossiblyRelevantRecallHits<T extends {
     if (hit.score < top - POSSIBLY_RELEVANT_WINDOW) break;
     window.push(hit);
   }
-  const current = window.filter((hit) => recallLineStatus(hit.record, options.asOf, options.now) === "current");
-  const other = window.filter((hit) => recallLineStatus(hit.record, options.asOf, options.now) !== "current");
+  const eligibleWindow = options.intentExpiry === true ? window.filter((hit) => automaticIntentEligible(hit.record)) : window;
+  const prioritized = [...eligibleWindow.filter((hit) => recallLineStatus(hit.record, options.asOf, options.now) === "current"),
+    ...eligibleWindow.filter((hit) => recallLineStatus(hit.record, options.asOf, options.now) !== "current")];
   // Deduplicate identical text after currency preference, so a current copy wins.
   const seen = new Set<string>();
-  const unique = [...current, ...other].filter((hit) => {
+  const unique = prioritized.filter((hit) => {
     const key = hit.record.text.trim();
     if (seen.has(key)) return false;
     seen.add(key);
@@ -61,6 +62,7 @@ export function selectPossiblyRelevantRecallHits<T extends {
 }
 
 export interface PossiblyRelevantRecord {
+  readonly id?: string;
   readonly text: string;
   readonly type?: "task" | "event" | "note";
   readonly createdAt?: string;
@@ -71,10 +73,17 @@ export interface PossiblyRelevantRecord {
   readonly supersededBy?: string;
 }
 
+/** No persisted intention marker: dated notes are ambiguous until reviewed.
+ * Even supported future dated intentions stay in the task app, not automatic context. */
+export function automaticIntentEligible(record: PossiblyRelevantRecord): boolean {
+  return record.type !== "note" || (record.dueAt === undefined && record.status !== "done"
+    && record.status !== "dropped" && record.status !== "invalidated");
+}
+
 /* Date-only values end after the host's local calendar day; timestamps are instants. */
-export function recallLineEndDate(record: PossiblyRelevantRecord, asOf?: string, now?: string): string | undefined {
+export function recallLineEndDate(record: PossiblyRelevantRecord, asOf?: string, now?: string, intentExpiry = false): string | undefined {
   if (asOf === undefined) return undefined;
-  const value = record.validTo ?? (record.type === "event" ? record.dueAt : undefined);
+  const value = record.validTo ?? (record.type === "event" || (intentExpiry && record.type === "note") ? record.dueAt : undefined);
   if (value === undefined) return undefined;
   if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
     const parsed = Date.parse(value);
@@ -88,9 +97,9 @@ export function recallLineEndDate(record: PossiblyRelevantRecord, asOf?: string,
 }
 
 /** Reader-facing currency on the host's local `asOf` (YYYY-MM-DD) and observation instant. */
-export function recallLineStatus(record: PossiblyRelevantRecord, asOf?: string, now?: string): "current" | "superseded" | "ended" {
+export function recallLineStatus(record: PossiblyRelevantRecord, asOf?: string, now?: string, intentExpiry = false): "current" | "superseded" | "ended" {
   if (record.supersededBy !== undefined || record.status === "invalidated" || record.status === "dropped") return "superseded";
-  return recallLineEndDate(record, asOf, now) === undefined ? "current" : "ended";
+  return recallLineEndDate(record, asOf, now, intentExpiry) === undefined ? "current" : "ended";
 }
 
 /** Shared formatting contract for standalone stores and the app's automatic block. */
@@ -102,6 +111,20 @@ export interface FormattedRecallRecord extends PossiblyRelevantRecord {
   readonly type?: "task" | "event" | "note";
   readonly status?: "open" | "done" | "scheduled" | "migrated" | "dropped" | "invalidated";
   readonly isInsight?: boolean;
+  /** Supplied by local stores; a backend that omits `source` makes no provenance claim. */
+  readonly source?: { readonly session?: string };
+}
+
+/** Reader-facing note for a hit whose store records provenance but not this line's conversation. */
+export const SOURCE_CONVERSATION_UNKNOWN = "source conversation unknown";
+
+/**
+ * True when the store supplies source provenance but no source conversation:
+ * legacy lines and lines captured before provenance was recorded. Such hits
+ * stay eligible for recall; they are labelled, never inferred or suppressed.
+ */
+export function sourceConversationUnknown(record: { readonly source?: { readonly session?: string } }): boolean {
+  return record.source !== undefined && (record.source.session === undefined || record.source.session.length === 0);
 }
 
 /** Never emit a partial line or split a UTF-8 code point at either byte bound. */
@@ -123,7 +146,9 @@ export function formatPossiblyRelevantBlock<T extends { readonly record: Formatt
     const note = [recorded === undefined ? undefined : `recorded ${recorded}`, currency,
       record.type === "task" && record.status !== undefined && record.status !== "open" ? record.status : undefined,
       record.type === "task" && status === "current" ? "task/plan recorded" : undefined,
-      attributions.get(record.id)]
+      attributions.get(record.id),
+      // Provenance is independent of semantic attribution: both may appear.
+      sourceConversationUnknown(record) ? SOURCE_CONVERSATION_UNKNOWN : undefined]
       .filter((part) => part !== undefined).join("; ");
     const body = record.type === "task" ? `${record.text}${record.isInsight === true ? " *" : ""}`
       : record.type === undefined || record.status === undefined ? record.text
@@ -144,10 +169,25 @@ function clampLineBytes(text: string, maxBytes: number): string {
   return `${cut}…`;
 }
 
+/**
+ * Exclude only known source sessions from the same logical conversation.
+ * Daily host buckets share an owner; web ids already contain the `web:` prefix.
+ * Unknown/legacy provenance is deliberately not inferred from text or file paths.
+ */
+export function excludeSameConversationRecallHits<T extends { readonly record: {
+  readonly source?: { readonly session?: string };
+} }>(hits: readonly T[], conversationId: string): readonly T[] {
+  const logicalId = (id: string) => id.replace(/#\d{4}-\d{2}-\d{2}$/u, "");
+  return hits.filter((hit) => {
+    const source = hit.record.source?.session;
+    return source === undefined || source.length === 0 || logicalId(source) !== logicalId(conversationId);
+  });
+}
+
 export async function composeRecallBlock(
   db: MemoryDb,
   query: string,
-  options: { topK?: number; maxBytes?: number; trackAccess?: boolean; abortSignal?: AbortSignal; asOf?: string; now?: string } = {},
+  options: { conversationId?: string; topK?: number; maxBytes?: number; trackAccess?: boolean; abortSignal?: AbortSignal; asOf?: string; now?: string; intentExpiry?: boolean } = {},
 ): Promise<MemoryBlock | undefined> {
   const maxBytes = Math.max(1, Math.min(options.maxBytes ?? POSSIBLY_RELEVANT_MAX_BYTES, POSSIBLY_RELEVANT_MAX_BYTES));
   const topK = Math.max(1, Math.min(options.topK ?? POSSIBLY_RELEVANT_MAX_LINES, POSSIBLY_RELEVANT_MAX_LINES));
@@ -160,12 +200,14 @@ export async function composeRecallBlock(
   // Standalone callers enforce audience policy. Lexical-only/degraded results
   // remain available through explicit recall, never as automatic context.
   if (outcome.retrievalMode !== "hybrid" || outcome.degradation !== undefined) return undefined;
-  const hits = selectPossiblyRelevantRecallHits(outcome.hits, {
-    maxLines: topK, ...(options.asOf === undefined ? {} : { asOf: options.asOf }),
+  const hits = selectPossiblyRelevantRecallHits(options.conversationId === undefined ? outcome.hits
+    : excludeSameConversationRecallHits(outcome.hits, options.conversationId), {
+    intentExpiry: options.intentExpiry === true, maxLines: topK, ...(options.asOf === undefined ? {} : { asOf: options.asOf }),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const block = formatPossiblyRelevantBlock(hits, new Map(), maxBytes, options.asOf, options.now);
   if (block === undefined) return undefined;
   if (options.trackAccess !== false) db.recordAccess(block.shown.map((hit) => hit.record.id));
-  return { kind: "markdown", content: block.content, source: "memory-bujo", truncated: block.truncated };
+  return { kind: "markdown", content: block.content, source: "memory-bujo", truncated: block.truncated,
+    ...(options.intentExpiry === true ? { traceContent: false } : {}) };
 }

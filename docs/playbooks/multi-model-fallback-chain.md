@@ -56,7 +56,7 @@ list is ordered and has no product-imposed count limit.
 
 :::caution
 The primary's first attempt owns the provider session. Retries and failovers run
-stateless with bounded transcript-tail replay. With coordinated durable Pi history,
+stateless with bounded transcript-tail replay. With coordinated durable session history,
 any answer from a retry or backup retires the primary epoch. The next turn
 cold-reseeds from canonical history; after a primary first-attempt success,
 subsequent turns resume the new session and are eligible for provider caching.
@@ -89,3 +89,49 @@ failover.
 - [Local providers](/runtime/local-providers/)
 - [Sessions and concurrency](/runtime/sessions-concurrency/)
 - [Config blueprint](/config/blueprint/)
+
+## Web model changes are not fallback retries
+
+`runtime.session.modelSwitch.enabled` is OFF by default. Web-only durable model
+changes require continuous sessions and `runtime.session.root`.
+Stop all older writers and back up consistent host/native roots first;
+rollback restores those backups. Only persisted Web inbound message IDs authorize
+switch/summary work; pending messages are not replayed. This does not enable native
+switching on fallback routes, TUI/ACP requests or subagents. See the session-switch
+section in the runtime sessions documentation for limits and billing behavior.
+
+After a context overflow, known too-small backups are skipped with estimated
+window/size evidence. Unknown windows retain normal admission. Provider-local
+tool-schema dialect rejection can advance to the next provider, but generic
+invalid requests and tool/live-input side-effect fences stay terminal.
+
+For long conversations, leave `runtime.compaction.effort` at `auto` to avoid
+inheriting expensive conversation reasoning for summaries. The combined
+`summaryMaxTokens` text target has bounded extra adaptive-thinking headroom.
+Repeated unchanged failures are suppressed for `failureCooldownMs` (900000 by
+default); meaningful growth, model/summary-policy changes or a manual action
+permit another attempt. Check the console’s Compaction cost line for summary
+spend, including rejected requests; it is already included in the total.
+
+If accounting reports `insufficient_summary_headroom`, no summary provider call
+was made: the context/model cap could not preserve the useful answer minimum
+after reasoning reserves. Raising a genuinely supported model/output ceiling or
+reducing the request can help; do not repeatedly retry the same doomed summary.
+
+## Optional retained evidence
+
+Conversation continuity is on by default; set
+`runtime.session.continuity.enabled=false` to opt out with legacy storage and
+capture paths. It gives `History` scoped access to
+sanitized text and portable summaries without a memory backend, but does not
+change fallback reconstruction or prove improved semantic continuity. Back up
+canonical history and the sidecar and stop older writers before the one-way v3
+migration. See [retained evidence](/runtime/sessions-concurrency/#retained-conversation-evidence-default-on).
+
+Cold rebuilds also receive default-on deterministic continuity evidence via
+`runtime.session.continuity.packEnabled`. The same local source snapshot is reused
+for stateless retry and backup fallback, without calling the failed primary for
+upkeep. True native resumes do not append another pack. Disable `packEnabled` for
+a store-only control; disable `continuity.enabled` for the legacy path. Bounds,
+purge suppression and overlap limits are described in
+[deterministic cold packs](/runtime/sessions-concurrency/#deterministic-cold-continuity-packs).

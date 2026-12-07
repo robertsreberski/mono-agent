@@ -1,6 +1,9 @@
+import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
+export type WebCapabilitySetupSnapshot = CapabilitySetupSnapshot;
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
   type AgentReplyMcpAppPart,
+  type BuildIdentity,
   type AgentReplyPartFailure,
   type CronOperatorHealth,
   type CronOperatorJob,
@@ -15,7 +18,7 @@ import {
   type CronOperatorRunTruncatedField,
   type SessionToolHistoryEventMetadata,
   type ProcessJobProjection,
-} from "@mono-agent/agent-contracts";
+} from "@mono-agent/contracts";
 
 /** Machine-readable discovery contract consumed by local ACP clients such as Worklab. */
 export const ACP_BRIDGE_DISCOVERY_SCHEMA = "mono-agent.acp-discovery.v1" as const;
@@ -172,6 +175,8 @@ export interface WebAgentRestartOperation {
 }
 
 export interface WebAgentSummary {
+  /** Live build identity from the matching process generation. */
+  readonly build?: BuildIdentity;
   readonly sourceId: string;
   /**
    * Opaque token for the agent PROCESS this summary describes: stable while
@@ -196,7 +201,8 @@ export interface WebAgentSummary {
   readonly supportsAttachments: boolean;
   /**
    * Agent operator exposes Pi provider authentication v1. The operator client
-   * adds a bearer only when that discovered endpoint has an API key.
+   * serves current agents keylessly, forwarding a legacy bearer to older agents
+   * for one release only.
    *
    * Usability is projected from the live connection's `/v1/info`; a stored bit
    * is presentation state, never authorization to call the agent.
@@ -205,8 +211,13 @@ export interface WebAgentSummary {
   readonly restart?: WebAgentRestartSupport;
   readonly supportsProviderAuth?: true;
   readonly supportsManualCompaction?: true;
+  readonly supportsCapabilitySetup?: true;
+  readonly supportsCapabilityActions?: true;
+  readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;
+  readonly supportsProviderUsageHistory?: true;
+  readonly supportsProviderUsageHistoryClear?: true;
   /** Additive explicit live-check action; passive status remains traffic-free. */
   readonly supportsProviderAuthChecks?: true;
   readonly models?: readonly string[];
@@ -253,7 +264,7 @@ export type {
   ProviderAuthSessionStartInput,
   ProviderAuthStatusSnapshot,
   ProviderAuthUsage,
-} from "@mono-agent/agent-contracts";
+} from "@mono-agent/contracts";
 export type WebSkillAvailability = "inlined" | "on-demand" | "unavailable";
 export type WebSkillUnavailableReason = "not-selected" | "read-skill-disabled" | "unsupported-name";
 
@@ -330,6 +341,7 @@ export interface WebRunAttribution {
  * cannot stand behind.
  */
 export interface WebRunActivity {
+  readonly upkeep?: WebUsageSlice & { readonly operations: number; readonly models: readonly string[] };
   /**
    * Retained TOP-LEVEL tool calls, each counted once.
    *
@@ -351,11 +363,13 @@ export interface WebRunActivity {
   /**
    * The latest cumulative run cost the runtime reported, in USD.
    *
-   * Absent whenever no `usage_update` priced this run, and absent rather than
-   * zero for a value that is not a finite non-negative number: a run whose
-   * model has no price is not a run that cost nothing.
+   * Absent when no cost was observed; null when the reported total is unknown.
+   * Browser wire/storage omits null and sends `costUnknown: true` instead.
+   * Invalid numeric samples are not observations; a priced zero remains zero.
    */
-  readonly cumulativeUsd?: number;
+  readonly cumulativeUsd?: number | null;
+  readonly knownCostUsd?: number;
+  readonly costUnknown?: true;
 }
 
 export type WebCancelOrigin = "user-stop" | "client-disconnect" | "client-reconnect" | "service-shutdown" | "api";
@@ -509,7 +523,7 @@ export type WebConversationMarkerPart = {
   | { readonly kind: "model"; readonly before: WebRouteSelection; readonly after: WebRouteSelection }
   | { readonly kind: "project"; readonly before: WebProjectIdentity | null; readonly after: WebProjectIdentity | null }
   | { readonly kind: "resumed"; readonly previousMessageAt: string; readonly idleMs: number }
-  | { readonly kind: "compaction"; readonly operationId: string; readonly trigger: "manual" | "automatic"; readonly status: "succeeded" | "skipped" | "failed"; readonly tokensBefore?: number; readonly tokensAfter?: number; readonly tokenCountsExact?: boolean; readonly reason?: "model_changed" | "nothing_to_compact" | "outcome_unknown" }
+  | { readonly kind: "compaction"; readonly operationId: string; readonly trigger: "manual" | "automatic"; readonly status: "succeeded" | "skipped" | "failed"; readonly tokensBefore?: number; readonly tokensAfter?: number; readonly tokenCountsExact?: boolean; readonly reason?: import("@mono-agent/contracts").AgentManualCompactionReason; readonly httpStatus?: number }
 );
 
 export interface WebProjectIdentity {
@@ -557,7 +571,9 @@ export interface WebProject {
   readonly conversationCount: number;
   /** Members with a foreground turn running. */
   readonly runningCount: number;
-  readonly monthUsd?: number;
+  readonly monthUsd?: number | null;
+  readonly monthKnownUsd?: number;
+  readonly monthCostUnknown?: true;
   /** The channel conversation this project mirrors, when it is bound to one. */
   readonly external?: WebExternalConversation;
 }
@@ -679,7 +695,7 @@ export type WebRestartProposalAvailability =
 export type WebMessagePart =
   | { readonly type: "reply_options"; readonly id: string; readonly options: readonly string[] }
   | WebConversationMarkerPart
-  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "text"; readonly text: string; readonly interruptedQuestion?: true }
   | {
       readonly type: "restart_proposal";
       readonly id: string;
@@ -713,7 +729,9 @@ export type WebMessagePart =
       readonly result?: unknown;
       readonly executionMs?: number;
       /** What this delegation cost, when the runtime priced its model. */
-      readonly costUsd?: number;
+      readonly costUsd?: number | null;
+      readonly knownCostUsd?: number;
+      readonly costUnknown?: true;
       /** Child token counts, when measured; omitted for unreported runs. */
       readonly usage?: WebUsageTokens;
       /** Provider route requested, attempted, and executed by this child. */
@@ -887,15 +905,25 @@ export interface WebUsageTokens {
   readonly output: number;
 }
 
+/** Internally nullable; browser wire omits unknown amounts and carries costUnknown: true.
+ * The same convention applies to message telemetry, activity and job progress. */
 export interface WebUsageSlice {
+  /** Upkeep dispatches exist, but no terminal observation has arrived. */
+  readonly pending?: true;
   readonly tokens?: WebUsageTokens;
-  readonly costUsd?: number;
+  readonly costUsd?: number | null;
+      readonly knownCostUsd?: number;
+      readonly costUnknown?: true;
   readonly tokensPartial?: true;
   readonly costPartial?: true;
 }
 
 export interface WebThreadUsage {
   readonly total: WebUsageSlice;
+  /** Excluded upkeep, included once in total and attributed to its extraction model. */
+  readonly upkeep?: WebUsageSlice & { readonly operations: number };
+  /** Included subset of total; never an additional surcharge. */
+  readonly compaction?: WebUsageSlice & { readonly requests: number; readonly requestsWithUsage?: number };
   readonly subagents?: WebUsageSlice & { readonly runs: number; readonly runsWithTokens?: number };
   /** Costs are additive. Tokens are main-run and detached tokens only: synchronous
    * child tokens are folded into their parent's model, not added to child rows. */
@@ -973,6 +1001,12 @@ export interface WebThreadSearchHit {
    */
   readonly messageMatches: number;
   readonly titleMatch: boolean;
+  /** Opt-in model search only: identity and date of the actual best message. */
+  readonly messageMatch?: {
+    readonly messageId: string;
+    readonly role: "user" | "assistant";
+    readonly createdAt: string;
+  };
 }
 
 export interface WebThreadSearchPage {
@@ -1086,6 +1120,8 @@ export interface WebChannelConfigView {
 }
 
 export interface WebConsoleIdentity {
+  /** Build of the running console server, not its service worker. */
+  readonly build?: BuildIdentity;
   /** Machine hostname; the default display name and the LAN identity operators recognise. */
   readonly hostName: string;
   /** Operator-chosen console label (`mono-agent web --name`), falling back to `hostName`. */
@@ -1131,6 +1167,8 @@ export interface WebBootstrapScope {
 }
 
 export interface WebBootstrap {
+  /** Absent on older servers: voice is unavailable. No provider details cross this boundary. */
+  readonly voice?: { readonly enabled: boolean; readonly maxBytes: number; /** @deprecated Older servers only; recording is byte-bounded, not time-bounded. */ readonly maxSeconds?: number; readonly maxTextCharacters: number };
   readonly version: typeof WEB_API_VERSION;
   readonly console: WebConsoleIdentity;
   readonly push: WebPushBootstrap;
@@ -1294,6 +1332,31 @@ export interface WebEvent {
   readonly payload?: unknown;
 }
 
+/** Payload vocabulary for the v1 SSE wire; omitted payloads are invalidation hints. */
+export interface WebEventPayloadMap {
+  readonly ready: { readonly version: typeof WEB_API_VERSION };
+  readonly "agents.changed": WebAgentsChangedPayload;
+  readonly "cron.changed": { readonly sourceId: string; readonly jobId?: string };
+  readonly "threads.changed": WebThreadChangedPayload | undefined;
+  readonly "thread.changed": WebThreadChangedPayload;
+  readonly "tags.changed": WebTagChangedPayload;
+  readonly "projects.changed": WebProjectChangedPayload;
+  readonly "message.changed": Omit<WebMessageChangedPayload, "deltaDeclined">;
+  readonly "message.delta": WebMessageDelta;
+  readonly "turn.changed": { readonly turn: WebRunState };
+  readonly "attachment.changed": { readonly attachment: WebAttachment } | { readonly attachmentId: string; readonly removed: true };
+  readonly "push.pending": { readonly eventId: string; readonly threadId: string; readonly ackToken: string };
+}
+
+/** Discriminated wire envelope. The legacy, permissive WebEvent remains unchanged. */
+export type WebTypedEvent = {
+  [K in WebEventType]: Omit<WebEvent, "type" | "payload"> & { readonly type: K } & (
+    undefined extends WebEventPayloadMap[K]
+      ? { readonly payload?: Exclude<WebEventPayloadMap[K], undefined> }
+      : { readonly payload: WebEventPayloadMap[K] }
+  );
+}[WebEventType];
+
 export interface CreateWebThreadInput {
   readonly sourceId: string;
   /** Explicit draft choice; absent inherits the web default and null selects config. */
@@ -1341,6 +1404,8 @@ export interface PatchWebThreadInput {
 }
 
 export interface StartWebTurnInput {
+  /** Default true. False uses only explicit selections and agent defaults, never mutable thread overrides. */
+  readonly inheritRunSettings?: boolean;
   readonly text?: string;
   readonly quote?: WebQuote;
   readonly attachmentIds?: readonly string[];
@@ -1389,4 +1454,150 @@ export interface CreateWebUploadInput {
   readonly name: string;
   readonly contentType: string;
   readonly sizeBytes?: number;
+}
+
+export type { CapabilityActionsSnapshot as WebCapabilityActionsSnapshot, CapabilityActionInput as WebCapabilityActionInput, CapabilityActionSaveInput as WebCapabilityActionSaveInput, CapabilityActionPreview as WebCapabilityActionPreview, CapabilityActionSaved as WebCapabilityActionSaved } from "@mono-agent/channel-operator/client";
+
+export type { CredentialSnapshot as WebCredentialSnapshot, CredentialSaveRequest as WebCredentialSaveRequest, CredentialRequest as WebCredentialRequest, CredentialSaved as WebCredentialSaved } from "@mono-agent/channel-operator/client";
+
+/** Local console accounting, not a vendor/account billing statement. */
+export interface WebUsageAnalyticsQuery {
+  readonly from: string;
+  readonly to: string;
+  readonly bucket: "hour" | "day";
+  readonly timeZone?: string;
+}
+export interface WebUsageAnalytics extends WebUsageAnalyticsQuery {
+  readonly schema: "mono-agent.usage-analytics.v1";
+  readonly sourceId: string;
+  readonly timeZone: string;
+  readonly computedAt: string;
+  readonly attribution: "message-created-at";
+  readonly scope: "retained-conversations";
+  readonly total: WebUsageSlice;
+  readonly buckets: readonly {
+    readonly start: string;
+    readonly end: string;
+    readonly total: WebUsageSlice;
+    readonly models: readonly (WebUsageSlice & { readonly provider: string | null; readonly model: string | null; readonly other?: true })[];
+  }[];
+  readonly topConversations: readonly { readonly threadId: string; readonly title: string; readonly usage: WebUsageSlice }[];
+  readonly topProjects: readonly { readonly projectId: string; readonly name: string; readonly usage: WebUsageSlice; readonly projectSummaryUsage: WebUsageSlice }[];
+  readonly unassignedUsage: WebUsageSlice;
+  readonly coverage: {
+    readonly messages: number;
+    readonly conversations: number;
+    readonly projects: number;
+    readonly containsRunningUsage: boolean;
+    readonly tokensPartial: boolean;
+    readonly costPartial: boolean;
+  };
+}
+
+/*
+ * Host update view (`GET /api/v1/host/update`). The console host injects an
+ * adapter that maps its read-only update snapshot onto these DTOs; the web
+ * package never imports the app. Every field is HTTP-safe: no absolute paths,
+ * no git or transport output, and fixed messages keyed by code. Commit
+ * subjects and release notes are untrusted plain text: render them as text.
+ */
+export type WebHostUpdateChannel = "stable" | "nightly";
+export type WebHostUpdateSourceKind = "existing-checkout" | "updater-managed-clone" | "npm-install" | "unsupported";
+export type WebHostUpdateBuild =
+  | { readonly state: "attested"; readonly commit: string; readonly sourceState: "clean" | "dirty"; readonly completedAt: string }
+  | { readonly state: "unattested"; readonly reason: "missing" | "malformed" | "unsafe" | "building" }
+  | { readonly state: "not-applicable" };
+export type WebHostUpdateRelation = "equal" | "behind" | "ahead" | "diverged" | "dirty" | "unattested" | "unknown";
+export type WebHostUpdateAvailability =
+  | { readonly state: "up-to-date" }
+  | { readonly state: "available" }
+  | { readonly state: "not-available" | "unknown"; readonly reason: string; readonly message: string };
+export interface WebHostUpdateTarget {
+  readonly channel: WebHostUpdateChannel;
+  /** `main` (nightly) or `v<version>` (stable). */
+  readonly ref: string;
+  readonly commit?: string;
+  readonly version?: string;
+}
+export type WebHostUpdateChanges =
+  | { readonly kind: "none" }
+  | {
+    readonly kind: "commits"; readonly from: string; readonly to: string; readonly total: number;
+    readonly commits: readonly { readonly commit: string; readonly subject: string }[]; readonly truncated: boolean;
+  }
+  | {
+    readonly kind: "release-notes"; readonly version: string; readonly source: "changelog-at-tag" | "github-release";
+    readonly text: string; readonly truncated: boolean;
+  }
+  | { readonly kind: "unavailable"; readonly code: string; readonly reason: string };
+export type WebHostUpdateRunningBuild =
+  | { readonly state: "unknown"; readonly reason: "build_identity_unavailable" | "not_running" | "no_live_source" | "ambiguous_source" }
+  | {
+    readonly state: "known"; readonly version: string; readonly commit?: string; readonly sourceState?: "clean" | "dirty";
+    readonly matchesInstall: boolean | null; readonly matchesTarget: boolean | null;
+  };
+export interface WebHostUpdateService {
+  /** Opaque, stable id; never a launchd label or path. */
+  readonly id: string;
+  readonly kind: "agent" | "web-console";
+  readonly displayName: string;
+  readonly ownership: "owned" | "managed-elsewhere" | "unknown";
+  readonly ownershipEvidence: "loaded" | "on-disk" | "none";
+  readonly ownershipReason: string;
+  readonly loaded: boolean | null;
+  readonly runningBuild: WebHostUpdateRunningBuild;
+  readonly needsRestart: boolean;
+}
+export interface WebHostUpdateError { readonly code: string; readonly message: string; readonly at: string }
+export interface WebHostUpdateStatus {
+  readonly channel: WebHostUpdateChannel;
+  readonly channelSource: "policy" | "default";
+  readonly enrollment: "enrolled" | "default" | "mismatch" | "invalid";
+  readonly install: {
+    readonly sourceKind: WebHostUpdateSourceKind; readonly packageVersion: string | null; readonly build: WebHostUpdateBuild;
+  };
+  readonly target: WebHostUpdateTarget | null;
+  readonly relation: WebHostUpdateRelation | null;
+  readonly availability: WebHostUpdateAvailability | null;
+  readonly changes: WebHostUpdateChanges | null;
+  readonly rollout: {
+    readonly targetBuilt: boolean | null;
+    readonly restart: {
+      readonly state: "no_target" | "target_not_built" | "restart_pending" | "on_target" | "unknown";
+      readonly ownedRunning: number; readonly onTarget: number; readonly needsRestart: number; readonly unknown: number;
+    };
+  };
+  readonly inventory: "launchd" | "unsupported";
+  readonly services: readonly WebHostUpdateService[];
+  readonly lastCheckedAt: string | null;
+  readonly lastAttemptAt: string | null;
+  readonly stale: boolean;
+  readonly staleReason: "never_checked" | "check_failed" | "install_changed" | "inputs_changed" | "policy_unusable" | null;
+  readonly error: WebHostUpdateError | null;
+  readonly autoCheck: boolean;
+  /** Recorded host choice for the later console apply; changed only with `mono-agent update console-apply`. */
+  readonly allowConsoleApply: boolean;
+  /** Always unavailable in this version; reasons explain why. */
+  readonly apply: { readonly available: false; readonly reasons: readonly { readonly code: string; readonly message: string }[] };
+}
+export type WebHostUpdate =
+  /** `not_managed`: foreground/standalone console or a platform without the update view. */
+  | { readonly state: "unsupported"; readonly reason: "not_managed" | "controller_unrecorded" | "controller_unverified" }
+  | { readonly state: "ready"; readonly status: WebHostUpdateStatus };
+export interface WebHostUpdateView {
+  readonly update: WebHostUpdate;
+  /** A manual or scheduled check is in flight. */
+  readonly checking: boolean;
+}
+export interface WebHostUpdateCheckResult extends WebHostUpdateView {
+  /** This refresh's error (fixed public text); the cached one is `update.status.error`. */
+  readonly checkError: WebHostUpdateError | null;
+}
+/** Injected by the console host. Must be single-flight and HTTP-safe. */
+export interface WebHostUpdateAdapter {
+  /** Cached status: no network and no fetch. */
+  status(): Promise<WebHostUpdate>;
+  /** Explicit refresh, shared with any in-flight scheduled check. */
+  check(): Promise<{ readonly update: WebHostUpdate; readonly checkError: WebHostUpdateError | null }>;
+  checking(): boolean;
 }

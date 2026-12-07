@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MonoAgentConfigError } from "../index.js";
 import { readMonoAgentConfigJson, writeMonoAgentConfigJson } from "../json-source.js";
-import type { MonoAgentConfigJson } from "../json-source.js";
+import type { MonoAgentConfigJson } from "../json-types.js";
 
 let dir: string;
 
@@ -69,6 +69,11 @@ describe("readMonoAgentConfigJson", () => {
       "runtime.permissionMode",
       { runtime: { permissionMode: "bypassPermissions" } },
       "`runtime.permissionMode` was removed because the Pi runtime never enforced it. Delete the key; configure `sandbox` for enforced tool isolation.",
+    ],
+    [
+      "providers.piNative.piSessionsRoot",
+      { providers: { piNative: { piSessionsRoot: "./.mono-agent/sessions" } } },
+      "providers.piNative.piSessionsRoot was renamed to runtime.session.root; move the value there",
     ],
     [
       "runtime.executionMode",
@@ -383,4 +388,40 @@ describe("writeMonoAgentConfigJson", () => {
     const stats = await stat(path);
     expect(stats.isFile()).toBe(true);
   });
+});
+
+describe("retired scheduling key diagnostics", () => {
+  it.each([undefined, null, "one-at-a-time", "all"])("rejects raw and host-container presence %s", async (value) => {
+    const { assertNoRetiredMonoAgentConfig } = await import("../retired-fields.js");
+    for (const config of [{ piToolParallelismMode: value }, { runtimeOptions: { piToolParallelismMode: value, piToolExecutionMode: "safe-parallel" } }]) {
+      expect(() => assertNoRetiredMonoAgentConfig(config)).toThrow("was renamed to");
+      expect(() => assertNoRetiredMonoAgentConfig(config)).toThrow("piToolExecutionMode");
+    }
+    expect(() => assertNoRetiredMonoAgentConfig({ runtimeOptions: { piToolExecutionMode: "sequential" } })).not.toThrow();
+  });
+
+  it("preserves existing retirement precedence and aggregates the new repair", async () => {
+    const { assertNoRetiredMonoAgentConfigJson } = await import("../retired-fields.js");
+    try {
+      assertNoRetiredMonoAgentConfigJson({ runtime: { permissionMode: "old" }, piToolParallelismMode: "all",
+        providers: { piNative: { piSessionsRoot: "old" } } });
+    } catch (error) {
+      expect(error).toMatchObject({ code: "invalid_json", details: { path: "runtime.permissionMode",
+        paths: ["runtime.permissionMode", "piToolParallelismMode"] } });
+      expect((error as Error).message).toContain("piToolExecutionMode");
+      return;
+    }
+    throw new Error("Expected retired-field refusal");
+  });
+});
+
+it("preserves guarded version-conflict and unsafe-write categories through the config adapter", async () => {
+  const { realpath } = await import("node:fs/promises");
+  const path = join(await realpath(dir), "config.json");
+  await writeFile(path, "{}");
+  await expect(writeMonoAgentConfigJson({ path, patch: {}, guarded: { expectedVersion: "0".repeat(64), validate: async () => {} } })).rejects.toMatchObject({ code: "config_conflict" });
+  const version = (await readMonoAgentConfigJson(path)).version;
+  await writeFile(join(dir, ".gitignore"), "", { mode: 0o666 });
+  const { chmod } = await import("node:fs/promises"); await chmod(join(dir, ".gitignore"), 0o666);
+  await expect(writeMonoAgentConfigJson({ path, patch: {}, guarded: { expectedVersion: version, validate: async () => {} } })).rejects.toMatchObject({ code: "unsafe_config_write" });
 });

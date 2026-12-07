@@ -1,5 +1,5 @@
 import { relative } from "node:path";
-import type { MemoryCaptureEvidence, MemoryCaptureSpeakerKind } from "@mono-agent/agent-contracts";
+import type { MemoryCaptureEvidence, MemoryCaptureSpeakerKind } from "@mono-agent/contracts";
 
 import type { MemoryDb, MemoryRecord, SimilarHit } from "../store/index.js";
 
@@ -15,7 +15,9 @@ import {
   normalizeReconciliationText,
   type CandidateMemory,
 } from "./distill.js";
+import { sourceSessionFor } from "./grammar.js";
 import { parseJsonExact, parseJsonLoose } from "./json.js";
+import { assertIntentionProposal } from "./lifecycle-validation.js";
 import type { LlmComplete } from "./llm.js";
 import type { CanonicalGraphRepairGuard } from "./graph.js";
 import { MemoryModelError, MemoryModelOutputError } from "./model-error.js";
@@ -63,7 +65,7 @@ export interface ReconcileDeps {
   readonly captureSpeakerKind?: MemoryCaptureSpeakerKind;
   readonly captureEvidence?: MemoryCaptureEvidence;
   readonly conversationId?: string;
-  readonly captureSettings?: { readonly focus?: string; readonly only?: readonly ("fact" | "preference" | "lesson")[] };
+  readonly captureSettings?: { readonly focus?: string; readonly only?: readonly ("fact" | "preference" | "lesson")[]; readonly intentLifecycle?: boolean };
   /** Capture-only final gate after model reconciliation has possibly changed the memory text. */
   readonly keepCaptureAction?: (action: CaptureIntentAction) => boolean;
   /** Internal, host-validated label decision; undefined uses L1 retention defaults. */
@@ -92,6 +94,7 @@ export async function reconcile(
   candidates: readonly CandidateMemory[],
   deps: ReconcileDeps,
 ): Promise<ReconcileAction[]> {
+  candidates.forEach(assertIntentionProposal);
   return await withSerializedBujoMutation(deps, async () => await reconcileUnlocked(candidates, deps));
 }
 
@@ -157,6 +160,7 @@ export async function reconcileBatch(
   candidates: readonly CandidateMemory[],
   deps: ReconcileDeps,
 ): Promise<Array<ReconcileAction | undefined>> {
+  candidates.forEach(assertIntentionProposal);
   return await withSerializedBujoMutation(deps, async () => await reconcileBatchUnlocked(candidates, deps));
 }
 
@@ -425,12 +429,25 @@ function planBatchAction(
   deps: ReconcileDeps,
   threadThreshold: number,
 ): Omit<BatchActionPlan, "index"> {
+  // A delayed owner intention observation cannot retire a later admitted state.
+  if (supportedIntent(candidate, deps) && decision.action !== "add") {
+    const target = deps.db.get(decision.targetId ?? "");
+    if (target !== undefined && deps.now().getTime() < Date.parse(target.createdAt)) {
+      return planAddWithoutIndex(candidate, similar, deps, threadThreshold);
+    }
+  }
   switch (decision.action) {
     case "add":
       return planAddWithoutIndex(candidate, similar, deps, threadThreshold);
-    case "noop":
+    case "noop": {
+      const old = candidate.intentState === undefined ? undefined : deps.db.get(decision.targetId ?? "");
+      if (old !== undefined && supportedIntent(candidate, deps) && (old.status !== intentionStatus(candidate)
+        || (candidate.validTo !== undefined && old.dueAt !== candidate.validTo))) {
+        return planBatchAction(candidate, { ...decision, action: "supersede", text: candidate.text }, similar, deps, threadThreshold);
+      }
       return planNoop(decision, deps);
-    case "update":
+    }
+    case "update": {
       // An explicitly remembered bullet is content-addressed: its id is
       // `RM-<sha256(text)>` and `isRememberedMemoryId` treats that pairing as a
       // self-verifying provenance claim. Merging new wording into it in place
@@ -454,10 +471,11 @@ function planBatchAction(
         || (decision.text !== undefined && [...decision.text].length > MAX_RECONCILIATION_TEXT_CODE_POINTS)) {
         return planAddWithoutIndex(candidate, similar, deps, threadThreshold);
       }
-      if (isNewTimeSensitiveSnapshot(candidate, decision, deps)) {
+      if (supportedIntent(candidate, deps) || isNewTimeSensitiveSnapshot(candidate, decision, deps)) {
         return planBatchAction(candidate, { ...decision, action: "supersede", text: decision.text ?? candidate.text }, similar, deps, threadThreshold);
       }
       return planUpdate(candidate, decision, deps);
+    }
     case "supersede": {
       const old = deps.db.get(decision.targetId ?? "");
       // Standing guidance is not replaced on a model decision alone. The owner
@@ -479,10 +497,32 @@ function planBatchAction(
   }
 }
 
+function intentionEvidence(deps: ReconcileDeps): Readonly<Record<string, unknown>> {
+  return { speakerKind: deps.captureSpeakerKind ?? "unknown", ownerTurn: deps.captureEvidence?.ownerTurn === true,
+    userText: deps.captureEvidence?.userText ?? "", observedAt: deps.now().toISOString() };
+}
+
 /** A memory the model sourced to the user on a host-verified owner turn with user text. */
 function ownerCorrection(candidate: CandidateMemory, deps: ReconcileDeps): boolean {
   return candidate.source === "user" && deps.captureSpeakerKind === "human-turn"
     && deps.captureEvidence?.ownerTurn === true && deps.captureEvidence.userText.trim().length > 0;
+}
+
+/** Lifecycle proposals require host-verified owner evidence, including retained plans. */
+function supportedIntent(candidate: CandidateMemory, deps: ReconcileDeps): boolean {
+  return candidate.intentState !== undefined && ownerCorrection(candidate, deps);
+}
+
+function intentionStatus(candidate: CandidateMemory): Bullet["status"] {
+  return candidate.intentState === "planned" ? "scheduled" : candidate.intentState === "done" ? "done"
+    : candidate.intentState === "abandoned" ? "dropped" : "open";
+}
+
+function intentionFields(candidate: CandidateMemory, deps: ReconcileDeps, inheritedEnd?: string): Pick<Bullet, "status"> & { dueAt?: string } {
+  // Omission is not withdrawal; supported replacements retain an existing note end.
+  const end = candidate.validTo ?? inheritedEnd;
+  return supportedIntent(candidate, deps) ? { status: intentionStatus(candidate),
+    ...(end === undefined ? {} : { dueAt: end }) } : { status: "open" };
 }
 
 /** The owner's own preference scopes: `agent`, or this owner turn's own sender scope. */
@@ -503,12 +543,13 @@ function planAddWithoutIndex(
   const bullet: Bullet = withMemoryLabels({
     id,
     type: candidate.type,
-    status: "open",
+    ...intentionFields(candidate, deps),
     text: candidate.text,
     salience: candidate.salience,
     isInsight: candidate.isInsight,
     createdAt: now.toISOString(),
     refs: [],
+    ...captureSourceSession(deps),
   }, deps.labelsForAction?.("add", candidate, undefined, candidate.text) ?? []);
   const record = recordFor(bullet, deps.root, now);
   const file = record.source.file!;
@@ -607,10 +648,18 @@ function planUpdate(
   }
   const before = requireCanonicalTarget(deps.root, target.source.file, targetId);
   const mergedText = decision.text ?? candidate.text;
+  // Changed text is this session's contribution, so the line now names this
+  // capture session; unchanged text keeps the provenance it already had.
+  const sourceSession = mergedText === before.text ? before.sourceSession
+    : captureSourceSession(deps).sourceSession ?? before.sourceSession;
   // A changed sentence cannot silently keep claims it may no longer support.
-  const after: Bullet = withMemoryLabels({ ...before, text: mergedText },
-    deps.labelsForAction?.("update", candidate, before, mergedText)
+  const after: Bullet = withMemoryLabels({ ...before, text: mergedText,
+    ...(sourceSession === undefined ? {} : { sourceSession }) },
+  deps.labelsForAction?.("update", candidate, before, mergedText)
       ?? (mergedText === before.text ? labelsOf(before) : []));
+  // The index row mirrors the canonical provenance whenever the line has one.
+  const record: MemoryRecord = { ...target, text: mergedText,
+    ...(sourceSession === undefined ? {} : { source: { ...target.source, session: sourceSession } }) };
   return {
     action: { kind: "update", id: targetId },
     intent: {
@@ -619,9 +668,9 @@ function planUpdate(
       id: targetId,
       before: { file: target.source.file, bullet: before },
       after: { file: target.source.file, bullet: after },
-      record: { ...target, text: mergedText },
+      record,
     },
-    record: { ...target, text: mergedText },
+    record,
   };
 }
 
@@ -663,12 +712,13 @@ function planSupersede(
   const bullet: Bullet = withMemoryLabels({
     id,
     type: candidate.type,
-    status: "open",
+    ...intentionFields(candidate, deps, old.type === "note" ? old.dueAt : undefined),
     text: replacement,
     salience: candidate.salience,
     isInsight: candidate.isInsight,
     createdAt: effectiveAt.toISOString(),
     refs: [],
+    ...captureSourceSession(deps),
   }, labels);
   const record = recordFor(bullet, deps.root, effectiveAt);
   const newSourceFile = record.source.file!;
@@ -778,7 +828,9 @@ async function classifyBatch(
       ...(hit.sameEntity === undefined ? { distance: Number(hit.distance.toFixed(6)) }
         : { sameEntity: hit.sameEntity }),
       text: hit.record.text,
+      ...(deps.captureSettings?.intentLifecycle === true ? { type: hit.record.type, status: hit.record.status, dueAt: hit.record.dueAt } : {}),
     })),
+    ...(deps.captureSettings?.intentLifecycle === true ? { captureEvidence: intentionEvidence(deps) } : {}),
   }));
   const strictOutput = deps.strictModelOutput === true;
   let raw: string;
@@ -811,7 +863,9 @@ Rules:
 - add and noop MUST omit text. update and supersede REQUIRE one complete, non-empty replacement text with no leading/trailing whitespace, no control, formatting, surrogate, line-separator, or paragraph-separator characters, and no reserved <!--mem delimiter.
 - Every object contains exactly the keys shown for its action. Do not emit duplicate object keys, nulls, extra keys, comments, or prose.
 
-INPUT:
+${deps.captureSettings?.intentLifecycle === true ? `
+- A supported owner intention state/end change is SUPERSEDE, never UPDATE or NOOP: preserve its old statement as history. Use only candidate intentState/validTo proposals and the supplied owner turn evidence. Never infer completion from a passed due date. Different intentions about the same topic remain ADD. Preserve the intention state, end and stated timezone in replacement text.
+` : ""}INPUT:
 ${JSON.stringify(input)}`,
       {
         label: "capture:reconcile-batch",
@@ -1020,6 +1074,19 @@ function recordFor(bullet: Bullet, root: string, now: Date): MemoryRecord {
     createdAt: bullet.createdAt,
     accessCount: 0,
     tags: [],
-    source: { file: relative(root, dailyFilePath(root, now)) },
+    ...(bullet.dueAt === undefined ? {} : { dueAt: bullet.dueAt }),
+    source: {
+      ...(bullet.sourceSession === undefined ? {} : { session: bullet.sourceSession }),
+      file: relative(root, dailyFilePath(root, now)),
+    },
   };
+}
+
+/**
+ * The host-supplied conversation id of this capture, when it can be stored
+ * exactly. Model output never reaches this value.
+ */
+function captureSourceSession(deps: ReconcileDeps): Pick<Bullet, "sourceSession"> {
+  const sourceSession = sourceSessionFor(deps.conversationId);
+  return sourceSession === undefined ? {} : { sourceSession };
 }

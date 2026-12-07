@@ -30,7 +30,12 @@ rejects invalid/sensitive forms, and a peer request is not owner approval. See
 `Agent` lets the main agent hand a self-contained task to a helper that works
 independently and reports back. It exists only on the pi runtime, and only when
 `subagents.enabled` is true **and** `Agent` appears in `tools.allowedTools` —
-`mono-agent validate` warns when one half is configured without the other.
+`mono-agent validate` warns when one half is configured without the other. The
+console Capabilities screen offers the same two halves as one **Enable
+subagents…** action on its **Subagents** card: it sets `subagents.enabled` and,
+only for a restrictive explicit allowlist, appends `Agent`, while omitted or
+allow-all policy, deny rules and profiles stay untouched. It refuses when the
+policy denies `Agent` or when no `subagents` block is configured.
 
 ```json
 {
@@ -147,6 +152,17 @@ show the effective ceiling; the child timer and parent abort can stop commands
 sooner, as can the detached job deadline. Interactive parent turns and NodeRepl
 keep their 120-second caps. Child-owned background commands remain unsupported.
 
+**Provider outages.** `subagents.providerRetryBudgetMs` (integer 0–180000 ms,
+default 120000) gives each child assistant request a shared pre-/post-generation
+outage window on Anthropic, OpenAI Responses and Codex. Zero restores legacy;
+inherited `providers.piNative.piMaxRetries: 0` disables retries entirely. Parent
+turns use the independent `providers.piNative.requestRetryBudgetMs` window
+(also default 120000); other adapters and Bedrock's AWS policy stay unchanged. Throttling keeps
+short header-aware handling, cancellation interrupts sleeps, and no tool is
+replayed. The window is not a hard request timeout; unknown-outcome resends can
+duplicate billing. Exhaustion retains bounded request-attributed phase/count/
+time/cause diagnostics. See [provider retry timing and ownership](/runtime/fallback/#provider-outage-window).
+
 **Guardrails.** A subagent is read-only unless its profile enumerates more (or,
 for one built at call time, unless its `tools` request survives the ceiling), and
 it never receives `Agent`, `AgentManage`, `AskUser`, or any channel-send tool — it cannot
@@ -177,7 +193,7 @@ applied). When only `Agent` is allowed, it keeps its stateless schema and the
 Session envelope omits instance guidance. `Agent({name: "researcher", prompt: "Review the design", persist: true,
 id: "reviewer"})` creates an instance and runs its first turn.
 `AgentManage({id: "reviewer", message: "Now check this revision"})` resumes its own
-Pi-native durable session. The parent transcript is never seeded into the child.
+engine-turn durable session. The parent transcript is never seeded into the child.
 The selected model, effort, prompt, and profile are retained for that instance.
 The tool copy states that a child is stateless by default and that `persist`
 is for a child the parent will actually continue: a persistent instance holds
@@ -197,9 +213,16 @@ Both compose with `background: true`, `close: true` and `ack`, and both are
 rejected — starting no turn and writing nothing — with `stop`, `steer`,
 `inspect` and close-only calls, and for an unknown model name or effort level.
 A turn that fails keeps the new route, because the next continuation should
-inherit what was asked for; a failed foreground retarget leaves the instance
-close-only until its recovery evidence is inspected and acknowledged, exactly
-like any other failed foreground turn.
+inherit what was asked for. Any ordinary failed child turn can continue the same
+instance only after native recovery certifies retained continuity, actual
+ownership settles, and the parent inspects and acknowledges the evidence.
+Detached recovery also requires `background: true`. Re-check partial effects;
+there is no automatic replay. Lost/unknown continuity stays close/create only.
+The ordinary-message recovery shortcut remains exclusive to certified timeouts.
+
+Child runs forward `providers.piNative.piMaxRetries`, `maxRetryDelayMs` and
+`transport` (as `piTransport`), including explicit zero, without inheriting parent
+controllers or session authority. Per-call model choices remain independent.
 
 IDs are conversation-scoped lowercase kebab-case, 1–40 characters. If omitted,
 an id such as `researcher-1` is generated. Results include the id, turn count,
@@ -242,7 +265,7 @@ Configure `subagents.instances`:
 | `idleTtlMs` | `86400000` (one day) | 60000–604800000; expiry is applied on registry access. Running instances do not expire. |
 | `maxTurns` | `60` | 1–500 total child turns per instance; close and create another when exhausted. This differs from the per-run `subagents.maxTurns` model-turn cap. |
 
-The registry and Pi JSONL transcripts survive restarts. An interrupted instance
+The registry and session JSONL transcripts survive restarts. An interrupted instance
 returns to `awaiting_reply` when it has a pending question, otherwise idle; it does not rerun automatically. Closed and expired
 records remain for up to 24 hours, bounded to 64 terminal records per
 conversation and a 16 MiB registry. Terminal records are pruned before a write
@@ -330,7 +353,7 @@ Both tools share one loss-aware process runner. It:
   and truncation metadata without copying the command or argv into timing
   telemetry.
 
-`background` is absent from both schemas unless an enabled Pi-native host
+`background` is absent from both schemas unless an enabled engine-turn host
 injects an available process-job controller for the exact request. With no
 controller, schemas and foreground behavior are unchanged. With one,
 `background: true` hands the already sandbox-prepared command to the host and
@@ -412,9 +435,11 @@ changes do not prove cache misses, and delta/unsupported prefix comparisons rema
 unknown. Summary requests keep Pi's existing disabled-cache setting.
 
 
-Compaction is delegated to the active provider bridge rather than hand-rolled in the runtime. On the pi-native bridge, the bridge owns the decision in all three cases:
+Compaction is delegated to the active provider bridge rather than hand-rolled in the runtime. On the engine-turn adapter, the bridge owns the decision in all three cases:
 
-- **Proactively** — before a turn when the running model is near its context window.
+- **Proactively** — before a turn when the request reaches the proactive
+  trigger: near the running model's context window, or the absolute
+  `maxInputTokens` ceiling (default 200,000 tokens) on large-window models.
 - **Mid-run** — between completed model/tool rounds of a single turn, so a long
   tool-using run that crosses the trigger while it is still working compacts
   then instead of drifting until the turn ends. The check runs at Pi's own
@@ -456,13 +481,54 @@ activity is reported separately as `context_compaction_midrun_armed`,
 request still exceeds the primary model's window, the run is classified as
 `context_limit`; the fallback router may then try the next configured model.
 
-This is automatic and configurable on the Pi-native bridge. Defaults resolve against the effective context window `W`: trigger ratio `0.90`, safety headroom
-`clamp(floor(W × 0.10), 16000, 48000)`, retained context
+This is automatic and configurable on the engine-turn adapter. Defaults resolve against the effective context window `W`: trigger ratio `0.90`, safety headroom
+`clamp(floor(W × 0.10), 16000, 48000)`, absolute ceiling `maxInputTokens`
+`200000`, retained context
 `clamp(floor(W × 0.10), 4000, 20000)`, summary output
 `clamp(floor(W × 0.04), 2000, 12000)`, and minimum proactive savings
-`clamp(floor(W × 0.10), 4000, 20000)`. Configure overrides under
-`runtime.compaction` (or the matching `MONO_AGENT_COMPACTION_*` variables).
+`clamp(floor(W × 0.10), 4000, 20000)`. Configure overrides in the agent's
+`runtime.compaction` config; there are no compaction environment variables.
 See [Sessions & concurrency](/runtime/sessions-concurrency/) for how sessions persist, and [Fallback & failover](/runtime/fallback/) for window changes across the fallback chain.
+
+### Absolute compaction ceiling
+
+The proactive trigger (before a turn and at mid-run checkpoints) is
+`min(floor(W × triggerRatio), W − safetyHeadroom, maxInputTokens)`. Windows up to
+about 222,000 tokens already trigger at or below 200,000, so the default changes
+nothing for them. On larger windows the context is compacted at the ceiling
+rather than near 90% of the window. Without a ceiling, a multi-day conversation
+on a 1M-window model grew past 500,000 tokens without compacting, and every
+request carried that whole prefix. A 1M-window conversation now compacts at
+about 200,000 tokens. It drains to the summary (at most `summaryMaxTokens`), the
+retained tail (`keepRecentTokens`) and the fixed request overhead, using the same
+guards as every other proactive compaction.
+
+The ceiling is a soft trigger only. It never refuses a request, and it never
+changes the usable window, the output reserve, `contextWindowOverride` or reactive
+overflow handling. It is never reported as `context_limit`, so it cannot cause a
+fallback to a larger-window model. If a compaction cannot get under the ceiling
+because savings are too small, nothing can be cut or the summary fails, the turn
+proceeds as before. The minimum-savings, failure-cooldown and mid-run growth
+guards then limit retries. When the stable fixed overhead (system prompt, tool
+schemas and current turn) plus `summaryMaxTokens + keepRecentTokens +
+minSavingsTokens` would not fit under the ceiling, the trigger for that run is
+raised to that sum. It is never raised above the window-derived trigger. Without
+this, every turn would arm again and pay for a summary that could not save
+enough.
+
+The trade-off is deliberate: large-window conversations compact more often. Each
+compaction replaces the cached prompt prefix, so the next request rebuilds the
+provider prompt cache, and the summary is a separate paid request. Request
+shapes, reasoning and signed-thinking handling are unchanged. Set a larger value
+(for example `"maxInputTokens": 400000`) for one agent to compact later, or
+`"maxInputTokens": 0` to turn the ceiling off and keep only the ratio and
+safety-headroom trigger. Explicit values other than 0 must be 32,000–10,000,000.
+
+Each proactive check reports `context_compaction_trigger_tokens`,
+`context_compaction_trigger_source` (`ratio`, `reserve`, `max_input_tokens`, or
+`max_input_tokens_floor` when the overhead floor raised the ceiling),
+`context_compaction_max_input_tokens` (`0` when disabled) and, when raised,
+`context_compaction_trigger_floor_tokens`.
 
 ## Web research and WebFetch retry
 
@@ -490,7 +556,7 @@ See [Local-first web research](/tools/web-research/) for the backend, extraction
 isolation, and config contract.
 
 :::tip
-This is distinct from provider-transport retries (`providers.piNative.piMaxRetries` / `maxRetryDelayMs`), which retry the model call itself. WebFetch retry is local to the tool's HTTP request. See [Fallback](/runtime/fallback/) for provider-level retry and failover.
+This is distinct from provider request retries (`providers.piNative.piMaxRetries` / `maxRetryDelayMs`: SDK retries before a response starts and mid-stream request re-sends), which retry the model call itself. WebFetch retry is local to the tool's HTTP request. See [Fallback](/runtime/fallback/) for provider-level retry and failover.
 :::
 
 ## Tool scheduling (code-only)
@@ -513,10 +579,11 @@ const runtimeOptions = {
 };
 ```
 
-There is no config-file or CLI key for this (coverage: `code`). The deprecated
-`piToolParallelismMode` alias maps `one-at-a-time` to `sequential` and `all` to
-`safe-parallel`, with a runtime warning. Tool scheduling is independent from
-Pi's one-at-a-time user steering/follow-up queue.
+There is no config-file or CLI key for this (coverage: `code`). The retired
+`piToolParallelismMode` key is rejected. Migrate `one-at-a-time` to
+`piToolExecutionMode: "sequential"` and `all` to `"safe-parallel"` (the default).
+Tool scheduling is independent from Pi's one-at-a-time user steering/follow-up
+queue.
 
 See [Programmatic composition](/programmatic/composition/) for where
 `runtimeOptions` is supplied.

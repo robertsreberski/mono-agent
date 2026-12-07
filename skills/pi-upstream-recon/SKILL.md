@@ -29,7 +29,7 @@ sed -n '1,60p' "$PIAI/dist/types.d.ts"
 D=$(dirname $(find node_modules/.pnpm -name "agent-harness.d.ts" -path "*pi-agent-core*" | head -1))
 grep -rn "<symbol>" "$D"
 # packages also nest their own copy:
-grep -rn "<symbol>" packages/agent-runtime/node_modules/@earendil-works/pi-agent-core
+grep -rn "<symbol>" packages/turn/node_modules/@earendil-works/pi-agent-core
 ```
 
 Check what upstream has published:
@@ -41,11 +41,13 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
 
 ## Version pins (keep them exact)
 
-- `packages/agent-runtime`: `@earendil-works/pi-ai` at `0.99.2`; `pi-agent-core` at `0.99.2`.
-  Pi 0.85 replaces the old constructor/session surface with
-  `AgentHarness.create()`, explicit operation `Context` arguments, and
-  lane-scoped prompt, navigation, compaction, and event APIs. Keep that
-  translation inside `src/ai/providers/pi-native/harness-adapter.js`.
+- `packages/turn`: `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core`
+  at `1.6.0`.
+  Pi 1.x removed the experimental upstream harness and session repository.
+  The mono-agent engine owns admission, steering and storage over the installed
+  `runAgentLoop`; the runtime adapter owns provider and tool integration.
+  Future updates require exact-pin and packed-consumer resolution checks, plus
+  the real-loop contract in `packages/turn/src/engine/__tests__/loop-contract.test.ts`.
   Pi 0.86 folds request prompts and tool declarations into the transcript's
   leading system message: provider-facing code (including faux response
   factories in tests) sees a `TranscriptContext` and must replay tools/prompt
@@ -54,9 +56,9 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   natively (the mono-agent catalog backfill is removed) and adds static `meta`
   and `radius` provider catalogs (41 static ids). Pi 0.87.0 removes
   `shouldStopAfterTurn` from the low-level `AgentLoopConfig`, replaced by
-  `finishTurn` — but NEITHER hook is surfaced on `AgentHarnessOptions`
-  (`dist/harness/agent-harness.d.ts`), so the pi-native bridge keeps enforcing
-  the maxTurns ceiling locally in `stream-subscriber.js`. Pi 0.87.0 also stops
+  `finishTurn`. The mono-agent driver does not expose that hook to the runtime,
+  so the pi-native adapter keeps enforcing the maxTurns ceiling locally in
+  `stream-subscriber.js`. Pi 0.87.0 also stops
   sending strict tool schemas to unknown OpenAI-compatible Chat Completions
   endpoints (`supportsStrictMode` defaults false; capable built-ins keep strict
   tools via catalog `compat`): mono-agent's custom-provider `compat` never
@@ -82,30 +84,53 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   its display name becomes "OpenAI Codex (legacy)". The new `openai` ChatGPT
   OAuth flow needs a stable installation device ID; mono-agent's app-owned
   Pi-auth-directory identity supplies it to the runtime auth facade and onboarding.
-  API keys and Codex OAuth retain their separate paths. AgentHarness's public
-  create/prompt/compaction/abort/wait surface is unchanged; Agent Core adds
+  API keys and Codex OAuth retain their separate paths. Agent Core supports
   optional provider stream events and assistant `thinkingLevel` metadata.
+- Pi 1.2.0 renames the Azure provider to `azure` (the Responses API id
+  remains `azure-openai-responses`) and adds Foundry Chat Completions. Existing
+  Azure routes must adopt the new provider id; do not invent a catalog alias.
+  Claude Haiku 5.5, effort maps and prompt-length pricing come from the catalog.
+  Pi's 3.5-character input estimator now clamps provider output more conservatively;
+  the attributed engine compaction estimator remains unchanged for session parity.
+  Pi 1.1 adds assistant/tool `durationMs`; `run-driver.js` removes only the
+  top-level message field before hooks and storage, preserving frozen session and
+  projection bytes. Tool-owned content/details and usage are untouched.
+  Pi 1.2's Anthropic preferred-strict fallback ignores `maxRetries: 0` but only
+  follows a definite HTTP 400 `invalid_request_error` for specific schema limits;
+  it never wraps stream consumption. Do not replace that safe native fallback.
+  New assistant-error retry patterns must not enable response-level retries in
+  the runtime: checks, compaction and handoffs keep SSE and `maxRetries: 0`.
+- Pi 1.5.2 no longer exports TypeBox builders. Forward plain JSON Schema for
+  tools; pi-schema now coerces every schema, including MCP schemas. Preserve
+  runtime guards and test `argumentsError` rejection before execution. Snapshot
+  catalog data types from upstream rather than copying its optional-map shape.
+  Codex GPT-6.1 Sol/Terra now default to 500K; Haiku 5.5 admits `off`.
+  Native OpenCode headers derive from request `sessionId`, so keep compaction
+  attribution aligned without overriding explicit auth/request headers.
 - Pi's standalone OAuth registry remains unavailable at runtime.
-  `packages/agent-runtime/src/ai/pi-oauth-compat.js` owns the compatibility
+  `packages/turn/src/providers/pi/oauth-compat.ts` owns the compatibility
   surface over `provider.auth.oauth`; do not bypass it with private upstream
   imports.
 - Importing projects should not add their own Pi dependency merely to read
   built-in models, reasoning levels, or OAuth helpers. Use the
-  runtime-owned façade exported from `@mono-agent/agent-runtime/ai`:
+  runtime-owned façade exported from `@mono-agent/turn/ai`:
   `listPiBuiltinModels`, `getPiBuiltinModel`, `reasoningLevelsForPiModel`,
   `resolvePiOAuthApiKey`, and `loginPiOAuth`. The model APIs return cloned
   snapshots, and the OAuth APIs do not expose Pi provider instances.
   A consumer test that still imports Pi's faux helpers must use an isolated
-  fixture or the runtime's exact Pi AI `0.99.2` and Pi Agent Core `0.99.2`
+  fixture or the runtime/harness exact Pi AI `1.6.0` and Pi Agent Core `1.6.0`
   compatibility pins as development-only pins; a floating
   host range can otherwise satisfy Pi Agent Core's upstream dependency with a
   different copy.
-- Pi 0.85's JSONL v4 store reads legacy v3 transcripts during open and writes
-  the upgraded representation when the resumed session next persists a turn.
-  Preserve an end-to-end legacy-resume regression test instead of adding a
-  second mono-agent-owned file migration.
-- A packed consumer should resolve Pi AI `0.99.2` from both the runtime and Pi
-  Agent Core. The release guard verifies both resolution paths independently so
+- Pi Core 1.0 removes AgentHarness and SessionRepo. The Pi-native adapter now
+  uses the mono-agent engine over the pinned `runAgentLoop`, not a fork of that loop.
+  Compaction helpers retain the attributed old cut/estimator for parity.
+  The mono-agent engine in `@mono-agent/turn/engine` uses `journals`: import
+  idle legacy v3/v4 main context with source-bound restartable staging, fsync the
+  new transcript/publication before archiving the source, and cold-replay legacy files
+  with open operations. Never test migration against real session directories.
+- A packed consumer should resolve Pi AI `1.6.0` from the runtime and from
+  Pi Agent Core itself. The release guard verifies both resolution paths so
   Core's upstream floating range cannot be rewired by a host dependency.
 
 Pi AI's transitive provider SDK versions are upstream-owned. Do not force
@@ -115,15 +140,15 @@ by hand.
 ## Bump procedure
 
 1. Edit the pins in the package manifests → `pnpm install`.
-2. Read the new `.d.ts` diff for the surfaces we bridge (Session, AgentHarness,
-   compaction, auth, provider registration) — pi minor bumps HAVE shipped
-   behavior changes: 0.79.1 had no built-in compaction (bridge drives
+2. Read the new `.d.ts` diff for the surfaces we bridge (`runAgentLoop`, tool
+   hooks, steering, events, auth, provider registration) — pi minor bumps HAVE
+   shipped behavior changes: 0.79.1 had no built-in compaction (bridge drives
    `harness.compact()`); 0.80 changed Models-auth and reports provider failures
    as a terse "Connection error." during failover.
 3. Targeted tests first:
 
 ```bash
-pnpm --filter @mono-agent/agent-runtime test -- src/__tests__/ai/pi-native.test.js \
+pnpm --filter @mono-agent/turn test -- src/__tests__/ai/engine-turn.test.js \
   src/__tests__/pi-auth.test.js src/__tests__/ai/failure.test.js \
   src/__tests__/ai/router.test.js --runInBand
 ```
@@ -133,7 +158,7 @@ pnpm --filter @mono-agent/agent-runtime test -- src/__tests__/ai/pi-native.test.
 
 ## Vendoring & pin guards
 
-- **License consistency across the vendoring boundary.** `agent-runtime` is
+- **License consistency across the vendoring boundary.** `turn` is
   designed to be vendored-as-source into a second host (worklab). Mono-agent's
   root and all publishable workspace packages are deliberately aligned on
   `GPL-3.0-only`; keep that alignment explicit when auditing or porting across
@@ -142,7 +167,7 @@ pnpm --filter @mono-agent/agent-runtime test -- src/__tests__/ai/pi-native.test.
 
 ```bash
 pnpm run check:licenses
-grep -H '"license"' packages/agent-runtime/package.json packages/agent-app/package.json
+grep -H '"license"' packages/turn/package.json packages/app/package.json
 # both => GPL-3.0-only
 ```
 
@@ -171,7 +196,7 @@ pnpm config get minimumReleaseAgeExclude   # `undefined` while no exclusions are
 - When behavior differs from types, read the shipped implementation:
 
 ```bash
-JS=$(find node_modules/.pnpm -name "agent-harness.js" -path "*pi-agent-core*" | head -1); sed -n '1,40p' "$JS"
+sed -n '1,200p' packages/turn/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
 ```
 
 - Record any new gotcha in a memory note; pi surprises recur.

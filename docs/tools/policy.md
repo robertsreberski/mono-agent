@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-The tool policy decides which tools an agent may call — built-in tools (Read, Bash, …) and policy-gated app-owned MCP tools such as `RunHistory`, `SessionHistory`, `MemoryJournal`, `SetConversationTitle`, `SuggestReplies`, `Remember`, and adapter send tools. It is **allow-all by default**: an agent with no `tools` block gets every policy-gated tool, and you subtract from there. You declare it under `tools.allowedTools` / `tools.disallowedTools` (coverage: `config`), with deny always winning and overlaps rejected up front. External MCP-server tools use server declaration as their boundary instead.
+The tool policy decides which tools an agent may call — built-in tools (Read, Bash, …) and policy-gated app-owned MCP tools such as `History`, `MemoryJournal`, `SetConversationTitle`, `SuggestReplies`, `Remember`, and adapter send tools. It is **allow-all by default**: an agent with no `tools` block gets every policy-gated tool, and you subtract from there. You declare it under `tools.allowedTools` / `tools.disallowedTools` (coverage: `config`), with deny always winning and overlaps rejected up front. External MCP-server tools use server declaration as their boundary instead.
 
 ## Allow-all by default
 
@@ -32,14 +32,16 @@ An explicit empty list is still expressible and still meaningful: `"allowedTools
 In guided init, **Allow all tools** remains the default product choice. The flow explicitly names the resulting code-execution, file, web, and enabled channel-send surface before accepting it. If no enforceable sandbox constrains the runtime, a second confirmation is required before continuing; the review never presents allow-all as a risk-free default.
 
 :::note
-Allow-all is the **config** default, not a programmatic one. For code-defined agents built directly on `@mono-agent/agent-harness`, the no-config safety net is the opposite: `failClosedToolPolicy()` returns `{ allowedTools: [], disallowedTools: [] }` — an empty, fail-closed policy — so a harness constructed with no policy starts with zero tools until you pass one. The allow-all default lives in the config loader, not the harness.
+Allow-all is the **config** default, not a programmatic one. For code-defined agents built directly on `@mono-agent/conversation`, the no-config safety net is the opposite: `failClosedToolPolicy()` returns `{ allowedTools: [], disallowedTools: [] }` — an empty, fail-closed policy — so a harness constructed with no policy starts with zero tools until you pass one. The allow-all default lives in the config loader, not the harness.
 :::
 
 :::caution
 **Enforcement is uniform.** Every route runs the Pi runtime, which projects the
 policy directly instead of silently widening the tool surface. A specific list is
 the agent's complete surface of policy-gated tools, and any `disallowedTools`
-entry is honored for built-ins and app-owned tools. There is no route that
+entry is honored for built-ins and policy-gated app-owned tools. `MemoryRecall`
+is the exception: neither list gates it; disable it with
+`memory.recallTool.enabled: false`. There is no route that
 downgrades a restrictive policy to allow-all — a combination the runtime cannot
 enforce fails before provider startup.
 
@@ -87,10 +89,12 @@ The example above keeps allow-all (every tool stays available) but denies `Bash`
 
 ## Deny enforcement
 
-`disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, `RunHistory`, `SessionHistory`, `MemoryJournal`, `SetConversationTitle`, `SuggestReplies`, and app-owned adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, …). The Pi runtime honors the list for all of those on every route.
+`disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, and every policy-gated app-owned tool: `History`, `MemoryJournal`, `Remember`, `ProviderUsage`, `SetConversationTitle`, `SuggestReplies`, `PublishReplyFile`, `ProposeRestart`, `PeerAgent`, `AskUser`, adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, `TelegramSendFile`), and console project/tag/conversation/wake tools. The Pi runtime honors the effective merged request/run policy for all of those on every route, including authoritative request overrides and global `"*"` denies. Denied app-owned tools are not offered to the model and cannot be invoked through the runtime.
+
+`MemoryRecall` is deliberately exempt from both `allowedTools` and `disallowedTools`, including request overrides that preserve its configured endpoint. Its off switch is `memory.recallTool.enabled: false`; this does not disable automatic memory context. See [Tools not gated by allowedTools](#tools-not-gated-by-allowedtools).
 
 :::caution
-**Known limitation — external MCP tools on pi.** Arbitrary tools advertised by an external MCP server are **not** deny-filtered on the pi-native runtime yet. Listing such a tool in `disallowedTools` has no effect there. To hard-restrict an external MCP tool on pi, **don't declare its server** in `mcp.json` / `tools.mcpServers` — server declaration, not the denylist, is what governs its availability. (The app-owned adapter send tools are exempt from this limitation: they are gated by the app, so their `disallowedTools` entries are honored everywhere.)
+**Known limitation — external MCP tools on pi.** Arbitrary tools advertised by an external MCP server are **not** deny-filtered on the engine-turn runtime yet. Listing such a tool in `disallowedTools` has no effect there. To hard-restrict an external MCP tool on pi, **don't declare its server** in `mcp.json` / `tools.mcpServers` — server declaration, not the denylist, is what governs its availability. (The app-owned adapter send tools are exempt from this limitation: they are gated by the app, so their `disallowedTools` entries are honored everywhere.)
 :::
 
 ## Built-in tool names
@@ -126,20 +130,37 @@ Under **allow-all** these are available automatically once the matching channel 
 The adapter's own allowlist (channels/chats it may post to) remains the destination boundary — allowing the tool does not widen where messages can go. See [Delivery and send tools](/channels/delivery-and-send-tools/), [Slack](/channels/slack/), and [Telegram](/channels/telegram/).
 :::
 
-## RunHistory
+## History
 
-`RunHistory` is an app-owned, read-only, request-scoped MCP tool for listing, searching, and cursor-inspecting safe normalized evidence from settled prior runs (`succeeded`, `failed`, `cancelled`, or `interrupted`) in the logical current conversation. Configured daily rollover buckets do not partition that scope. It has no separate config key:
+Allow `History` (or `mcp__mono-agent-history__History` or the server wildcard
+`mcp__mono-agent-history__*`) to grant **all host-supported history scopes**.
+Denying any of those names, or `*`, denies the whole tool. Deny wins at config
+time and after request overrides. There is no per-scope policy or old-name alias.
+New agents' default safe tools include History, so tools/runs evidence is allowed
+as well as said when the host supports it. History remains parent-only: it is not
+a known child tool name or a child typo suggestion.
 
-- Under allow-all, it is available automatically on every route.
-- Under a specific allowlist, include `RunHistory` explicitly.
-- `disallowedTools` can remove it, with deny still winning.
-- `run_history` is accepted only as a deprecated policy alias; the registered/model-facing name is `RunHistory`. Tool input also accepts `run_id` as an alias for `runId`.
+Scope is required: `said` reads retained quotations and permitted tool text,
+`tools` reads prior tool calls/results, and `runs` reads run outcomes. `said`
+requires continuity; the other scopes do not. Standalone composition supports
+only said; the controller supplies route-dependent capabilities. Missing or
+malformed scope metadata advertises no scope, and endpoint failures suppress
+retrieval guidance. See [History](/tools/mcp/#history) for exact calls and limits.
 
-The tool excludes the current/running run, unrelated conversations or threads, system prompts, reasoning, recalled memory, and raw artifact paths. Cancelled/interrupted overviews label output as incomplete evidence and provide the exact run-scoped `SessionHistory` recovery handoff when available. See [MCP servers](/tools/mcp/#runhistory-prior-run-evidence) for its list/search/overview/timeline interface and [Artifacts and traces](/observability/artifacts-and-traces/#agent-facing-prior-run-evidence-runhistory) for its evidence boundary.
+Retired names/spellings in root or subagent allow/deny lists fail with an indexed
+migration diagnostic. Remove the entire retired history config block; even an
+empty or false block is rejected. Custom soul references, including prose, fail
+startup and validate with a file and line. Identity, skills and subagent prompt
+references receive doctor warnings. No config, prompt or retained data is rewritten.
 
-## SessionHistory
 
-`SessionHistory` is the separate read-only, request-scoped tool for redacted and bounded managed-tool invocations/results retained in the current logical session. Under a specific allowlist, include `SessionHistory`; `session_history` is a deprecated policy alias, and deny still wins. Recovery from a cancelled/interrupted `RunHistory` candidate uses a run-scoped search with `includeIsolated: true` and no `states` narrowing. Search navigation distinguishes the invocation `recordId` from the terminal `resultRecordId`, directs inspection of the result when present and the invocation when needed, preserves the isolation flag, uses the supported 8192-byte bound, and supplies exact cursor continuations. A bounded preview is not a substitute for record-level inspection, and an empty exact-run search must not be broadened. The tool excludes the current run and isolated/proactive records by default, keeps foreign conversations opaque, and cannot execute or mutate anything. It does not resume provider state, replay tools, rerun work, or guarantee continuation from an interrupted point; continuation is fresh work in the current run with currently available tools and verification. See [MCP servers](/tools/mcp/#sessionhistory-retained-tool-lifecycles) for search/get, cursor, tombstone, artifact, and untrusted-data bounds.
+## ReadConversation
+
+`ReadConversation` requires `tools.conversationRead.enabled: true` and a verified
+owner web turn. Allow `ReadConversation`, `mcp__mono-agent-console-projects__ReadConversation`,
+`mcp__mono-agent-console-projects__*`, or `*`; an exact, server or global deny wins.
+This grant does not change `History` permissions or add channel access. See
+[reading another web conversation](/tools/mcp/#read-another-web-conversation).
 
 ## MemoryJournal
 
@@ -194,7 +215,7 @@ storage contract and the credential-rejection boundary.
 
 Two families are never gated by `allowedTools` and are unaffected by the allow-all / specific-list choice:
 
-- **`MemoryRecall`** — auto-provisioned from `config.memory.recallTool.enabled`. See [Capture & recall](/memory/capture-and-recall/).
+- **`MemoryRecall`** — auto-provisioned from `config.memory.recallTool.enabled`; also exempt from `disallowedTools`. Set that enablement to `false` to remove it. See [Capture & recall](/memory/capture-and-recall/).
 - **MCP-server tools** (`mcp__…`) — governed by whether their server is declared, not by the allowlist. See below and [MCP servers](/tools/mcp/).
 
 ## MCP tools
@@ -206,8 +227,8 @@ Core allow/deny policy is configured in JSON; former environment overrides are s
 ## Back-compat: legacy tool names
 
 Most tools were renamed to PascalCase, and the remaining snake_case send/file,
-skill, memory, and run-history spellings continue as deprecated policy-input
-aliases. Mono-agent cannot safely rewrite hand-authored deny-lists, so those
+skill and memory spellings continue as deprecated policy-input aliases. The
+retired history names are not aliases; see [History](#history). Mono-agent cannot safely rewrite hand-authored deny-lists, so those
 entries must not silently stop matching. `telegram_send_document` and
 `telegram_send_photo` both map to the single `TelegramSendFile` tool, so a
 `disallowedTools` entry for either name denies the whole file tool. Canonical
@@ -217,7 +238,7 @@ canonical [deprecation tracker](/reference/deprecations/).
 
 ## Programmatic use
 
-The policy is also available as a library for code-defined agents: `createToolPolicy()`, `failClosedToolPolicy()`, `loadToolPolicyFromJsonFile()`, and `toolPolicyToRuntimeOptions()` from `@mono-agent/agent-harness`. Errors are thrown as `ToolPolicyError` with codes `invalid_tool_policy` and `tool_policy_read_failed`. See [Programmatic API](/programmatic/).
+The policy is also available as a library for code-defined agents: `createToolPolicy()`, `failClosedToolPolicy()`, `loadToolPolicyFromJsonFile()`, and `toolPolicyToRuntimeOptions()` from `@mono-agent/conversation`. Errors are thrown as `ToolPolicyError` with codes `invalid_tool_policy` and `tool_policy_read_failed`. See [Programmatic API](/programmatic/).
 
 
 ## ProviderUsage

@@ -1,11 +1,20 @@
 ---
-title: "Your First Agent"
-description: "Create, validate, and start a first mono-agent, then hold your first browser conversation with the foreground console."
+title: "Setup reference"
+description: "Reference for creating, validating, and starting a mono-agent: every guided init branch, platform start path, validate status, init flag, and generated file."
 sidebar:
-  order: 2
+  order: 5
 ---
 
-This page walks from an empty folder to a first conversation in the browser console: the guided `mono-agent init` wizard, the readiness checks it performs, the start path for each platform, and the foreground console. A real model reply still requires provider credentials or a configured local provider.
+This is the reference for creating and starting an agent: the guided `mono-agent init` wizard and the readiness checks it performs, the start path for each platform, `validate` statuses, init flags, and the files a scaffold writes. A real model reply still requires provider credentials or a configured local provider.
+
+:::tip[New to mono-agent?]
+Follow [Tutorial: your first agent](/getting-started/tutorial/) for a guided five-step walkthrough with screenshots, then come back here for details. [Set up with a coding agent](/getting-started/coding-agent-setup/) covers letting Claude Code or Codex do the setup.
+:::
+
+Before scaffolding, `mono-agent preflight` checks this host from an empty folder
+without config or credentials. Optional capabilities are not required; use
+[installation diagnostics](/getting-started/install/#verify-the-install) for
+native-load repair advice. `doctor` remains the config-aware `validate` alias.
 
 ## The shortest working path
 
@@ -20,6 +29,20 @@ mono-agent web run --loopback      # foreground browser console; keep this termi
 ```
 
 Open `http://127.0.0.1:5050`, pick the agent, and send a message. Guided setup is authentic and not instant: it signs you in to the provider you choose and makes one real model request for every selected route to prove the route answers, which can take several minutes and counts as usage on your account. The [platform table](#how-the-agent-runs-on-your-platform) below says what to run instead of `status` on Linux and on hosts without a service manager; [Setup details](#setup-details-guided-init-flags-and-files) has the deadlines, flags, and generated files.
+
+### Enable optional features later
+
+Open **Agent settings → Capabilities** in the [web console](/observability/web-console/#discover-optional-capabilities).
+Supporting agents offer a preview and confirmed Save for Memory Lite, controls
+for valid existing cron jobs, and subagent delegation, plus write-only credential
+fields and one-level Undo. Older agents, including published 0.26.0, show manual
+guidance instead. Lite never migrates existing data; cron Enable never enables
+schedules or jobs. Save is pending until a fresh start. Managed agents offer the
+existing confirmed Restart flow; foreground/embedded agents require
+owner-controlled stop/start. Tools and webhook setup remain manual. There is no
+terminal Enable command. [Tutorial step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page)
+walks one Enable end to end, and the [feature tour](/getting-started/feature-tour/)
+marks which features the console can turn on.
 
 ### How the agent runs on your platform
 
@@ -141,7 +164,7 @@ Do not put secrets in JSON or identity files: channel and provider credentials b
 
 ## Setup details: guided init, flags, and files
 
-Bare `mono-agent init` on a TTY is the readiness-proven path. It searches every bundled model for the Pi providers — Anthropic, GitHub Copilot, OpenAI (API key or ChatGPT sign-in), OpenAI Codex, and OpenCode-Go — plus discovered local models. Other hand-authored refs remain runtime-compatible but are outside guided cloud-provider setup. The provider-declared Codex default leads when discovery succeeds; curated `openai-codex:gpt-5.6-terra` is the offline fallback. The offline entry does not guess effort support and therefore offers only **Provider default** until live `model/list` metadata is available. The wizard keeps catalog availability, credential detection, and live verification separate. Type to search the primary and fallback catalogs; add as many fallbacks as you need and choose each route's supported effort or **Provider default**. Escape moves back one logical step, and Ctrl-C asks before exiting.
+Bare `mono-agent init` on a TTY is the readiness-proven path. It searches every bundled model for the Pi providers — Anthropic, GitHub Copilot, Google AI Studio (Gemini API key), OpenAI (API key or ChatGPT sign-in), OpenAI Codex, and OpenCode-Go — plus discovered local models. Other hand-authored refs remain runtime-compatible but are outside guided cloud-provider setup. The provider-declared Codex default leads when discovery succeeds; curated `openai-codex:gpt-5.6-terra` is the offline fallback. The offline entry does not guess effort support and therefore offers only **Provider default** until live `model/list` metadata is available. The wizard keeps catalog availability, credential detection, and live verification separate. Type to search the primary and fallback catalogs; add as many fallbacks as you need and choose each route's supported effort or **Provider default**. Escape moves back one logical step, and Ctrl-C asks before exiting.
 
 Credentials come from the app-owned Pi OAuth flow: `mono-agent auth login openai-codex` prints an auth URL to open in a browser, waits for the localhost callback, and a remote/headless machine can paste the returned redirect URL or authorization code into the live prompt instead. GPT-6 Astra is available as `openai-codex:gpt-6-astra`; `openai:gpt-6-astra` is the guided OpenAI route with either ChatGPT sign-in (`mono-agent auth login openai --auth-method oauth`) or an OpenAI API key (`--auth-method api-key`). GPT-5.6 Sol remains available as `openai-codex:gpt-5.6-sol`. See [Environment Variables](/config/env-vars/) for other providers, and [Local providers](/runtime/local-providers/) to run entirely on Ollama or LM Studio.
 
@@ -256,15 +279,15 @@ Source-build validation from a separate clean folder should use the worktree CLI
 repo=/absolute/path/to/mono-agent
 agent_dir=$(mktemp -d)
 cd "$agent_dir"
-node "$repo/packages/agent-app/dist/cli.js" init --model openai-codex:gpt-5.6-terra
-node "$repo/packages/agent-app/dist/cli.js" validate
+node "$repo/packages/app/dist/cli.js" init --model openai-codex:gpt-5.6-terra
+node "$repo/packages/app/dist/cli.js" validate
 ```
 :::
 
 If you are testing unreleased source from a clone, replace `mono-agent` in every command above with the built CLI entry:
 
 ```bash
-node /absolute/path/to/mono-agent/packages/agent-app/dist/cli.js
+node /absolute/path/to/mono-agent/packages/app/dist/cli.js
 ```
 
 ## Where to next

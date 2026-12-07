@@ -10,7 +10,7 @@
     "dev": "astro dev",
     "build": "astro build && node scripts/check-links.mjs",
     "preview": "astro preview --host 127.0.0.1 --port 4330",
-    "assets": "node scripts/generate-assets.mjs",
+    "assets": "node scripts/generate-og.mjs",
     "test:unit": "node --test tests/*.test.mjs",
     "test:browser": "playwright test",
     "test:webkit": "MARKETING_WEBKIT=1 playwright test --project=webkit",
@@ -21,7 +21,7 @@
     "@astrojs/rss": "^4.0.19",
     "@vercel/analytics": "^2.0.1",
     "astro": "~7.2.8",
-    "sharp": "0.35.4"
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",

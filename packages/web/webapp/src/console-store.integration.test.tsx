@@ -17,7 +17,7 @@ import {
   THREAD_PAGE_LIMIT,
 } from "./api";
 import { writeDataModeSetting } from "./data-mode";
-import { mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry } from "./mobile-history";
+import { mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry, replaceMobileHistoryEntry } from "./mobile-history";
 import { closeSettingsHistory } from "./settings-navigation";
 import {
   readComposerDraft,
@@ -72,6 +72,7 @@ import type {
   WebEvent,
   WebMessage,
 } from "./types";
+import { subscribeThreadUsageChanged } from "./thread-usage-events";
 import { WebRuntimeProvider } from "./runtime";
 import { threadPresentation } from "./thread-presentation";
 import { NotificationsProvider } from "./notifications";
@@ -350,6 +351,24 @@ describe("ConsoleStoreProvider integration", () => {
     vi.unstubAllGlobals();
   });
 
+  it("invalidates live usage only for selected-thread upkeep accounting changes", async () => {
+    const selected = thread("fictional-upkeep-live", "alpha", { runState: { status: "running" } });
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha")], [selected], selected.id));
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
+    const changed = vi.fn(), unsubscribe = subscribeThreadUsageChanged(changed);
+    const publish = (costUsd: number, id = selected.id) => act(() => FakeEventSource.latest?.emit("turn.changed", {
+      version: 1, type: "turn.changed", at: "2026-05-17T10:00:00Z", threadId: id,
+      payload: { turn: { status: "running", activity: { toolCallCount: 0, phase: "working", upkeep: { operations: 1, models: ["fictional:extractor"], costUsd } } } },
+    }));
+    try {
+      publish(0.02); publish(0.02); publish(0.03, "fictional-background"); publish(0.03);
+      expect(changed).toHaveBeenCalledTimes(2);
+      expect(changed).toHaveBeenLastCalledWith(selected.id, true);
+    } finally { unsubscribe(); }
+  });
+
   describe.sequential("device-store isolation across cases", () => {
     let pending: { release: () => void; write: Promise<void> } | undefined;
 
@@ -391,6 +410,51 @@ describe("ConsoleStoreProvider integration", () => {
       await waitFor(() => expect(store.current.detail?.messages[0]?.parts)
         .toEqual([{ type: "text", text: "Current case answer" }]));
     });
+  });
+
+  it("keeps an init handoff source pending until discovery finds it, without falling back", async () => {
+    window.history.replaceState({ fictionalMarker: true }, "", "/?agent=garden&settings=capabilities&keep=1#example");
+    const store = await renderStore();
+    expect(store.current.selectedAgentId).toBe("garden");
+    expect(store.current.selectedAgent).toBeNull();
+    expect(new URL(window.location.href).searchParams.get("agent")).toBe("garden");
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha"), agent("garden")], []));
+    act(() => FakeEventSource.latest?.emit("agents.changed", {
+      id: "garden-discovered", version: 1, type: "agents.changed", at: "2026-08-01T10:00:00Z",
+    }));
+    await waitFor(() => expect(store.current.selectedAgent?.sourceId).toBe("garden"));
+    expect(store.current.selectedAgentId).toBe("garden");
+    expect(new URL(window.location.href).searchParams.has("agent")).toBe(false);
+    expect(new URL(window.location.href).searchParams.get("settings")).toBe("capabilities");
+    expect(new URL(window.location.href).searchParams.get("keep")).toBe("1");
+    expect(window.location.hash).toBe("#example");
+    expect(window.history.state).toMatchObject({ fictionalMarker: true });
+    await act(async () => { await store.current.selectAgent("alpha"); });
+    expect(store.current.selectedAgentId).toBe("alpha");
+    expect(new URL(window.location.href).searchParams.has("agent")).toBe(false);
+  });
+
+  it("keeps the consumed handoff settings entry owned so one mobile Back returns to Dashboard", async () => {
+    window.history.replaceState({ fictionalMarker: true }, "", "/?agent=garden");
+    replaceMobileHistoryEntry({ version: 1, surface: "dashboard" });
+    pushMobileHistoryEntry({ version: 1, surface: "settings", section: "capabilities", depth: 1 });
+    const length = window.history.length;
+    const store = await renderStore();
+    expect(store.current.selectedAgentId).toBe("garden");
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha"), agent("garden")], []));
+    act(() => FakeEventSource.latest?.emit("agents.changed", {
+      id: "garden-mobile-discovered", version: 1, type: "agents.changed", at: "2026-08-01T10:00:00Z",
+    }));
+    await waitFor(() => expect(store.current.selectedAgent?.sourceId).toBe("garden"));
+    expect(new URL(window.location.href).searchParams.has("agent")).toBe(false);
+    expect(ownedSettingsEntry()).toMatchObject({ section: "capabilities", href: window.location.href });
+    expect(window.history.state).toMatchObject({ fictionalMarker: true });
+    expect(window.history.length).toBe(length);
+    // This is the real mobile Back implementation; a stale embedded href makes
+    // it a no-op and would also defeat App's conversation-entry de-duplication.
+    closeSettingsHistory();
+    await waitFor(() => expect(mobileHistoryEntry(window.history.state)?.surface).toBe("dashboard"));
+    expect(ownedSettingsEntry()).toBeNull();
   });
 
   it("keeps the server's clock from the stamp on every event", async () => {
@@ -696,6 +760,84 @@ describe("ConsoleStoreProvider integration", () => {
       else Object.defineProperty(HTMLElement.prototype, "scrollTo", scrollToDescriptor);
     }
   }, REAL_SHELL_TEST_TIMEOUT_MS);
+
+  it("voice resolves a new conversation once through the ordinary creation path", async () => {
+    localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+    const created = thread("voice-created", "alpha");
+    vi.mocked(api.createThread).mockResolvedValue(created);
+    vi.mocked(api.submit).mockResolvedValue({ submissionId: "fixture", threadId: created.id, outcome: "turn" });
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectionLoading).toBe(false));
+    const captured = store.current.captureAttachmentSubmission();
+    writeComposerDraft("alpha", null, "Owned creation draft");
+    let destination: string | undefined;
+    await act(async () => { destination = await captured.prepare(); });
+    expect(destination).toBe(created.id);
+    expect(captured.isCurrent()).toBe(true);
+    expect(readComposerDraft("alpha", null)).toBe("");
+    expect(readComposerDraft("alpha", created.id)).toBe("Owned creation draft");
+    await captured.submit("A new voice conversation");
+    expect(api.createThread).toHaveBeenCalledTimes(1);
+    expect(api.submit).toHaveBeenCalledWith(created.id, expect.any(String), expect.objectContaining({ text: "A new voice conversation" }));
+  });
+
+  it("voice keeps its new destination after navigation without stealing selection", async () => {
+    localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+    let resolve!: (value: ThreadSummary) => void;
+    vi.mocked(api.createThread).mockImplementation(() => new Promise((done) => { resolve = done; }));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectionLoading).toBe(false));
+    const captured = store.current.captureAttachmentSubmission();
+    const preparing = captured.prepare();
+    act(() => store.current.selectAgent("beta"));
+    await act(async () => { resolve(thread("late-voice", "alpha")); expect(await preparing).toBe("late-voice"); });
+    expect(captured.isCurrent()).toBe(true);
+    expect(store.current.selectedAgentId).toBe("beta");
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["resolve", "reject"] as const)("voice cancellation fences late create %s without changing selection", async (outcome) => {
+    localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+    let resolve!: (value: ThreadSummary) => void;
+    let reject!: (error: Error) => void;
+    vi.mocked(api.createThread).mockImplementation(() => new Promise((done, fail) => { resolve = done; reject = fail; }));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectionLoading).toBe(false));
+    const generation = store.current.selectionGeneration;
+    const captured = store.current.captureAttachmentSubmission();
+    const controller = new AbortController();
+    const preparing = captured.prepare(controller.signal);
+    const assertion = expect(preparing).rejects.toThrow(outcome === "resolve" ? "aborted" : "Synthetic refusal");
+    controller.abort();
+    expect(captured.isCurrent()).toBe(false);
+    await act(async () => {
+      if (outcome === "resolve") resolve(thread("cancelled-voice", "alpha")); else reject(new Error("Synthetic refusal"));
+      await assertion;
+    });
+    expect(store.current.selectedThreadId).toBeNull();
+    expect(store.current.selectionGeneration).toBe(generation);
+    expect(store.current.actionError).toBeNull();
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
+  it("voice retains its created thread without overriding an independent selection", async () => {
+    localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+    const created = thread("voice-sse-created", "alpha");
+    let resolve!: (value: ThreadSummary) => void;
+    vi.mocked(api.createThread).mockImplementation(() => new Promise((done) => { resolve = done; }));
+    vi.mocked(api.thread).mockResolvedValue(detail(created));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectionLoading).toBe(false));
+    const captured = store.current.captureAttachmentSubmission();
+    const preparing = captured.prepare();
+    // The thread may appear through SSE before POST acknowledgement; selecting
+    // it is still an independent operator choice, not this voice session's handoff.
+    act(() => store.current.selectThread(created.id));
+    expect(captured.isCurrent()).toBe(true);
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(created.id));
+    await act(async () => { resolve(created); expect(await preparing).toBe(created.id); });
+    expect(api.submit).not.toHaveBeenCalled();
+  });
 
   it("publishes an owned pending create immediately and reconciles the server identity", async () => {
     localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
@@ -2369,6 +2511,76 @@ describe("ConsoleStoreProvider integration", () => {
         await sent;
       });
       expect(order).toEqual(["start:0", "end:0", "startTurn"]);
+    });
+
+    it("loads an unlisted restored voice destination on demand without stealing selection", async () => {
+      seedOneThread();
+      const unlisted = thread("synthetic-unlisted", "alpha", { messageCount: 1 });
+      vi.mocked(api.thread).mockImplementation(async id => detail(id === unlisted.id ? unlisted : alphaThread));
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      const captured = store.current.captureAttachmentSubmission({ sourceId: "alpha", threadId: unlisted.id,
+        submissionId: "synthetic-restored", settings: { inheritRunSettings: false } });
+      expect(await captured.prepare()).toBe(unlisted.id);
+      expect(api.thread).toHaveBeenCalledWith(unlisted.id);
+      expect(store.current.selectedThreadId).toBe(alphaThread.id);
+      vi.mocked(api.submit).mockResolvedValue({ threadId: unlisted.id, submissionId: "synthetic-restored", outcome: "turn" });
+      await captured.submit("Synthetic restored request");
+      expect(api.submit).toHaveBeenCalledWith(unlisted.id, "synthetic-restored", expect.objectContaining({ text: "Synthetic restored request" }));
+    });
+
+    it("continues captured voice sessions across A → B → A with the frozen destination", async () => {
+      seedOneThread();
+      const beta = thread("voice-beta", "alpha", { messageCount: 1 });
+      vi.mocked(api.thread).mockImplementation(async (id) => detail(id === beta.id ? beta : alphaThread));
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      const captured = store.current.captureAttachmentSubmission();
+      vi.mocked(api.submit).mockResolvedValue({ submissionId: captured.submissionId, threadId: alphaThread.id, outcome: "turn" });
+      act(() => store.current.selectThread(beta.id));
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(beta.id));
+      act(() => store.current.selectThread(alphaThread.id));
+      await waitFor(() => expect(store.current.selectionLoading).toBe(false));
+      expect(captured.isCurrent()).toBe(true);
+      await captured.submit("Synthetic recording");
+      expect(api.submit).toHaveBeenCalledWith(alphaThread.id, captured.submissionId, expect.objectContaining({ text: "Synthetic recording" }));
+    });
+
+    it("recorded attachment attempts retain explicit UUID/settings across interleaved ordinary sends and receipt recovery", async () => {
+      seedOneThread();
+      vi.mocked(api.patchThread).mockResolvedValue(alphaThread);
+      vi.mocked(api.submit).mockRejectedValue(new Error("submission response lost"));
+      vi.mocked(api.submission).mockRejectedValue(new Error("receipt unavailable"));
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      const captured = store.current.captureAttachmentSubmission();
+      const recordedModel = store.current.effectiveModel;
+      act(() => store.current.setModel("provider/fallback"));
+      await expect(captured.submit("A synthetic voice request")).rejects.toThrow("submission response lost");
+      const firstAttempt = vi.mocked(api.submit).mock.calls[0]!;
+      expect(firstAttempt[1]).toBe(captured.submissionId);
+      vi.mocked(api.submit).mockResolvedValueOnce({ submissionId: "interleaved", threadId: alphaThread.id, outcome: "turn" });
+      await store.current.sendSubmission({ text: "An interleaved ordinary request" });
+      await expect(captured.submit("A synthetic voice request")).rejects.toThrow("submission response lost");
+      expect(api.submit).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(api.submit).mock.calls[2]).toEqual(firstAttempt);
+      expect(vi.mocked(api.submit).mock.calls[0]![2].model).toBe(recordedModel || undefined);
+      const receipt = { threadId: alphaThread.id, submissionId: vi.mocked(api.submit).mock.calls[0]![1], outcome: "turn" as const, turnId: "voice-turn" };
+      vi.mocked(api.submission).mockResolvedValue(receipt);
+      await captured.submit("A synthetic voice request");
+      expect(vi.mocked(api.submission).mock.calls.at(-1)![1]).toBe(receipt.submissionId);
+      expect(sessionStorage.getItem("mono-agent.web.pending-submissions") ?? "").not.toContain("synthetic voice");
+    });
+
+    it("a captured voice session survives hiding and showing the conversation", async () => {
+      seedOneThread();
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      act(() => store.current.setConversationVisible(true));
+      const captured = store.current.captureAttachmentSubmission();
+      act(() => { store.current.setConversationVisible(false); store.current.setConversationVisible(true); });
+      expect(captured.isCurrent()).toBe(true);
+      await expect(captured.prepare()).resolves.toBe(alphaThread.id);
     });
 
     it("reuses one submission UUID after an unknown transport result without persisting authored text", async () => {
@@ -9659,6 +9871,12 @@ describe("ConsoleStoreProvider integration", () => {
 
       await waitFor(() => expect(store.current.activeThreads?.threads[0]?.runState.activity)
         .toEqual({ toolCallCount: 9, phase: "asking", cumulativeUsd: 3.5 }));
+      // An unknown snapshot replaces that older numeric cumulative value.
+      emit("turn.changed", { threadId: betaRun.id, payload: { turn: { id: "turn-b", status: "running",
+        activity: { toolCallCount: 10, phase: "working", costUnknown: true, knownCostUsd: 2 },
+      } } });
+      await waitFor(() => expect(store.current.activeThreads?.threads[0]?.runState.activity)
+        .toMatchObject({ cumulativeUsd: null, knownCostUsd: 2 }));
       // And it is still the listing's membership: the event patched a card, it
       // did not add or remove one.
       expect(store.current.activeThreads?.total).toBe(1);

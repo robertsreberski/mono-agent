@@ -806,9 +806,48 @@ const DIGEST_CAP = 121; // 120 chars + the ellipsis glyph
 
 it("preserves model_change on direct and nested session boundaries", () => {
   const { summary } = loadFixture("notified");
-  const boundary = { type: "session_boundary", kind: "resume_replay", conversationId: "web:c",
+  const boundary = { type: "session_boundary", kind: "resume_replay", context: "reconstructed", replayedMessageCount: 64, toolProjectionBytes: 123, toolProjectionRecords: 2, coverageStartTimestamp: "2030-01-01T00:00:00Z", conversationId: "web:c",
     providerSessionId: "new-id", reason: "model_change" };
   const session = mapRunToSession(summary, [boundary, { type: "runtime_telemetry", kind: "session_boundary", data: boundary }], OPTS);
   expect(boundarySteps(session.steps)).toHaveLength(2);
-  for (const step of boundarySteps(session.steps)) expect(step).toMatchObject({ kind: "resume_replay", providerSessionId: "new-id", reason: "model_change" });
+  for (const step of boundarySteps(session.steps)) expect(step).toMatchObject({ kind: "resume_replay", context: "reconstructed", replayedMessageCount: 64, toolProjectionBytes: 123, toolProjectionRecords: 2, coverageStartTimestamp: "2030-01-01T00:00:00Z", providerSessionId: "new-id", reason: "model_change" });
+});
+
+it("distinguishes absent historic costs from explicit unknown in session totals", () => {
+  const { summary } = loadFixture("notified");
+  expect(mapRunToSession({ ...summary, cost: {}, usage: {} }, [], OPTS).totals.cost).toBe(0);
+  expect(mapRunToSession({ ...summary, status: "running", cost: {}, usage: {} }, [], OPTS).totals.cost).toBe(0);
+  expect(mapRunToSession({ ...summary, status: "failed", cost: {}, usage: {} }, [], OPTS).totals.cost).toBe(0);
+  expect(mapRunToSession({ ...summary, cost: { cumulativeUsd: null, knownCostUsd: 0 } }, [], OPTS).totals)
+    .toMatchObject({ cost: null, knownCostUsd: 0 });
+});
+
+
+it("ignores invalid additive boundary facts while preserving legacy fields", () => {
+  const { summary } = loadFixture("notified");
+  const session = mapRunToSession(summary, [{ type: "session_boundary", kind: "resume_replay", reason: "custom",
+    context: "unknown", replayedMessageCount: -1, toolProjectionBytes: 1.5, toolProjectionRecords: Number.MAX_SAFE_INTEGER + 1 }], OPTS);
+  expect(boundarySteps(session.steps)[0]).toMatchObject({ kind: "resume_replay", reason: "custom" });
+  for (const key of ["context", "replayedMessageCount", "toolProjectionBytes", "toolProjectionRecords"])
+    expect(boundarySteps(session.steps)[0]).not.toHaveProperty(key);
+});
+
+it("maps content-free continuity pack counts from direct and streamed events", () => {
+  const { summary } = loadFixture("notified");
+  const pack = { type: "continuity_pack_injected", reason: "model_change", ownerEntries: 3, toolEntries: 2,
+    summaryEntries: 1, evidenceEntries: 0, omittedCount: 4, unknownOverlap: 2, ownerDeduped: 32, toolReserved: 2, tokens: 1200, degradedReason: "overflow", text: "Must not enter the mapping." };
+  const session = mapRunToSession(summary, [pack, { type: "runtime_telemetry", kind: "continuity_pack_injected", data: pack }], OPTS);
+  const steps = session.steps.filter(step => step.k === "runtime" && step.kind === "continuity_pack_injected");
+  expect(steps).toHaveLength(2);
+  expect(steps[0]).toMatchObject({ continuityPack: { reason: "model_change", tokens: 1200, omittedCount: 4, unknownOverlap: 2, ownerDeduped: 32, toolReserved: 2 } });
+  expect(JSON.stringify(steps)).not.toContain("Must not");
+});
+
+it("retains skipped continuity diagnostics as skips, never injection telemetry", () => {
+  const { summary } = loadFixture("notified");
+  const session = mapRunToSession(summary, [{ type: "continuity_pack_skipped", reason: "model_change", degradedReason: "trigger_headroom", tokens: 0, privateText: "Fictional private diagnostic." }], OPTS);
+  const steps = session.steps.filter(step => step.k === "runtime" && step.kind === "continuity_pack_skipped");
+  expect(steps).toHaveLength(1); expect(JSON.stringify(steps)).toContain("trigger_headroom");
+  expect(JSON.stringify(steps)).not.toContain("private diagnostic");
+  expect(session.steps.filter(step => step.k === "runtime" && step.kind === "continuity_pack_injected")).toEqual([]);
 });

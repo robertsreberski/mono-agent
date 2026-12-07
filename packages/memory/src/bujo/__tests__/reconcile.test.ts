@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { setImmediate } from "node:timers";
 
 import { openMemoryDb, type MemoryDb, type MemoryRecord } from "../../store/index.js";
 import type { EmbeddingProvider } from "../../search/index.js";
@@ -23,8 +24,13 @@ const DIM = 64;
 const FIXED = new Date("2026-06-15T12:00:00.000Z");
 
 const openDbs: MemoryDb[] = [];
-afterEach(() => {
+afterEach(async () => {
   for (const db of openDbs.splice(0)) db.close();
+  // Synchronous SQLite/filesystem work and immediately resolved provider doubles
+  // can keep this entire file in microtasks. Under load, worker RPC replies were
+  // delayed over 60s even though the parent acknowledged them immediately.
+  // Yield between cases so IPC progresses; a resolved promise is not enough.
+  await new Promise<void>((resolve) => setImmediate(resolve));
 });
 
 function newRoot(): string {
@@ -127,7 +133,45 @@ function dailyContent(root: string): string {
   return readFileSync(dailyFilePath(root, FIXED), "utf8");
 }
 
+// Keep these cases synchronous: resolved promises alone do not let the worker
+// process IPC replies between tests.
+describe.sequential("reconcile worker event-loop fairness", { shuffle: false }, () => {
+  let immediateProcessed = false;
+
+  it("queues work on the worker event loop", () => {
+    setImmediate(() => {
+      immediateProcessed = true;
+    });
+    expect(immediateProcessed).toBe(false);
+  });
+
+  it("processes queued work before the next synchronous test", () => {
+    expect(immediateProcessed).toBe(true);
+  });
+});
+
 describe("reconcile", () => {
+  it.each(["update", "supersede", "noop"] as const)("does not retire a newer intention from a delayed %s with the default capture policy", async (action) => {
+    const root = newRoot(); const db = openDb(root);
+    const oldText = "Owner awaits a canoe lesson.";
+    const newText = "Owner completed the canoe lesson.";
+    await seed(db, root, "LATER-INTENTION", oldText);
+    db.findSimilarMany = async () => [[{ record: db.get("LATER-INTENTION")!, distance: 0.1 }]];
+    const earlier = new Date("2026-06-14T12:00:00.000Z");
+    const actions = await reconcileBatch([{ type: "note", text: newText, salience: 0.8,
+      isInsight: false, source: "user", intentState: "done" }], makeDeps(db, root, {
+        id: "delayed-intention", complete: async () => JSON.stringify([{ index: 0, action,
+          targetId: "LATER-INTENTION", ...(action === "noop" ? {} : { text: newText }) }]),
+      }, { strictModelOutput: true, now: () => earlier,
+        nextId: createIdFactory({ clock: () => earlier, random: () => 0 }),
+        captureSpeakerKind: "human-turn", captureEvidence: { ownerTurn: true, userText: newText, toolOutcomes: [] },
+        captureSettings: { intentLifecycle: true } }));
+    expect(actions[0]?.kind).toMatch(/^add/u);
+    expect(db.get("LATER-INTENTION")).toMatchObject({ text: oldText, status: "open" });
+    expect(db.get("LATER-INTENTION")?.supersededBy).toBeUndefined();
+    expect(actions[0]?.kind === "add" ? db.get(actions[0].id) : undefined).toMatchObject({ text: newText, status: "done", createdAt: earlier.toISOString() });
+  });
+
   it("looks up state neighbours for project entities without querying person-only labels", async () => {
     const root = newRoot(); const db = openDb(root);
     await seed(db, root, "PROJECT-OLD", "Project Maple is paused.");

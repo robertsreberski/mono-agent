@@ -25,7 +25,7 @@ durable completed-turn workflow.
 This package deliberately has **no root export**. Importing from
 `@mono-agent/memory` is unsupported; choose `/store`, `/search`, or `/bujo` so
 the dependency and runtime cost are visible at the call site. Shared memory
-contracts remain authoritative in `@mono-agent/agent-contracts`; `/store`
+contracts remain authoritative in `@mono-agent/contracts`; `/store`
 re-exports the common read/write types for local-store consumers.
 
 ## Install / Usage
@@ -83,9 +83,29 @@ classification requires a known transport code in a bounded `Error` cause graph,
 including aggregate failures; unstructured `TypeError` and other adapter failures
 retain their identity.
 The config-first guided wizard and provider-native model discovery/probe live in
-`@mono-agent/agent-app`, not this package.
+`@mono-agent/app`, not this package.
 
 ## Architecture
+
+Label readers also expose source type and lifecycle fields so the app's optional
+BuJo profile can select active open owner-stated notes without semantic lookup.
+The profile remains a deterministic app-owned projection of canonical labels,
+not a separate memory store; Lite/Journal behavior and stored bytes are unchanged.
+
+
+### Optional supported intentions and recency
+
+BuJo-only `memory.capture.intentLifecycle`, `memory.recall.intentExpiry` and
+`memory.recall.recency` independently default off. Owner-supported intention
+proposals reuse note statuses and `due=`, with superseded history for changes;
+generic terminal/supersession validity is unchanged. Expiry excludes all dated
+and done/dropped notes automatically (including future/ambiguous legacy dates),
+and reviewed deliberate reads use inclusive ends. Recency reorders qualified
+deliberate event/unlabelled-note hits only, at most 0.02 with a 30-day half-life;
+facts/preferences and automatic scores do not decay. Review legacy dates through
+curate before enablement. No new persisted field, date backfill or task list.
+See [intention lifecycle and recency](../../docs/memory/capture-and-recall.md#optional-intention-lifecycle-and-deliberate-recency).
+
 
 ### Data flow
 
@@ -147,7 +167,23 @@ memories are split into separate candidates up to the eight-memory plan limit
 rather than silently discarding later sentences. Overlong individual sentences
 still clamp at a word or clause boundary.
 
+### Reviewed note/event types and labels
+
+The explicit `memory curate prepare --semantic-review` command proposes reviewed
+note/event and label retyping with backup/restore, without inventing attribution
+or backfilling dates. It works independently of recall configuration and does
+not change automatic recall policy.
+
 ### Standalone automatic recall
+
+Automatic recall excludes known `source.session` matches to the logical
+conversation (including daily buckets); explicit recall is unchanged. Unknown
+provenance remains eligible and `formatPossiblyRelevantBlock` labels it
+`source conversation unknown` (`sourceConversationUnknown`,
+`SOURCE_CONVERSATION_UNKNOWN`); a hit whose backend supplies no `source` object
+makes no provenance claim. `excludeSameConversationRecallHits` shares that
+content-free filter with host integrations; it never guesses provenance from
+text, file paths or unprefixed web thread ids.
 
 `BujoMemoryStore.load()` uses the same score-based, language-neutral
 `selectPossiblyRelevantRecallHits` policy as the app's automatic block: hybrid
@@ -156,6 +192,36 @@ Lite and degraded lexical-only results never inject automatic context; use
 `recallWithOutcome()` for explicit retrieval and its degradation status. Unlike
 the app service, this standalone API has no host-verified owner-turn signal;
 callers must enforce their own audience/privacy policy before injecting a block.
+
+### Durable source-session metadata
+
+New daily bullets append optional `source_session=<value>` metadata to their
+`<!--mem ...-->` comment (`Bullet.sourceSession`). The value is the
+host-supplied conversation id of the most recent capture session that
+contributed to the line (ADD, SUPERSEDE replacement, text-changing UPDATE,
+Remember and completed-turn summaries); NOOP and a superseded old line keep
+theirs. It is never taken from model output. Bytes outside `[A-Za-z0-9._~:#@/+-]`
+are percent-encoded with upper-case hex; ids over 512 UTF-8 bytes or containing
+control, format, separator or unpaired surrogate code points are not recorded,
+in Markdown or in SQLite. The key is always the last metadata field: everything
+from the first whitespace-delimited `source_session=` to the end of the comment
+is one provenance tail, and only a single canonical token is a known session. A
+missing, repeated, malformed (including embedded ASCII or Unicode whitespace),
+non-canonically encoded or oversized tail reads as unknown and never drops the
+memory or invalidates its base fields. SQLite mirrors the line's own canonical
+value: a recovered Remember or retried summary keeps the session that wrote it,
+not the retrying caller's, and runtime index parity reports a row whose session
+disagrees with one recorded in Markdown (legacy live telemetry on lines without
+canonical provenance stays tolerated). Rebuild copies the value into SQLite
+`source_session` (no schema change) and does not backfill old lines.
+
+Byte stability applies to daily files that are not rewritten: such files are
+never touched, and a line without the key serializes exactly as before. Any
+rewrite of a daily file (status change, update, curation, migration) still
+re-serializes every bullet in it, which, as before this metadata existed,
+normalizes legacy one-line inline bullets to the split form. Older writers
+ignore the key on read but strip it from every bullet of a daily file they
+rewrite.
 
 ### BuJo memory labels
 
@@ -367,7 +433,7 @@ const health = auditBujoMemoryHealth({
 });
 ```
 
-Recall and index maintenance are config-aware and owned by `@mono-agent/agent-app`:
+Recall and index maintenance are config-aware and owned by `@mono-agent/app`:
 
 ```bash
 mono-agent stop
@@ -504,6 +570,10 @@ supersede or merge records, rewrite canonical memories, or call a chat model.
 ## Public API
 
 ### Start here
+
+`@mono-agent/memory/health-metadata` exports `MEMORY_HEALTH_ISSUE_CODES` and
+`MemoryHealthIssueCode` without loading the store, SQLite, or provider SDKs.
+Use this code-only entry to validate health reports outside the audit worker.
 
 | Subpath | API | Use it for |
 | --- | --- | --- |
@@ -666,6 +736,7 @@ ReconcileDeps
 RestoreExplicitMemoryCurateOptions
 RestoreExplicitMemoryForgetOptions
 RestoreMemoryBundleImportOptions
+SOURCE_CONVERSATION_UNKNOWN
 SafeMemoryIndexOptions
 SafeMemoryIndexResult
 SafeMemoryRebuildHooks
@@ -681,12 +752,14 @@ applyMemoryBundleImport
 auditBujoMemoryHealth
 auditCanonicalGraphParity
 auditCompletedTurnIntake
+automaticIntentEligible
 captureTurnStrict
 createBujoMemoryStore
 createIdFactory
 createOllamaLlm
 curateEstimate
 dailyFilePath
+excludeSameConversationRecallHits
 exportMemoryBundle
 extractCapturePlanStrict
 findCanonicalMemoryBullet
@@ -712,6 +785,7 @@ proposeOwnerAssociations
 proposePersonAssociations
 proposeTasksToNotes
 pruneExplicitMemoryForgetBackups
+rankDeliberateRecallHits
 readBujoCanonicalSourceFingerprint
 readBujoRuntimeSnapshot
 readGraph
@@ -736,12 +810,20 @@ selectKnownEntityHints
 selectPossiblyRelevantRecallHits
 serializeBullet
 serializeDailyFile
+sourceConversationUnknown
 validateCurateOperatorMerge
 validateCurateOwnerAssociation
 validateCuratePersonAssociation
 validateCurateProposal
 writeFutureLog
 writeIndex
+```
+
+**`@mono-agent/memory/health-metadata`**
+
+```text
+MEMORY_HEALTH_ISSUE_CODES
+MemoryHealthIssueCode
 ```
 
 **`@mono-agent/memory/search`**
@@ -835,7 +917,7 @@ This package may depend on core contracts and local persistence/search dependenc
 It does not own host configuration, backend selection, app-owned `MemoryRecall`
 or `MemoryJournal` MCP wiring, external custom-store implementations, model
 runtime execution, communication channels, or run artifact persistence.
-`@mono-agent/agent-app` chooses the local tier to build and wires eligible tools;
+`@mono-agent/app` chooses the local tier to build and wires eligible tools;
 programmatic hosts may inject a separate structural `MemoryStore`.
 
 ## Related Documentation

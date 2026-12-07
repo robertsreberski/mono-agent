@@ -1,0 +1,10 @@
+import type { NativeTurnHistory } from "../../history/model-switch/contract.js";
+import type { ConversationHistoryTurnInspection } from "../../history/contracts.js";
+import type { RuntimeSessionTurnReconciliationResult } from "@mono-agent/turn/host/types";
+type Mutable<T> = { -readonly [K in keyof T]: T[K] extends readonly (infer V)[] ? Mutable<V>[] : T[K] extends object ? Mutable<T[K]> : T[K] };
+export const bucket: string;
+export const modelKey: string;
+export const timestamp: string;
+export function conversationKey(id: string): string;
+export function canonicalRecord(id?: string): Mutable<NativeTurnHistory>;
+export function evidence(request: ConversationHistoryTurnInspection): RuntimeSessionTurnReconciliationResult;

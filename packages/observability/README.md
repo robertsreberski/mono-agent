@@ -29,8 +29,8 @@ free text is scanned for a closed set of high-confidence credential shapes. A
 recognized token-usage keys whose values are finite non-negative numbers;
 mixed, unknown, or string-valued token objects remain fully redacted. Compaction
 metadata also preserves boolean `tokenCountsExact` and null
-`generatedSummaryTokens`/`tailEstimateTokens`; strings or objects under those names
-remain redacted.
+`generatedSummaryTokens`/`tailEstimateTokens`/`finalSummaryEstimateTokens`; strings
+or objects under those names remain redacted.
 Numeric values under matched keys are retained. Current matcher limitations remain follow-up work: space-, dot-, slash-, and colon-separated `private`/`api` + `key` spellings are not matched, while substring matching conservatively redacts string values under benign keys such as `credentialType`, `bearerStatus`, and `privateKeyboard`.
 
 ## Install / Usage
@@ -64,6 +64,10 @@ console.log(summary.status, summary.artifactPaths);
 
 ## Architecture
 
+Boundary timeline steps preserve optional `context` dispositions and content-free
+reconstruction counts/coverage timestamps from direct or streamed telemetry.
+Legacy events without those fields remain readable.
+
 ### Data flow
 
 1. Runtime events enter the root recorder and become bounded local
@@ -89,10 +93,68 @@ stream.
 | `@mono-agent/observability` | Node-backed recorder, artifact readers/audit/retention/metrics, trace registry, composite recorder, and shared contracts. |
 | `@mono-agent/observability/event-timeline` | Browser-safe adjacent-event coalescing for display. |
 | `src/recorder.ts` / `src/recorded-runs.ts` | Artifact write boundaries and bounded, hostile-file-safe reads. |
+| `src/noop-recorder.ts` | `NoopRunRecorder` preserves terminal summaries without writing artifacts. |
 | `src/artifact-retention.ts` / `src/tool-output-path.ts` | Terminal-run and raw tool-output retention with shared canonical containment and run-directory naming. |
 | `src/trace-sources.ts` | File-backed source manifests, heartbeat updates, discovery, and per-source run reads. |
 
+### Separate upkeep evidence
+
+`readRecordedRun().upkeepAccounting` exposes validated, non-aggregate continuity
+upkeep evidence. Immutable `<run>.upkeep.<operation-hash>.dispatch.json` and
+`.result.json` companions belong to the originating recorder namespace. Readers
+merge companions, accounting envelopes in events, and legacy summary views by
+operation ID; a result wins over dispatch uncertainty regardless of write order.
+Unknown counters and cost remain null. Raw summary `usage`/`cost` and existing
+inference metrics retain their meaning. New `inclusiveCost` combines that
+inference aggregate with upkeep once, exposing `totalUsd`, `knownCostUsd` and
+`partial`. Unknown cost means a null total plus the known subtotal. Invalid or
+conflicting evidence marks `upkeepAccountingPartial`, not measured zero.
+
+`withUpkeepAccounting` is the host receipt sink, independent of attempt results
+and injected recorder behavior. A failed pending custom commit lets waiting
+failure/cancellation reach the inner recorder. Namespace aliases are normalized
+once per namespace string within each recorder/read acceptance lifetime, not on
+ordinary token events; decoded detail events carry accepted namespaces so session
+mapping stays filesystem-free. The JSONL recorder snapshots receipts on running
+and terminal boundaries. List/detail readers refine those snapshots from events
+and companions without rewriting the on-disk inference aggregate. Lists scan
+once per namespace and enrich only runs with summary/companion evidence, with
+at most eight concurrent enrichments. Detail reads can additionally recover
+event-only evidence. Read failures alone never imply a purchase.
+
+When upkeep evidence is present, `mapRunToSession` returns inclusive
+`totals.cost`/`knownCostUsd`. Numeric token fields (`tokIn`, `tokOut`, `tokCache`,
+`tokCacheRead`, `tokCacheWrite`) are known subtotals; `tokensPartial:true`
+discloses any unknown contributing counter. Without upkeep evidence, the legacy
+inference-only parsing, values and optional-field omissions remain unchanged. `tokInputTotal` and `cacheHitRatio` are omitted for incomplete
+inputs. Nullable upkeep counters stay nullable. Web usage/running-card consumers
+and benchmark reconciliation remain follow-up work.
+
+Exports never create run summaries or namespaces. Retention deletes the origin
+summary before companions; exporters recheck the origin after writing, preventing
+late recovery from recreating a pruned run. A not-yet-observed origin stays
+pending, never pruned; the outbox durably records whether an origin was seen. Only a previously observed, now missing origin counts
+as pruned. Permanent validation/identity failures are terminal degraded records.
+Transient failures have three attempts with exponential backoff (starting at one
+second), and recovery batches contain at most 32 rows. They then become terminal
+failures, never zero cost. The host services due batches and timed retries without
+blocking readiness. Failed rows are bounded to 128, evicted oldest-first with a
+content-free loss count, and removed once their operation is gone. Orphan failure
+loss is counted before removal too. Normal pending work is diagnostic-only;
+readiness warnings cover terminal failures and counted loss, once per process.
+An invalid namespace does not add a row per boundary. Metadata-write failures
+back off exponentially from one second to 60 seconds and are reported once.
+Export I/O runs separately from admission replies and has a bounded close drain;
+all outbox writes use the host's secure journal transaction.
+These degradation diagnostics also appear as artifact warnings in `History`
+inspection when the applicable run evidence is degraded.
+
 ### Recorder checkpoints and reads
+
+Configured app conversation runs stamp positive History ownership in new run
+summaries. The History runs projection uses it to omit nested bare History
+output without reclassifying unmarked historical third-party calls. Existing
+artifacts are not rewritten.
 
 The JSONL recorder writes an initial `running` snapshot, then schedules a
 checkpoint of the redacted event trail after 25 new events or five seconds
@@ -190,12 +252,14 @@ CacheUsageMetrics
 CompositeRunRecorderOptions
 DEFAULT_PRUNE_TRACE_SOURCES_OLDER_THAN_MS
 DescribeRunFailureKindInput
+InclusiveRunCost
 JsonlRunReaderOptions
 JsonlRunRecorderOptions
 KNOWN_RUN_FAILURE_KINDS
 KnownArtifactFailureKind
 KnownRunFailureKindDescription
 MapRunToSessionOptions
+NoopRunRecorder
 ObservabilityError
 ObservabilityErrorCode
 ObservabilityErrorDetails
@@ -269,7 +333,9 @@ TraceSourceRegistryErrorDetails
 TraceSourceRegistryOptions
 TraceSourceStatus
 UpdateTraceSourceOptions
+UpkeepAccountingExportError
 VisibleTextSanitizationOptions
+assertUpkeepAccountingNamespace
 auditRecordedRuns
 cacheUsageMetrics
 canonicalToolArtifactRoot
@@ -279,6 +345,7 @@ createCompositeRunRecorder
 createJsonlRunRecorder
 deriveRunSource
 describeRunFailureKind
+exportUpkeepAccounting
 isKnownArtifactFailureKind
 isSafeRunId
 listRecordedRuns
@@ -299,6 +366,7 @@ segmentTimelineTurns
 summarizeRecordedRunMetrics
 toolOutputRunDirectoryName
 truncateVisibleText
+withUpkeepAccounting
 ```
 
 **`@mono-agent/observability/event-timeline`**
@@ -332,3 +400,14 @@ pnpm --filter @mono-agent/observability run build
 pnpm --filter @mono-agent/observability run typecheck
 pnpm --filter @mono-agent/observability run test
 ```
+
+### Cost completeness
+
+An explicitly unknown run cost defeats older numeric fallback telemetry. Session
+`costUsd` and metrics `cost.totalUsd`/`averageUsdPerRun` are nullable; an aggregate
+containing unpriced work is unknown, not a partial total. `cost.knownUsd` and
+`runsWithUnknownCost` retain known spend and completeness separately; session
+rows use optional `knownCostUsd`. Fully priced output omits redundant subtotals.
+The CLI prints `unknown` with a separately labelled known-cost line. Missing
+observations and legacy numeric records retain their previous meaning;
+only an explicit null marks a total unknown.

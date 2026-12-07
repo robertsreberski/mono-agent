@@ -1,0 +1,265 @@
+import { ManagedSrtCorruptError, assertManagedSrtDirectory, assertManagedSrtRegularFile, hashManagedSrtFile, hashPrivateManagedSrtTree } from "./managed-verifier.js";
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, readFile, realpath } from "node:fs/promises";
+import { delimiter, dirname, isAbsolute, resolve, sep } from "node:path";
+
+import { MANAGED_SRT_PACKAGE, MANAGED_SRT_VERSION, MANAGED_SRT_LOCK_SHA256, MANAGED_SRT_TREE_SHA256, MANAGED_SRT_MARKER, managedSrtInstallRoot, type ManagedSrtMarker } from "./managed-identity.js";
+
+export interface SrtFileIdentity {
+  readonly path: string;
+  readonly sha256: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+}
+
+export interface SrtLaunch {
+  readonly command: string;
+  readonly prefixArgs: readonly string[];
+  readonly source: "managed" | "external" | "explicit";
+  readonly installRoot?: string;
+  readonly files: readonly SrtFileIdentity[];
+}
+
+export interface ResolveSrtLaunchOptions {
+  readonly command?: string;
+  readonly nodePath?: string;
+  readonly cliPath?: string;
+  /** Node executable used to launch an integrity-verified managed SRT tree. */
+  readonly managedNodePath?: string;
+  readonly cacheRoot?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+}
+
+export async function resolveSrtLaunch(options: ResolveSrtLaunchOptions = {}): Promise<SrtLaunch> {
+  const platform = options.platform ?? process.platform;
+  if (options.nodePath !== undefined || options.cliPath !== undefined) {
+    if (options.nodePath === undefined || options.cliPath === undefined) {
+      throw new Error("SRT nodePath and cliPath must be provided together.");
+    }
+    assertAbsolutePath(options.nodePath, "nodePath");
+    assertAbsolutePath(options.cliPath, "cliPath");
+    assertVerifiableNodeOwnership(platform);
+    const node = await resolveTrustedFile(options.nodePath, false, "Node executable", undefined, true);
+    const cli = await resolveTrustedFile(options.cliPath, true, "SRT CLI");
+    return {
+      command: node.path,
+      prefixArgs: [cli.path],
+      source: "explicit",
+      files: [node, cli],
+    };
+  }
+
+  if (options.command !== undefined) {
+    const command = await resolveTrustedExecutable(options.command, options.env ?? process.env);
+    return { command: command.path, prefixArgs: [], source: "explicit", files: [command] };
+  }
+
+  if (platform === "darwin") {
+    const installRoot = managedSrtInstallRoot(options);
+    const present = await pathExists(installRoot);
+    if (present) {
+      const cliPath = await verifyManagedSrtInstall(installRoot);
+      const managedNodePath = options.managedNodePath ?? process.execPath;
+      assertAbsolutePath(managedNodePath, "managedNodePath");
+      assertVerifiableNodeOwnership(platform);
+      assertSupportedNodeVersion(process.versions.node);
+      const node = await resolveTrustedFile(managedNodePath, false, "Node executable", installRoot, true);
+      const cli = await resolveTrustedFile(cliPath, true, "SRT CLI", installRoot);
+      return {
+        command: node.path,
+        prefixArgs: [cli.path],
+        source: "managed",
+        installRoot,
+        files: [node, cli],
+      };
+    }
+  }
+
+  // Compatibility for users who installed SRT themselves. This path is used
+  // only when the exact managed location is absent. A present-but-corrupt
+  // managed install throws above and can never silently downgrade to PATH.
+  const command = await resolveTrustedExecutable("srt", options.env ?? process.env);
+  return { command: command.path, prefixArgs: [], source: "external", files: [command] };
+}
+
+export async function verifyManagedSrtInstall(installRoot: string): Promise<string> {
+  assertAbsolutePath(installRoot, "installRoot");
+  await assertManagedSrtDirectory(installRoot, "install root", installRoot);
+  let ancestor = dirname(installRoot);
+  for (const label of ["version root", "SRT root", "tools root", "mono-agent cache root"] as const) {
+    await assertManagedSrtDirectory(ancestor, label, installRoot);
+    ancestor = dirname(ancestor);
+  }
+
+  const markerPath = resolve(installRoot, MANAGED_SRT_MARKER);
+  const lockPath = resolve(installRoot, "package-lock.json");
+  const cliPath = resolve(installRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "dist", "cli.js");
+  const packageJsonPath = resolve(installRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "package.json");
+
+  await assertManagedSrtRegularFile(markerPath, { requirePrivate: true, label: "managed marker", installRoot });
+  await assertManagedSrtRegularFile(lockPath, { requirePrivate: true, label: "managed lockfile", installRoot });
+  await assertManagedSrtRegularFile(cliPath, { requirePrivate: true, label: "SRT CLI", installRoot });
+  await assertManagedSrtRegularFile(packageJsonPath, { requirePrivate: true, label: "SRT package manifest", installRoot });
+
+  let marker: ManagedSrtMarker;
+  try {
+    marker = JSON.parse(await readFile(markerPath, "utf8")) as ManagedSrtMarker;
+  } catch (error) {
+    throw corrupt(installRoot, `marker is unreadable or invalid JSON (${errorMessage(error)})`);
+  }
+  if (
+    marker.schemaVersion !== 2
+    || marker.package !== MANAGED_SRT_PACKAGE
+    || marker.version !== MANAGED_SRT_VERSION
+    || marker.lockSha256 !== MANAGED_SRT_LOCK_SHA256
+    || !isSha256(marker.cliSha256)
+    || !isSha256(marker.packageJsonSha256)
+    || marker.treeSha256 !== MANAGED_SRT_TREE_SHA256
+  ) {
+    throw corrupt(installRoot, "marker identity does not match the pinned SRT package");
+  }
+
+  const [lockHash, cliHash, packageJsonHash, treeHash] = await Promise.all([
+    hashManagedSrtFile(lockPath),
+    hashManagedSrtFile(cliPath),
+    hashManagedSrtFile(packageJsonPath),
+    hashPrivateManagedSrtTree(installRoot),
+  ]);
+  if (lockHash !== MANAGED_SRT_LOCK_SHA256) {
+    throw corrupt(installRoot, "package-lock.json does not match the checked-in lock hash");
+  }
+  if (cliHash !== marker.cliSha256) {
+    throw corrupt(installRoot, "SRT CLI content does not match its install marker");
+  }
+  if (packageJsonHash !== marker.packageJsonSha256) {
+    throw corrupt(installRoot, "SRT package manifest does not match its install marker");
+  }
+  if (treeHash !== MANAGED_SRT_TREE_SHA256) {
+    throw corrupt(installRoot, "managed dependency tree does not match the independently pinned tree hash");
+  }
+
+  let packageJson: { name?: unknown; version?: unknown };
+  try {
+    packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as { name?: unknown; version?: unknown };
+  } catch (error) {
+    throw corrupt(installRoot, `SRT package manifest is invalid (${errorMessage(error)})`);
+  }
+  if (packageJson.name !== MANAGED_SRT_PACKAGE || packageJson.version !== MANAGED_SRT_VERSION) {
+    throw corrupt(installRoot, "installed SRT package name or version is not pinned");
+  }
+  return cliPath;
+}
+
+function assertSupportedNodeVersion(version: string): void {
+  const match = /^(\d+)\.(\d+)\.(\d+)/u.exec(version);
+  if (match === null) {
+    throw new Error(`Cannot determine whether Node ${version} satisfies SRT's >=20.11.0 requirement.`);
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major < 20 || (major === 20 && minor < 11)) {
+    throw new Error(`Managed SRT requires Node >=20.11.0; current Node is ${version}.`);
+  }
+}
+
+function assertVerifiableNodeOwnership(platform: NodeJS.Platform): void {
+  if (platform === "win32" || process.getuid === undefined) {
+    throw new Error(
+      `Node executable ownership cannot be verified on ${platform}; managed or explicit SRT Node launch requires POSIX uid ownership checks.`,
+    );
+  }
+}
+
+async function resolveTrustedExecutable(command: string, env: NodeJS.ProcessEnv): Promise<SrtFileIdentity> {
+  const normalized = command.trim();
+  if (normalized.length === 0) {
+    throw new Error("SRT command must not be empty.");
+  }
+  const candidates = commandCandidates(normalized, env);
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, fsConstants.X_OK);
+      return await resolveTrustedFile(candidate, false, "SRT executable");
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`SRT executable "${normalized}" could not be resolved to a trusted absolute file (${errorMessage(lastError)}).`);
+}
+
+function commandCandidates(command: string, env: NodeJS.ProcessEnv): readonly string[] {
+  if (isAbsolute(command) || command.includes(sep) || (sep === "\\" && command.includes("/"))) {
+    return [resolve(command)];
+  }
+  const pathValue = env.PATH ?? "";
+  const extensions = process.platform === "win32"
+    ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
+    : [""];
+  return pathValue
+    .split(delimiter)
+    .filter((entry) => entry.length > 0)
+    .flatMap((entry) => extensions.map((extension) => resolve(entry, `${command}${extension}`)));
+}
+
+export async function resolveTrustedFile(
+  inputPath: string,
+  requirePrivate: boolean,
+  label: string,
+  installRoot = inputPath,
+  requireExecutable = false,
+): Promise<SrtFileIdentity> {
+  let canonicalPath: string;
+  try {
+    canonicalPath = await realpath(inputPath);
+  } catch (error) {
+    throw corrupt(installRoot, `${label} cannot be resolved canonically (${errorMessage(error)})`);
+  }
+  assertAbsolutePath(canonicalPath, label);
+  await assertManagedSrtRegularFile(canonicalPath, { requirePrivate, label, installRoot, requireExecutable });
+  const fileStat = await lstat(canonicalPath);
+  return {
+    path: canonicalPath,
+    sha256: await hashManagedSrtFile(canonicalPath),
+    dev: fileStat.dev,
+    ino: fileStat.ino,
+    size: fileStat.size,
+  };
+}
+
+function assertAbsolutePath(path: string, field: string): void {
+  if (!isAbsolute(path)) {
+    throw new Error(`${field} must be an absolute path.`);
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function corrupt(installRoot: string, reason: string): ManagedSrtCorruptError {
+  return new ManagedSrtCorruptError(installRoot, reason);
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {
+  return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
+}

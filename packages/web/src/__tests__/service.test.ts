@@ -15,7 +15,7 @@ import {
   DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
   isChannelUserCancelReason,
   type AgentReplyPart,
-} from "@mono-agent/agent-contracts";
+} from "@mono-agent/contracts";
 
 import type { WebEvent, WebMessage, WebMessageDelta, WebMessagePart } from "../contracts.js";
 import { WEB_MAX_TURN_TEXT_CHARACTERS } from "../contracts.js";
@@ -795,7 +795,7 @@ describe("WebService", () => {
     }
   });
 
-  it.each(["timeout", "unreachable", "server", "invalid", "agent_failure"] as const)(
+  it.each(["timeout", "unreachable", "server", "invalid", "agent_failure", "busy"] as const)(
     "persists a %s compaction outcome after the running hint clears", async (failure) => {
       const fallback = operatorFetch();
       const service = await createService({ fetchImpl: (async (input, init) => {
@@ -807,6 +807,7 @@ describe("WebService", () => {
         if (failure === "timeout") throw new DOMException("expired", "TimeoutError");
         if (failure === "unreachable") throw new TypeError("unreachable");
         if (failure === "server") return Response.json({ error: { code: "internal_error" } }, { status: 503 });
+        if (failure === "busy") return Response.json({ error: { code: "compaction_busy", message: "Busy." } }, { status: 409 });
         if (failure === "agent_failure") return Response.json({ error: { code: "compaction_failed", message: "Context compaction failed." } }, { status: 500 });
         return Response.json({ malformed: true });
       }) as typeof fetch });
@@ -820,7 +821,7 @@ describe("WebService", () => {
         const marker = service.store.getThreadDetail(thread.id)?.messages.find((message) =>
           message.parts[0]?.type === "conversation-marker" && message.parts[0].kind === "compaction");
         expect(marker?.parts[0]).toMatchObject({ status: "failed", trigger: "manual",
-          ...(failure === "agent_failure" ? {} : { reason: "outcome_unknown" }) });
+          reason: failure === "agent_failure" ? "provider_error" : failure === "busy" ? "busy" : "outcome_unknown" });
         const next = service.store.beginTurn({ threadId: thread.id, text: "next", attachmentIds: [] });
         expect(service.store.conversationMarkersForTurn(next.turnId)).toEqual(expect.arrayContaining([
           expect.objectContaining({ kind: "compaction", status: "failed" }),
@@ -828,6 +829,25 @@ describe("WebService", () => {
       } finally { await service.stop(); }
     },
   );
+
+  it.each([
+    ["failed", "provider_overloaded", 529], ["failed", "timeout", undefined], ["failed", "cancelled", undefined],
+    ["skipped", "nothing_to_compact", undefined], ["skipped", "model_changed", undefined],
+  ] as const)("persists a typed %s/%s result without provider prose", async (status, reason, httpStatus) => {
+    const service = await createService({ fetchImpl: operatorFetch({ supportsManualCompaction: true,
+      onCompact: async () => ({ status, reason, httpStatus, trigger: "manual", operationId: "fictional-safe",
+        detail: "PRIVATE PROVIDER TEXT" }),
+    }) });
+    try {
+      await service.refreshAgents();
+      const thread = service.createThread("agent-one");
+      await expect(service.compactThread(thread.id)).resolves.toMatchObject({ status, reason });
+      const detail = service.store.getThreadDetail(thread.id);
+      const marker = detail?.messages.find(message => message.parts[0]?.type === "conversation-marker" && message.parts[0].kind === "compaction");
+      expect(marker?.parts[0]).toMatchObject({ status, reason, ...(httpStatus ? { httpStatus } : {}) });
+      expect(JSON.stringify(detail)).not.toContain("PRIVATE PROVIDER TEXT");
+    } finally { await service.stop(); }
+  });
 
   it("holds queued follow-ups and process-job wakes until compaction settles and sends the thread's model", async () => {
     let release!: () => void;
@@ -932,6 +952,30 @@ describe("WebService", () => {
       expect(service.store.getThreadDetail(thread.id)).toBeUndefined();
     } finally { await service.stop(); }
   });
+
+  it.each(["busy", "agent_offline", "compaction_unsupported"] as const)(
+    "does not add transcript markers for repeated %s precondition rejections", async rejection => {
+      let online = true;
+      const service = await createService({
+        discoverImpl: async () => online ? [fakeDiscoveredAgent()] : [],
+        fetchImpl: operatorFetch({ supportsManualCompaction: rejection !== "compaction_unsupported" }),
+      });
+      try {
+        await service.refreshAgents();
+        const thread = service.createThread("agent-one");
+        if (rejection === "busy") service.store.beginTurn({ threadId: thread.id, text: "Fictional running turn", attachmentIds: [] });
+        if (rejection === "agent_offline") {
+          online = false;
+          for (let i = 0; i < PROBE_FAILURE_TOLERANCE; i++) await service.refreshAgents();
+        }
+        const before = service.store.getThreadDetail(thread.id)?.messages;
+        for (let i = 0; i < 2; i++) await expect(service.compactThread(thread.id)).rejects.toMatchObject({
+          code: rejection === "busy" ? "compaction_busy" : rejection,
+        });
+        expect(service.store.getThreadDetail(thread.id)?.messages).toEqual(before);
+      } finally { await service.stop(); }
+    },
+  );
 
   it("rejects an older agent without manual compaction and an unknown thread", async () => {
     const service = await createService();
@@ -3687,7 +3731,7 @@ describe("WebService", () => {
       {
         op: "set",
         index: 0,
-        part: { type: "error", code: "agent_connection_lost", message: "Agent is unreachable (upstream exploded)." },
+        part: { type: "error", code: "agent_connection_lost", message: "Agent is unreachable." },
       },
     ]);
     await service.stop();
@@ -4511,6 +4555,43 @@ describe("WebService", () => {
       try { stream?.close(); } catch { /* Already completed by the test. */ }
       await service.stop();
     }
+  });
+
+  it("Web receipt follows persisted reservation", async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let release!: (result: Record<string, unknown>) => void;
+    let dispatched!: () => void, dispatchFailed!: (error: unknown) => void;
+    const dispatch = new Promise<void>((resolve, reject) => { dispatched = resolve; dispatchFailed = reject; });
+    const held = new Promise<Record<string, unknown>>((resolve) => { release = resolve; });
+    const base = await temporaryRoot(); cleanup.push(base);
+    const stateDir = join(base, "state");
+    const service = await createService({ stateDir, clock: () => new Date("2000-01-01T00:00:00.000Z"), fetchImpl: operatorFetch({
+      supportsLiveInput: true,
+      turns: () => new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      onLiveInput(_conversationId, body) {
+        const reader = new DatabaseSync(join(stateDir, "state.sqlite"), { readOnly: true });
+        try {
+          const input = reader.prepare("SELECT message_id, text, dispatch_started_at FROM live_inputs WHERE id = ?").get(body.id as string);
+          expect(input).toMatchObject({ text: "Fictional correction.", dispatch_started_at: expect.any(String) });
+          const row = reader.prepare("SELECT parts_json FROM messages WHERE id = ?").get(input!.message_id as string);
+          expect(JSON.parse(row!.parts_json as string)).toContainEqual({ type: "text", text: "Fictional correction." });
+          dispatched();
+        } catch (error) { dispatchFailed(error); } finally { reader.close(); }
+        return held;
+      },
+    }) });
+    try {
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "Fictional initial task." });
+      const receipt = service.submitLiveInput(thread.id, "Fictional correction.");
+      expect(receipt).toMatchObject({ disposition: "pending", message: { liveInputStatus: "pending" } });
+      await dispatch;
+      // The receipt's row is visible to a separate SQLite connection while the
+      // operator response is still blocked, not just in the service's cache.
+      const reader = new DatabaseSync(join(stateDir, "state.sqlite"), { readOnly: true });
+      try { expect(reader.prepare("SELECT id FROM messages WHERE id = ?").get(receipt.message.id)?.id).toBe(receipt.message.id); }
+      finally { reader.close(); }
+    } finally { release({ status: "uncertain" }); stream?.close(); await service.stop(); }
   });
 
   it("delivers a live follow-up into the active operator run and publishes applied state", async () => {
@@ -7591,6 +7672,90 @@ describe("authenticated console wake callback", () => {
 });
 
 describe("authenticated console project callback", () => {
+  it("round-trips an owner search anchor through prose pages without granting the old token or mutating the target", async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const service = await createService({ fetchImpl: operatorFetch({
+      turns: () => new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+    }) });
+    const ingress = await startWebNotificationIngress(service);
+    try {
+      const target = service.createThread("agent-one");
+      const previous = service.store.beginTurn({ threadId: target.id, text: "How should the tiles fit?", attachmentIds: [] });
+      service.store.completeTurn(previous.turnId, "Use a mosaic border.");
+      const next = service.store.beginTurn({ threadId: target.id, text: "Which color?", attachmentIds: [] });
+      service.store.completeTurn(next.turnId, "Blue.");
+      service.store.patchThread(target.id, { archived: true });
+      const before = service.store.getThread(target.id);
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "Find the earlier decision" });
+      await waitFor(() => stream !== undefined);
+      const scope = { sourceId: "agent-one", threadId: thread.id, turnId: service.store.activeTurn(thread.id)!.id };
+      const options = { stateDir: service.store.paths.root };
+      const legacy = await createWebConsoleToolClient(scope, options);
+      const call = await createWebConsoleToolClient({ ...scope, readConversation: true }, options);
+      const search = { operationId: randomUUID(), tool: "SearchConversations" as const, args: { query: "mosaic" } };
+      const baseline = await legacy(search);
+      const found = await call(search);
+      const hits = found.conversations as { id: string; readAnchorMessageId: string }[];
+      expect(hits).toHaveLength(1);
+      const { id, readAnchorMessageId } = hits[0]!;
+      expect(id).toBe(target.id);
+      expect(readAnchorMessageId).toBe(previous.assistantMessageId);
+      expect((baseline.conversations as Record<string, unknown>[])[0]).not.toHaveProperty("readAnchorMessageId");
+      const operation = { operationId: randomUUID(), tool: "ReadConversation" as const,
+        args: { conversationId: id, anchorMessageId: readAnchorMessageId, limit: 1 } };
+      await expect(legacy(operation)).rejects.toMatchObject({ code: "console_tool_unavailable" });
+      await expect(createWebConsoleToolClient({ ...scope, sourceId: "agent-two", readConversation: true }, options))
+        .rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(call({ ...operation, args: { ...operation.args, readConversation: true } })).rejects.toMatchObject({ code: "invalid_console_tool" });
+      const anchor = await call(operation);
+      expect(anchor).toMatchObject({ messages: [{ role: "assistant", text: "Use a mosaic border." }], untrusted: true });
+      await expect(call({ ...operation, args: { conversationId: id, cursor: anchor.olderCursor } }))
+        .resolves.toMatchObject({ messages: [{ text: "How should the tiles fit?" }] });
+      await expect(call({ ...operation, args: { conversationId: id, cursor: anchor.newerCursor } }))
+        .resolves.toMatchObject({ messages: [{ text: "Which color?" }] });
+      expect(service.store.getThread(target.id)).toEqual(before);
+      const database = new DatabaseSync(service.store.paths.database, { readOnly: true });
+      try { expect(database.prepare("SELECT count(*) AS n FROM console_tool_operations").get()).toEqual({ n: 0 }); }
+      finally { database.close(); }
+      await service.cancelTurn(thread.id);
+      await expect(call(operation)).rejects.toMatchObject({ code: "console_tool_revoked" });
+    } finally { try { stream?.close(); } catch { /* already settled */ } await ingress.stop(); await service.stop(); }
+  });
+
+  it("binds dated search opt-in to the owner-issued web capability and revokes it at settlement", async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const service = await createService({ fetchImpl: operatorFetch({
+      turns: () => new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+    }) });
+    const ingress = await startWebNotificationIngress(service);
+    try {
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "Morgan requests pottery notes" });
+      await waitFor(() => stream !== undefined);
+      const scope = { sourceId: "agent-one", threadId: thread.id, turnId: service.store.activeTurn(thread.id)!.id };
+      const options = { stateDir: service.store.paths.root };
+      const legacy = await createWebConsoleToolClient(scope, options);
+      const rich = await createWebConsoleToolClient({ ...scope, datedSnippets: true }, options);
+      const operation = { operationId: randomUUID(), tool: "SearchConversations" as const, args: { query: "pottery", dated: true, role: "user" } };
+      await expect(legacy(operation)).rejects.toMatchObject({ code: "conversation_search_unavailable" });
+      const found = await rich(operation);
+      expect(found).toMatchObject({ conversations: [{ id: thread.id, match: { kind: "message", role: "user", messageId: expect.any(String), createdAt: expect.any(String), consoleUrl: `/?thread=${thread.id}` } }], truncated: false });
+      // Issuing the rich capability must not upgrade the existing legacy token.
+      await expect(legacy(operation)).rejects.toMatchObject({ code: "conversation_search_unavailable" });
+      await expect(rich({ ...operation, args: { query: "pottery", datedSnippets: true } })).rejects.toMatchObject({ code: "invalid_console_tool" });
+      const database = new DatabaseSync(service.store.paths.database, { readOnly: true });
+      try { expect(database.prepare("SELECT count(*) AS n FROM console_tool_operations").get()).toEqual({ n: 0 }); }
+      finally { database.close(); }
+      const endpoint = new URL("/internal/v1/console-tools", ingress.url);
+      expect((await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...scope, datedSnippets: true }) })).status).toBe(401);
+      stream?.enqueue(new TextEncoder().encode(`${JSON.stringify({ kind: "finish", finalText: "Notes found" })}\n`));
+      stream?.close();
+      await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
+      await expect(rich(operation)).rejects.toMatchObject({ code: "console_tool_revoked" });
+    } finally { try { stream?.close(); } catch { /* already settled */ } await ingress.stop(); await service.stop(); }
+  });
+
   it("commits create-and-attach once, binds source and turn, then rejects late calls", async () => {
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
     const service = await createService({ fetchImpl: operatorFetch({
@@ -7694,6 +7859,12 @@ describe("authenticated console project callback", () => {
         { sourceId: "agent-one", threadId: thread.id, turnId },
         { stateDir: service.store.paths.root },
       );
+      await expect(createWebConsoleToolClient({ sourceId: "agent-one", threadId: thread.id, turnId, datedSnippets: true },
+        { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(createWebConsoleToolClient({ sourceId: "agent-one", threadId: thread.id, turnId, readConversation: true },
+        { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(call({ operationId: randomUUID(), tool: "ReadConversation", args: { conversationId: thread.id } }))
+        .rejects.toMatchObject({ code: "console_tool_unavailable" });
       const created = await call({ operationId: randomUUID(), tool: "CreateProject", args: { name: "Woken by a job", attachCurrentConversation: true } });
       expect(created).toMatchObject({ projectId: expect.any(String), attachment: { conversationId: thread.id, disposition: "pending" } });
 
@@ -7733,6 +7904,11 @@ describe("conversation tags service", () => {
       await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
       expect(bodies[0]?.text).toBe('<conversation_tags>"planning"</conversation_tags>\n\nCanonical text');
       expect((bodies[0]?.metadata as { web?: { ownerText?: string } })?.web?.ownerText).toBe("Canonical text");
+      const persistedUserMessage = service.thread(thread.id).messages.find((message) => message.role === "user")!;
+      const web = (bodies[0]?.metadata as { web: { userMessageId: string; turnId: string } }).web;
+      expect(web.userMessageId).toBe(persistedUserMessage.id);
+      expect(service.store.getMessage(web.userMessageId)?.id).toBe(persistedUserMessage.id);
+      expect(web.userMessageId).not.toBe(web.turnId);
       expect(service.thread(thread.id).messages.find((message) => message.role === "user")?.parts).toEqual([{ type: "text", text: "Canonical text" }]);
       const edited = service.patchTag(tag.id, { name: "reviewing" });
       expect(events.at(-1)).toMatchObject({ type: "tags.changed", payload: { tag: edited } });

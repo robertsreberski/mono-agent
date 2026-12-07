@@ -2,6 +2,1760 @@
 
 ## Unreleased
 
+## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
+
+- **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
+  tool replaces `ConversationHistory`, `SessionHistory` and `RunHistory`, and
+  any `tools.history` config key is now rejected. Update allowlists,
+  denylists and custom souls as described in the "Remove the split
+  conversation-history tool surface" entry below, then run
+  `mono-agent validate` before restarting.
+
+- Let verified owner web turns opt in to `ReadConversation` to read another
+  chat's user and assistant prose in pages, including archived chats of the
+  same agent, without exposing tool results or changing the conversation.
+
+- Fix dependency vulnerabilities in `cross-spawn` and `ws` across the
+  framework and bundled web console dependency graphs.
+
+- Add `mono-agent update status|check|channel|console-apply|auto-check`: a
+  read-only update check that shows the install's channel (nightly by commit,
+  stable by npm release), built version, target, what changed, and which
+  managed services run a build that differs from the install and need a
+  restart. The managed console adds a Console updates view (also in the
+  command palette) and checks in the background about every 6 hours, at most
+  once a minute host-wide (outbound requests to the trusted git upstream, the
+  npm registry, or GitHub release metadata, depending on install and channel;
+  disable with `mono-agent update auto-check disable`). Nothing is installed
+  or restarted yet.
+
+- Keep scheduled agent recovery on its private runtime while a checkout is
+  building, has no valid build marker, or has an update hold. Show holds and
+  loaded helper guard capability in `mono-agent update status` (capability in
+  JSON).
+- Bound console update reads in older browsers and show neutral labels for
+  unfamiliar update status values.
+
+- Show the running agent and console builds in Agent settings, with a hint
+  when package versions, known commits, or known source states differ.
+
+- End Pi turns after successful `SuggestReplies`, `ProposeRestart`, or
+  `PublishReplyFile` batches that contain only those app-owned tools. Deliver
+  the written answer without another model request, or ask for missing reply
+  text once with tools disabled while keeping the attached parts.
+
+- Let web console quick reply buttons append to the composer instead of sending
+  immediately, so you can combine, edit, and send suggestions yourself.
+
+- Recommend WSL2 for Windows in the install docs, tutorial, README and
+  homepage. Native Windows is untested and lacks POSIX-only features such as
+  the Bash tool and background process jobs, so the docs no longer present
+  `npm i -g create-mono-agent` as the Windows route.
+
+- Redesign the mono-agent.dev homepage as "The coworker in a folder": a real,
+  validated example agent folder shown file by file, mixed model routes, the
+  phone console, memory, and a two-command setup, in light and dark. The blog
+  and privacy pages share the new look, and the social card is regenerated
+  from the page.
+
+- Serve the config JSON Schema from `https://mono-agent.dev/schema.json`.
+  `mono-agent init`, setup presets, the schema `$id` and the generated config
+  reference now use that URL, so editors fetch it from the project website.
+  Existing `mono-agent.config.json` files that still point `$schema` at the
+  former raw GitHub URL keep validating and loading unchanged.
+
+- Stop reply-presentation tools from steering how the model writes its answer.
+  `SuggestReplies`, `ProposeRestart` and `PublishReplyFile` now return plain
+  receipts, and their descriptions share one rule: the user sees only normal
+  assistant text, never reasoning, so write the full answer before calling the
+  tool. Previously a result could tell the model its answer was "already
+  written" when it existed only in its reasoning, leaving the user with a
+  one-line filler reply beneath the buttons.
+
+- Make Usage analytics quota history easier to read with a separate line chart
+  for each window, clearer reset estimates, and visible lines even for sparse
+  checks or jittery provider timestamps.
+
+- Keep paid warm automatic and manual compaction summaries that safely reduce
+  context, even when they exceed the requested size or still omit protected
+  details after one revision. Explain degraded successes in the console and
+  record the revision outcome without logging its text.
+
+- Let automatic compaction salvage a protected summary that omitted historical
+  details or crowded out its split-turn prefix. Try one summary-only revision,
+  account for the extra request, and keep the original history if it still
+  fails the preservation or size checks.
+
+- Keep split-turn compaction from starving the turn-prefix request when the
+  history summary exceeds its target. Give overflow recovery one attempt even
+  during a proactive cooldown, and show the actual reason for skipped or failed
+  compaction in the console without exposing provider text. Ignore stale provider
+  usage after a successful cut and hide unpaid automatic no-op markers.
+
+- Upgrade the bundled Pi runtime to 1.6.0. Select Gemini 4 Neon on Google AI
+  Studio (`google:gemini-4-neon`, Gemini API key only) or GitHub Copilot
+  (`github-copilot:gemini-4-neon`, subject to account access). Both routes offer
+  low, medium and high effort; Copilot also offers extra high. Google keys can
+  be stored through masked authentication or supplied via `GEMINI_API_KEY`.
+- Use Pi's native GPT-6.2 Sol and Astra entries on `openai` and `openai-codex`
+  in place of the temporary backfill, retaining their pricing, effort and
+  `context1M` support. Pi also adds the models to GitHub Copilot.
+
+- Remove the split conversation-history tool surface.
+
+  **Breaking: History replaces ConversationHistory, SessionHistory, and RunHistory without aliases or an opt-out.** Remove `tools.history` entirely, including `tools.history.unified`. Replace removed names and their former snake_case/MCP spellings in allowlists and denylists with `History`; allowing History grants all host-supported history scopes, while denying it blocks the whole tool. Update custom souls and prompts to call History with required scope `"said"` for retained conversation text, `"tools"` for prior tool calls/results, or `"runs"` for run outcomes. Use `search`/`get`; run inspection uses `get`, not `inspect`, and `run_id` is unsupported. Stale configuration and soul references fail validation. Run `mono-agent validate` before restarting. Stored history and historical tool names are not rewritten or deleted.
+
+  **Programmatic API:** Remove `ConversationHarnessOptions.defaultCore`, `toolHistory.conversationHistoryAvailable`, `toolHistory.sessionHistoryAvailable`, `toolHistory.unifiedHistory`, and `ToolHistoryRunBinding.unifiedHistory`. The `UnifiedHistoryAvailability` export and the legacy `HistoryToolAvailability` shape are removed. Removed JavaScript options fail explicitly. Hosts report availability as `{said, tools, runs}` and pass positive `appOwnedHistory` ownership for app-tool capture. Custom hosts without the app History tool get no-tool guidance.
+
+  Any `tools.history` key is rejected, including `{}` and `{unified:false}`. Reword even prose mentions of retired tool names in custom souls before upgrading; identity, skills and subagent prompts receive doctor warnings. New agents default to History in the safe-tools list, granting tools and runs as well as said when supported by the host. Allowing History may broaden an old single-scope policy; no per-scope replacement policy exists. Rollback restores the complete previous binary/config/soul set, not a flag. There is no history-storage migration.
+
+  The `said` scope directs readers to retrieve exact earlier values, identifiers,
+  and quotations before relying on summaries. Read promising hits before
+  reformulating, finish get cursors, and page before declaring evidence
+  insufficient. The observational `--replay-arm history-ab` harness compares
+  compact (B) and directive (C) descriptions of `History` from the same frozen
+  snapshot with the continuity pack withheld. It neither replays the source nor
+  requests summaries, and does not qualify a release. Store and endpoint
+  failures refuse the probe; invalid lookup scopes still count as attempts in
+  bound, digest-checked probe receipts. Split arm A is retired.
+
+- Let web console scheduled wake-ups finish silently: the wake prompt offers
+  `FinishSilently({})` with an exact `NOTHING_TO_REPORT` fallback, and a
+  sentinel-only or certified silent wake shows only its **Scheduled wake-up**
+  item and sends no response push. Steered operator messages, rich parts and
+  ordinary chat turns stay visible.
+
+- Keep embedded NUL characters intact in stored web content, cron results and
+  offline continuity audits on all supported Node versions.
+
+- Keep the reported token model on cost-only follow-ups without changing
+  conversation/project costs or repricing recorded usage.
+
+- Add responsive console usage analytics with quota history, token/cost charts,
+  accessible tables and top conversations/projects. Keep child accounting
+  inclusive and day buckets timezone-aware.
+
+- Retain on-demand subscription quota history for activated providers, with
+  bounded private storage and detected account-change markers.
+
+- Fix long manual compactions disconnecting before their deadline, and show
+  safe failure reasons in conversation markers for manual and scheduled compaction.
+
+## 0.27.1 — Pi 1.5.2 (2026-11-16)
+
+- 0.27.1 supersedes 0.27.0, which was staged on npm but never promoted to
+  `latest`. It contains everything in the 0.27.0 section of `CHANGELOG.md`
+  plus the Pi 1.5.2 upgrade below. The long-conversation continuity validation
+  (62/62) ran on the 0.27.0 code. Continuity defaults are unchanged, but Pi
+  1.5.2's larger default context windows (500K for Codex GPT-6.1 Sol/Terra)
+  move when compaction happens, and that has not been re-validated end to end.
+
+- Require re-sizing and re-registering catalog-bound continuity E2 runs after
+  upgrading to Pi 1.5.2. Sol's 500K window raises each conservative reservation
+  from `3920000000` to `8840000000` units, reducing reservation/retry concurrency
+  under an unchanged cap; frozen lookup enforcement remains 272K. See
+  `packages/turn/MIGRATION.md`.
+
+- Add Pi 1.5.2's native model catalog, including Claude Fable 5.2, GPT-6.1
+  Terra, Kimi K3.1 Pro, Hy4, MiniMax M3.1 Flash, Muse Ember/Wonder and Gemini
+  4 Argon across runtime resolution and the web model picker. Keep effort
+  ladders catalog-derived; Haiku 5.5 now also offers disabled thinking. Codex
+  GPT-6.1 Sol/Terra default to 500K context and retain the explicit 1M opt-in.
+  Retired model IDs must be replaced in configured routes; see the turn
+  migration guide for the removed rows.
+- Keep tool schemas as plain JSON Schema on Pi 1.5.2, without a TypeBox
+  dependency. Pi now coerces every tool's arguments, including MCP schemas
+  (numeric strings, scalar arrays and optional nulls), and reports validation
+  failures with field paths. Reject malformed final tool-call JSON before
+  execution, even when its parsed prefix would satisfy the schema. Keep
+  runtime tool guards and host budgets unchanged.
+- Keep Anthropic request recovery on the same logical transcript with Pi's
+  native message threads: after a failed continuation, retry with the full
+  transcript in a new thread, without replaying completed tools or admitting
+  partial tool calls. Prompt-cache reuse remains provider-controlled.
+- Keep OpenCode's run attribution stable across compaction and main requests
+  with Pi's native session headers, preserving explicit header overrides.
+
+## 0.27.0 — Long-conversation continuity (2026-11-15)
+
+- Long-conversation continuity is on by default and passes its end-to-end
+  validation gate: retained conversation evidence with `ConversationHistory`
+  lookup, protected summaries carried across restarts, and the 16k cold handover
+  pack. Opt out with `runtime.session.continuity.enabled: false` or
+  `packEnabled: false`. The continuity ledger, paid upkeep and durable Web model
+  switching remain opt-in.
+
+- Fix the console Capabilities page taking about ten seconds to load on a
+  managed install, and every console Enable, Undo or credential save paying the
+  same delay per check. Console checks now reuse the managed runtime
+  verification from `mono-agent start` (or verify it at most once per agent
+  process) instead of re-hashing the whole runtime on every read. While a read
+  is pending the page says it is checking the agent's configuration.
+  `mono-agent validate` and `mono-agent doctor` still verify on every run.
+
+- Fix retained continuity evidence that contains a NUL character on Node
+  24.15: `ConversationHistory` search, record reads, summaries, snapshots, the
+  ledger and upkeep now read the full stored text instead of failing its digest
+  check, which made the whole lookup unavailable or skipped the record. Node
+  24.16 and later already read it correctly; the stored data and the text the
+  model sees are unchanged.
+
+- Fix E2 `size` refusing every real-source replay draw with `E2_REFUSED`: the
+  clean sizing child now waits until each IPC message, including results of
+  1 MiB or more, is delivered before disconnecting. An undelivered result still
+  refuses and removes the child's qualifying `sizing.json`.
+
+- Raise the cold continuity-pack (handover) ceiling from 8,000 to a fixed
+  16,000 estimated tokens (at most 47,952 rendered UTF-8 bytes), still lowered
+  by the destination's real headroom and skipped below 500 tokens. A whole
+  retained summary of roughly 10k–15k tokens can now be quoted instead of omitted.
+  Cold rebuilds can therefore pay up to about 8,000 more input tokens per seeded
+  request (on every replayed turn in per-message mode). The 4k ledger prefix,
+  marker and tool reservations, snapshot bounds, upkeep budgets and
+  configuration are unchanged. Seeds persisted under the old ceiling are not
+  rewritten.
+
+- Fix stale setup copy: `mono-agent init --help` now says Capabilities can
+  enable supported features with a previewed save that applies on the next
+  start, the console Subagents card asks for a `subagents` config block
+  (profiles are optional), and the `cron.operatorActions.enabled` schema and
+  config reference no longer mention a removed operator API key.
+
+- Add one-level console configuration Undo with a recovery panel. Undo restores the exact prior file, including its formatting, only
+  while the saved configuration still matches the backup's recorded result,
+  then consumes the slot so a second Undo is refused; dotenv credentials and
+  memory data are never deleted. A save that fails before publishing leaves no
+  slot, and a candidate the current validators reject is reported invalid. It
+  reuses the guarded writer, preview, and existing Restart flow.
+
+- Add console subagent delegation enablement on its own Subagents card. It sets
+  `subagents.enabled` and appends `Agent` only to a restrictive explicit
+  `tools.allowedTools` list, preserving omitted/`"*"` policy, deny rules and
+  profiles. It refuses when the policy denies `Agent` or no `subagents` block
+  is configured; zero definitions still allow general-purpose delegation.
+
+- Add write-only credentials for prepared A2A providers, Journal/BuJo embeddings,
+  Parallel search/fetch and exact-hosted Ollama search. Preserve custom environment
+  names, keyless/local behavior, tool policy and existing memory roots; retain
+  config-only recovery, explicit Restart and older-console compatibility. Reject
+  framework environment names outside each credential’s own default to prevent
+  collisions with operational settings.
+
+- Authenticate retained predecessors at the E2 controller's native send gate and
+  bind exact split-summary assembly to the verified operation and request. Require
+  clean matching build identities across short/max and protected exact/refusal
+  sizing for continuity qualification, without adding paid runs or changing retry
+  limits. Keep scoped journal reads within their aggregate allowance.
+
+- Keep whole retained predecessors when removing only the optional protection
+  frame makes their summary request fit destination headroom.
+
+- Require proven cold creation or an initialized epoch for retained-summary
+  quotation admission; an empty rewound branch cannot acquire new authority.
+- Fix retained-summary quotation admission on guarded production native journals,
+  where header ownership checks previously skipped valid cold receipts.
+
+- **Breaking:** Keep an authenticated retained compaction predecessor across cold
+  reseeds even when its whole quotation cannot fit the continuity pack, including
+  prepared missing-session reconstruction and pack-disabled replay. Bind one
+  metadata-only `reseed_predecessor_admitted` receipt to the owned persisted seed;
+  older readers reject this new journal kind. If the whole predecessor cannot fit
+  the destination summary request, omit it and its protection frame before dispatch,
+  warn without content, and commit no retained coverage. Keep existing limits,
+  quotation receipt semantics and source-loss availability fallback unchanged.
+
+- Keep protected historical blocks standalone in compaction prompts, preserving
+  framing and occurrence counts, including repeated provenance and quotations.
+  Exact comparison remains unchanged; live-model compliance is not guaranteed.
+
+- Add write-only console credential entry for Telegram, Slack and
+  OpenAI-compatible client bearers, with owner-only dotenv persistence,
+  config-only partial-save recovery and explicit next-start activation.
+  Embedded hosts must supply a trusted reloadable `dotenvPath`. Keep uncertain
+  saves visible across agent changes and let owners reconcile current presence.
+  Respect existing allow-all settings and noncredential environment overrides
+  without changing those settings.
+
+- Make `mono-agent init` create its config file exclusively, refusing a config
+  that another process created in the meantime instead of merging into it.
+
+- Fix guarded configuration publication on Windows and protect lock artifacts
+  before creation. Keep uncertain Enable saves visible across agent changes,
+  reconcile saved controls with fresh availability, and distinguish existing
+  configuration from a console Save.
+
+
+- Keep protected historical blocks literal in compaction summary instructions:
+  require unchanged copies before new events, not rewritten or merged history.
+  Retain exact preservation checks; live-model compliance is not guaranteed.
+
+- Keep continuity validation running on the prior verified summary after an
+  accounted protection refusal (`protected_tuples_missing` or
+  `summary_budget_exceeded`) instead of stopping with `e2_compaction_invalid`;
+  rejected-candidate costs are reported separately. The validation code digest
+  changes, so paid runs need a fresh registration.
+
+- Fix web console error responses and diagnostic logs leaking request content,
+  error text or secrets. Malformed, oversized and wrongly encoded request
+  bodies now get fixed messages; known errors keep their reviewed messages
+  with only safe details and `Retry-After`.
+
+- Recover interrupted configuration writers with owner-aware locks and bounded
+  waits. In Enable controls, distinguish unconfirmed saves from inactive starts
+  and show activation evidence once.
+
+- Add previewed, confirmed console Enable actions for safe Memory Lite setup
+  and controls for valid existing cron jobs, with private guarded config backups.
+  Keep saved settings pending until a fresh start; reuse managed Restart and
+  retain manual guidance on older agents without enabling jobs or migrating data.
+
+- Remove operator API-key requirements for console, ACP and peer access,
+  supervised restart, provider management and opted-in cron actions. Ignore
+  obsolete operator keys and headers; retain scoped secrets and forward the
+  legacy key to older agents for one release. Treat admitted operator turns
+  as human turns; authentication is deferred.
+
+- **Breaking:** Protect authenticated retained summaries admitted by a cold native
+  seed through restart and subsequent compaction, with branch-local successor coverage.
+  Add optional `providerSessionEpoch` to the owned history-store turn contract;
+  stores without the canonical epoch retain legacy behavior. Optional source or
+  resolver loss warns and falls back without blocking the turn; invalid cold
+  candidates skip admission. Preserve the rendered continuity pack if optional
+  admission lookup fails, and warn when a branch excludes its cold seed. Match
+  publication and exact final-layout selection without changing pack bytes.
+  Refuse corrupt receipt commitments even when the source remains available.
+  Older readers reject journals containing the new
+  `retained_summary_admitted` record kind; do not downgrade those journals.
+
+- Make content-first conversation-history ranking v3 the default for fresh
+  searches, replacing v2. Bound intent credit so it cannot rescue historical
+  echoes or repetition floods. Match qualified intent across the retained body while keeping correction/event
+  signals local. Keep issued ranking-v1/v2 cursors on their original pipelines and
+  retain v2's bounded clause-split allocation, included in capacity measurements.
+
+- Add bounded evidence discipline to every `ConversationHistory` response: find
+  the distinguishing historical record or say it remains unfound, rather than
+  choosing or denying an alternative from nearby work. Keep sufficient evidence
+  answerable and retain the search-response cap and cursor boundaries.
+
+- Keep native compaction checkpoints when interruption accounts no longer apply
+  to the active slice, preserving incremental historical-tuple protection. Live
+  interruption notices and observed outcomes keep their existing projection.
+
+- Fix host preflight service-manager reachability with large domain dumps, and
+  keep optional sandbox setup, cleanup, and resource failures non-fatal without
+  discarding other host results.
+
+- Add an early Node-version guard to both CLI entry points with actionable
+  version-manager commands, before loading configuration or native dependencies.
+  Add `mono-agent preflight [--json] [--port <n>]` for config-independent host
+  checks, isolated native-load diagnostics, and explicit repair alternatives.
+  Keep `doctor` as the unchanged alias of `validate`.
+
+- Add a macOS/glibc Linux shell installer with checksum-verified private Node,
+  atomic CLI upgrades, opt-in `--add-to-path`, and scoped uninstall. Hand off to
+  `mono-agent preflight` when supported; warn for published versions without it.
+  Retain current, previous and service-referenced generations; refuse uninstall
+  when detected service definitions rely on the private runtime.
+
+- Add read-only Capabilities in agent settings with local configuration checks,
+  a compact overview and expandable memory tiers, prerequisites, usage/cost and
+  exact manual setup steps. Never trigger provider/network/subprocess liveness
+  probes from this view; direct live checks to `mono-agent validate`. Keep older
+  agents showing as not reporting capabilities; list built-in tracing as already
+  enabled.
+- Add an opt-in browser console handoff after successful guided init, defaulting
+  to Not now, with no-login consent, health-gated opening and exact-agent discovery.
+  Keep scaffold/non-TTY paths and existing console listeners unchanged; warn
+  explicitly when reusing a non-loopback listener or recorded sharing route.
+  Keep loopback forwarding hints for wildcard binds and preserve mobile Back
+  navigation after consuming an exact-agent handoff.
+
+- Add versioned evidence-sensitive conversation ranking with general English
+  stop-word filtering, intent-only fallback, bounded correction/event morphology
+  and identifier-component discovery. Prefer content in complementary previews,
+  qualify local signals with scoped quotes, negation and conditionals, reduce
+  historical echoes, and bound scan allocation while preserving issued ranking-v1
+  traversal. Ranking grants no truth or authority.
+
+- Fix `ConversationHistory` retrieval follow-through, clamp safe integer
+  search limits to 1–10, and show complementary previews with separate byte ranges.
+  Add `requestedLimit` and `effectiveLimit` to search responses and bind cursors
+  to the effective limit. Cap model-visible search content at 65,536 UTF-8 bytes
+  with lossless prefix paging; return `response_capacity` without advancing rows
+  when the first result cannot fit. Keep get chunks, existing valid cursors and
+  the two-record recovery envelope unchanged.
+- Keep admitted native historical tuples across incremental compaction, with
+  `summary_refused` for lossy protected proactive cuts and
+  `historical_preservation_bypassed` for unfitting history or manual/overflow
+  recovery. Preserve legacy compaction with no protected tuples, add content-free
+  format diagnostics, and record resolutions as new events. Raise
+  `summaryMaxTokens` or start a new session to restore protection after bypass.
+  Keep recovery available after protected output truncation with at most one
+  legacy retry, bound unchanged automatic refusals, and treat empty history as
+  healthy. Keep pending/next-step sections outside all-bold historical headings.
+  Share refusal bounds across idle and mid-run checks, including advancing split
+  cuts, return protected generator truncation as an error result, and retain
+  defined partial usage after recovery.
+  Preserve absent final-summary token estimates as null in run inspection.
+  Unadmitted cold first extraction and separately generated handoffs remain
+  unprotected.
+
+- Fix baseline E2 replay to retain recorded source tools while keeping probes
+  tool-free, and distinguish injected continuity packs from ordinary mentions.
+
+- Add an E2 `--replay-arm baseline` control without continuity or history tools,
+  using one request per probe and ordinary shipping compaction. Bind the arm to
+  replay-only authorization and non-qualifying reports; keep the default replay
+  and frozen protocol unchanged.
+
+- Fix fictional summary-trial scoring to accept equivalent tuple formats while
+  preserving value relationships, scoped negations and input-supplied provenance;
+  add versioned offline rescoring without model calls.
+
+- Fix conversation PDF export from installed managed runtimes and report worker
+  failures without suggesting the conversation is too long.
+
+- Keep historical facts, correction predecessors and pending obligations in
+  compaction summary instructions, with bounded, escaped request-local chronology
+  and unchanged token limits. Retention remains prompt-mediated, not guaranteed;
+  the optional continuity ledger stays opt-in.
+
+- **Breaking:** Add bounded relevance discovery to lexical `ConversationHistory`
+  searches. Search responses add `mode`/`scan` fields requiring parser updates;
+  scans exceeding 100,000 records, 256 MiB or a cooperative five-second deadline
+  return an empty, incomplete `scan_capacity` page, not proof of absence. Use
+  script-aware term boundaries, full-match previews within 512 UTF-8 bytes and
+  explicit `matchClipped` disclosure for longer spans. Keep consistent bounded
+  v2 cursors, literal punctuation matching, chronological reader defaults and
+  the nominal three-round two-record recovery envelope at 16 KiB per record
+  when UTF-8-safe chunking fits; ledger upkeep remains opt-in.
+
+- Add bounded private E2 probe retrieval receipts that survive checkpoint
+  snapshot restores, retaining lookup arguments and responses within a per-run
+  cap without changing model requests or gating on diagnostic I/O.
+
+- Keep eligible pinned continuity summaries ahead of owner and tool evidence on
+  cold reseeds, carrying the whole generated quotation within existing pack
+  headroom or explicitly disclosing its omission without clipping. Per-message
+  replay can pay the summary cost each turn; daily rollover and assistant
+  commitments gain no new evidence lane.
+
+- Keep continuity proof recovery independent of faithful compaction summaries
+  with post-summary evidence and explicit cold-projection boundaries.
+
+- Fix continuity E2 follow-up assertions to match each proof probe's requested
+  information while retaining recovery, disclosure and single-effect checks.
+
+- Add direct conversation PDF downloads to the web console, with messages-only
+  transcripts, formatted Markdown, embedded Latin/Greek/Cyrillic fonts and
+  bounded images.
+
+- **Breaking:** Add controller-owned guarded E2 retries with plan-v3 and
+  permit-v2 contracts; require fresh registration and authorization binding the
+  exact retry policy. Retry only eligible closed failures once per logical
+  request, at most eight times per run, under the unchanged cap and conservative
+  liability. Keep original request slots, prompt bytes and tool rounds unchanged;
+  report retry counts and separate ceiling exposure. Old plans fail closed. Preserve
+  sent-request losses on retry refusal and stop before admission if the owner
+  cancels during its grant. Retry response-body breaks and fixed transient SSE
+  errors after HTTP 200, including fixed `ECONNREFUSED`, `ENETUNREACH` and `EPIPE`
+  dispatch failures; non-retryable fields win over mixed error signals.
+
+- Fix continuity E2 authentication of incremental summary prompts and retain
+  private partial-answer evidence when a replay is interrupted. Keep recovery
+  journal failures non-fatal and expose evidence gaps. Report informational
+  partial scores on failure with `qualityMeasured:false` and no gate; refuse
+  forged or mismatched `<previous-summary>` claims before fetch.
+
+- Show bounded raster image previews in expanded web tool-call output, with a
+  larger image viewer and lazy loading for truncated results. Keep unsupported,
+  malformed, oversized, or unavailable images in the existing text view.
+
+- Fix E2 verification of Unicode separators in retained summary packs and scan
+  summary claims in tool outputs and reasoning text as well as user messages.
+  Refuse real sent-request settlements without a controller body witness while
+  preserving lost and aborted-before-send liability handling.
+
+- Keep web recorded-message sends running across navigation, with bounded device
+  recovery and idempotent Retry/Remove after interruption or reload. Show one
+  recording box while attaching, retain captured duration, and remove sent audio
+  download controls while keeping playback and ordinary audio downloads. Let
+  newer text/file drafts send beside pending voice recovery. Keep uncertain sends
+  on the same identity until the original request settles, and preserve browser
+  recovery when device storage loses a saved draft.
+
+- Keep verified E2 summary lineage after native journals retire on model changes.
+  Reject every unverified summary wrapper or retained pack line; allow missing
+  summaries and report their presence per paid request without changing context.
+  Breaking: E2 lineage v2 requires private committed-checkpoint archives and a
+  controller body-verification ACK. Old run state cannot resume; create fresh
+  build, registration and single-use authorization artifacts.
+
+- Separate E2 paid-request deadlines from long phase, child and run clocks in
+  plan v2. Keep each request bounded to ten minutes, allow phase/run ceilings up
+  to 24 hours, and retain liability on timeout. Refuse old E2 plans; keep
+  lookup-pilot deadlines and descriptor semantics unchanged. Breaking: move
+  existing E2 plans to `continuity-e2-guarded-plan-v2` with `requestDeadlineMs`,
+  `phaseDeadlineMs`, `childWatchdogMs` and `runDeadlineMs`, then rerun registration.
+
+- Fund E2 probes with explicit protocol-owned `probeLookupRounds` (1–4, required
+  with no default), withdraw tools on the final funded request, and settle early
+  answers without spending unused capacity. Normalize answer formatting and
+  abstentions under `e2-answer-normalization-v1` without forgiving wrong values
+  or disclosure and effect violations. Breaking: existing E2 protocols must add
+  `probeLookupRounds`, then rerun sizing and registration.
+
+- Let `run --summary real` and `proofs --real` make paid provider requests
+  through guarded E2 adapters, only with a separate single-use exact-cap
+  authorization and committed-summary/body lineage. Keep ordinary sizing/proofs
+  offline; stopped runs reconcile without dispatch, and no command creates
+  approval or refreshes credentials.
+  Keep verified history across successive and planned-resume compactions, and
+  gate every resume admission on the expected completed seed.
+
+- Add offline E2 cap estimates from replay/proof sizing, with explicit output
+  forecasts and full catalog-context/output reservations (including conservative
+  cache/tier liability) for the uncapped Codex route. Add closed registration,
+  authorization validation and accounting/receipt foundations. Distinguish
+  forecast cap floors from ceiling-funded budget completion, reject underfunded
+  registrations and unordered checkpoints.
+
+- Harden guarded continuity cleanup after synchronous stream-result failures,
+  drain pending admissions on every finish and refuse late callbacks. Preserve
+  classified admission/body-policy stop codes, close journal-only schedule
+  runners before authority burn, and bound preparation-stat entry/depth traversal
+  and authorization artifact fd reads, even if an inode grows after inspection.
+
+- Add fictional offline continuity proofs for model switches, cancelled process
+  restarts, observed idle eviction and shipping-ceiling compaction. Keep durable
+  one-effect checks and content-free request sizing; keep the ordinary proof
+  command faux-only. Refuse Unix sockets, UDP and external DNS during these proofs.
+
+- Tighten offline continuity registration and scoring: reject no-op effort
+  changes, incomplete checkpoints, contradictory warm telemetry and blank
+  evaluator terms; flag unplaceable journal steps and hidden delegation fields,
+  preserve probe-limit refusals, and block contradictory abstention records.
+
+- Fix continuity observation event ordering to use message creation time and
+  insertion order, rather than parts-write counters or lexical identifiers.
+- Replay attachment-only recorded inputs using metadata-only unavailable labels,
+  recover parent delegation arguments from authoritative invocation records, and
+  include safe exception type, refusal code and repository site in private
+  replay diagnostics. Attachment bytes and image tokens remain unavailable.
+
+- Fix recorded replay ordering and message boundaries, including inert parent
+  delegation calls and live follow-ups, without executing child work. Add
+  optional private, content-free refusal diagnostics. Reimport older source
+  files before replaying; protocol ordinals must bind the corrected import.
+
+- Add an offline recorded-conversation sizing replay with shipping compaction,
+  inert tool results, private checkpoint snapshots and deterministic scoring.
+  Summaries and readers are scripted, not model-quality evidence. Real-model
+  entry stays unavailable; excluded results are visibly labelled, not invented.
+
+- Add an offline importer for explicitly selected read-only conversation
+  snapshots, with private source files and a counts-only inventory. It compares
+  recorded tool arguments and results across stores and reports missing or
+  conflicting evidence. Localhost-only inert tools return recorded results but
+  never execute actions; no paid or model-backed replay is included. Tool schemas
+  are labelled generic stand-ins unless supplied by the caller. Importing
+  requires building `@mono-agent/observability` first. Duplicate receipts that
+  differ only in capture time count as one, and a missing journal receipt is
+  accepted when another snapshot contains the complete result.
+
+- Add a read-only continuity observation script for snapshot-based boundary,
+  continuity-pack and retrieval counts with content-free, agent-scoped aggregate
+  reports, eligible-window review coverage, and recognition of tool-authored
+  retrieval results.
+
+- Fix continuity lookup pilot runs never recording whether a looked-up detail
+  was already in the model's starting context. Pilot runs now keep that, with
+  other content-free lookup counts, privately for each probe. The pilot's
+  expected-cost estimate is recalibrated from measured usage, to about $41
+  instead of $65 for the first pilot's workload; spending limits are unchanged.
+
+- Fix transient outages on Anthropic Messages, OpenAI Responses and Codex in
+  normal conversations by retrying only the failed model request, never tools or
+  live input. `providers.piNative.requestRetryBudgetMs` defaults to 120000 ms
+  (0–180000; 0 restores legacy); `piMaxRetries: 0` disables request retries.
+  Unknown-outcome resends can duplicate provider billing.
+
+- Fix presentation-tool guidance asking for another reply after an answer was
+  already written. Still require an answer when only progress updates or no text
+  preceded quick replies, file publication, or restart proposals, and allow useful
+  new information afterward. Existing history is unchanged; model compliance is
+  not guaranteed.
+
+- Keep interim assistant responses visible between chronological Activity bands
+  in the web console after completion and reload, including before suggested replies.
+
+- Fix the web console failing to load in an ordinary iPhone or iPad Safari tab
+  when push notifications are configured; the notification bell now shows as
+  unavailable there, while Home Screen installs keep push notifications.
+
+- Fix browser voice-note playback for local and sent recordings while keeping
+  downloads isolated; compact sent players and transcript captions within the
+  normal message bubble.
+
+- Fix lock reacquisition occasionally reporting this process's own lock as held
+  by another process when the filesystem is slow.
+
+- Keep the dashboard's Chats and Automations filter chips compact on touch tablets
+  while preserving a 44px tap target.
+
+- Keep the web console composer above the on-screen keyboard on iPad, including
+  input sheets and settings on touch screens.
+
+- Fix installed iOS/iPadOS console header blur without extra top padding, and
+  improve tablet touch targets and conversation spacing. Remove and re-add
+  existing Home Screen installs to adopt the opaque system status bar.
+
+- Enable the lookup pilot only for four pack-family roles, enforcing code-bound
+  registration, an exact cap, single-use authorization and registry safety.
+  Refuse ineligible journal slots before preparation, probes, admission or finish,
+  and preserve single-use authorization when no real-pilot slot is eligible.
+  Preparation and registry preflights remain mandatory operator steps.
+
+- Recheck normalized faux lookup transport methods and redirects before sending,
+  rejecting request accessors that change after initial validation.
+
+- Add read-only lookup consumption-registry readiness checks and reject symlinked
+  or non-directory preflight output roots before preparation, keeping missing-path
+  disk checks read-only and checking the private consumed registry before execution.
+
+- Require explicit lookup-preflight timeouts, check output-volume free space
+  without writing, and enforce effective timing and retained-disk margins before
+  a cap request; require real-timeout equivalence and consistent wire-body types.
+
+- Restore checkpoints over owner-read-only directories and check the cumulative
+  preparation deadline; exit non-zero for infeasible preflight slots, report
+  `lookup_preparation_invalid` for restore failures and
+  `lookup_registration_invalid` for malformed flags, and resolve relative
+  `--import` paths against the parent directory.
+
+- Add offline preparation checks for native and continuity-pack lookup pilots;
+  reject unsupported pilot arms before startup and authorization consumption.
+
+- Restore lookup-pilot checkpoints only after an offline preparation process exits
+  and its snapshot is verified, before granting a probe-bound send.
+
+- Keep pilot lookup comparisons isolated by per-slot caches, refuse auxiliary
+  model routes, and stop authorized runs on policy violations.
+
+- Add read-only, aggregate-only tool-result clearing opportunity analysis and
+  offline provider payload qualification, without enabling runtime clearing.
+  Defer weak retention/usage evidence, account for every request, and expose
+  symmetric cache-aware cost deltas and informational uncached bounds.
+  Keep skipped turn boundaries skipped through re-prompts and require exact
+  retention, unambiguous identity proof, and meaningful cost baselines.
+  Distinguish missing capture from captured-but-ineligible low yield.
+  Protect report outputs against case variants and filesystem aliases.
+
+- Add offline lookup-pilot accounting and partial-run reports with durable
+  admission holds, drained settlements and identity-bound worker containment.
+  Partial coverage includes assigned in-flight slots; refused rounds are not
+  provider losses. Paid dispatch is limited to the authorization-gated pilot
+  route above; no authorization issuer ships.
+
+- Add offline lookup pilot descriptors, exact cap estimates and private
+  single-use authorization checks that prevent reuse after a crashed run.
+  Ordinary paid lookup routes remain refused.
+
+- Add an advanced turn `piModelsDecorator` seam over normally credentialed Models,
+  mutually exclusive with `piResolvedModels`.
+- Add offline-only guarded lookup request contracts and assumption checks; keep
+  ordinary real lookup execution routes unauthorized.
+
+- Add offline lookup readiness reports that show why real execution is blocked,
+  and list infeasible probes as skipped instead of missing or failed. Keep
+  finished eligible probes from replaying when resuming a run with skips.
+- Fix empty or whitespace-only `--fixed-budget-sha256` values to report
+  `lookup_empty_fixed_budget_sha256` before other workload validation errors.
+
+- Let startup proceed after a tool-history writer crash so the next writer can
+  recover interrupted invocations without rerunning tools.
+
+- Fix transient native journal catalogue contention with a short, abortable
+  wait; keep writer conflicts fail-fast and report persistent contention as
+  retryable without replaying the turn in a new session.
+
+- Keep finalized managed-runtime proofs stable across warm-cache misses, and
+  report runtime-proof refusals in `status` and `validate` with a nonzero exit
+  after a shutdown-interruptible five-minute retry cooldown.
+- Add offline lookup workloads from externally frozen fictional conversations,
+  with fixed-policy per-role feasibility and run-wide catalog cap estimates;
+  keep legacy defaults and paid-execution refusals unchanged. Regenerate earlier
+  overlap reports before freezing: expanded reference sources make them stale.
+
+- Keep cancelled native turns with pending provider settlement from crashing the
+  host, while preserving retryable, fail-closed conversation recovery.
+
+- Fix effective request/run denies for policy-gated app-owned MCP tools,
+  including global `*` denies for `AskUser` and adapter send tools; keep
+  `MemoryRecall` exempt.
+
+- Add repeatable comparisons of retained-history lookup across code checkouts
+  and fixed instruction variants, with registered settings and paired reports.
+  Results demonstrate offline mechanics only, not guidance benefits or costs;
+  reject incompatible checkouts and paid execution.
+
+- Fix evidence routing in the built-in default core for all default-core
+  conversations: use `ConversationHistory` when available for exact retained
+  conversation and tool-result values, including identifiers; keep `RunHistory`
+  for settlement and interrupted-work recovery and `SessionHistory` for prior-run
+  tool-lifecycle evidence. Custom souls are unchanged.
+
+- Add capability-matched exact-value retrieval guidance to nonempty continuity
+  packs, within existing budgets, and resolve history-tool projection routing
+  per request, preserving `SessionHistory` when it alone is available.
+
+- Add opt-in offline continuity lookup mechanics with a frozen soul, measured
+  call/byte budgets and content-free retrieval witnesses; keep recall-only
+  prompts and confirmations unchanged and refuse paid lookup runs.
+
+- Add a compact rolling recording meter and visible, seekable voice-note
+  waveforms to the web console, with transcript captions beneath sent audio and
+  accessible playback controls. Keep Stop and playback controls aligned as a
+  recording becomes an attachment. Keep multi-minute waveform previews useful
+  with bounded preview transfers and recording controls visible while scrolling
+  files; do not expire Play while queued. Keep preparation and stored text
+  unchanged.
+
+- Give never-offered, host-attested owner paragraphs a bounded first claim on
+  continuity extraction space once a prior ledger exists, under unchanged
+  fitting limits and offer retirement. First-ledger fitting is unchanged;
+  source availability does not guarantee representation or recovery.
+
+- Keep the newest owner corrections a continuity pack would show when a derived
+  ledger is also rendered: ledger space is now charged to middle owner history,
+  not to the newest owners, within unchanged pack and ledger bounds. Packs
+  without a shown ledger are unchanged, and an oversized ledger's omission is now
+  disclosed in the pack.
+
+- Keep recording controls owned by their capture operation when an older audio
+  attachment retry settles after cancellation; cancel pending attachment work
+  without reviving removed audio. Keep failed-audio Retry/Remove controls visible
+  on mobile, and admit same-tick recorded submissions only once.
+
+- Record audio from the web composer’s paperclip menu as ordinary removable,
+  retained attachments. Stop only stages audio; normal Send combines text/files
+  with bounded serial transcription, Send-time settings/UUID capture and exact
+  receipt retry. Preserve owned new-thread creation/navigation and newer drafts;
+  remove the fixed 120-second recording cutoff while retaining byte/resource
+  limits. Deprecate the no-longer-emitted `voice.maxSeconds` bootstrap field.
+
+- Prioritize first offers of short, host-attested owner paragraphs during
+  continuity ledger selection, without changing source authority, fitting
+  budgets, oldest-first fairness or tool-source diversity limits.
+
+- Fix continuity benchmark steers to carry owner-bound web attribution across
+  ledger and pack arms; corrected results are not directly comparable with
+  archived runs. Keep empty-ledger trials valid when owner or tool pack evidence
+  was injected, without accepting absent evidence.
+
+- Clarify continuity extraction of changed states, evidence order and identifier
+  roles within existing limits, without promoting suggestions into commitments.
+
+- Add versioned holdout v2 family-clustered, conversation-paired quality gates,
+  tighten-only skew bounds (pack 97%, native/benefit 95%), a 128-families-of-2
+  per-corpus layout, model-scoped
+  eligibility reports, and random-family joint-power/null-calibration simulations.
+  Use 97% for the tiny pack margin after lumpy-error calibration rejected 95%.
+  Count substantive hedges as wrong without changing scorers; require raw text
+  for pure abstentions and keep incomplete-arm rates null.
+  Keep cold-rebuild descriptive; reject incompatible v1 registrations.
+
+- Let continuity-ledger extraction follow the turn's effective primary model
+  before fallback, while preserving the explicit `upkeep.extractionModel` pin.
+  Model/auth/cap preflight skips without reserving or suppressing later upkeep;
+  it shares the completion's 60-second deadline, reserving only when at least
+  30 seconds remain. Request credential/pricing
+  overrides follow the answer route without leaking outer delegate accounts.
+  Switching models changes extraction cost and account quota use; private-to-cloud
+  switches may send up to about 128k tokens of retained evidence to the new model.
+  Switching to Codex can select extraction without a wire cap unless
+  `requireRequestCap` is set. To keep the old fixed extractor, set
+  `extractionModel` to the previous `runtime.model`. Upkeep stays off by default,
+  with unchanged budgets and no upkeep on native prepared modelSwitch routes.
+
+- Add opt-in deterministic v2 continuity benchmark scoring and a read-only
+  archived-answer re-score CLI; keep legacy scoring and study decisions unchanged.
+
+- Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
+  updating its pinned version to 1.4.2.
+
+- Let registered holdout studies pass with at most 1% missing slots per arm only
+  when every worst-case completion gate passes and controllers are admissible.
+  Preserve complete-data results, established failures and power semantics.
+
+- Add provenance-verified holdout auditing, blinded independent reviewer imports
+  and deterministic final reports. Require complete hash-bound adjudication for
+  acceptance; preserve agreed findings and limit adjudication to disputed flags.
+  Handwritten totals and standalone aggregation cannot certify.
+
+- Add root-bound holdout shard authorization, interrupted-upkeep accounting,
+  validated joins and provider-free offline proof tooling.
+
+- Add registered holdout benchmark shards, conversation-cluster decision statistics
+  and deterministic power analysis without changing runtime behavior. Use the
+  512-conversation design, retain established failures with missing data, and bind
+  audit inputs and pin approved gates while suppressing offline measurement decisions.
+
+- Add independent fictional benchmark corpus authoring, deterministic generation,
+  lexical overlap checks and hash-verified freezes without changing runtime behavior.
+
+- Show continuity upkeep (off by default) once in live, reloaded and replayed
+  console totals, running cards and per-model slices. Keep unknown spend partial
+  with its known subtotal, and reconcile benchmark reported costs separately from
+  reservations. Keep status-only upkeep skips out of billed and partial totals.
+- Retry transient SQLite contention while preparing continuity upkeep rather
+  than treating accounting-export locks as permanent ledger corruption.
+
+- Cache upkeep namespace normalization at local acceptance boundaries, keep
+  session mapping filesystem-free, and forward waiting failure/cancellation
+  after an injected recorder's pending commit rejects.
+
+- Bound recorded-run upkeep enrichment to evidenced runs and one namespace scan;
+  preserve no-upkeep session totals and custom-recorder recovery semantics. Keep
+  local accounting paths/storage identifiers out of forwarded channel metadata,
+  and recognize symlink aliases of local artifact namespaces.
+- Include enabled extraction overrides on other providers in provider-usage quota
+  snapshots and refresh scope. The new `continuity_upkeep` auth usage kind and
+  its web/TUI consumers ship together in the same lockstep release.
+
+- Fix continuity benchmark degradation and overrun reporting, and reconcile
+  pre-dispatch reservations by identity without changing runtime behavior.
+
+- Show cited host source order in continuity ledger entries and extractor inputs
+  without reordering stored entries or treating prose as chronology evidence.
+
+- Fix continuity benchmark integrity checks to reject ineligible preparations,
+  distinguish released non-invocations, and avoid double-counting unknown usage.
+  Keep extraction kind guidance generic and disclose its evaluation limitations.
+
+- Keep received continuity facts without inventing owner decisions: relabel new
+  decisions lacking owner citations as marked artifacts and count the relabels.
+  Clarify pending work, reminders and historical facts without changing ranking.
+
+- Keep continuity benchmark probes after degraded upkeep stages, while rejecting
+  broken boundary/journal/injection protocols and separately charging unknown
+  usage at full catalog reservations (not an invoice guarantee).
+
+- Keep valid continuity facts when an unverified action status needs a host
+  downgrade, and preserve identifier roles with bounded, verified cited context.
+  Integrity errors still reject the whole response; upkeep remains opt-in.
+
+- Bound continuity accounting retries and keep slow exports off admission replies.
+  Preserve pending origins until observed, reject invalid recorder namespaces
+  before admission, and include upkeep cache categories in benchmark spend gates.
+  Deduplicate degradation notices, bound failed evidence, service timed retries,
+  and keep secure-journal writes and graceful ownership release during shutdown.
+  Back off storage-write failures, keep recoverable pending work warning-free,
+  and acknowledge active recovery requests before closing the writer.
+
+- Add separate, content-free continuity upkeep accounting with durable journal
+  recovery, immutable per-operation companions and origin-run retention. Keep
+  cache categories and unknown usage distinct; raw run usage/cost fields remain
+  inference-only and upkeep remains disabled by default.
+
+- Include continuity upkeep once in inclusive recorded and session costs, retaining
+  known subtotals and explicit partial tokens when usage is missing. Preserve
+  origin-run receipts through failures, cancellation and failover, and expose
+  enabled upkeep's effective extraction model in doctor and auth discovery.
+
+- Rank complete bounded history scans for opt-in continuity upkeep, greedily fit
+  cited-only ledger deltas, and allow valid uncited evidence one remaining offer
+  within the shared two-offer ceiling. Keep scan exhaustion zero-call and the
+  disabled deterministic-pack path unchanged. Suppress repetitive ID/amount-shaped
+  templates and balance source records, tool heads and interiors without semantic
+  annotation cues.
+
+- Seed legacy continuity representation into shared offer accounting so progress
+  reaches later pages; isolate corrupt retirement scopes during retention.
+
+- Keep continuity upkeep purchases bounded across sparse retirement and restarts
+  with exact shared offer counts and verified contiguous cursor advancement;
+  preserve chronological selection and default-off behavior.
+
+- Accept well-formed empty continuity deltas as accounted analysis without
+  republishing or losing the prior ledger; require explicit coverage IDs.
+
+- Add three genuine progressive ledger benchmark boundaries with per-extraction
+  reservations and fresh-process preparation before read-only probes.
+
+- Skip empty optional continuity evidence without adding a blank user turn to
+  cold native-session seeds or empty replay replacements.
+
+- Deduplicate fully replayed owner runs after reload, reserve cold continuity
+  space for finalized tool outcomes, and distinguish requests from completed
+  actions; retain partial or unproven overlap without guessing.
+
+- Keep effect-like cold continuity outcomes to their first complete paragraph
+  when it fits 512 bytes, so the tool reservation also reaches the oldest reads;
+  skip reads whose retained head is only a redaction marker.
+
+- Keep warm clean-break continuity seeds independent of tool count and within
+  their actual replay budget; preserve prepared tool history when a later
+  projection read fails.
+
+- Keep cold continuity packs below the compaction trigger, omit history-free
+  packs, invalidate purged snapshots across retries, and avoid duplicating
+  finalized tool evidence in the cold projection. Preserve healthy evidence
+  when another retained payload is malformed.
+
+- Keep opt-in continuity upkeep purchases durable across crashes and restarts,
+  fencing stale writes and recording provider outcomes before publication. Allow
+  one 128k-input bootstrap per conversation scope, then 64k-input increments;
+  only explicit reset clears the bootstrap marker. Match confirmed benchmark
+  reservations to bootstrap limits and keep interrupted unreported usage unknown.
+  Upkeep stays off by default.
+- Preserve opt-in continuity ledger entries across bounded progressive upkeep,
+  with durable source cursors, conservative correction status and shared rendered
+  capacity checks. Advance past oversized evidence without paid calls, bound
+  metadata per conversation and shared retention quota, bound deferred re-offers,
+  and erase only affected upkeep fingerprints on purge. Preserve paid outcomes
+  through purge or quota pressure and bound reconstruction after invalidation. Keep prior
+  ledgers on capacity gaps and upkeep off by default.
+- Add opt-in boundary continuity ledgers with source-validated derived entries,
+  purge-cascaded lineage, bounded one-call upkeep and ledger-first packs. Keep
+  upkeep off by default; expose strict request caps and Codex stream-abort limits.
+  Bind configured credentials, suppress repeated failures and preserve uncited
+  owner rules. Preflight inherited text and shared quota, mark mixed-source claims
+  and incomplete compact coverage, and retain paid failed-checkpoint accounting.
+  Fit oldest unrepresented evidence within ledger bounds and reject oversized
+  serialized entries before publication. Report content-free ledger failure codes
+  and allow explicit private capture in fictional benchmark diagnostics. Require
+  extraction prompts to request byte-exact bare identifiers, not labelled prose,
+  and explicit cited-ID coverage rather than numeric prefix claims. Keep benchmark aggregation execution-free.
+
+- Add real deterministic cold-pack benchmark arms, paired with recording-only
+  and legacy cold-rebuild controls; offline contracts check actual provider
+  contexts without measuring paid model quality.
+
+- Clear continuity conflict diagnostics with purged evidence, recover same-scope
+  interrupted purge writes despite wall-clock rollback, and validate SQLite
+  integrity before applying pending privacy purges.
+
+- Bound continuity purge journals per scope, drain owed SQLite-only purges even
+  when an artifact-root mismatch blocks capture, and report pending or invalid
+  journals without disrupting tool-history persistence. Disabled continuity
+  leaves owed purges at rest until re-enabled or session storage is purged.
+
+- Keep reset and retention purges durable through continuity writer outages;
+  suppress affected history until the owed purge succeeds, and let inactive
+  stranded preparations expire with canonical age and quota retention.
+
+- Turn conversation continuity on by default, with policy-gated
+  `ConversationHistory` retrieval. Set `runtime.session.continuity.enabled` to
+  `false` to opt out and keep legacy capture/storage behavior. Before first
+  starting this release, stop older writers and back up the tool-history store:
+  default-on capture upgrades it to v3 in place, older binaries refuse it, and
+  rollback requires that pre-upgrade backup. Continuity publication borrows the canonical
+  conversation owner, keeps preparations hidden, and recovers interrupted
+  acknowledgements before another mutation. Re-enabling after an off interval
+  abandons stale preparations with explicit coverage gaps, not permanent blocks.
+  Reset purges evidence; canonical age/quota eviction clears summary pins,
+  which protect retained evidence but do not lease canonical conversations.
+  Sidecar outages warn and degrade evidence coverage, not canonical publication
+  or fence cleanup; skipped bounded/quota capture records content-free gaps.
+  Unavailable summary preparation never blocks compaction on any trigger.
+  Unfinished assistant accounts remain reconstruction data, not retrievable
+  completed-answer evidence. Portable summaries reserve storage before compaction;
+  awaitable recording and exact native-checkpoint recovery retain them without
+  repeating a summary call. `ConversationHistory` search/get now follows normal
+  wildcard/deny policy in configured harnesses and controllers, with scoped,
+  digest-bound UTF-8 navigation and explicit incomplete/redacted evidence;
+  enabled capture omits nested retrieval bodies. SessionHistory keeps its
+  prior-run contract.
+- Distinguish host-attested owner quotations from unknown history using existing
+  admitted input identities, without adding a channel contract. Archive completed
+  turn evidence before canonical message truncation; anonymous steers and recovery
+  without an original host stamp remain unknown, never renewed approval.
+  Unattested user quotations have a neutral user kind; imported context is
+  labelled separately from generated assistant text.
+- Retain permitted successful tool text under the existing conversation owner;
+  publish it atomically with finalized lifecycle receipts, independently of
+  clipped lifecycle JSON. Current-run retrieval never exposes a partial stream
+  or uses an unowned custom-store fallback.
+
+- Report conversation continuity in `validate`/`doctor` and
+  `restart --clear-sessions`. Doctor accepts the v3 tool-history store with the
+  same ownership, mode, journal and integrity checks as v2, and reports
+  continuity records, tombstones, pins, retained text bytes, and committed,
+  unresolved and abandoned generations. Unresolved generations and
+  quota-degraded continuity are `waiting`; abandoned coverage gaps are
+  informational only. Missing continuity tables or a schema newer than v3 are
+  errors. Clear-sessions output adds the same counts
+  for a v3 sidecar. v2 stores are reported as before.
+
+- Fix detached `Agent` and `AgentManage` completions to save full final results
+  and lead completion wakes with their artifact paths; report persistence failures
+  explicitly and preserve ordinary prose and JSON syntax during output redaction.
+
+- Keep the conversation composer docked when expanding background-agent jobs;
+  prevent focus from scrolling the conversation's structural container.
+
+- Let native `Agent` children recover provider connection and stream outages
+  within a per-request window (`subagents.providerRetryBudgetMs`, default two
+  minutes). Keep parent turns and Bedrock on their existing policy, ordinary
+  throttling on short header-aware retries, and never replay tools. Zero restores
+  legacy policy; inherited `piMaxRetries: 0` disables all request retries. Report
+  bounded request-attributed diagnostics on request failure. Resends can
+  duplicate provider billing; the window is not a hard request timeout.
+
+- Add an absolute proactive compaction ceiling, `runtime.compaction.maxInputTokens`,
+  on by default at 200,000 tokens for every agent. The trigger is now the lowest
+  of the ratio trigger, the safety-headroom trigger and this ceiling. Windows up
+  to about 222,000 tokens are unchanged. Larger windows, such as 272k, 400k and
+  1M, compact at about 200k instead of near 90% of the window, so conversations
+  compact more often and the prompt cache is rebuilt after each compaction. It
+  is a soft trigger: it never refuses a request, reports `context_limit` or
+  changes the usable window. If fixed request overhead leaves no room to drain
+  beneath it, the ceiling is raised for that run. Set a larger value per agent
+  to compact later, or `"maxInputTokens": 0` to keep the previous ratio-only
+  trigger.
+
+- Add retained-versus-reconstructed context facts to session boundaries and
+  separate retained resumes from prompt-cache reseed diagnostics.
+- Fix automatic memory recall echoing earlier status from the same logical
+  conversation when source provenance is known; keep explicit recall unchanged.
+
+- Fix body parsing, HTTP fetch and schema-validation denial-of-service
+  vulnerabilities in the framework and bundled web apps. The managed sandbox
+  runtime retains its pinned schema library pending an upstream-compatible fix;
+  its validation is limited to host-generated sandbox settings.
+- Let settled failed persistent children continue the same native context after
+  recovery certification, ownership release and explicit `AgentManage` inspect/ack;
+  keep unknown/lost continuity blocked and re-check partial work on continuation.
+- Fix child runs ignoring configured provider retry and transport policy,
+  including explicit zero retry/delay values and per-call model overrides.
+
+- Fix MCP SDK security vulnerabilities. HTTP and SSE MCP clients now reject
+  cross-origin redirects; configure the final endpoint URL for servers that
+  redirect to another host or port.
+- Add a versioned console API schema, route manifest, typed SSE payload map and
+  validated JSON fixtures for native clients, pinned to `@mono-agent/web` versions.
+- Add an opt-in conversation-continuity benchmark that replays four fictional
+  multi-session conversations through the production configured harness and
+  probes what survives native resume, a cold model-change rebuild and one or
+  two proactive compactions. Offline contract mode is provider-free and CI-safe;
+  paid mode requires a confirmed plan and refuses to run under CI.
+- Harden the continuity benchmark with a seeded generator of long fictional
+  traces (80–120 turns, 64–96 tool results of 8–64 KiB, multiple steers,
+  superseding corrections, out-of-window identifiers and a redaction case),
+  per-sample pressure checks, a default 200k ceiling arm, a restart + model
+  switch + compaction arm, and a promptless mid-trace compaction. Planned
+  continuity-state arms are declared but refuse to run until available.
+- Measure retained conversation evidence in the continuity benchmark: pin
+  continuity off in every pre-existing arm, add store arms that offer
+  `ConversationHistory` on healthy in-place forks, record per-sample tool use,
+  and count degraded-store samples as invalid trials.
+- Keep test and benchmark agent-root leases in isolated homes, and release
+  continuity benchmark runtimes during teardown.
+- Reclaim sampled abandoned agent-root leases after host startup when their
+  verified root is absent and their owner is provably dead; retain legacy,
+  live and uncertain leases without delaying startup for the sweep. Skip
+  maintenance outside Linux's initial PID namespace or when its identity
+  cannot be verified.
+- Fix a race where two processes reclaiming the same crashed agent-root lease
+  could both end up owning that agent root. Agent-root lease changes now pass
+  through an owner-only `.mutation-gate.sqlite` file in
+  `~/.mono-agent/agent-root-leases/`; a held gate reports a distinct
+  "updating agent-root ownership" retry error, and an insecure or modified
+  gate fails closed. Every owner lock now moves a wrongly displaced live lock back. Older
+  binaries can still trigger the original race until they are upgraded.
+- Apply the same stale-lock fix to host web-request coordination: its lock now
+  passes through `~/.mono-agent/web-control/.mutation-gate.sqlite`. A gate that
+  stays busy through the two-second lock wait, or an unsafe gate, returns the
+  existing `coordination_unavailable` outcome.
+- Apply the same stale-lock fix to every remaining owner lock: launchd lifecycle
+  and shared log locks, runtime publication barriers, the background worker
+  lease, the managed runtime and SRT install locks, and the process-job registry
+  and state locks. Each uses a `.mutation-gate.sqlite` beside its lock; a gate
+  that stays busy is reported as the lock's existing "held" or "unavailable"
+  outcome, and an unsafe gate fails closed.
+- Keep the source conversation of new memories durably: BuJo capture, Remember
+  and completed-turn summaries add optional `source_session` metadata to their
+  daily bullets, which survives reconcile, restart and rebuild. Memories without
+  a known source conversation stay recallable but are labelled `source
+  conversation unknown` in automatic recall and `MemoryRecall`; known
+  same-conversation hits stay suppressed. Memory health reports an index
+  session that disagrees with the daily file. Daily files that are not
+  rewritten stay byte-for-byte unchanged and are not backfilled; an older
+  release that rewrites a daily file drops the metadata.
+
+- Add default-on deterministic continuity packs at cold conversation rebuilds,
+  within target headroom and without model calls. Set
+  `runtime.session.continuity.packEnabled: false` to keep recording and retrieval
+  without injection; historical evidence never renews approval.
+
+## 0.26.0 — Owned Pi harness, renamed packages and core cleanup (2026-10-20)
+
+- Keep totals unknown when any contributing cost is unpriced, and show known
+  spend separately, including unpriced runs without subagents (formerly $0.00).
+  Cost totals are now nullable across public contracts; strict TypeScript
+  callers must handle null. Upgrade agent/web binaries together. Older binaries
+  must not run against an upgraded state root; rollback requires restoring a
+  pre-upgrade backup.
+
+- Fix `@mono-agent/turn` declarations to include absent pricing, metrics,
+  transcript, filesystem-change and session values, and accept supported
+  omitted/defaulted arguments. Strict TypeScript callers may need new null or
+  undefined checks. Results and tool contexts can carry explicit `undefined`
+  (including `RuntimeResult.failureKind`, `ToolContext.workspace`,
+  `toolEnvironment`, `persistArtifact` and router `sessionTurnReconciliation`);
+  exact-optional assignment targets must admit it. `createPiOAuthApiKeyResolver`
+  now guarantees `readCredential`, `modifyCredential` and `deleteCredential`;
+  doubles typed as this factory must return all three methods too.
+
+- Fix model-router fallback with detached conversation history and no `messages`,
+  allowing backup models to use the replay instead of crashing.
+
+- Build and ship `@mono-agent/turn` runtime and declarations together from `dist`,
+  preserving all eleven public entries.
+
+- Remove the deprecated `piToolParallelismMode` key (breaking config/API change).
+  Migrate `piToolParallelismMode: "one-at-a-time"` to
+  `piToolExecutionMode: "sequential"`, and `piToolParallelismMode: "all"` to
+  `piToolExecutionMode: "safe-parallel"` (or omit it for the default).
+  The old key is rejected even when the new key is also supplied.
+
+- Add the SDK-free `@mono-agent/channel-telegram/conversation` entry for routing
+  Telegram chat and forum-topic destinations.
+
+- Rename the conversation harness APIs to `ConversationHarness*`,
+  `createConversationHarness`, and `createConversationResponder` without aliases.
+  Use `ConfiguredConversationHarnessOptions` and
+  `createConfiguredConversationHarness` for app composition. The error names
+  `AgentHarnessError` and `AgentHarnessFailureError` become
+  `ConversationHarnessError` and `ConversationHarnessFailureError`. The
+  invalid-harness diagnostic becomes
+  `createConversationResponder requires a harness with run().` Error codes,
+  other messages, configuration, and persisted conversation bytes stay unchanged.
+
+- Curate `@mono-agent/turn` into eleven public entries: import expert AI and
+  native-session administration from `/ai`, and direct tools/context from
+  `/tools`. Retire file-shaped AI/agent subpaths without aliases. Rename
+  `RuntimeAdapterError` to `TurnHostError` in `/host/config`, including its
+  intentional `Error.name` change; codes, details and message text stay intact.
+  Existing diagnostic strings remain readable and are not rewritten.
+  Remove unused `estimateFixedOverheadTokens`, `ripgrepMissingMessage`,
+  `excludedGlobArgs`, `normalizeGlobPattern`, `formatSearchLines`, `capLines`,
+  `excludedPathSummary` and `cachedRgPath` exports; `resolveRgPath` remains in
+  `/tools`.
+
+- Add `@mono-agent/memory/health-metadata` for ordered health issue codes
+  without loading SQLite, the memory store, or provider SDKs.
+
+- Preserve tool argument validation across provider-schema adaptation and keep
+  compaction billing separate from ACP context occupancy; omit unpaid local
+  summary rejections from the web cost breakdown.
+
+- Fix fallback context fit and strict-provider tool schemas without replaying
+  side effects, and report provider-serialized effective reasoning effort.
+- Reject summaries without useful output headroom before any provider call,
+  with explicit zero-cost accounting and unchanged-failure suppression.
+- Include reported compaction spend in run totals and a separate web cost line,
+  including rejected summaries and bounded manual-compaction receipts.
+
+- Fix repeated long-context summary failures with independent compaction effort,
+  adaptive reasoning headroom, and configurable unchanged-failure suppression.
+
+- Remove unused public exports and dead helpers from `@mono-agent/contracts`,
+  `@mono-agent/config`, `@mono-agent/turn`, `@mono-agent/conversation`, and
+  `@mono-agent/app` without compatibility aliases. Keep documented extension
+  APIs and existing entrypoint paths; configuration and runtime behavior stay
+  unchanged. Remove the inert `preferAppPluginInstall` composition option.
+  Import `NoopRunRecorder` from `@mono-agent/observability` instead of
+  `@mono-agent/conversation`.
+
+- Fix `FinishSilently` on host notification turns that consume additional
+  process-job completion wakes, including project/tag-prefixed web wakes with
+  host admission proof; keep user or unknown live input visible and retry empty
+  replies when silent completion cannot be certified.
+
+- Fix tool history lock contention on macOS reporting `deferred` instead of
+  `failed`. The writer now bounds its 200 ms SQLite lock wait by elapsed time,
+  so timer coalescing under lower-priority scheduling no longer stretches it
+  past the foreground ceiling or stalls later lifecycle writes for seconds.
+
+- Fix turns failing on transient provider drops after a response started, such
+  as Codex `WebSocket error`, `WebSocket closed …` or `WebSocket stream closed
+  before response.completed`. Re-send only that assistant request, up to three
+  times (1 s/2 s/4 s), including on primary-only durable Web turns. Never re-run
+  a tool, and never retry auth, quota, context, safety or validation errors.
+  Keep the failed partial's usage billed and its error journaled, report each
+  retry as a `provider_request_retry` warning, and name the attempt count when
+  all attempts fail. `providers.piNative.piMaxRetries: 0` disables it; provider
+  checks and summaries stay single-shot.
+
+- Fix nested compaction blocking completed conversation turns and wake-ups.
+  Recover their pending publication without replaying tools, and account the
+  last closed operation when an interrupted turn has nested operations.
+
+- Fix failed manual compactions blocking later conversation turns, recover
+  affected no-op compactions safely, and avoid duplicate wake-up compactions
+  during agent discovery refreshes.
+
+- Name `runtime.session.root` when `validate`, `config` or startup meets the old
+  `providers.piNative.piSessionsRoot` key, instead of reporting a generic
+  unknown key.
+
+- Remove the old workspace package names in a breaking rename, with no aliases.
+  Update imports, dependencies, and plugin configuration using the table below.
+  Old names in `channels.plugins[].package` fail validation with an explicit
+  `was renamed to` error naming the replacement, before package loading.
+  CLI bins, symbols, config keys, channel IDs, and persisted formats stay unchanged.
+
+| Old package | New package |
+| --- | --- |
+| `@mono-agent/agent-app` | `@mono-agent/app` |
+| `@mono-agent/agent-harness` | `@mono-agent/conversation` |
+| `@mono-agent/agent-runtime` | `@mono-agent/turn` |
+| `@mono-agent/agent-contracts` | `@mono-agent/contracts` |
+| `@mono-agent/slack-adapter` | `@mono-agent/channel-slack` |
+| `@mono-agent/telegram-adapter` | `@mono-agent/channel-telegram` |
+| `@mono-agent/openai-api-adapter` | `@mono-agent/channel-openai-api` |
+| `@mono-agent/operator-adapter` | `@mono-agent/channel-operator` |
+| `@mono-agent/cron-adapter` | `@mono-agent/trigger-cron` |
+| `@mono-agent/webhook-adapter` | `@mono-agent/trigger-webhook` |
+| `@mono-agent/whatsapp-adapter` | `@mono-agent/channel-whatsapp` |
+| `@mono-agent/messenger-adapter` | `@mono-agent/channel-messenger` |
+| `@mono-agent/a2a-adapter` | `@mono-agent/channel-a2a` |
+| `@mono-agent/agent-orchestrator` | `@mono-agent/orchestrator` |
+
+
+- Remove `@mono-agent/runtime-adapter` (breaking): import host construction,
+  config helpers, contracts, and sandbox support from
+  `@mono-agent/turn/host`, `/host/config`, `/host/types`, and
+  `/host/sandbox`. Keep direct kernel helpers at their canonical runtime or
+  contracts entrypoints; see the exact import table in the runtime migration
+  guide. Remove `resolveRuntimeBridge`, `generatePiNativeResponse`, and
+  `piNativeRuntimeBridge`; use `resolveEngineTurnAdapter`,
+  `generateEngineTurnResponse`, and `engineTurnAdapter`. No compatibility
+  package or aliases remain; behavior, storage formats, and protection stay
+  unchanged.
+
+- Add Pi's refreshed model catalog, including Claude Haiku 5.5 with native effort
+  levels and long-prompt pricing. Azure routes now also cover Foundry Chat
+  Completions and DeepSeek V4 Pro.
+- Rename built-in Azure routes to `azure:<model>` (breaking config change):
+  `azure-openai-responses:<model>` no longer resolves. The `AZURE_OPENAI_*`
+  environment variables are unchanged.
+- Keep stored sessions and single-shot provider checks and summaries unchanged
+  with Pi 1.2.0. Allow Anthropic's preferred strict tools to downgrade only after
+  a definite schema-limit rejection; never repeat a started response that way.
+
+- Reject renamed sessions-root configuration before a clear-sessions restart can
+  stop the worker or delete history. Refuse pre-release storage during startup
+  and validation, and report it as a terminal storage safety failure rather
+  than retrying providers or falling back.
+
+- Rename durable storage to sessions (breaking config change): move
+  `providers.piNative.piSessionsRoot` to `runtime.session.root`, and replace the
+  programmatic run option `piSessionsRoot` with `sessionsRoot`. Old names fail
+  explicitly, naming the replacement; no deprecated aliases are accepted.
+  Session journals, locks and aliases now live directly under the root. Roots
+  containing `mono-v2/` from pre-release builds are refused without modification;
+  restore a backup or remove that directory only after checking it is not needed.
+  Rename the permissions warning to `sessions_root_permissions_tightened`.
+
+- Fix a parent-stopped background subagent whose late result kept its session
+  context staying blocked in recovery, with its process job holding a running
+  slot, when registry writes were slow. The late result now settles with its
+  final resumable outcome, and reopening the agent repairs instances already
+  stuck this way. Late results without proven context still require recovery,
+  and no tool is ever re-run.
+
+- Report interrupted Web turns and wait for the user instead of starting an
+  automatic paid turn. Carry recovery advisories once into the next explicit
+  user turn; leave background-job completion delivery unchanged.
+
+- Use provider SDK pre-response retries sized by `piMaxRetries`, including
+  connection losses before response headers. Keep started streams from being
+  repeated by that layer and disable driver retries; configured router rules
+  still apply. Codex can fall back from websocket to SSE independently of the
+  retry budget. Force single-shot SSE for provider checks and summaries.
+
+- Let the first model switch proceed while unrelated conversations are active
+  or have damaged recovery data, preserving their ownership and evidence.
+
+- Let cancelled admissions stop waiting for pending-turn drain locks before
+  recovery publication starts.
+
+- Limit legacy session header reads to matching filenames for individual
+  session creation, lookup, import and retirement.
+
+- Keep history owners protected on inconclusive process probes, and retry
+  transient self-identity failures.
+
+- Fix concurrent durable A2A record reads during acceptance and expiry
+  compaction. Keep active dispatches in doubt and expired keys permanently
+  bound without rejecting safe atomic replacements as unsafe state.
+
+- Add canonical `resolveEngineTurnAdapter`, `generateEngineTurnResponse` and
+  `engineTurnAdapter` runtime exports. Keep dispatch lazy and retain
+  model-reference validation.
+
+- Keep live macOS owners of locks, leases, process jobs and subagents after a
+  calendar-clock step or a timezone change. Record the boot-session UUID and
+  UTC process start on macOS, bound its probes to five seconds, and reclaim
+  only on `ESRCH` or proven PID reuse; signals still need an exact match.
+  Keep writing unchanged v1 records on Linux, Windows and other platforms.
+  Add `isProcessIncarnationLive()` and accept v1 and v2 in
+  `processIncarnationFromJson()`. Lock records and web-control leases keep the
+  old `incarnation` beside a new `stableIncarnation`, so older binaries never
+  treat new owners as ownerless; they keep their own clock and timezone
+  weakness, so stop older agents and CLIs while upgrading on macOS.
+  Process-job state fails closed for older binaries, so stop upgraded agents
+  before rolling back. Hold live owners recorded by older
+  macOS binaries by PID, and name the lock path and PID when one blocks.
+
+- Add engine execution and storage to `@mono-agent/turn` through
+  `/engine`, `/engine/sessions.js` and `/engine/owned-fs.js`. Runtime storage
+  capabilities and journal formats stay compatible. Keep Pi AI and Pi Agent
+  Core exact-pinned together in the runtime.
+
+- Keep Pi-native execution on Pi 1.x through `@mono-agent/turn/engine`,
+  with
+  versioned native journals and distinct logical turns/execution operations.
+  Import idle legacy main-branch context; reopen still aborts old operations
+  and model-change retirement remains destructive outside durable model
+  switching. Support large native records and journals with kernel-backed writer
+  exclusion and safe retired-lock cleanup. Resume interrupted idle legacy
+  imports without deleting published context when source archival fails. Adopt
+  owned legacy 0755 roots safely, retain only selected v3 parent context, and
+  retire matching archived evidence. Reclaim crashed native creations and warn
+  once when legacy root access is tightened; fail closed rather than salvage
+  stale legacy evidence behind unreadable native state. Treat transiently
+  missing journals as absence and writer-owned creation stages as busy. Refuse
+  unreadable native catalogues without retiring or cold-replaying a turn. Freeze
+  storage formats and deterministic journal identities: the first durable turn
+  writes session journals, `.pending-turns` and the new canonical history
+  format. Older binaries must not run against that root; rollback requires
+  restoring a backup.
+
+- Add protected host and persistent-subagent native turn descriptors; bind
+  journal ownership append-only for opted-in coordinated native recovery. Fsync
+  native admission/outcome boundaries before effects, fail terminally on
+  poisoned storage, project idempotent interruption evidence without tool
+  replay, and replay exact durable compaction checkpoints without new summary
+  calls. Exclude aborted draft calls from provider repair pairs, account
+  interruptions per operation and suspended work without resuming it, preserve
+  validation/host contract classification, and cache repair projection for long
+  sessions. Preserve every file-fsync effect barrier while avoiding repeated
+  directory fsyncs, immutable-envelope reads and unchanged-journal scans;
+  invalidate cached identity/state on mutations and roll resumed provider
+  suspensions back as unreceipted failures.
+
+- Add explicitly opted-in native turn bindings, minimal final-result seals and
+  indexed evidence matching for host reconciliation, without changing legacy
+  host history policy. Share import/reopen interruption accounting so suspended
+  and last-closed operations retain accurate evidence without replay. Preserve
+  opted-in failed/cancelled/limited native turns without destructive rollback;
+  expose storage-only reconciliation through owned runtime wrappers and require
+  protected host acknowledgement before routed stateless detachment. Canonical
+  dirty-turn adoption uses the owner-held host transaction for coordinated
+  native recovery; custom runtime owners opt in through an explicit
+  reconciliation capability. Private per-run memory completion runtimes expose
+  neither recovery seam.
+
+- Fix public `createConfiguredAgentRuntime` to forward optional legacy
+  `recoverSession` under its ownership lease, enabling existing receipt recovery
+  for embedders.
+
+- Add owner-held, storage-only recovery for coordinated native host turns and
+  manual compaction. Durably admit canonical inputs before dispatch/steering,
+  preserve cancellation and detached-attempt claims, and commit whole matched
+  native turns once through bounded canonical v3 receipts. Read v1/v2 histories
+  without migrating on load. Report interrupted work and wait for a new message;
+  recovery never calls a model, tool, summary or continuation. Bound and drain
+  inactive pending owners without deleting unresolved evidence. Keep private
+  wake bodies, delivery keys and memory-only owner text out of pending inputs;
+  reset and authorized retention clear matching generations. Older binaries must
+  not share upgraded roots; rollback restores a pre-upgrade backup. Keep host
+  enrichment, silent-completion annotations and capture times on live commits.
+  Require explicit runtime ownership before enabling reconciliation, preserve
+  pre-dispatch failure categories and rotate overridden native success to a cold
+  epoch. Publish pending inputs atomically and let poisoned owners remain
+  protected without blocking unrelated draining or reset. Clear torn pending
+  input at known logical reset coordinates and report the count of
+  unattributable remnants instead of silently claiming complete cleanup. Report
+  damaged pending recovery data with repair guidance, not another-send advice,
+  and reject invalid native mutation IDs asynchronously. Store durable markers
+  for interrupted `AskUser` questions, not quoted notice text; the next explicit
+  Web user turn includes interrupted-question and unapplied-message notes.
+  Answer interrupted questions in a new message, never by reviving or
+  replaying the tool. Report admitted messages not confirmed as applied once on
+  recovery; do not replay them, and resend them if still needed.
+
+- Add owner-held canonical native history, strict managed-root authority and
+  ready-only native model-switch publication with measured retained-evidence
+  quotas. Keep pending switches host-only. Publish exact cold replacement epochs
+  without freezing rejected tails,
+  and make reset/retention cleanup restartable through native journals, handoffs
+  and crash storage. Keep unrelated owners progressing and reserve capacity
+  before mutation, including when native victims are busy. Keep configured
+  switching behind the Web-only opt-in; older writers must stay stopped and
+  rollback requires restoring consistent backups. Bootstrap drops vanished
+  pending entries, names damaged artifacts and preserves operational filesystem
+  errors and causes. After root bootstrap, switches can run alongside unrelated
+  active conversations and isolate unreadable sibling history. Settle durable
+  turns under small staging quotas. Admission checks only the current journal
+  header, independently of stored conversation count; aggregate history and
+  staging quotas are checked at commit and retention. Unowned legacy damage does
+  not block new durable conversations, and removed obsolete switch state is not
+  owner damage. Reject guarded projection data without journal host authority
+  and native replacements in deletion intents. Stop retention maintenance if
+  native cleanup cannot regain the root lock; retain failed deletion intents for
+  recovery and prune later free victims only while root ownership remains
+  intact. Isolate pre-publication cleanup to the committing owner and keep
+  foreign cleanup failures diagnostic. Replan around busy victims, keeping
+  markerless ready switches fenced without blocking authority issuance or
+  recovery. Keep daily rollover live at capacity by reusing the held logical
+  claim for older inactive days and preserving mixed-history LRU order; resume
+  interrupted same-owner daily deletion before reserving new history. Share
+  capacity footprints within each root transaction, avoid sibling-claim probes
+  within quotas, and refresh footprints after canonical changes or unlocked
+  native I/O. Finish already-started accepted native references during
+  owner-held recovery without initiating an unstarted switch. Preserve legacy
+  retirement-fence failures on unmarked roots. Ignore unrelated names in
+  pending-turn and model-switch folders; keep damaged entries charged and never
+  delete or evict them, refusing only their owner with `ERR_OWNED_FILE_DAMAGED`.
+  Keep damaged lifecycle intents charged and protected without refusing
+  unrelated conversations.
+
+- Require a host-authorized guarded native header before opt-in v3 writes.
+  Reject old native readers and deletion before torn-tail repair on guarded
+  journals; preserve record bytes, paths and standalone defaults. Canonicalize
+  authority bytes. Validate explicit C/D deletion dispositions on all journals
+  and prevent memory metadata from forging or demoting header authority. Fail
+  older catalogue listing and legacy import closed for roots containing a
+  guarded journal. Require explicit host C/D authority for guarded deletion,
+  separate cancellation context from authority in deletion overloads, and
+  forward guarded retirement options. Keep default session payloads unchanged;
+  require stopped older binaries and backup restoration for rollback.
+
+- Add opt-in native evidence projection, structured handoff proposals, explicit
+  context budgets, no-tools summary production and preserving session
+  detachment. Keep default session payloads unchanged; native session state is
+  not reused across models. Require stopping older writers before opting into v3
+  writes.
+
+- Add opt-in native current-handle authority and inherited request projections,
+  preserving predecessor evidence through composed compaction and refusing
+  cached-handoff budget overruns without re-summarizing. Keep checkpoint
+  handoffs reusable across successive switches within the same frozen budget,
+  without carrying suffix evidence again after exact composed compaction. Pin
+  accepted handoff identity and the native root; summarize inherited prefixes
+  before retaining current context and keep inherited coverage through later
+  compactions without a projection. Reject malformed projection identities
+  before admission and uncoordinated terminal recovery before journal repair.
+  Let detached route resolvers select their own native roots. Existing
+  configured hosts remain unchanged unless opted in.
+
+- Add claim-only provider preparation leases that retain one conversation owner
+  through native switch storage and transfer it once to ready turn admission.
+  Keep preparation owned when reconciliation is unavailable, allowing validation
+  failures to be corrected before incoming admission. Existing configured
+  execution remains unchanged.
+
+- Add opt-in native dispatch preparation with resolved tool declarations and
+  single-use resource leases, without changing existing session paths. Keep
+  preparation inert and direct/routed preparation reusable after invalid
+  binding; normalize routed authentication failures and settle cleanup after
+  rejection. Prepared dispatches remain valid while their abort signal and owner
+  remain valid, requiring explicit unused-lease cleanup. Use ordinary provider
+  authentication on each actual call, including OAuth refresh and credential
+  persistence through the original shared store; do not pin accounts or record
+  account provenance. Refuse non-persisting refresh, preserve late-bound
+  OpenCode session attribution, reserve start time before admission and honor
+  routed start allowances and post-admission reserves. Keep evidence filesystem
+  failures generic and materialized chain capture bounded. Default runs are
+  unchanged.
+
+- Add reusable claim-and-permit-held host preparation, pinned no-tools
+  producers, complete read-only chain capture and persisted
+  frozen-budget/artifact access. Keep preparation inert and existing
+  configurations unchanged unless opted in.
+
+- Prepare bounded, ownership-checked model-switch payloads, immutable handoff
+  artifacts and durable summary-attempt admission without migrating managed
+  histories during preparation.
+
+- Account model-switch storage and durable capacity plans in managed-history
+  quotas under real conversation ownership. Protect pending switch evidence from
+  ordinary mutation/retention and report long conversation IDs as unsupported
+  switch storage without changing existing cold replay behavior. Validate
+  storage owners and pending checks transactionally; preserve switching owners
+  during logical reset and inactive fence cleanup. Avoid charging published
+  state, fence bytes or accepted artifact capacity twice, reconcile provisional
+  reservations, and report physical history bytes separately. Retain Windows
+  mode exemptions. Forward guarded retirement authority through chained
+  runtimes, fail closed when pinned switch storage disappears, and reclaim
+  superseded states after durable replacement. Reuse canonical snapshots and
+  durable cold reservations on retry; protect unreadable and same-owner
+  retention victims and replan after unlocked native I/O. Charge only enrolled
+  journals, preserve switched-away references and unknown header copies, verify
+  torn bytes under writer ownership, and normalize runtime/bridge session roots.
+
+- Add durable prepared model-switch producer orchestration with explicit-message
+  billing generations, pending-message accounting and ready-only incoming
+  admission under the Web-only opt-in. Preflight inherited-prefix compaction and
+  capacity before intent publication. Preserve ordinary cancellation continuity
+  after preparation selects fallback; skip unavailable outgoing producers
+  without billing and distinguish native capture capacity and retryable root
+  contention from generic failures. Recover after canonical publication and
+  retain committed results across producer cleanup failures; refuse
+  later-message budget overflow before further summary billing. Preserve
+  consumed-message guards while abandoned switch billing states remain retained;
+  later completed switches collect them, and consumed redeliveries are rejected
+  before advancing another message's billing state.
+
+- Store opt-in Web model-switch conversations in a single-journal format: one
+  current native journal, one durable handoff and the latest switch receipt,
+  with no epoch chain. Create the target journal, publish the binding, handoff
+  and receipt, then retire the outgoing journal; consecutive same-model turns
+  keep the current journal and forget only the advisory warm mapping until owned
+  admission. Every model change, including returns, capacity and lost-journal
+  cases, needs a structured handoff: outgoing summary, then the previously
+  validated summary plus later history, then incoming summary. Later history
+  alone is not a handoff, and native session state is never reused across
+  models. Stream switch evidence from the journal, retaining work since the last
+  compaction checkpoint and genuinely unresolved work; journal size alone does
+  not refuse a switch, and outcome-unknown tool calls always stay in the ledger.
+  Let an explicit source-model Web message cancel a pending switch storage-only,
+  without a summary call; retrying a pending switch with new messages has no
+  lifetime message-count limit. Refuse a third model as `handoff_pending`.
+  Recover deleted, moved or partially restored current journals through the
+  durable cold path, answer once from conversation history, warn
+  `degraded_native_context` once and continue warm. Losing the whole session
+  folder recovers on the next message; switches with lost journals use the usual
+  summary handoff. Preserve unreadable journals and refuse them as
+  `native_journal_unreadable`, never as missing. Read pending switches
+  containing earlier source account metadata.
+
+- Add OFF-default Web-only durable model switching through
+  `runtime.session.modelSwitch.enabled`, requiring explicit continuous sessions
+  and durable session storage. Persisted Web message IDs bound summary billing;
+  pending messages never replay, and wrappers preserve identities across
+  redelivery and forward owned preparation. Guarded model changes without
+  persisted identities fail closed, and delivery identities require the Web
+  source. Every durable-history user upgrades one way: the first durable turn
+  rewrites canonical history as v3, with or without native Pi storage or
+  switching. Stop all writers and back up canonical history and any native root
+  first; rollback requires restoring the consistent backup. Keep no-ID turns on
+  never-upgraded conversations on the original cold-replay path. Native no-ID
+  wakes inherit the current durable model, not a different base or sticky
+  selection, including declared no-ID requests and wakes after refused switches;
+  drop sticky effort and context overrides, retaining the thread's 1M choice
+  only where the current model supports it. Existing native conversations retain
+  their durable model after `runtime.model` changes until a persisted Web
+  message selects the new model. Keep saved Web wake routes when switching is
+  off or history is ordinary. Persisted-ID Web turns from the first message and
+  no-ID native wakes stay primary-only: a failure waits for the next message
+  rather than starting a backup. Non-Web and no-ID turns without native state
+  keep fallbacks; ordinary billing caps and recovery are unchanged. Same-model
+  wakes use the current journal without switch billing; refuse unsupported
+  native dispatch fallbacks. Cancel conversation-gate waiters without root-wide
+  blocking or nested self-waits; detached same-conversation work may receive
+  retryable `native_switch_busy`. Bootstrap recovers torn root-marker proposals
+  and unreadable sibling history, settles interrupted not-yet-imported legacy Pi
+  turns, and reports another owner's damaged recovery data as non-retryable
+  `native_switch_damaged` without a drain. Report unreadable pending journals
+  and completed handoffs clearly; preserve detached-load cancellation and
+  distinguish own-journal damage from absence without scanning unrelated
+  journals. Show plain-language `degraded_native_context` warnings in Web
+  activity only on the recovering turn. Include an operator guide with
+  enablement, restore-backup rollback, A1–A4 observable acceptance evidence,
+  warning/refusal semantics and limits. Preserve native evidence during
+  manual-compaction stale-map cleanup; only owned current-epoch, reset or
+  retention operations physically delete it. IDs over 512 characters bypass
+  switch preparation, including with the option OFF, without changing the native
+  host-contract rejection.
+
+- Reclaim history claims and active markers when their recorded process
+  stable v2 incarnation no longer owns a reused PID. Use boot UUIDs and UTC
+  process starts on macOS, and boot UUIDs/start ticks on Linux; bound macOS
+  probes to five seconds. Keep v1, unknown, unavailable and other-platform
+  identity PID-only. Cache per owner/wait and preserve live ownership; torn
+  markers remain PID-only.
+  Stop every older writer before upgrading; legacy coordination files remain
+  readable, but pre-upgrade binaries cannot parse the new marker contents.
+
+- Refuse explicit reset of damaged canonical, coordination, pending recovery,
+  native-journal or billing evidence with non-retryable, file-naming repair
+  guidance. Ignore recovery generations removed during unlocked preflight, and
+  preserve damaged rollover members identified by their healthy logical fences.
+  Preserve the evidence and keep damaged billing redelivery blocked
+  before paid work. Document stopped-writer repair and its double-billing risk;
+  reset does not attempt online repair or reconstruct lost native enrollment.
+
+- Fix admitted cancellation accounting when a history coordinator aborts
+  synchronously, while leaving custom-store cancellations before provider start
+  without an account. Release exclusive history ownership when posted-reply
+  delivery loading fails, preserving the original failure.
+
+- Fix cancellation of contended history admission, exclusive turns and manual
+  compaction without admitting the waiting input or calling a provider. Include
+  binding/attachment preflight cancellation and app history wrappers; preserve
+  cancellation accounts for already-admitted turns. Preserve predecessor
+  ordering, release raced ownership and keep started publication, reset and
+  drain cleanup non-cancellable. Give incomplete writes stable retryable busy
+  errors and preserve permission-denied temp cleanup errors.
+
+- Fix isolation of damaged conversation locks, active markers and dirty fences,
+  keeping them charged and protected without refusing unrelated conversations. Stop creating redundant conversation-shard locks
+  while preserving older writers' files. Reclaim owned torn markers and fence
+  temps after writer death, preserve operational filesystem errors, and name
+  damaged quota blockers. Document stopped-writer recovery for shared
+  coordination.
+
+- Fix duplicate file-operation lists when reusing a split-turn compaction
+  summary.
+
+- Fix empty Pi request-retry budgets to retain the default retries.
+
+- Fix `piMaxRetries: 0` to disable both automatic request-retry layers, while
+  preserving the default request retry budget.
+
+- Fix loss of the previous compaction summary when splitting the first retained
+  turn.
+
+- Fix one stray file (for example `.DS_Store`) or one damaged file in the Pi
+  session folder breaking every conversation. Unrelated entries are ignored and
+  never deleted; a damaged file of unknown ownership blocks only a conversation
+  whose own session file is missing, with `native_journal_unreadable`.
+
+- Fix one stray or damaged file in the conversation history or legacy session
+  folder stopping every conversation. Ignore unrelated names and preserve
+  damaged entries (empty, malformed, wrong permissions or hard-linked), charging
+  them against storage limits and refusing only their own conversation.
+  Cancelling a native turn also stops its wait for a session lock held by
+  another process. Set aside truncated conversation history unchanged as
+  `<file>.damaged-<n>` instead of overwriting it, with a
+  `conversation_history_set_aside` warning.
+
+- Fix Pi dispatch evidence to stay monotonic for tool admission and live input,
+  including prepared turns, early failures and thrown cleanup errors. Stop
+  ordinary retries and backups once Pi yields a live input, even if it is later
+  removed unconsumed; only never-yielded input transfers. Count a tool reaching
+  admission conservatively even when a hook blocks its execution.
+
+- Fix loss of earlier conversation and bounded tool history in ordinary
+  warm-turn retries and backups. Stop failover with
+  `detached_context_unavailable` if canonical history cannot be loaded, and keep
+  detached identities private even when side effects settle during detachment.
+  Configuring a fallback consents to history sharing; prepared native dispatch
+  stays primary-only. Do not announce failover when cancellation settles during
+  detached history loading.
+
+- Fix managed runtime reuse for flat npm installs with shared hoisted
+  dependencies, so subsequent starts use the warm verification path.
+
+- Fix newly initialized BuJo memory to start without a manual rebuild by
+  publishing its replay authority before the managed index. Keep incomplete
+  initialization and missing historical authority fail-closed.
+
+- Fix slow exact managed-runtime preparation with bounded filesystem work
+  and invocation-local source verification reuse. Show preparation progress
+  in `mono-agent start` and `mono-agent web start`, wait up to 30 minutes for
+  a proven live installer without interrupting it, and safely reclaim up to
+  two abandoned staging trees per preparation. Keep ownership handoffs waiting,
+  preserve changed cleanup containers across retries, and throttle long waits.
+
+- Fix fallback retries and backup models to run under a fresh provider
+  attribution id instead of the primary's session (including the OpenCode
+  `x-opencode-session` header), and withhold the provider session id and
+  recovery receipt from every retry or backup result, not only successes.
+
+- Fix fallback routing to never re-run tools: after an attempt started a tool
+  or consumed a live input, no same-model retry or backup runs. The run ends
+  with that failure and a `provider_failover_blocked` runtime warning naming
+  the reason.
+
+- Fix empty Pi replies after tool use with one same-session, tools-disabled
+  finalization request; keep reasoning private and presentation attachments
+  additive to normal reply text.
+
+- Fix the `sharp` dependency vulnerability across the agent runtime,
+  documentation and marketing sites.
+
+- Fix the MCP SDK OAuth credential vulnerability across the workspace
+  and the web console.
+
+- Fix dependency vulnerabilities in `compression`, `proxy-addr` and
+  `source-map-js` across the web console, documentation and marketing sites.
+
+- Fix `WebFetch` to reject access challenges and empty URL/title-only evidence
+  across extraction backends, and let automatic rendering recover total HTML
+  parser failures without bypassing rate limits or access controls.
+
+- Keep answer text before reply-presentation tools in the final reply across
+  channels, without repeating it in the web console’s settled Activity.
+
+- Fix provider readiness probes accepting premature or context-limited output
+  as successful.
+
+- Add independent default-off BuJo intention capture, conservative automatic
+  expiry and bounded deliberate recency flags. Keep supported state changes as
+  superseded history; exclude all dated and completed/abandoned notes from
+  automatic context after reviewed enablement, without a schema migration.
+  Validate intention-policy boundaries, preserve supported ends when omitted,
+  keep deliberate fact sheets current and deny recency to invalid recording
+  instants.
+
+- Add explicit BuJo `memory curate prepare --semantic-review` for reviewed
+  legacy note/event and label retyping with backup/restore, without invented
+  attribution or dates.
+
+- Add an opt-in private BuJo evaluation mode with external owner-only inputs and
+  disposable replay stores, blinded label-only review, aggregate paired
+  confidence intervals and code-only failures. Keep fictional benchmarks
+  unchanged and refuse private evaluation in CI. Refuse SDK logging controls,
+  embedding redirects and replaced/untrusted ancestors, including ACL grants or
+  unknown ACL metadata across the full canonical ancestry; retain harmless
+  verified deny-only ACLs on higher ancestors and report daily yields as point
+  estimates without confidence intervals. Use an explicitly selected Pi auth
+  store and owner-private workspace for private judges; check hosted credential
+  availability before snapshot indexing and report distinct code-only setup,
+  auth, runtime and output errors. Bound judging with concurrent, deduplicated
+  calls, transient-only retries and numeric progress. Refuse unsafe Pi auth
+  files and writable/foreign auth parents, preserving budget-exhaustion codes
+  when recall wrappers swallow reservation failures. Bound retrieval replay with
+  conservative UTC-day snapshots and volatile shared embedding results; meter
+  only real embedding calls, count cache hits separately and expose content-free
+  private progress with a specific budget-exhaustion code. Preserve cold replay
+  service state across rebuilds and leave present diagnostics/capture chronology
+  intact.
+
+- Fix stale graph-expanded recall after memory writes, including when a
+  pre-write search finishes afterward, without discarding pending invocation
+  receipts.
+
+- Add default-off BuJo `memory.profile.enabled` for an embedding-independent,
+  600-code-point owner profile. Suppress unchanged automatic context on retained
+  sessions using invocation receipts across isolated triggers, continuations and
+  Remember writes; honor instant-aware profile expiry. Add the read-only
+  `memory profile show` inspection view. Finish shutdown even when a
+  recall-context reset hook fails.
+
+- Keep memory recall and consolidation failure warnings content-free with
+  stable codes instead of exception text, including when memory opt-ins are off.
+
+- Add opt-in BuJo `tools.conversationSearch.datedSnippets` for owner-web
+  `SearchConversations` message-date and role filters, bounded dated evidence
+  and console links. Keep legacy search, the console UI and Telegram unchanged.
+  Return stable search codes for malformed rich MCP arguments without validation
+  diagnostics, including unavailable Telegram and flag-off requests, while
+  preserving legacy SDK validation responses when rich search is unavailable.
+
+- Fix sandbox-off and omitted-policy subprocesses to run directly on the host
+  when no ProcessJobs roots require protection; report retained-root protection
+  truthfully and distinguish confirmed sandbox denials from ordinary permission
+  or command failures.
+
 - Fix process-job store reopening after an owner crash during an atomic write,
   preserving committed records and removing verified replacement residue.
 
@@ -22,11 +1776,10 @@
 - Fix the web model picker to fit the available screen space, with denser
   provider and thinking controls and always-visible context and close actions.
 
-- Update Pi to 0.99.2: Anthropic requests no longer fail on strict tool
-  schemas that use keywords such as `minimum`/`maximum`, and providers back off
-  instead of retrying immediately on an unparseable `Retry-After` date.
-  Anthropic workload identity federation settings are reported as ambient
-  evidence, not a verified credential.
+- Keep Anthropic requests working with strict tool schemas using keywords such
+  as `minimum`/`maximum`, and make providers back off rather than retry
+  immediately on an unparseable `Retry-After` date. Report Anthropic workload
+  identity federation settings as ambient evidence, not a verified credential.
 
 - Let authenticated console restarts validate and apply edited startup inputs
   on supervised workers, keeping the old worker online on invalid inputs or

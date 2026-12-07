@@ -15,6 +15,7 @@ import {
   declaredInternalPackageClosure,
   declaredInternalPackageNames,
   parsePackedConsumerArgs,
+  verifyPackedHostTypes,
 } from "../verify-packed-consumer.mjs";
 import {
   parsePackedSmokeArgs,
@@ -43,6 +44,25 @@ describe("packed consumer verification", () => {
     expect(() => assertMinimumNodeRuntime("24.15.0")).not.toThrow();
     expect(() => assertMinimumNodeRuntime("24.14.0")).toThrow(/must run on Node\.js 24\.15\.0/u);
     expect(() => assertMinimumNodeRuntime("24.0.0")).toThrow(/current Node\.js is 24\.0\.0/u);
+  });
+
+  test.each([false, true])("checks app declarations only in an app-reachable installed consumer (app=%s)", (includeApp) => {
+    const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), "packed-app-declarations-"));
+    temporaryDirectories.push(consumerDir);
+    fs.mkdirSync(path.join(consumerDir, "host-type-output"));
+    fs.writeFileSync(path.join(consumerDir, "host-type-output/host-types-only.js"), "export {};\n");
+    if (includeApp) {
+      const installedApp = path.join(consumerDir, "node_modules/@mono-agent/app");
+      fs.mkdirSync(installedApp, { recursive: true });
+      fs.writeFileSync(path.join(installedApp, "package.json"), "{}\n");
+    }
+    let compilerArgs;
+    verifyPackedHostTypes(consumerDir, (_command, args) => {
+      compilerArgs = args;
+      return { status: 0 };
+    });
+    expect(compilerArgs).toEqual(expect.arrayContaining(["host-contract.ts", "host-types-only.ts", "engine-contract.ts"]));
+    expect(compilerArgs.includes("app-contract.ts")).toBe(includeApp);
   });
 
   test("builds a deterministic all-tarball consumer manifest", () => {
@@ -123,9 +143,35 @@ describe("packed consumer verification", () => {
     ]);
   });
 
+  test("ships four concrete host entrypoints without a forwarding package", () => {
+    const runtime = JSON.parse(fs.readFileSync(new URL("../../../packages/turn/package.json", import.meta.url), "utf8"));
+    for (const [subpath, file] of [["host", "index"], ["host/config", "config"], ["host/types", "types"], ["host/sandbox", "sandbox/index"]]) {
+      expect(runtime.exports[`./${subpath}`]).toEqual({ types: `./dist/host/${file}.d.ts`, default: `./dist/host/${file}.js` });
+      expect(Object.keys(runtime.exports[`./${subpath}`])).toEqual(["types", "default"]);
+    }
+    expect(runtime.files).toContain("dist/**/*.mjs");
+    expect(runtime.dependencies).not.toHaveProperty("@mono-agent/runtime-adapter");
+    expect(fs.existsSync(new URL("../../../packages/runtime-adapter", import.meta.url))).toBe(false);
+  });
+
+  test("ships exactly three engine entrypoints from runtime, excluding engine tests", () => {
+    const runtime = JSON.parse(fs.readFileSync(new URL("../../../packages/turn/package.json", import.meta.url), "utf8"));
+    const expected = ["./engine", "./engine/sessions.js", "./engine/owned-fs.js"];
+    expect(Object.keys(runtime.exports).filter((key) => key.startsWith("./engine"))).toEqual(expected);
+    for (const [subpath, file] of [["engine", "index"], ["engine/sessions.js", "sessions"], ["engine/owned-fs.js", "owned-fs"]]) {
+      expect(runtime.exports[`./${subpath}`]).toEqual({ types: `./dist/engine/${file}.d.ts`, default: `./dist/engine/${file}.js` });
+      expect(Object.keys(runtime.exports[`./${subpath}`])).toEqual(["types", "default"]);
+    }
+    expect(runtime.files).toContain("!dist/**/__tests__/**");
+    for (const entry of [...Object.values(runtime.exports), ...Object.values(runtime.imports)]) {
+      expect(entry.types).toMatch(/^\.\/dist\//);
+      expect(entry.default).toMatch(/^\.\/dist\//);
+    }
+  });
+
   test("keeps provider interoperability on the runtime-owned public boundary", async () => {
     const runtimeManifestUrl = new URL(
-      "../../../packages/agent-runtime/package.json",
+      "../../../packages/turn/package.json",
       import.meta.url,
     );
     const runtime = JSON.parse(fs.readFileSync(runtimeManifestUrl, "utf8"));
@@ -146,23 +192,23 @@ describe("packed consumer verification", () => {
     );
 
     expect(consumer.dependencies).toEqual({
-      "@mono-agent/agent-runtime": "file:/tmp/mono-agent-agent-runtime.tgz",
+      "@mono-agent/turn": "file:/tmp/mono-agent-agent-runtime.tgz",
     });
     expect(consumer.dependencies).not.toHaveProperty("@earendil-works/pi-ai");
     expect(consumer.dependencies).not.toHaveProperty("@earendil-works/pi-agent-core");
     expect(runtime.dependencies).toMatchObject({
-      "@earendil-works/pi-ai": "0.99.2",
-      "@earendil-works/pi-agent-core": "0.99.2",
+      "@earendil-works/pi-ai": "1.6.0",
+      "@earendil-works/pi-agent-core": "1.6.0",
     });
+    expect(runtime.dependencies).not.toHaveProperty("@mono-agent/engine");
+    expect(fs.existsSync(new URL("../../../packages/engine", import.meta.url))).toBe(false);
 
     const packedImports = publicExportSpecifiers(runtime.name, runtime);
-    expect(packedImports).toEqual(expect.arrayContaining([
-      "@mono-agent/agent-runtime",
-      "@mono-agent/agent-runtime/ai",
-      // The Codex app-server client survives the runtime-bridge removal: it
-      // backs `tools.web.search.backend: "codex"` and must stay published.
-      "@mono-agent/agent-runtime/ai/providers/codex/app-server-client.js",
-    ]));
+    expect(packedImports.sort()).toEqual([
+      "@mono-agent/turn", "@mono-agent/turn/ai", "@mono-agent/turn/agent", "@mono-agent/turn/tools",
+      "@mono-agent/turn/host", "@mono-agent/turn/host/config", "@mono-agent/turn/host/types", "@mono-agent/turn/host/sandbox",
+      "@mono-agent/turn/engine", "@mono-agent/turn/engine/sessions.js", "@mono-agent/turn/engine/owned-fs.js",
+    ].sort());
 
     const ai = await import(publicRuntimeExportUrl(runtimeManifestUrl, runtime, "./ai"));
     for (const exportName of [
@@ -194,11 +240,9 @@ describe("packed consumer verification", () => {
     const codexClient = await import(publicRuntimeExportUrl(
       runtimeManifestUrl,
       runtime,
-      "./ai/providers/codex/app-server-client.js",
+      "./ai",
     ));
-    // The Codex runtime bridge is gone, but this client still backs
-    // `tools.web.search.backend: "codex"`, so the packed subpath must import.
-    expect(Object.keys(codexClient).length).toBeGreaterThan(0);
+    expect(codexClient.createCodexAppServerClient).toBeTypeOf("function");
   });
 
   test("derives the complete declared internal dependency closure", () => {
@@ -305,31 +349,36 @@ describe("packed consumer verification", () => {
     ).not.toThrow();
   });
 
+  test("does not resolve development-only Pi from the packed app", () => {
+    const fixture = packedDependencyFixture({ rootPiVersion: "0.80.8", nestedRuntimePiVersion: "1.6.0" });
+    expect(() => assertPackedDependencyResolution(fixture.consumerDir, fixture.packages)).not.toThrow();
+  });
+
   test("rejects an incompatible host Pi copy that rewires Pi Agent Core", () => {
     const fixture = packedDependencyFixture({
       rootPiVersion: "0.80.8",
       nestedCorePiVersion: null,
-      nestedRuntimePiVersion: "0.99.2",
+      nestedRuntimePiVersion: "1.6.0",
     });
     const runtimePackages = fixture.packages.filter(
-      (pkg) => pkg.name === "@mono-agent/agent-runtime",
+      (pkg) => pkg.name === "@mono-agent/turn",
     );
 
     expect(runtimePackages).toHaveLength(1);
     expect(() =>
       assertPackedDependencyResolution(fixture.consumerDir, runtimePackages),
     ).toThrow(
-      "Packed consumer resolved @earendil-works/pi-ai@0.80.8 from @earendil-works/pi-agent-core@0.99.2; expected 0.99.2",
+      "Packed consumer resolved @earendil-works/pi-ai@0.80.8 from @earendil-works/pi-agent-core@1.6.0; expected 1.6.0",
     );
   });
 
   test("rejects a packed manifest that can float to a newer Pi runtime", () => {
-    const fixture = packedDependencyFixture({ appPiRange: "^0.99.2" });
+    const fixture = packedDependencyFixture({ runtimePiRange: "^1.6.0" });
 
     expect(() =>
       assertPackedDependencyResolution(fixture.consumerDir, fixture.packages),
     ).toThrow(
-      /Packed @mono-agent\/agent-app dependencies\.@earendil-works\/pi-ai must remain 0\.99\.2; found \^0\.99\.2/u,
+      /Packed @mono-agent\/turn dependencies\.@earendil-works\/pi-ai must remain 1\.6\.0; found \^1\.6\.0/u,
     );
   });
 
@@ -339,39 +388,40 @@ describe("packed consumer verification", () => {
     expect(() =>
       assertPackedDependencyResolution(fixture.consumerDir, fixture.packages),
     ).toThrow(
-      /resolved @earendil-works\/pi-ai@0\.80\.8 from @earendil-works\/pi-agent-core@0\.99\.2; expected 0\.99\.2/u,
+      /resolved @earendil-works\/pi-ai@0\.80\.8 from @earendil-works\/pi-agent-core@1\.6\.0; expected 1\.6\.0/u,
     );
   });
 
 });
 
 function packedDependencyFixture({
-  appPiRange = "0.99.2",
-  nestedCorePiVersion = "0.99.2",
+  runtimePiRange = "1.6.0",
+  nestedCorePiVersion = "1.6.0",
   nestedRuntimePiVersion,
-  rootPiVersion = "0.99.2",
+  rootPiVersion = "1.6.0",
 } = {}) {
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), "packed-dependency-policy-"));
   temporaryDirectories.push(consumerDir);
   const modulesDir = path.join(consumerDir, "node_modules");
 
   writePackage(modulesDir, {
-    name: "@mono-agent/agent-app",
+    name: "@mono-agent/app",
     version: "1.2.3",
-    dependencies: { "@earendil-works/pi-ai": appPiRange },
+    dependencies: { "@mono-agent/turn": "1.2.3" },
+    devDependencies: { "@earendil-works/pi-ai": "1.6.0" },
   });
   const runtimeDir = writePackage(modulesDir, {
-    name: "@mono-agent/agent-runtime",
+    name: "@mono-agent/turn",
     version: "1.2.3",
     dependencies: {
-      "@earendil-works/pi-agent-core": "0.99.2",
-      "@earendil-works/pi-ai": "0.99.2",
+      "@earendil-works/pi-agent-core": "1.6.0",
+      "@earendil-works/pi-ai": runtimePiRange,
     },
   });
   const coreDir = writePackage(modulesDir, {
     name: "@earendil-works/pi-agent-core",
-    version: "0.99.2",
-    dependencies: { "@earendil-works/pi-ai": "^0.99.2" },
+    version: "1.6.0",
+    dependencies: { "@earendil-works/pi-ai": "^1.6.0" },
   });
   writePackage(modulesDir, {
     name: "@earendil-works/pi-ai",
@@ -394,17 +444,18 @@ function packedDependencyFixture({
     consumerDir,
     packages: [
       {
-        name: "@mono-agent/agent-app",
+        name: "@mono-agent/app",
         packageJson: {
-          dependencies: { "@earendil-works/pi-ai": "0.99.2" },
+          dependencies: { "@mono-agent/turn": "1.2.3" },
+          devDependencies: { "@earendil-works/pi-ai": "1.6.0" },
         },
       },
       {
-        name: "@mono-agent/agent-runtime",
+        name: "@mono-agent/turn",
         packageJson: {
           dependencies: {
-            "@earendil-works/pi-agent-core": "0.99.2",
-            "@earendil-works/pi-ai": "0.99.2",
+            "@earendil-works/pi-agent-core": "1.6.0",
+            "@earendil-works/pi-ai": "1.6.0",
           },
         },
       },

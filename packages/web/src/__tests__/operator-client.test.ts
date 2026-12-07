@@ -7,7 +7,7 @@ import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
   MAX_INFO_PROVIDER_ID_BYTES,
   MAX_INFO_PROVIDER_ITEMS,
-} from "@mono-agent/agent-contracts";
+} from "@mono-agent/contracts";
 
 import { OperatorClient } from "../operator-client.js";
 import { fakeProcessJob } from "./helpers.js";
@@ -45,13 +45,13 @@ const replyPartOutcomes = [{
 }];
 
 describe("OperatorClient", () => {
-  it("fails closed on missing/malformed restart capability and preserves verified keyed support", async () => {
+  it("fails closed on missing/malformed restart capability and preserves verified keyless support", async () => {
     for (const capability of [undefined, null, {}, { supported: "true" }, { supported: true, reason: "unexpected" }, { supported: true, url: "http://elsewhere" }]) {
-      const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", apiKey: "key",
+      const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui",
         fetchImpl: async () => Response.json({ schema: 1, pid: 123, capabilities: { restart: capability } }) });
       expect((await client.info()).restart.supported).toBe(false);
     }
-    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", apiKey: "key",
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui",
       fetchImpl: async () => Response.json({ schema: 1, pid: 123, capabilities: { restart: { supported: true } } }) });
     expect((await client.info()).restart).toEqual({ supported: true });
   });
@@ -59,7 +59,7 @@ describe("OperatorClient", () => {
   it("bounds restart responses and treats unknown outcomes as ambiguous, not refused", async () => {
     const calls: string[] = [];
     let response = Response.json({ operation: { id: "op-1" }, process: { pid: 123, startedAt: "2026-09-23T10:00:00.000Z" } }, { status: 202 });
-    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", apiKey: "key",
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui",
       fetchImpl: (async (input, init) => { calls.push(String(input)); expect(init?.body).toBe("{}"); return response; }) as typeof fetch });
     await expect(client.restart()).resolves.toEqual({ kind: "accepted", operationId: "op-1", pid: 123 });
     response = Response.json({ operation: { id: "op-1" }, error: { code: "restart_in_progress" } }, { status: 409 });
@@ -72,6 +72,25 @@ describe("OperatorClient", () => {
     await expect(client.restart()).rejects.toMatchObject({ code: "restart_unconfirmed" });
     expect(calls).toEqual(Array(5).fill("http://127.0.0.1:1234/gui/v1/restart"));
   });
+  it("carries bounded settled manual failure accounting and rejects prose fields", async () => {
+    const accounting = { version: 2, usageIncluded: false, requests: [{ requestId: "fictional:1", model: "faux:summary", status: "rejected", providerInvoked: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }] };
+    let invalid = false;
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234", fetchImpl: async () => Response.json({ status: "failed", trigger: "manual", operationId: "fictional", accounting: invalid ? { ...accounting, summary: "Do not expose prose" } : accounting }) });
+    await expect(client.compactConversation("fictional")).resolves.toMatchObject({ status: "failed", accounting });
+    invalid = true;
+    await expect(client.compactConversation("fictional")).rejects.toMatchObject({ code: "invalid_compaction_response" });
+  });
+
+  it("keeps a future manual compaction reason neutral without leaking provider text", async () => {
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234", fetchImpl: async () => Response.json({
+      status: "failed", trigger: "manual", operationId: "fictional", reason: "unknown_future_code",
+      httpStatus: 502, message: "Fictional unsafe provider text",
+    }) });
+    await expect(client.compactConversation("fictional")).resolves.toEqual({
+      status: "failed", trigger: "manual", operationId: "fictional", tokenCountsExact: false,
+    });
+  });
+
   it("feature-detects v1 manual compaction and posts only the exact conversation", async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", apiKey: "fixture", fetchImpl: (async (input, init) => {
@@ -421,7 +440,7 @@ describe("OperatorClient", () => {
     });
     await expect(client.info()).resolves.toEqual({
       schema: 1,
-      restart: { supported: false, reason: "Agent restart requires a configured operator API key." },
+      restart: { supported: false, reason: "Agent restart needs a verified process identity." },
       label: "Agent",
       model: "p/m",
       effort: "high",
@@ -789,10 +808,10 @@ describe("OperatorClient", () => {
     });
   });
 
-  it("waits for a live-input settlement beyond the parser headers timeout", async () => {
+  it.each(["live-input", "compaction"])("waits for %s beyond the parser headers timeout", async (operation) => {
     const server = createServer((request, response) => {
       request.resume();
-      const settle = setTimeout(() => response.end(JSON.stringify({ status: "applied", runId: "run-1" })), 1_500);
+      const settle = setTimeout(() => response.end(JSON.stringify(operation === "compaction" ? { status: "succeeded", trigger: "manual", operationId: "long-compaction" } : { status: "applied", runId: "run-1" })), 1_500);
       response.once("close", () => clearTimeout(settle));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -809,7 +828,9 @@ describe("OperatorClient", () => {
     ));
     try {
       const client = new OperatorClient({ baseUrl: `http://127.0.0.1:${String(port)}` });
-      await expect(client.liveInput({
+      if (operation === "compaction") {
+        await expect(client.compactConversation("web:thread")).resolves.toMatchObject({ status: "succeeded", operationId: "long-compaction" });
+      } else await expect(client.liveInput({
         conversationId: "web:thread",
         id: "input-1",
         text: "Guide",
@@ -1150,4 +1171,26 @@ it.each([false, true])("validates usage projection at the HTTP boundary (refresh
   expect(JSON.stringify(headers)).toContain("fixture-key");
   invalid = true;
   await expect(refresh ? client.refreshProviderUsage() : client.providerUsage()).rejects.toThrow("Invalid provider usage projection");
+});
+
+it("negotiates and strictly bounds local quota history/clear without snapshot fallback", async () => {
+  const range = { from: "2026-10-24T00:00:00.000Z", to: "2026-10-27T00:00:00.000Z", bucket: "day" as const, timeZone: "Europe/Berlin" };
+  const history = { schema: "mono-agent.provider-usage-history.v1", ...range, retentionDays: 90, storage: "ready", providers: [] };
+  const requests: Array<{ url: string; method: string | undefined }> = [];
+  let response: unknown = history;
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl: (async (url, init) => {
+    requests.push({ url: String(url), method: init?.method });
+    if (String(url).endsWith("/v1/info")) return Response.json({ schema: 1, label: "Fictional agent", models: [], capabilities: { providerUsage: { version: 1, history: { version: 1, clear: true } } } });
+    return Response.json(init?.method === "DELETE" ? {} : response);
+  }) as typeof fetch });
+  expect((await client.info()).supportsProviderUsageHistory).toBe(true);
+  expect((await client.info()).supportsProviderUsageHistoryClear).toBe(true);
+  expect(await client.providerUsageHistory(range)).toEqual(history);
+  expect(requests.at(-1)?.url).toContain("timeZone=Europe%2FBerlin");
+  await client.clearProviderUsageHistory("anthropic"); expect(requests.at(-1)).toMatchObject({ method: "DELETE", url: expect.stringContaining("provider=anthropic") });
+  response = { ...history, accountId: "fictional-private-account" };
+  await expect(client.providerUsageHistory(range)).rejects.toMatchObject({ code: "operator_provider_usage_history_invalid" });
+  response = { ...history, extra: "x".repeat(2 * 1024 * 1024) };
+  await expect(client.providerUsageHistory(range)).rejects.toMatchObject({ code: "operator_provider_usage_history_too_large" });
+  expect(requests.every(r => r.url.includes("/provider-usage/history") || r.url.endsWith("/v1/info"))).toBe(true);
 });

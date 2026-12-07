@@ -24,12 +24,32 @@ minimumReleaseAge: 0
 # Security floors for production transitive ranges. Keep these exact so the
 # advisory gate and every packed consumer resolve the reviewed fixed versions.
 overrides:
+  undici: 8.12.2
+  body-parser: 2.4.0
+  zod: 4.6.6
   '@xmldom/xmldom': 0.9.12
+  '@modelcontextprotocol/sdk': 1.32.1
   fast-uri: 3.1.7
   ip-address: 10.3.1
   protobufjs: 7.6.5
-  sharp: 0.35.4
-  ws: 8.21.1
+  proxy-addr: 2.0.8
+  sharp: 0.35.5
+  source-map-js: 1.2.2
+  cross-spawn: 7.1.2
+  ws: 8.23.1
+
+# Legacy remark declarations import unified without declaring the dependency.
+# Keep their types on v9 when another workspace package uses modern unified.
+packageExtensions:
+  'remark-parse@9.0.0':
+    dependencies:
+      unified: 9.2.2
+  'remark-gfm@1.0.0':
+    dependencies:
+      unified: 9.2.2
+  'remark-stringify@9.0.1':
+    dependencies:
+      unified: 9.2.2
 
 onlyBuiltDependencies:
   - better-sqlite3

@@ -10,6 +10,7 @@ import {
   renderJsSubpathInventory,
   renderPublicApiInventory,
   updateReadmePublicApiInventory,
+  updateMigrationJsSubpathInventory,
 } from "../lib/public-api-docs.mjs";
 
 const temporaryRoots = [];
@@ -64,6 +65,19 @@ describe("package Public API documentation", () => {
     expect(inventories[0].entrypoints).toEqual([
       { subpath: ".", exportNames: ["RuntimeConfig", "createRuntime"] },
     ]);
+  });
+
+  it("derives mixed host exports from TS without stale declaration output", async () => {
+    const fixture = await createPackageFixture({
+      exports: { "./host": { types: "./types/host/index.d.ts", default: "./dist/host/index.js" } },
+      sources: {
+        "src/host/index.ts": "export interface HostOptions { enabled: boolean }\nexport const createHost = () => {};\n",
+        "types/host/index.d.ts": "export declare const stale: boolean;\n",
+      },
+    });
+    const { inventories, errors } = collectPackagePublicApiInventories(fixture);
+    expect(errors).toEqual([]);
+    expect(inventories[0].entrypoints).toEqual([{ subpath: "./host", exportNames: ["HostOptions", "createHost"] }]);
   });
 
   it("detects both missing and invented names in a classified inventory", async () => {
@@ -159,6 +173,15 @@ describe("package Public API documentation", () => {
     ]);
   });
 
+  it("updates only the current migration inventory and preserves released snapshots", () => {
+    const block = (value) => `<!-- public-api-js-subpaths:start -->\n${value}\n<!-- public-api-js-subpaths:end -->`;
+    const released = `## 0.1.0\n\n${block("frozen")}\n`;
+    const migration = `# Migration\n\n## Unreleased\n\n${block("stale")}\n\n${released}`;
+    const updated = updateMigrationJsSubpathInventory(migration, block("current"));
+    expect(updated).toBe(migration.replace(block("stale"), block("current")));
+    expect(updated.endsWith(released)).toBe(true);
+  });
+
   it("derives MIGRATION deep .js counts and paths from the export map", async () => {
     const fixture = await createPackageFixture({
       exports: {
@@ -186,7 +209,7 @@ describe("package Public API documentation", () => {
     );
     await writeFile(
       join(fixture.root, "packages/example/MIGRATION.md"),
-      `# Migration\n\n${rendered}\n`,
+      `# Migration\n\n## Unreleased\n\n${rendered}\n\n## 0.1.0\n\n${rendered.replace("**2 named", "**1 named")}\n`,
     );
     expect(findPackagePublicApiDocErrors(fixture)).toEqual([]);
 

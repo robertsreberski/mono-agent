@@ -10,11 +10,12 @@ import { runVerifyConsumers } from "./verify-consumers.mjs";
 export const CI_RELEASE_TAG_EXPRESSION = "${{ steps.release-smoke.outputs.tag }}";
 
 /**
- * Intentional semantic differences from the CI verify job.
+ * Intentional semantic differences from the combined CI verification lanes.
  *
  * scripts/__tests__/verify-all.test.mjs checks the complete ordered action,
- * environment, and gate sequence for every CI Node-matrix leg. The separate
- * website job is not a repo gate.
+ * environment, and combined gate sequence for every CI Node-matrix leg,
+ * including shared setup/build duplication across verify and checks-and-packaging.
+ * The separate website job is not a repo gate.
  */
 export const VERIFY_GATE_DELTA = Object.freeze({
   ciSetup: Object.freeze([
@@ -166,18 +167,19 @@ export function createRepoGate({ releaseTag, nodeVersion = process.versions.node
       args: ["run", "verify:consumers", "--skip-build"],
       runner: "verifyConsumers",
     },
+    { label: "scan:dead-code", command: "pnpm", args: ["run", "scan:dead-code"] },
     { label: "release:pack", command: "pnpm", args: ["run", "release:pack", "--", "--tag", releaseTag] },
     { label: "release:consumer", command: "pnpm", args: packedConsumerArgs },
     { label: "typecheck", command: "pnpm", args: ["run", "typecheck"] },
     { label: "test", command: "pnpm", args: ["run", "test"] },
-    { label: "git diff --check", command: "git", args: ["diff", "--check"] },
+    { label: "Whitespace against merge base", command: "node", args: ["scripts/check-committed-whitespace.mjs"] },
   ];
 }
 
 export function readReleaseSmokeTag(cwd, readFile = readFileSync) {
-  const manifest = JSON.parse(readFile(resolve(cwd, "packages/agent-app/package.json"), "utf8"));
+  const manifest = JSON.parse(readFile(resolve(cwd, "packages/app/package.json"), "utf8"));
   if (typeof manifest.version !== "string" || manifest.version.length === 0) {
-    throw new Error("packages/agent-app/package.json must contain a version for release smoke checks.");
+    throw new Error("packages/app/package.json must contain a version for release smoke checks.");
   }
   return `v${manifest.version}`;
 }

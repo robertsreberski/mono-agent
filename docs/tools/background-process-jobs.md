@@ -40,6 +40,19 @@ started it. It is independent from [durable continuations](/tools/durable-contin
 a process job owns a local `Exec` or `Bash` child, while a continuation accepts a
 later result from a selected external MCP service.
 
+With `sandbox.mode: "off"` or an omitted sandbox block, Bash, Exec and stdio-MCP
+subprocesses run directly on the host when no ProcessJobs roots need protection.
+No SRT engine or ProcessJobs unsafe flag is needed in that case. Same-UID
+subprocesses can reach private agent state, including clear-sessions control
+files and coordination leases. Retained ProcessJobs roots (even with jobs
+disabled) require fail-closed SRT protection and explicit private-root denial,
+except under the validated trusted-host opt-in
+`processJobs.unsafeAllowUnprotectedState` with explicit `sandbox.mode: "off"`,
+which deliberately runs unprotected. When that protection applies, off/omitted policies
+synthesize workspace confinement; native policies retain their configured readable/writable roots.
+Enabled jobs register roots at startup. `validate`, `doctor` and status describe
+the effective boundary rather than just the configured mode.
+
 ## Configuration
 
 The feature is opt-in and every key is JSON-only. Unknown keys are rejected.
@@ -98,7 +111,7 @@ does not consume the runtime budget.
 ## Durable root registry and request barrier
 
 Before mono-agent creates an enabled `stateDir`, opens its store, or writes a
-store secret, `@mono-agent/agent-app` securely publishes that root to
+store secret, `@mono-agent/app` securely publishes that root to
 `.mono-agent/process-jobs-roots-v1/registry.json`. Opening the service requires
 the exact registration proof. The v1 manifest is absent exactly while no root
 has ever been registered for the agent. It stores sorted agent-root-relative
@@ -202,7 +215,7 @@ harness/responder, app-owned operator endpoint, the lazy-run wrapper returned by
 `createConfiguredAgentRuntime`, configured named children, and direct configured
 memory LLM/embedding calls. Web and ACP clients are thin clients of an
 already owned host and do not invoke a provider themselves. Lower-level
-`@mono-agent/runtime-adapter` and `@mono-agent/agent-runtime` factories are
+`@mono-agent/turn/host` and `@mono-agent/turn` factories are
 root-agnostic unless an app-owned caller supplies the protection policy and
 route gate.
 
@@ -351,8 +364,17 @@ older records retain the default wake behavior. Cancellation never restarts a
 command.
 
 A genuine completion wake can call `FinishSilently({})` alone, without narration
-or attachments, to end with a host-recorded silent disposition. If that tool is
-unavailable, answering with exactly `NOTHING_TO_REPORT` still suppresses
+or attachments, to end with a host-recorded silent disposition. Consuming more
+host-verified process-job completion wakes during that turn preserves silence
+eligibility. A consumed user message or input of unknown kind instead makes
+`FinishSilently` refuse with `live_input_consumed`; uncertain operation correlation
+instead refuses with `live_input_uncertain`. The agent must reply visibly.
+Process-job kind requires an in-process host wake flight or a successful,
+one-use token-bound host admission claim scoped to the exact live-input offer.
+Project context and conversation-tag prefixes do not change that proof.
+Completion text, message IDs and client-provided delivery keys alone grant no
+such authority. Unclaimed, released or abandoned claims and token-less legacy
+transport requests remain user-kind. If that tool is unavailable, answering with exactly `NOTHING_TO_REPORT` still suppresses
 delivery. Narration and rich reply parts remain visible. The host
 matches the exact active delivery key; unrelated and stale keys cannot silence
 another turn. Web wake admission has parity with the sentinel's exact live-flight
@@ -490,7 +512,19 @@ is persisted when the job settles; full bounded stdout/stderr remain available
 through their separate artifact references.
 
 The model, CLI, operator API, and web card receive only bounded redacted
-previews plus agent-root-relative artifact references. Redaction occurs before
+previews plus process-jobs-root-relative stdout/stderr artifact references
+(`artifacts/<jobId>/stdout.log` and `stderr.log`); these existing references keep
+their storage format. Detached full-answer references are absolute.
+HTTP-auth redaction recognizes case-sensitive standalone schemes or
+case-insensitive Authorization headers; Digest consumes only auth parameters,
+not the rest of a line. Ordinary prose such as `digest verification` and `token
+thresholds` survives. Internal JSON output is redacted by value before
+serialization so credential removal cannot destroy its JSON delimiters.
+Framework-authored artifact-location metadata uses the description secret set:
+ambient home/workspace/user values remain usable as locations, while sensitive
+credential environment values and inline credential forms are still scrubbed.
+The answer itself retains the full process-output secret set.
+Redaction occurs before
 line and character cuts, including for known secrets split across UTF-8 chunks
 or physical lines, credential-shaped values, and PEM blocks. Treat every
 preview as untrusted process output. Records retain a redacted command summary
@@ -562,6 +596,33 @@ remove that directory without signalling. Every path marks the job
 `interrupted` and schedules one recovered wake, with conservative wording when
 owned-group termination could not be proven. Process jobs never claim to
 survive an agent restart.
+
+On macOS, process incarnation uses the boot-session UUID plus the UTC process
+start time, so a calendar-clock step or a timezone change never makes a live
+leader look dead or a live state owner look reclaimable. Linux and other
+platforms record the same evidence as before. A stored leader recorded by an
+older mono-agent on macOS cannot be compared any more: recovery never signals
+it, and marks the job `process_job_cleanup_incomplete` instead. A probe that
+times out also withholds signals and cleanup rather than treating the leader as
+gone.
+
+Upgrade and rollback on macOS:
+
+- The process-job state lock keeps its old `incarnation` field and adds a
+  `stableIncarnation` field, so an older binary never mistakes it for an
+  ownerless lock. Older binaries still compare the old field with their own
+  clock- and timezone-sensitive reading, so they can still reclaim a live owner
+  after a clock step or timezone change: stop every older agent and CLI before
+  or while you upgrade on macOS.
+- Job records written by an upgraded agent carry only the new evidence. An
+  older binary quarantines a pending transaction it cannot replay and then
+  refuses to open the store. To roll back, stop the upgraded agent first, and
+  delete the configured `stateDir` only if you accept discarding its records
+  and output.
+- If the state lock is held by a live PID recorded by an older binary, the
+  refusal names the lock path and the PID. When that PID is not a mono-agent
+  process (for example, after a reboot reused it), confirm no agent uses this
+  `stateDir`, then remove the named lock directory by hand and retry.
 
 `mono-agent restart --clear-sessions` does not delete process-job records or
 artifacts. Stop the agent and remove the configured `stateDir` only when you
@@ -683,6 +744,19 @@ durable started receipt. `AgentManage({id:"helper", message:"Continue", backgrou
 continues the same child transcript. Both require the ordinary Agent/AgentManage
 policy. Close-only calls remain synchronous. Bare runtime hosts need a supplied
 background controller; unsupported calls fail clearly.
+
+Every settled detached Agent/AgentManage turn saves the complete final result (header,
+answer, and activity) through the host's private tool-output artifact sink, even
+when the answer fits in the foreground budget. The completion stdout JSON has a
+leading `resultReference` and an `artifacts` array naming the absolute full-result
+path. The parent wake also carries `resultReference` as a leading JSON field,
+read from the persisted stdout artifact independently of the preview budget.
+The durable terminal preview leads with the reference when it fits; even a
+one-character preview cannot hide the path in the wake. Read the named file
+for the complete answer; a preview is not the full result. If persistence is
+unavailable or fails, the reference explicitly says `full result not saved`.
+A forced reporting deadline before the child settles can only report the partial
+outcome then available, not a future final answer.
 
 A detached continuation can also carry `model` and `effort`
 (`AgentManage({id:"helper", message:"Continue", background:true, model:"fable"})`).
@@ -918,21 +992,31 @@ A proven rejected admission retains a not-started disposition; ambiguous absence
 never authorizes retry. Lost/unknown continuity cannot be acknowledged back into
 retained context: resolve ownership, then explicitly close/create instead.
 
-Foreground persistent failures still classify as `lost` (a native response
-outside the selected session) or `unknown` unless the child's own timeout fires
-and its matching native recovery receipt is applied after actual settlement.
-While the runtime is unresolved, inspection is `held` and close/continuation
-remain blocked. A certified timeout reports `ready`, `resumable:true` and a
-retained fence, with no ack token; ordinary `AgentManage({id,message})` continues
-the same instance in foreground or detached mode. Other foreground failures
-report `structured_job_recovery_unavailable` with a minimal fence. Explicitly
-close and recreate those lost/unknown children with the necessary context. A
-late answer or existing JSONL file does not upgrade unknown continuity. Ordinary
-successful foreground continuation and AskParent replies remain unchanged.
+Foreground and detached persistent turns that end `failed` retain continuity
+only when the selected native runtime certifies the closed operation and actual
+execution ownership has settled. Detached command ownership and terminal
+publication/release receipts must also be resolved. Inspection then reports
+`ready` with `recovery: {reason: "failed", continuity: "retained"}` and an `ack`.
+Read the evidence, verify partial effects, then use `AgentManage({id, ack,
+message})`; a detached recovery also requires `background:true`. The same
+instance, incarnation and durable transcript continue, with a short failed-turn
+note. Failed partial assistant output is excluded from the next model context;
+earlier input and completed tool evidence remain. This applies to any certified
+ordinary failure, not just provider connection errors. No automatic replay or
+unacknowledged failure continuation is permitted.
 
-For a managed detached failure explicitly classified as retained, an accepted
-acknowledgement resumes the same durable session; it does not replay the failed
-request or authorize a new provider epoch. Inspection and duplicate consumed
+While execution is unresolved, inspection is `held` and close/continuation stay
+blocked. Missing, rejected or mismatched native certification remains `unknown`;
+a native response outside the selected session is `lost`. Foreground failures
+without retained continuity report `structured_job_recovery_unavailable` with a
+minimal fence. Explicitly close/create those lost/unknown children with the
+necessary context; they cannot be acknowledged into retained continuity. A late
+answer or existing JSONL file alone is not a certificate. Cancellation, crash
+salvage and stop rules are unchanged.
+
+The timeout-only shortcut is unchanged: a certified settled child-owned timeout
+reports `ready`, `resumable:true` and no ack; ordinary `AgentManage({id,message})`
+can continue it in foreground or detached mode. Inspection and duplicate consumed
 acknowledgements invoke no provider and append no continuation message.
 
 Persistent Agent's optional `verification: {workdir, reportPath?}` declares only

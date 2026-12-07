@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -660,11 +661,11 @@ describe("operator entity merges", { timeout: 20_000 }, () => {
     const { rewriteBullet } = await import("../daily.js");
     const parent = root(); const path = join(parent, "memory"); mkdirSync(path, { mode: 0o700 });
     initializeReplayProjection(path);
-    seed(path, "fictional-a", "The user was born on 1990-05-17.");
+    seed(path, "fictional-a", "The user was born on 2000-01-01.");
     seed(path, "fictional-b", "Morgan likes the Maple project.");
     const line = inspectCurateSource(path).lines[0]!;
     rewriteBullet(path, line.file, line.id, { refs: [encodeMemoryLabel({ v: 1, kind: "fact", entityId: "person:the-user",
-      key: "birth_date", value: { type: "date", date: "1990-05-17" }, attribution: "unknown" })] });
+      key: "birth_date", value: { type: "date", date: "2000-01-01" }, attribution: "unknown" })] });
     appendGraphBatch(path, { ...morganGraph, associations: [
       { memoryId: "fictional-a", entityId: "person:the-user", provenance: "capture", createdAt: at },
       { memoryId: "fictional-b", entityId: "concept:morgan", provenance: "capture", createdAt: at },
@@ -766,4 +767,24 @@ describe("operator entity merges", { timeout: 20_000 }, () => {
     const db = openMemoryDb({ path: resolveActiveMemoryDbPath(path), readOnly: true, dim: 16 });
     try { expect(auditCanonicalGraphParity(path, db).status).toBe("match"); } finally { db.close(); }
   });
+});
+
+// Resolved promises alone do not let the worker process IPC replies.
+describe.sequential("worker event-loop fairness", { shuffle: false }, () => {
+  let immediateProcessed = false;
+
+  it("queues work on the worker event loop", () => {
+    setImmediate(() => { immediateProcessed = true; });
+    expect(immediateProcessed).toBe(false);
+  });
+
+  it("processes queued work before the next synchronous test", () => {
+    expect(immediateProcessed).toBe(true);
+  });
+});
+
+// Synchronous SQLite/filesystem work and resolved provider doubles can starve
+// Vitest worker RPC replies under load. Give IPC one native turn per case.
+afterEach(async () => {
+  await new Promise<void>((resolve) => setImmediate(resolve));
 });

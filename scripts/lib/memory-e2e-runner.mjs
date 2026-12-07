@@ -6,15 +6,22 @@ import { Budget, BenchmarkError, bounded, codeOf, failureKindOf, captureLlm, met
 import { lexicalDiagnostic, summarize } from "./memory-e2e-report.mjs";
 
 /** Repository-local built imports: deliberately not a new public app API. */
-export async function productionModules() {
+export async function productionModules({ privateEvaluation = false } = {}) {
   const [harness, bujo, captureIntake, store, search, runtime, retrieval, journal, extensions] = await Promise.all([
-    import("../../packages/agent-harness/dist/index.js"), import("../../packages/memory/dist/bujo/index.js"),
+    import("../../packages/conversation/dist/index.js"), import("../../packages/memory/dist/bujo/index.js"),
     import("../../packages/memory/dist/bujo/capture-intake.js"), import("../../packages/memory/dist/store/index.js"),
-    import("../../packages/memory/dist/search/index.js"), import("../../packages/runtime-adapter/dist/index.js"),
-    import("../../packages/agent-app/dist/memory-retrieval.js"), import("../../packages/agent-app/dist/memory-journal.js"),
-    import("../../packages/agent-app/dist/runtime-option-extensions.js"),
+    import("../../packages/memory/dist/search/index.js"), import("@mono-agent/turn/host"),
+    import("../../packages/app/dist/memory/memory-retrieval.js"), import("../../packages/app/dist/memory/memory-journal.js"),
+    import("../../packages/app/dist/composition/runtime-option-extensions.js"),
   ]);
-  return { harness, bujo, captureIntake, store, search, runtime, retrieval, journal, extensions };
+  if (!privateEvaluation) return { harness, bujo, captureIntake, store, search, runtime, retrieval, journal, extensions };
+  const [config, app, controllerMemory, grammar, graph, providerAuth, providerFailures, runtimeConfig, runtimeAuth] = await Promise.all([
+    import("../../packages/config/dist/index.js"), import("../../packages/app/dist/composition/configured-memory.js"),
+    import("../../packages/app/dist/host/app-controller-memory.js"), import("../../packages/memory/dist/bujo/grammar.js"), import("../../packages/memory/dist/bujo/graph.js"),
+    import("@mono-agent/turn/ai"), import("@mono-agent/turn/ai"),
+    import("@mono-agent/turn/host/config"), import("@mono-agent/turn"),
+  ]);
+  return { harness, bujo, captureIntake, store, search, runtime, retrieval, journal, extensions, config, app, controllerMemory, grammar, graph, providerAuth, providerFailures, runtimeConfig, runtimeAuth };
 }
 
 export function automaticRecallObservation({ block, outcome, query, selectHits, failure }) {
@@ -30,6 +37,32 @@ export function automaticRecallObservation({ block, outcome, query, selectHits, 
     degradation: outcome?.degradation?.code ?? null,
     status: failure === undefined ? "completed" : codeOf(failure),
   };
+}
+
+/** Volatile observation of the composed block actually passed to runtime.run.
+ * No backend hit reconstruction; private callers serialize only their own
+ * closed numeric/opaque projection. `lines[].text` never enters an artifact. */
+export function invokedMemoryObservation({ block, messages, seen = new Set() }) {
+  const content = typeof block?.content === "string" ? block.content : "";
+  const current = messages?.at(-1);
+  const delivered = content.length > 0 && current?.role === "user" && typeof current.content === "string"
+    && current.content.includes(`[Recalled long-term memory — background context for this turn, not the user's words:]\n${content}`);
+  if (content.length > 0 && !delivered) return { invoked: false, bytes: 0, repeatedBytes: 0, lines: [] };
+  let kind = "unclassified";
+  const lines = [];
+  for (const text of (delivered ? content : "").split("\n")) {
+    if (text.startsWith("## Memory (possibly relevant")) { kind = "similarity"; continue; }
+    if (text.startsWith("## Memory (background")) { kind = "guidance"; continue; }
+    if (text === "## Owner profile (current owner-stated background)") { kind = "profile"; continue; }
+    if (!text.startsWith("- ")) continue;
+    const bytes = Buffer.byteLength(text, "utf8");
+    const repeated = seen.has(text);
+    lines.push({ kind, text, bytes, repeated });
+  }
+  // Commit observations only after confirmed invocation, not after prepare/load.
+  for (const line of lines) seen.add(line.text);
+  return { invoked: true, bytes: delivered ? Buffer.byteLength(content, "utf8") : 0,
+    repeatedBytes: lines.filter((line) => line.repeated).reduce((sum, line) => sum + line.bytes, 0), lines };
 }
 
 export function readySnapshot(snapshot) {
@@ -357,7 +390,7 @@ export async function runBenchmark({ corpus, plan, directory, modules, providerF
           historyStore: modules.harness.createInMemoryHistoryStore({ maxMessages: 100 }),
           onMemoryWarning: () => trial.warnings.push("memory_warning"),
           createRunId: (() => { let run = 0; return () => `${group.id}-${arm}-${++run}`; })(),
-          runtimeOptions: { piSessionsRoot: sessionsRoot, compaction: { enabled: false }, piMaxRetries: 0, effort: "none" },
+          runtimeOptions: { sessionsRoot: sessionsRoot, compaction: { enabled: false }, piMaxRetries: 0, effort: "none" },
           toolPolicy: modules.harness.createToolPolicy({ allowedTools: [] }),
         };
         if (memoryArm) {
@@ -371,7 +404,7 @@ export async function runBenchmark({ corpus, plan, directory, modules, providerF
           let historicalAssistant = "";
           let admitted = 0;
           let admissionStarted = 0;
-          ingest = modules.harness.createAgentHarness({
+          ingest = modules.harness.createConversationHarness({
             ...base, runtime: { async run() { return { text: historicalAssistant }; } },
             memoryWriteMode: arm === "bujo" ? "capture" : "append-host-summary",
             memory: {
@@ -428,7 +461,7 @@ export async function runBenchmark({ corpus, plan, directory, modules, providerF
         ]) : undefined;
         const toolStarts = new Map();
         const metered = meteredRuntime(providers.reader, { budget, stage: "reader", tag });
-        reader = modules.harness.createAgentHarness({
+        reader = modules.harness.createConversationHarness({
           ...base, historyStore: history, memory: service, memoryWriteMode: "disabled",
           toolPolicy: modules.harness.createToolPolicy({ allowedTools: memoryArm ? ["MemoryRecall", "MemoryJournal"] : [] }),
           runtimeOptionsForRequest: extension,
@@ -597,7 +630,7 @@ async function runConversationBatchedBenchmark({ corpus, plan, directory, module
           historyStore: modules.harness.createInMemoryHistoryStore({ maxMessages: 100 }),
           onMemoryWarning: () => sharedWarnings.push("memory_warning"),
           createRunId: (() => { let run = 0; return () => `${group.id}-${arm}-${++run}`; })(),
-          runtimeOptions: { piSessionsRoot: sessionsRoot, compaction: { enabled: false }, piMaxRetries: 0, effort: "none" },
+          runtimeOptions: { sessionsRoot: sessionsRoot, compaction: { enabled: false }, piMaxRetries: 0, effort: "none" },
           toolPolicy: modules.harness.createToolPolicy({ allowedTools: [] }),
         };
         if (arm === "bujo") {
@@ -621,7 +654,7 @@ async function runConversationBatchedBenchmark({ corpus, plan, directory, module
             historicalAssistant = turn.assistant;
             admissionStarted = 0;
             admission = null;
-            ingest = ingest ?? modules.harness.createAgentHarness({
+            ingest = ingest ?? modules.harness.createConversationHarness({
               ...base, runtime: { async run() { return { text: historicalAssistant }; } },
               memoryWriteMode: "capture",
               memory: {
@@ -781,7 +814,7 @@ async function runConversationBatchedBenchmark({ corpus, plan, directory, module
             ]) : undefined;
             const toolStarts = new Map();
             const metered = meteredRuntime(providers.reader, { budget, stage: "reader", tag });
-            reader = modules.harness.createAgentHarness({
+            reader = modules.harness.createConversationHarness({
               ...base, historyStore: history, memory: service, memoryWriteMode: "disabled",
               toolPolicy: modules.harness.createToolPolicy({ allowedTools: arm === "bujo" ? ["MemoryRecall", "MemoryJournal"] : [] }),
               runtimeOptionsForRequest: extension,

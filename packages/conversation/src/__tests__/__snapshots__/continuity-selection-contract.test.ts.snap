@@ -1,0 +1,83 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`freezes available=true retrieval pack (headroom=4000) 1`] = `
+{
+  "counts": {
+    "evidence": 22,
+    "owner": 20,
+    "summary": 0,
+    "tool": 20,
+  },
+  "hash": "92324bc32a03f282196d49bf6aa27ad5abff7d6a6412bc2cf7b0cc8c69a3c56d",
+  "omitted": 18,
+  "tokens": 3838,
+}
+`;
+
+exports[`freezes available=true retrieval pack (headroom=8000) 1`] = `
+{
+  "counts": {
+    "evidence": 40,
+    "owner": 20,
+    "summary": 0,
+    "tool": 20,
+  },
+  "hash": "543efcb09477c09dacdba32b41fa3b45db729620a5c214d09b39f8984bdf90c3",
+  "omitted": 0,
+  "tokens": 4683,
+}
+`;
+
+exports[`freezes clean ranked selection and bounded greedy fitting (input=64000) 1`] = `
+{
+  "cap": 8,
+  "count": 16,
+  "fittedManifest": "b2038625fcaf588bfeaecbcb4c6b58b630e3ba07a7a1aa84315f586690cbad28",
+  "ownerScores": [
+    -67,
+  ],
+  "prompt": "621b3da5447799b5d147ff03b5177d58e292bb826bc467249119a90ff0c5b4eb",
+  "sourceManifest": "125d5fa79f665e05b72d18c5841c6d959ba98305d5c05491dd8b0297635f57fe",
+}
+`;
+
+exports[`freezes clean ranked selection and bounded greedy fitting (input=128000) 1`] = `
+{
+  "cap": 8,
+  "count": 16,
+  "fittedManifest": "b2038625fcaf588bfeaecbcb4c6b58b630e3ba07a7a1aa84315f586690cbad28",
+  "ownerScores": [
+    -67,
+  ],
+  "prompt": "621b3da5447799b5d147ff03b5177d58e292bb826bc467249119a90ff0c5b4eb",
+  "sourceManifest": "125d5fa79f665e05b72d18c5841c6d959ba98305d5c05491dd8b0297635f57fe",
+}
+`;
+
+exports[`keeps the disabled deterministic pack frozen (headroom=4000) 1`] = `
+{
+  "counts": {
+    "evidence": 24,
+    "owner": 20,
+    "summary": 0,
+    "tool": 20,
+  },
+  "hash": "cfef3c4a481ef2b510818a3cce983ab368effce8cfdd0c998ecfc789fba5420d",
+  "omitted": 16,
+  "tokens": 3841,
+}
+`;
+
+exports[`keeps the disabled deterministic pack frozen (headroom=8000) 1`] = `
+{
+  "counts": {
+    "evidence": 40,
+    "owner": 20,
+    "summary": 0,
+    "tool": 20,
+  },
+  "hash": "b8b42680c42a80db7bb6f321075c183df172f3fc122e968e2fe553deea843472",
+  "omitted": 0,
+  "tokens": 4592,
+}
+`;

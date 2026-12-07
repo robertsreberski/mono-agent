@@ -3,10 +3,15 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { ALLOW_ALL_TOOLS, MonoAgentConfigError, redactMonoAgentConfig, resolveConfiguredProviders } from "../index.js";
+import {
+  ALLOW_ALL_TOOLS,
+  MonoAgentConfigError,
+  redactMonoAgentConfig,
+  resolveConfiguredProviders,
+} from "../index.js";
 import { resolveJsonMonoAgentConfig } from "../config.js";
-import type { MemoryBackend } from "../index.js";
-import type { MonoAgentConfigJson } from "../json-source.js";
+import type { MemoryBackend } from "../types.js";
+import type { MonoAgentConfigJson } from "../json-types.js";
 
 const baseJson: MonoAgentConfigJson = {
   runtime: {
@@ -38,7 +43,57 @@ const bujoMemoryPrerequisites = {
 };
 
 describe("resolveJsonMonoAgentConfig", () => {
-  it.each(["embeddings", "llm", "recallTool", "rememberTool", "consolidation", "embeddings.circuitBreaker"])(
+  it("validates independent default-off lifecycle/expiry/recency flags, requiring BuJo", () => {
+    const read = (recall: unknown = {}, capture?: unknown, mode = "bujo", writeMode = "disabled") => resolveJsonMonoAgentConfig({ cwd: "/fictional/repo", json: {
+      ...baseJson, memory: { path: "memory", mode, writeMode, embeddings: { provider: "ollama" },
+        llm: { provider: "ollama", model: "fictional-model" }, recall, ...(capture === undefined ? {} : { capture }) },
+    } as MonoAgentConfigJson });
+    expect(read({ intentExpiry: true }).memory?.recall?.intentExpiry).toBe(true);
+    expect(read({ recency: true }).memory?.recall?.recency).toBe(true);
+    expect(read({}, { intentLifecycle: true }, "bujo", "capture").memory?.capture?.intentLifecycle).toBe(true);
+    expect(read().memory?.capture?.intentLifecycle).toBeUndefined();
+    expect(read({}, { intentLifecycle: false }, "bujo", "capture").memory?.capture?.intentLifecycle).toBe(false);
+    for (const flag of ["intentExpiry", "recency"]) {
+      for (const mode of ["lite", "journal"]) expect(() => read({ [flag]: true }, undefined, mode)).toThrow("memory_option_requires_bujo");
+      expect(() => read({ [flag]: "fictional-sensitive-value" })).toThrow();
+    }
+    expect(() => read({}, { intentLifecycle: true })).toThrow("memory.capture requires");
+    expect(() => read({}, { intentLifecycle: "fictional-sensitive-value" }, "bujo", "capture")).toThrow();
+  });
+
+  it.each(["true", "false", "FICTIONAL_REJECTED_VALUE", 1, null, { fictional: true }])("rejects non-boolean intention config without exposing values: %s", (value) => {
+    let caught: unknown;
+    try { resolveJsonMonoAgentConfig({ cwd: "/fictional/repo", json: { ...baseJson, memory: {
+      path: "memory", mode: "bujo", writeMode: "capture", embeddings: { provider: "ollama" },
+      llm: { provider: "ollama", model: "fictional-model" }, capture: { intentLifecycle: value },
+    } } as unknown as MonoAgentConfigJson }); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(MonoAgentConfigError);
+    const error = caught as MonoAgentConfigError;
+    expect(error.details).toEqual({ code: "invalid_json", path: "memory.capture.intentLifecycle" });
+    expect(error.message).toBe("memory.capture.intentLifecycle must be a boolean.");
+    expect(JSON.stringify(error.details)).not.toContain("FICTIONAL_REJECTED_VALUE");
+  });
+
+  it("validates the default-off BuJo profile flag without echoing offending values", () => {
+    const base = { ...baseJson, memory: { path: "memory", mode: "bujo" as const,
+      embeddings: { provider: "ollama" as const }, llm: { provider: "ollama" as const, model: "fictional-model" } } };
+    const resolve = (memory: Record<string, unknown>) => resolveJsonMonoAgentConfig({ cwd: "/fictional/repo",
+      json: { ...base, memory: { ...base.memory, ...memory } } as MonoAgentConfigJson });
+    expect(resolve({}).memory?.profile?.enabled ?? false).toBe(false);
+    for (const key of ["profile"] as const) {
+      const field = "enabled";
+      const enabled = resolve({ [key]: { [field]: true } });
+      expect(enabled.memory?.profile?.enabled).toBe(true);
+      for (const mode of ["lite", "journal"]) expect(() => resolve({ mode, [key]: { [field]: true } })).toThrow("memory_option_requires_bujo");
+      for (const block of [[], { [field]: "FICTIONAL_PRIVATE_RECORD" }, { unrelated: true }]) {
+        try { resolve({ [key]: block }); }
+        catch (error) { expect(error).toBeInstanceOf(MonoAgentConfigError); expect(String(error)).not.toContain("FICTIONAL_PRIVATE_RECORD"); continue; }
+        throw new Error("invalid fictional flag accepted");
+      }
+    }
+  });
+
+  it.each(["embeddings", "llm", "recall", "profile", "recallTool", "rememberTool", "consolidation", "embeddings.circuitBreaker"])(
     "rejects malformed memory.%s blocks, including without memory.path", (path) => {
       const parts = path.split(".");
       const block = parts.length === 1 ? { [path]: [] } : { embeddings: { circuitBreaker: [] } };
@@ -188,7 +243,7 @@ describe("resolveJsonMonoAgentConfig", () => {
   }
 } });
 
-    expect(config.runtime.compaction).toEqual({ enabled: true, fixedOverheadEnabled: true });
+    expect(config.runtime.compaction).toEqual({ enabled: true, fixedOverheadEnabled: true, effort: "auto", failureCooldownMs: 900000 });
     expect(config.artifacts.retention).toEqual({ maxAgeDays: 365, maxCount: 50000, dryRun: false });
     expect(config.artifacts.memoryRetention).toEqual({ maxAgeDays: 7, maxCount: 5000, dryRun: false });
     expect(config.tools.web).toEqual({
@@ -554,6 +609,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     compaction: {
       enabled: false,
       triggerRatio: 0.8,
+      maxInputTokens: 300000,
       keepRecentTokens: 9000,
       summaryMaxTokens: 3000,
       minSavingsTokens: 7000,
@@ -569,8 +625,11 @@ describe("resolveJsonMonoAgentConfig", () => {
     expect(config.runtime.compaction).toEqual({
       enabled: false,
       triggerRatio: 0.8,
+      maxInputTokens: 300_000,
       keepRecentTokens: 9_000,
       summaryMaxTokens: 3_000,
+      effort: "auto",
+      failureCooldownMs: 900000,
       minSavingsTokens: 7_000,
       fixedOverheadEnabled: false,
       contextWindowOverride: 272_000,
@@ -581,15 +640,39 @@ describe("resolveJsonMonoAgentConfig", () => {
     [{ enabled: "sometimes" as unknown as boolean }, "runtime.compaction.enabled"],
     [{ triggerRatio: 0.1 }, "runtime.compaction.triggerRatio"],
     [{ keepRecentTokens: 3999 }, "runtime.compaction.keepRecentTokens"],
+    [{ effort: "unbounded" }, "runtime.compaction.effort"],
+    [{ failureCooldownMs: -1 }, "runtime.compaction.failureCooldownMs"],
     [{ summaryMaxTokens: 999 }, "runtime.compaction.summaryMaxTokens"],
     [{ minSavingsTokens: -1 }, "runtime.compaction.minSavingsTokens"],
     [{ fixedOverheadEnabled: "sometimes" as unknown as boolean }, "runtime.compaction.fixedOverheadEnabled"],
     [{ contextWindowOverride: 31999 }, "runtime.compaction.contextWindowOverride"],
+    [{ maxInputTokens: 31999 }, "runtime.compaction.maxInputTokens"],
+    [{ maxInputTokens: -1 }, "runtime.compaction.maxInputTokens"],
+    [{ maxInputTokens: 10_000_001 }, "runtime.compaction.maxInputTokens"],
+    [{ maxInputTokens: 250_000.5 }, "runtime.compaction.maxInputTokens"],
+    [{ maxInputTokens: "lots" as unknown as number }, "runtime.compaction.maxInputTokens"],
   ])("rejects invalid compaction JSON %j (%s)", (compaction, path) => {
     expect(() => resolveJsonMonoAgentConfig({
       cwd: "/repo",
       json: { ...baseJson, runtime: { ...baseJson.runtime, compaction } },
     })).toThrowError(expect.objectContaining({ code: "invalid_json", details: expect.objectContaining({ path }) }));
+  });
+
+  it("explains the valid maxInputTokens range and opt-out in its config error", () => {
+    expect(() => resolveJsonMonoAgentConfig({
+      cwd: "/repo",
+      json: { ...baseJson, runtime: { ...baseJson.runtime, compaction: { maxInputTokens: 1_000 } } },
+    })).toThrowError("runtime.compaction.maxInputTokens must be 0 (disables the absolute ceiling) or an integer between 32000 and 10000000.");
+  });
+
+  it.each([0, 32_000, 200_000, 10_000_000])("accepts maxInputTokens %d and omits it when unset", (maxInputTokens) => {
+    const config = resolveJsonMonoAgentConfig({
+      cwd: "/repo",
+      json: { ...baseJson, runtime: { ...baseJson.runtime, compaction: { maxInputTokens } } },
+    });
+    expect(config.runtime.compaction?.maxInputTokens).toBe(maxInputTokens);
+    const omitted = resolveJsonMonoAgentConfig({ cwd: "/repo", json: baseJson });
+    expect(omitted.runtime.compaction).not.toHaveProperty("maxInputTokens");
   });
 
   it("expands a home-relative Pi auth path instead of treating tilde as a directory", () => {
@@ -831,7 +914,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     const config = resolveJsonMonoAgentConfig({
       cwd: "/repo",
       json: {
-  runtime: {
+  runtime: { session: { root: ".mono-agent/sessions" },
     model: "pi:openai-codex:gpt-5.5"
   },
   context: {
@@ -841,8 +924,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     piNative: {
       transport: "sse",
       piMaxRetries: 4,
-      maxRetryDelayMs: 30000,
-      piSessionsRoot: ".mono-agent/sessions"
+      maxRetryDelayMs: 30000
     }
   }
 },
@@ -852,7 +934,6 @@ describe("resolveJsonMonoAgentConfig", () => {
       transport: "sse",
       piMaxRetries: 4,
       maxRetryDelayMs: 30_000,
-      piSessionsRoot: join("/repo", ".mono-agent", "sessions"),
     });
   });
 
@@ -887,6 +968,36 @@ describe("resolveJsonMonoAgentConfig", () => {
 },
       }),
     ).toThrowError(expect.objectContaining({ code: "invalid_json" }));
+  });
+
+  it("leaves empty Pi retry budgets unset and rejects invalid non-numeric JSON values", () => {
+    const resolveBudget = (piMaxRetries: unknown) => resolveJsonMonoAgentConfig({
+      cwd: "/repo", json: { runtime: { model: "pi:openai-codex:gpt-5.5" },
+        context: { identityPath: "IDENTITY.md" },
+        // @ts-expect-error Exercise malformed scalars at the JSON validation boundary.
+        providers: { piNative: { piMaxRetries } } },
+    });
+    for (const empty of ["", "   "]) expect(resolveBudget(empty).providers?.piNative?.piMaxRetries).toBeUndefined();
+    for (const invalid of [null, "not-a-number", Infinity]) {
+      expect(() => resolveBudget(invalid)).toThrowError(expect.objectContaining({ code: "invalid_json" }));
+    }
+    expect(resolveBudget(0).providers?.piNative?.piMaxRetries).toBe(0);
+  });
+
+  it("validates the independent parent request outage window, preserving zero", () => {
+    const resolveBudget = (requestRetryBudgetMs?: number) => resolveJsonMonoAgentConfig({
+      cwd: "/repo", json: { runtime: { model: "anthropic:claude-haiku-5-5" }, context: { identityPath: "IDENTITY.md" },
+        providers: { piNative: requestRetryBudgetMs === undefined ? {} : { requestRetryBudgetMs } } },
+    });
+    expect(resolveBudget().providers?.piNative?.requestRetryBudgetMs).toBeUndefined();
+    for (const budget of [0, 120_000, 180_000]) {
+      const config = resolveBudget(budget);
+      expect(config.providers?.piNative?.requestRetryBudgetMs).toBe(budget);
+      expect(redactMonoAgentConfig(config).providers?.piNative?.requestRetryBudgetMs).toBe(budget);
+    }
+    for (const invalid of [-1, 180_001, 1.5, Infinity, NaN, null, true, "bad"]) {
+      expect(() => resolveBudget(invalid as number)).toThrowError(expect.objectContaining({ code: "invalid_json" }));
+    }
   });
 
   it("rejects an invalid pi transport", () => {
@@ -1174,6 +1285,15 @@ describe("resolveJsonMonoAgentConfig", () => {
   },
   subagents: payload as never
 } })).toThrow(expected);
+  });
+
+  it.each([0, 120_000, 180_000])("reads child providerRetryBudgetMs=%s", (providerRetryBudgetMs) => {
+    const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents: { providerRetryBudgetMs } } });
+    expect(config.subagents?.providerRetryBudgetMs).toBe(providerRetryBudgetMs);
+  });
+  it.each([-1, 180_001, 1.5, "120000", null, Infinity])("rejects invalid providerRetryBudgetMs=%s", (providerRetryBudgetMs) => {
+    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents: { providerRetryBudgetMs: providerRetryBudgetMs as never } } }))
+      .toThrow(/providerRetryBudgetMs must be an integer/);
   });
 
   it.each([1, 900_000, Number.MAX_SAFE_INTEGER])("reads detached commandTimeoutMs=%s", (commandTimeoutMs) => {
@@ -1747,7 +1867,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     const config = resolveJsonMonoAgentConfig({
       cwd: "/repo",
       json: {
-  runtime: {
+  runtime: { session: { root: ".mono-agent/sessions" },
     model: "pi:openai-codex:gpt-5.5"
   },
   context: {
@@ -1757,8 +1877,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     piNative: {
       transport: "websocket-cached",
       piMaxRetries: 4,
-      maxRetryDelayMs: 30000,
-      piSessionsRoot: ".mono-agent/sessions"
+      maxRetryDelayMs: 30000
     }
   }
 },
@@ -1769,7 +1888,6 @@ describe("resolveJsonMonoAgentConfig", () => {
       transport: "websocket-cached",
       piMaxRetries: 4,
       maxRetryDelayMs: 30_000,
-      piSessionsRoot: join("/repo", ".mono-agent", "sessions"),
     });
   });
 
@@ -1915,7 +2033,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     const config = resolveJsonMonoAgentConfig({
       cwd: "/repo",
       json: {
-  runtime: {
+  runtime: { session: { root: ".mono-agent/pi-sessions" },
     model: "pi:openai-codex:gpt-5.5"
   },
   context: {
@@ -1927,7 +2045,6 @@ describe("resolveJsonMonoAgentConfig", () => {
             transport: "websocket",
             piMaxRetries: 4,
             maxRetryDelayMs: 30_000,
-            piSessionsRoot: ".mono-agent/pi-sessions",
           },
         }
 },
@@ -1939,8 +2056,7 @@ describe("resolveJsonMonoAgentConfig", () => {
         transport: "websocket",
         piMaxRetries: 4,
         maxRetryDelayMs: 30_000,
-        piSessionsRoot: "/repo/.mono-agent/pi-sessions",
-      },
+        },
     });
   });
 
@@ -2069,7 +2185,7 @@ describe("resolveJsonMonoAgentConfig", () => {
     // Deliberate split of duties: load admits the route (an undeclared local id
     // is not a config error), and NOTHING here invents an endpoint the operator
     // never declared. `doctor`/`validate` owns the diagnosis -- see
-    // `piModelResolutionIssue` in agent-app, which reports
+    // `piModelResolutionIssue` in app, which reports
     // `pi model not found: ollama:gemma4:31b` with the exact repair. Synthesizing
     // `http://localhost:11434` here would turn that honest error into a false
     // "ok" and move the failure to a connection error on the first turn.
@@ -4458,7 +4574,6 @@ describe("echoed model references are bounded and cannot forge diagnostic lines"
   });
 });
 
-
 it("reads cache retention from provider JSON, with a long default and strict values", () => {
   const json: MonoAgentConfigJson = {
     runtime: { model: "anthropic:claude-sonnet-4-6" },
@@ -4500,5 +4615,47 @@ describe("computer-use config", () => {
     { backend: "cua-driver", unrestricted: true }, { backend: "cua-driver", typo: true },
   ])("rejects malformed or unsupported configuration %j", (value) => {
     expect(() => load(value)).toThrow(/tools\.computerUse.*docs\/tools\/computer-use\.md/u);
+  });
+});
+
+describe("dated conversation evidence opt-in", () => {
+  const bujo = { ...baseJson, memory: { path: "memory", mode: "bujo" as const,
+    embeddings: { provider: "ollama" as const }, llm: { provider: "ollama" as const, model: "fixture" } } };
+  const resolve = (json: MonoAgentConfigJson) => resolveJsonMonoAgentConfig({ cwd: "/fixture", json });
+  it("is absent by default and with explicit false in every memory tier", () => {
+    for (const mode of ["lite", "journal", "bujo"] as const) {
+      const json = { ...baseJson, memory: mode === "bujo" ? bujo.memory : { path: "memory", mode, ...(mode === "journal" ? { embeddings: bujo.memory.embeddings } : {}) } };
+      const baseline = resolve(json);
+      expect(resolve({ ...json, tools: { conversationSearch: { datedSnippets: false } } })).toEqual(baseline);
+      expect(baseline.tools.conversationSearch).toBeUndefined();
+    }
+    expect(resolve(baseJson).tools.conversationSearch).toBeUndefined();
+  });
+  it("accepts true only in local BuJo and emits only stable failure codes", () => {
+    expect(resolve({ ...bujo, tools: { conversationSearch: { datedSnippets: true } } }).tools.conversationSearch)
+      .toEqual({ datedSnippets: true });
+    for (const json of [baseJson, { ...baseJson, memory: { path: "memory", mode: "lite" as const } },
+      { ...baseJson, memory: { path: "memory", mode: "journal" as const, embeddings: bujo.memory.embeddings } }]) {
+      expect(() => resolve({ ...json, tools: { conversationSearch: { datedSnippets: true } } }))
+        .toThrowError(expect.objectContaining({ code: "invalid_json", message: "conversation_search_requires_bujo" }));
+    }
+    for (const conversationSearch of [[], null, "fixture", { datedSnippets: "true" }, { datedSnippets: 1 }, { extra: "fixture" }]) {
+      expect(() => resolve({ ...bujo, tools: { conversationSearch } } as unknown as MonoAgentConfigJson))
+        .toThrowError(expect.objectContaining({ code: "invalid_json", message: "conversation_search_invalid_config" }));
+    }
+  });
+});
+
+describe("cross-conversation read opt-in", () => {
+  const resolve = (json: MonoAgentConfigJson) => resolveJsonMonoAgentConfig({ cwd: "/fixture", json });
+  it("preserves absent and explicit false while allowing explicit opt-in independently of memory", () => {
+    const baseline = resolve(baseJson);
+    expect(baseline.tools.conversationRead).toBeUndefined();
+    expect(resolve({ ...baseJson, tools: { conversationRead: {} } })).toEqual(baseline);
+    expect(resolve({ ...baseJson, tools: { conversationRead: { enabled: false } } })).toEqual(baseline);
+    expect(resolve({ ...baseJson, tools: { conversationRead: { enabled: true } } }).tools.conversationRead).toEqual({ enabled: true });
+  });
+  it.each([null, true, [], "true", { enabled: null }, { enabled: "true" }, { enabled: true, extra: true }])("rejects malformed configuration %j", (conversationRead) => {
+    expect(() => resolve({ ...baseJson, tools: { conversationRead } } as MonoAgentConfigJson)).toThrow(/conversation_read_invalid_config/u);
   });
 });

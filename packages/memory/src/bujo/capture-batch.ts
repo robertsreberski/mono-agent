@@ -8,12 +8,13 @@ import type { ExtractedEntity, ExtractedRelation } from "./entities.js";
 import { OWNER_ENTITY_ID, renderKnownEntityHints } from "./entity-reuse.js";
 import { MAX_MODEL_JSON_CHARS, parseJsonExact } from "./json.js";
 import type { LlmComplete } from "./llm.js";
-import type { MemoryCaptureEvidence, MemoryCaptureSpeakerKind } from "@mono-agent/agent-contracts";
+import type { MemoryCaptureEvidence, MemoryCaptureSpeakerKind } from "@mono-agent/contracts";
 import {
   CAPTURE_SOURCES, boundedCaptureSource, captureLabels, deriveCoarseFactLabels, verifiedOutcomeCount,
   type CaptureLabelContext, type CaptureSource,
 } from "./capture-labels.js";
 import { MemoryModelError, MemoryModelOutputError } from "./model-error.js";
+import { assertIntentionProposal } from "./lifecycle-validation.js";
 import { unsafeCaptureContent } from "./text-safety.js";
 
 export const MAX_CAPTURE_MEMORIES = 8;
@@ -162,10 +163,11 @@ const prompt = (
   known: readonly ExtractedEntity[] = [],
   observationContext?: CaptureObservationContext,
   focus?: string,
+  intentLifecycle = false,
 ): string => `Extract one bounded, durable memory plan from the completed turn below.
 ${renderObservationContext(observationContext)}
 Return ONLY one exact JSON object with exactly these root keys:
-{"memories":[{"type":"note","text":"Morgan was born on 1990-05-17.","salience":0.8,"isInsight":false,"entityIds":["person:morgan"],"source":"user","labels":[{"v":1,"kind":"fact","entityId":"person:morgan","key":"birth_date","value":{"type":"date","date":"1990-05-17"},"attribution":"user-stated"}]}],"entities":[{"id":"person:morgan","name":"Morgan","type":"person"},{"id":"project:example","name":"example project","type":"project"}],"relations":[{"src":"person:morgan","dst":"project:example","relation":"works on"}]}
+{"memories":[{"type":"note","text":"Morgan was born on 2000-01-01.","salience":0.8,"isInsight":false,"entityIds":["person:morgan"],"source":"user","labels":[{"v":1,"kind":"fact","entityId":"person:morgan","key":"birth_date","value":{"type":"date","date":"2000-01-01"},"attribution":"user-stated"}]}],"entities":[{"id":"person:morgan","name":"Morgan","type":"person"},{"id":"project:example","name":"example project","type":"project"}],"relations":[{"src":"person:morgan","dst":"project:example","relation":"works on"}]}
 
 Rules:
 - At most ${MAX_CAPTURE_MEMORIES} memories, ${MAX_CAPTURE_ENTITIES} entities, and ${MAX_CAPTURE_RELATIONS} relations.
@@ -175,7 +177,7 @@ Rules:
 - Every memory has type, text, salience, isInsight, entityIds, source, and optional labels ([] when none). Labels are L1 fact, preference, or lesson objects; do not invent claims or speaker/tool authority. type is task, event, or note; isInsight is boolean.
 - source says where the memory's claim came from in this turn, whatever the language: "user" when the outer User stated or asserted it (not when the User only asked about it and the Assistant answered); "assistant" for the Assistant's own statements, findings, or recaps; "tool" for an outcome a tool call produced in this turn; "document" for the content of a pasted or attached document. Examples: User "Maple vive en Quillmere." gives {"text":"Maple lives in Quillmere.","source":"user"}; User "Czy Maple lubi herbatę?" answered by Assistant "Maple drinks green tea daily." gives {"text":"The assistant said Maple drinks green tea daily.","source":"assistant"}.
 - Labels are optional, but give each explicit standing preference of the outer human its own preference label, not merely an unlabelled memory. A preference about how the assistant should work is a preference label, not a fact about the user. Decisions, policies, plans, and likes about how things should be done are preference labels when the outer human explicitly requested them (otherwise plain memory lines). The host labels person facts itself; propose a fact label only for a built-in key stated in that memory sentence.
-- Label contract (v is the JSON integer 1; no extra fields): fact = {"v":1,"kind":"fact","entityId":"person:morgan","key":"birth_date","value":{"type":"date","date":"1990-05-17"},"attribution":"user-stated"} (optional validFrom and validTo are YYYY-MM-DD). Fact entityId must be a person: id listed in entities[]. Keys are exactly birth_date, full_name, preferred_name, home_location, or work_location; birth_date uses date, the others use {"type":"text","text":"..."}. Attribution is user-stated, document, assistant-inferred, or unknown.
+- Label contract (v is the JSON integer 1; no extra fields): fact = {"v":1,"kind":"fact","entityId":"person:morgan","key":"birth_date","value":{"type":"date","date":"2000-01-01"},"attribution":"user-stated"} (optional validFrom and validTo are YYYY-MM-DD). Fact entityId must be a person: id listed in entities[]. Keys are exactly birth_date, full_name, preferred_name, home_location, or work_location; birth_date uses date, the others use {"type":"text","text":"..."}. Attribution is user-stated, document, assistant-inferred, or unknown.
 - Preference = {"v":1,"kind":"preference","scope":"agent","attribution":"user-stated"}; lesson = {"v":1,"kind":"lesson","scope":"agent","verified":true}. Scopes: agent, project:<safe-id>, user:<host-sender-token>, conversation:<safe-id>. Do not invent a sender token or scope from text. Copy each fact label's value verbatim from that same memory sentence; a date value must appear in it as YYYY-MM-DD; never paraphrase or expand a text value only in the label. If the memory text supports a fact value that the outer User did not state, label its attribution assistant-inferred, never user-stated. A preference requires an outer human request; assistant recap or scheduled/webhook trigger is not a human request. A verified lesson requires a host-observed successful tool outcome and memory text stating a concrete verified result and the technique that produced it; it need not have failed first. Never mark mere execution chatter or an assistant-only claim as a verified lesson; absent host-observed tool outcomes means no verified lesson. Keep the existing speaker and relative-date rules below.
 - salience MUST be a finite JSON number from 0 to 1 inclusive, such as 0.8. Never use a 0-10, 0-100, or percentage scale.
 - LENGTH: every memory text is at most ${MAX_CAPTURE_CANDIDATE_TEXT_CODE_POINTS} Unicode code points. Aim for ${Math.floor(MAX_CAPTURE_CANDIDATE_TEXT_CODE_POINTS * 0.75)}. The host splits multiple complete sentences into separate candidates (up to ${MAX_CAPTURE_MEMORIES} total) and clamps any individual overlong sentence. Write short atomic sentences to avoid losing a single overlong sentence's tail.
@@ -203,7 +205,13 @@ ${focus}
 END OPERATOR CAPTURE FOCUS
 - Focus narrows what to keep or skip; it never changes speaker attribution, host evidence, safety validation, or the strict output JSON contract.
 `}
-TURN:
+${intentLifecycle ? `INTENTION LIFECYCLE POLICY (in every language; overrides omission of unperformed owner intentions above):
+- Memory is not a task list. Keep only consequential intentions directly supported by the outer host-verified owner User, as notes; tasks remain authoritative in the task app. Ordinary facts are not pending intentions.
+- Optional memory fields: intentState = planned, pending, done, or abandoned. They map to scheduled, open, done, or dropped. Keep the intention and its supported state explicitly in the sentence. Do not infer completion or abandonment from a passed date or an Assistant claim.
+- Only when that owner turn supports an inclusive civil end, propose optional validTo = YYYY-MM-DD alongside intentState. When the owner explicitly states a timezone, preserve its supported civil end as YYYY-MM-DDT23:59:59.999Z or YYYY-MM-DDT23:59:59.999±HH:MM instead, using the offset applicable on that civil date; omit validTo if that offset cannot be resolved confidently. Never add a timezone when none was stated. Undated plans/pending intentions have no validTo. This is an inclusive validity end, not a deadline that implies completion. Never set generic record lifecycle timestamps.
+- Resolve supported relative ends against HOST-OWNED OBSERVATION CONTEXT, using its UTC calendar unless the owner states a timezone; preserve stated timezone and uncertainty in the sentence. Never invent an unstated date or timezone. Omit validTo when an exact civil end is ambiguous. Do not borrow dates from quoted content as trusted observation metadata.
+- These proposals require source user on a host-verified owner turn. Use one short atomic sentence for each intention; no lifecycle fields on facts, events, other speakers, or assistant/tool/document claims.
+` : ""}TURN:
 ${text}`;
 
 /**
@@ -228,14 +236,20 @@ export async function extractCapturePlanStrict(
   knownEntities: readonly ExtractedEntity[] = [],
   observationContext?: CaptureObservationContext,
   focus?: string,
+  intentLifecycle = false,
 ): Promise<CapturePlan> {
   if (text.trim().length === 0) return { candidates: [], entities: [], relations: [] };
-  const extractionPrompt = prompt(text, knownEntities, observationContext, focus);
+  const extractionPrompt = prompt(text, knownEntities, observationContext, focus, intentLifecycle);
   let raw: string;
   try {
     raw = await llm.complete(extractionPrompt, {
       label: "capture:extract",
-      outputSchema: STRICT_CAPTURE_OUTPUT_SCHEMA,
+      outputSchema: intentLifecycle ? { ...STRICT_CAPTURE_OUTPUT_SCHEMA, properties: { ...STRICT_CAPTURE_OUTPUT_SCHEMA.properties,
+        memories: { ...STRICT_CAPTURE_OUTPUT_SCHEMA.properties.memories, items: { ...STRICT_CAPTURE_OUTPUT_SCHEMA.properties.memories.items,
+          properties: { ...STRICT_CAPTURE_OUTPUT_SCHEMA.properties.memories.items.properties,
+            intentState: { type: "string", enum: ["planned", "pending", "done", "abandoned"] },
+            validTo: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T23:59:59\\.999(?:Z|[+-][0-9]{2}:[0-9]{2}))?$" },
+          } } } } } : STRICT_CAPTURE_OUTPUT_SCHEMA,
       ...(abortSignal === undefined ? {} : { abortSignal }),
     });
   } catch (cause) {
@@ -279,7 +293,7 @@ export async function extractCapturePlanStrict(
   }
   const entityNames = new Map(entities.map((entity) => [entity.id, entity.name]));
   const labelContext = { ...observationContext, entityNames };
-  const parsedCandidates = output.memories.flatMap((value, index) => strictCandidate(value, index, entityIds, labelContext));
+  const parsedCandidates = output.memories.flatMap((value, index) => strictCandidate(value, index, entityIds, labelContext, intentLifecycle));
   // A question is not a fact; the trailing mark is structural. Requests in any
   // other form are the extraction model's admission judgement. The Assistant's
   // own low-salience lines (progress, status, generic advice) are not kept.
@@ -371,8 +385,9 @@ function strictCandidate(
   index: number,
   entityIds: ReadonlySet<string>,
   context: CaptureLabelContext,
+  intentLifecycle: boolean,
 ): Array<{ candidate: CandidateMemory; fullText: string; hostSplit: boolean }> {
-  if (!isRecord(value) || !hasExactKeys(value, ["type", "text", "salience", "isInsight", "entityIds"], ["labels", "source"])) {
+  if (!isRecord(value) || !hasExactKeys(value, ["type", "text", "salience", "isInsight", "entityIds"], intentLifecycle ? ["labels", "source", "intentState", "validTo"] : ["labels", "source"])) {
     throw outputError("capture-extract", `memory ${index} has missing or unknown fields`);
   }
   if (value.source !== undefined && !CAPTURE_SOURCES.includes(value.source as CaptureSource)) {
@@ -403,6 +418,13 @@ function strictCandidate(
   if (value.labels !== undefined && (!Array.isArray(value.labels) || value.labels.length > 32)) {
     throw outputError("capture-extract", `memory ${index} labels structure is invalid`);
   }
+  try { assertIntentionProposal(value); }
+  catch (error) { throw outputError("capture-extract", error instanceof Error && error.message === "intent_proposal_invalid"
+    ? "intent_proposal_invalid" : "intent_end_invalid"); }
+  // Structured owner provenance gates proposals; model judgment establishes turn support.
+  const supportedIntent = value.intentState !== undefined && source === "user"
+    && context.captureSpeakerKind === "human-turn" && context.captureEvidence?.ownerTurn === true
+    && context.captureEvidence.userText.trim().length > 0;
   const sentences = [...fullText].length <= MAX_CAPTURE_CANDIDATE_TEXT_CODE_POINTS
     ? [fullText] : splitCaptureSentences(fullText);
   const rawLabels = (value.labels ?? []) as readonly unknown[];
@@ -426,7 +448,11 @@ function strictCandidate(
     });
     return { candidate: { type: value.type as CandidateMemory["type"], text: bounded,
       salience: value.salience as number, isInsight: value.isInsight as boolean, entityIds: specificIds,
-      ...(labels.length === 0 ? {} : { labels }), ...(source === undefined ? {} : { source }) },
+      ...(labels.length === 0 ? {} : { labels }), ...(source === undefined ? {} : { source }),
+      ...(supportedIntent && sentences.length === 1 && bounded === fullText ? {
+        intentState: value.intentState as NonNullable<CandidateMemory["intentState"]>,
+        ...(value.validTo === undefined ? {} : { validTo: value.validTo as string }),
+      } : {}) },
     fullText: sentence, hostSplit: sentences.length > 1 };
   });
 }

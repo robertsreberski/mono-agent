@@ -13,6 +13,7 @@ export {
   AUTO_RECALL_MAX_BYTES,
   AUTO_RECALL_MIN_SCORE,
   formatPossiblyRelevantBlock,
+  excludeSameConversationRecallHits,
   POSSIBLY_RELEVANT_HEADING,
   POSSIBLY_RELEVANT_MAX_BYTES,
   POSSIBLY_RELEVANT_MAX_LINES,
@@ -20,6 +21,8 @@ export {
   POSSIBLY_RELEVANT_WINDOW,
   recallLineStatus,
   selectPossiblyRelevantRecallHits,
+  SOURCE_CONVERSATION_UNKNOWN,
+  sourceConversationUnknown,
 } from "./recall.js";
 export type { FormattedRecallRecord, PossiblyRelevantRecord } from "./recall.js";
 export {
@@ -122,13 +125,11 @@ export type {
 export {
   auditBujoMemoryHealth,
   BUJO_MEMORY_HEALTH_SCHEMA_VERSION,
-  MEMORY_HEALTH_ISSUE_CODES,
 } from "./audit.js";
 export type {
   BujoMemoryHealthOptions,
   BujoMemoryHealthReport,
   MemoryHealthCounts,
-  MemoryHealthIssueCode,
   MemoryHealthStatus,
 } from "./audit.js";
 export { MARKER_FOR, parseBullet, serializeBullet, parseDailyFile, serializeDailyFile } from "./grammar.js";
@@ -212,3 +213,9 @@ export type {
 } from "./migrate.js";
 export { readBujoCanonicalSourceFingerprint } from "./replay-projection.js";
 export { writeFutureLog, writeIndex } from "./projections.js";
+
+export { rankDeliberateRecallHits } from "./recency.js";
+export { automaticIntentEligible } from "./recall.js";
+
+export { MEMORY_HEALTH_ISSUE_CODES } from "../health-metadata.js";
+export type { MemoryHealthIssueCode } from "../health-metadata.js";

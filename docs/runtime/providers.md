@@ -22,7 +22,7 @@ Three keys inside `providers` are reserved for Pi runtime configuration; every o
 | Key | Purpose |
 | --- | --- |
 | `piAuthPath` | Path to the Pi auth store (default `~/.pi/agent/auth.json`). OAuth/account credentials and API keys live here. |
-| `piNative` | Pi transport and retry tuning: `transport` (`auto`/`sse`/`websocket`/`websocket-cached`), `piMaxRetries` (0–8, default 2), `maxRetryDelayMs` (default 60000), `piSessionsRoot` (durable JSONL session storage). |
+| `piNative` | Pi transport and retry tuning: `transport` (`auto`/`sse`/`websocket`/`websocket-cached`), `piMaxRetries` (0–8, default 2), `maxRetryDelayMs` (default 60000). |
 | `local` | Legacy compatibility projection for `providers.local[]`. New configs prefer the provider-map shape below. |
 
 ## Declaring a provider
@@ -78,7 +78,7 @@ A route that names a provider in none of `providers`, Pi's built-in catalog, nor
 
 ## Credential resolution
 
-- **Pi-level auth** (OAuth/account providers such as Anthropic, GitHub Copilot, OpenAI Codex, and ChatGPT on `openai`; API-key providers such as OpenCode-Go and `openai`) resolves through `providers.piAuthPath`. Set it up with `mono-agent auth login <provider> [--pi-auth-path ...]`; for `openai` choose `--auth-method oauth|api-key` when headless.
+- **Pi-level auth** (OAuth/account providers such as Anthropic, GitHub Copilot, OpenAI Codex, and ChatGPT on `openai`; API-key providers such as Google AI Studio, OpenCode-Go and `openai`) resolves through `providers.piAuthPath`. Set it up with `mono-agent auth login <provider> [--pi-auth-path ...]`; for `openai` choose `--auth-method oauth|api-key` when headless. Google AI Studio uses `GEMINI_API_KEY` or a stored key from `mono-agent auth login google`; it does not use OAuth or expose a subscription quota meter.
 - **Provider-level keys** resolve through the definition's `apiKeyEnv`: keep the value in `.env` and reference only its variable name in config, so the committed file carries no secret.
 
 ### Provider authentication in Agent Settings
@@ -146,8 +146,7 @@ up to two seconds for that safe drain and otherwise fails with
 `replacement_timeout` without starting a competing write. Provider checks are
 not cancelled implicitly.
 
-The agent routes are keyless when its operator endpoint has no API key and
-otherwise retain the endpoint's normal bearer requirement. No additional auth
+The agent routes are keyless. No additional auth
 configuration is required to make the surface available.
 
 The explicit **Run check** action uses this agent's effective `piAuthPath`,
@@ -177,7 +176,9 @@ Telegram chat id, Slack channel id, web thread id, cron id, or other channel
 conversation id. Continuous conversations reuse it across turns and rotate it
 after a session reset, invalidation, or requested-primary model change. A stable
 model override reuses the continuous conversation identity. Per-message, isolated,
-and otherwise unkeyed direct runtime calls use a fresh one-shot identity.
+and otherwise unkeyed direct runtime calls use a fresh one-shot identity. A
+same-model retry or fallback attempt also gets a fresh one-shot identity, never
+the primary's (see [Fallback & failover](/runtime/fallback/)).
 
 Existing auth, model, and request headers win case-insensitively; an explicit
 `null` suppresses the automatic value, and a caller header transform can replace
@@ -223,3 +224,5 @@ re-writes, with an estimated 27% reduction in Anthropic input-equivalent cost.
 This is workload-specific evidence, not a billing guarantee. Agents that only
 chain turns within five minutes pay slightly more with long retention and can
 set `"short"` instead.
+
+Durable session storage is configured separately with `runtime.session.root`.

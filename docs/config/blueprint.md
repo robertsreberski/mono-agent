@@ -36,7 +36,7 @@ my-agent/
       graph.jsonl          # BuJo canonical entity graph
       .replay-projection-v1.json # BuJo exact metadata-only replay authority (0600)
       .index/              # managed generations + manifest/runtime metadata
-    sessions/              # optional durable Pi transcripts when configured
+    sessions/              # optional durable session transcripts when configured
     process-jobs/          # opt-in owner-private Exec/Bash jobs and output
     whatsapp-auth/         # Baileys auth state (WhatsApp channel only)
     trace-sources/         # traceability registry (if kept folder-local)
@@ -105,6 +105,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     "compaction": {
       "enabled": true,                     // default true
       "triggerRatio": 0.90,                // default 0.90; capped by safety headroom (10% of W, 16k-48k tokens)
+      "maxInputTokens": 200000,            // default 200000 absolute proactive ceiling (soft trigger); 0 disables
       // Omit these three to derive model-window-aware defaults.
       "keepRecentTokens": 12800,
       "summaryMaxTokens": 5120,
@@ -114,6 +115,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     },
     "workspace": ".",
     "session": {
+      "root": ".mono-agent/sessions", // durable JSONL sessions; unset = in-memory
       "mode": "continuous",                // warm provider session per conversation; per-message starts cold
       "idleTimeoutMs": 1800000,             // warm-session eviction only; durable history is separate
       "rollover": "none",                  // none|daily; daily appends a date bucket to conversation ids (console threads excluded)
@@ -138,9 +140,8 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
       "transport": "auto",                // auto | sse | websocket | websocket-cached
       // "cacheRetention": "short",      // opt out of default Anthropic 1h cache; long writes 2× / short 1.25×, reads 0.1×
       "promptCacheDiagnostics": false,     // metadata-only request fingerprints in run artifacts
-      "piMaxRetries": 2,                   // 0-8; transient provider-transport retries
-      "maxRetryDelayMs": 60000,            // backoff cap between retries (ms)
-      "piSessionsRoot": ".mono-agent/sessions" // durable JSONL sessions → resume across restarts (unset = in-memory)
+      "piMaxRetries": 2,                   // 0-8; provider SDK-policy retries before a response starts
+      "maxRetryDelayMs": 60000            // ceiling for provider-requested Retry-After delays (ms); longer requests fail
     },
     "local": [
       {
@@ -328,7 +329,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     "host": "127.0.0.1",
     "port": 0,
     "basePath": "/gui",
-    "allowNonLoopback": false              // set MONO_AGENT_TUI_API_KEY in .env when needed
+    "allowNonLoopback": false              // non-loopback binding requires explicit opt-in
   },
 
   "webhook": {
@@ -386,7 +387,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
   "channels": {
     "plugins": [
       {
-        "package": "@mono-agent/whatsapp-adapter",
+        "package": "@mono-agent/channel-whatsapp",
         "id": "whatsapp",
         "config": {
           "enabled": true,                 // opt-in; defaults to false (off -> "disabled")
@@ -401,7 +402,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
         }
       },
       {
-        "package": "@mono-agent/a2a-adapter",
+        "package": "@mono-agent/channel-a2a",
         "id": "a2a",
         "config": {
           "enabled": true,
@@ -447,7 +448,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
       }
     ]
     // Jobs here merge with cron/*.md files (duplicate ids error).
-    // Agent-app pins overlap to skip; config exposes no queue/replace controls.
+    // App pins overlap to skip; config exposes no queue/replace controls.
     // Overlapping ticks of the same configured job are therefore skipped, never queued.
   }
 }
@@ -503,3 +504,21 @@ Every top-level section maps to a deep-dive page:
 | `cron` | Scheduled prompt jobs (inline + `cron/*.md`) | [Cron](/channels/cron/) |
 
 For per-section env vars see [Environment variables](/config/env-vars/). When config cannot express what you need (custom runtime, request-scoped extensions, custom channels, tool-approval gates, structured-output schemas), use the [programmatic escape hatch](/programmatic/).
+
+Cold context reconstruction defaults to deterministic continuity packs. Set
+`runtime.session.continuity.packEnabled: false` to keep retained evidence and
+retrieval without pack injection, or `enabled: false` in the same block for the
+legacy path. See [cold pack limits](/runtime/sessions-concurrency/#deterministic-cold-continuity-packs).
+
+Ledger maintenance remains opt-in: `runtime.session.continuity.upkeep.enabled`
+buys one bounded extraction at eligible primary continuous cold boundaries, not
+on true resumes or detached attempts. Extraction follows the turn's effective
+primary conversation model before fallback; `extractionModel` pins an override
+(set it to the previous `runtime.model` to retain fixed extraction).
+Private→cloud switches follow that selection and may send about 128k retained
+evidence tokens, with different costs/quota. Switches to Codex can use extraction
+without a wire cap; `requireRequestCap` skips adapters without a server request cap.
+The native prepared route with `modelSwitch.enabled` runs no upkeep.
+`ledgerEnabled` is read-only reuse without maintenance. All three booleans default
+false. See [ledger bounds and trust](/runtime/continuity-ledger/), including Codex
+hidden-reasoning/quota limits and up to 60 seconds of boundary latency.

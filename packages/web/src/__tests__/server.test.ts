@@ -219,7 +219,7 @@ describe("web HTTP server", () => {
     let restarts = 0;
     const fallback = operatorFetch();
     const { baseUrl } = await start({
-      discoverImpl: async () => [fakeDiscoveredAgent({ apiKey: "owner" })],
+      discoverImpl: async () => [fakeDiscoveredAgent()],
       fetchImpl: (async (input, init) => {
         const url = String(input);
         if (url.endsWith("/v1/info")) return Response.json({ schema: 1, pid: 123, capabilities: { restart: { supported: true } } });
@@ -264,16 +264,16 @@ describe("web HTTP server", () => {
     expect((message.message as { parts: readonly unknown[] }).parts).toContainEqual({ type: "restart_proposal", id: "proposal-1", reason: "Quick refresh", restartable: { state: "used", reason: "This proposal has already been used.", operationId: firstDto.id } });
   });
 
-  it("requires exact origin and a discovered keyed source for restart, then serves a small source-bound status", async () => {
+  it("requires exact origin and a discovered source for keyless restart, then serves a small source-bound status", async () => {
     let posts = 0;
     const fallback = operatorFetch();
     const { baseUrl } = await start({
-      discoverImpl: async () => [fakeDiscoveredAgent({ apiKey: "owner" })],
+      discoverImpl: async () => [fakeDiscoveredAgent()],
       fetchImpl: (async (input, init) => {
         if (String(input).endsWith("/v1/info")) return Response.json({ schema: 1, pid: 123, capabilities: { restart: { supported: true } } });
         if (String(input).endsWith("/v1/restart")) {
           posts++;
-          expect((init?.headers as Record<string, string>).authorization).toBe("Bearer owner");
+          expect((init?.headers as Record<string, string>).authorization).toBeUndefined();
           return Response.json({ operation: { id: "agent-op" }, process: { pid: 123, startedAt: "2026-09-23T10:00:00.000Z" } }, { status: 202 });
         }
         return fallback(input, init);
@@ -549,6 +549,17 @@ describe("web HTTP server", () => {
     };
     expect(page.threads).toHaveLength(50);
     expect(page.nextCursor).toEqual(expect.any(String));
+  });
+
+  it("allows only same-origin and blob media without changing other shell directives", async () => {
+    const { baseUrl } = await start();
+    const expected = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    // Direct shell, SPA fallback and workers all pass through securityHeaders.
+    for (const path of ["/", "/index.html", "/conversations/example", "/sw.js", "/notification-sw.js"]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-security-policy")).toBe(expected);
+    }
   });
 
   it("caches hashed assets immutably while the shell and service workers revalidate", async () => {
@@ -2020,9 +2031,11 @@ describe("web HTTP server", () => {
       processJob,
       wakePrompt: "Inspect the completed worker result",
     };
+    // Allow loaded-machine ingress; ordering is proven by the held-open provider stream and the running turn assertion.
+    const receiptTimeoutMs = 2_000;
     const delivery = deliverWebNotification(notification, {
       stateDir: handle.stateDir,
-      timeoutMs: 100,
+      timeoutMs: receiptTimeoutMs,
     });
 
     try {
@@ -2053,7 +2066,7 @@ describe("web HTTP server", () => {
 
       await expect(deliverWebNotification(notification, {
         stateDir: handle.stateDir,
-        timeoutMs: 100,
+        timeoutMs: receiptTimeoutMs,
       })).resolves.toEqual({
         threadId,
         duplicate: true,
@@ -3835,6 +3848,39 @@ it.each([undefined, "user-stop", "client-disconnect", "client-reconnect", "servi
 });
 
 describe("conversation usage route", () => {
+  it("serves marker-only unknown money over HTTP, SSE and conditional snapshots", async () => {
+    const { baseUrl } = await start({ fetchImpl: operatorFetch({ turns: () => [
+      JSON.stringify({ kind: "event", event: { type: "usage_update", cumulativeUsd: 9 } }),
+      JSON.stringify({ kind: "event", event: { type: "usage_update", cumulativeUsd: null, knownCostUsd: 2 } }),
+      JSON.stringify({ kind: "finish", finalText: "Synthetic reply" }), "",
+    ].join("\n") }) });
+    const id = await createThread(baseUrl, "agent-one");
+    const response = await fetch(`${baseUrl}/api/v1/events?threadId=${id}`);
+    if (response.body === null) throw new Error("Missing synthetic SSE body");
+    const reader = response.body.getReader();
+    const next = sseEventReader(reader);
+    expect(await next()).toMatchObject({ type: "ready" });
+    try {
+      await fetch(`${baseUrl}/api/v1/threads/${id}/turns`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "Synthetic unknown-price request" }) });
+      const frames = await drainTurn(next);
+      expect(JSON.stringify(frames)).toContain('"costUnknown":true');
+      expect(JSON.stringify(frames)).not.toMatch(/"(?:costUsd|cumulativeUsd)":null/);
+      const usage = await json(await fetch(`${baseUrl}/api/v1/threads/${id}/usage`));
+      expect(usage).toMatchObject({ usage: { total: { costUnknown: true, knownCostUsd: 2 } } });
+      expect(JSON.stringify(usage)).not.toMatch(/"(?:costUsd|cumulativeUsd)":null/);
+      const snapshot = await fetch(`${baseUrl}/api/v1/threads/${id}`);
+      const body = await json(snapshot);
+      expect(JSON.stringify(body)).toContain('"costUnknown":true');
+      expect(JSON.stringify(body)).not.toMatch(/"(?:costUsd|cumulativeUsd)":null/);
+      const etag = snapshot.headers.get("etag");
+      if (etag === null) throw new Error("Missing synthetic snapshot validator");
+      const cached = await rawGet(baseUrl, `/api/v1/threads/${id}`, { "if-none-match": etag });
+      expect(cached.status).toBe(304);
+      expect(JSON.stringify(cached.headers.vary ?? "")).not.toMatch(/cost/i);
+    } finally { await reader.cancel(); }
+  });
+
   it("returns an on-demand aggregate and 404 for missing threads", async () => {
     const { baseUrl, root } = await start();
     const id = await createThread(baseUrl, "agent-one");

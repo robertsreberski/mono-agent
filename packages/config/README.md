@@ -1,7 +1,7 @@
 # @mono-agent/config
 
 Typed, adapter-neutral configuration for mono-agent hosts. Most users author
-`mono-agent.config.json` and let `@mono-agent/agent-app` load it; install this
+`mono-agent.config.json` and let `@mono-agent/app` load it; install this
 package directly when building a custom host, config editor, or validator.
 
 ## Category
@@ -42,12 +42,28 @@ Core settings resolve from `mono-agent.config.json`, then built-in defaults.
 `MONO_AGENT_*` core configuration variables are ignored. A missing or empty JSON
 file contributes an empty JSON source. Duplicate object keys are returned as
 `duplicateKeyPaths` by `readMonoAgentConfigJson`; loading warns and retains JSON's
-last-value-wins result. Agent-app's validate/doctor treats these as errors.
+last-value-wins result. App's validate/doctor treats these as errors.
+`writeMonoAgentConfigJson` keeps existing sparse-patch behavior by default. Its
+optional `guarded` mode requires an expected sha256 version and a whole-candidate
+validator, uses unique same-directory private temps and a guarded rename, and
+keeps one private ignored `.bak` envelope (exact prior bytes plus intended hash).
+The slot is replaced, not accumulated as history. Unsafe destinations and
+duplicate keys are refused; tracked backups and effective ignore rules are
+checked when Git is available in a repository. Missing Git skips only that check,
+not owner-only file permissions. Official writes queue locally and use an atomic
+try-lock across processes: complete PID/start metadata permits dead-owner
+recovery, with up to 1.5 seconds of bounded waiting for live holders. Unknown
+ownership fails closed rather than being reclaimed by age.
+App owns action eligibility, environment-shadow checks and full validators.
+
+Continuity upkeep and ledger reading remain opt-in. The extraction model view
+shows `conversation model` unless `runtime.session.continuity.upkeep.extractionModel`
+pins an override; no configuration rewrite or migration is required.
 
 ### Computer use
 
 `tools.computerUse` is absent by default. Set `{ "backend": "cua-driver" }`
-to register separately installed local desktop control in agent-app; optional
+to register separately installed local desktop control in app; optional
 `command` selects an executable name/path. The block accepts only those two
 keys. Permission modes/manifests are not framework settings. See
 [Computer use](../../docs/tools/computer-use.md) before enabling this external
@@ -107,9 +123,22 @@ Pi auth file. The default path is
 Only the path is stored in config. Token contents stay in the auth JSON file and
 are never included in `redactMonoAgentConfig()`.
 
+### Pi-native runtime tuning
+
 Pi-native transport selection is optional and defaults to `auto`. Configure
 `providers.piNative.transport` with `auto`, `sse`,
 `websocket`, or `websocket-cached`; unsupported providers ignore the choice.
+
+Configured parent turns recover transient Anthropic Messages, OpenAI Responses
+and Codex failures within `providers.piNative.requestRetryBudgetMs` (default
+120000 ms, integer 0–180000). Zero restores legacy request retries;
+`piMaxRetries: 0` disables both policies. Only the failed model request is
+retried, never earlier tools or live input. Unknown-outcome resends can duplicate
+provider billing. Children independently retain
+`subagents.providerRetryBudgetMs`. Memory capture, reconciliation and curation
+keep legacy request retries and their existing timeout. Bedrock keeps AWS retry
+ownership. See
+[retry ownership and limits](../../docs/runtime/fallback.md#provider-outage-window).
 
 ### Local providers
 
@@ -217,6 +246,31 @@ individual WebFetch call may use `render: "always"` for a strict browser-first
 request.
 
 
+### Retained conversation evidence
+
+`runtime.session.continuity.enabled` defaults to true. It gives the configured
+host sanitized retained conversation evidence and policy-gated `History`,
+independent of memory and provider-session persistence. Set it to false to opt
+out: no participant, continuity sidecar probe or v3 upgrade occurs. Enabling
+upgrades v2 sidecars to v3 in place; older binaries refuse v3. Back up and stop
+older writers before the first enabled start; rollback needs that pre-upgrade
+backup. Disabling capture does not downgrade existing evidence: doctor, stats and purge still inspect it, but the History said scope is unavailable.
+See [retained evidence](../../docs/runtime/sessions-concurrency.md#retained-conversation-evidence-default-on).
+
+### Dated conversation evidence
+
+`tools.conversationSearch.datedSnippets` defaults off and requires local BuJo
+memory. It opts the existing `SearchConversations` tool in to bounded dated
+message matches on owner-authenticated web turns only; Telegram and UI search
+keep legacy behavior. See [console tools](../../docs/tools/mcp.md#console-project-tools).
+
+### Read another web conversation
+
+`tools.conversationRead.enabled` defaults off and is independent of memory and
+`datedSnippets`. When enabled, normal tool policy can grant `ReadConversation`
+to verified owner web turns, for bounded prose from other ordinary same-agent
+chats, including archives. See [reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 ### Managed memory embeddings
 
 Journal and BuJo accept `ollama`, `lmstudio`, or `openai` in
@@ -254,7 +308,7 @@ Continuous provider sessions are configured under `runtime.session` (JSON: `{ "r
 
 In `continuous` mode (the default), consecutive messages in a conversation can
 reuse one provider session (a Codex app-server thread, Claude resume token, or
-Pi session transcript). Only a confirmed warm resume omits prior messages from
+session transcript). Only a confirmed warm resume omits prior messages from
 the next provider input; the default app host still appends every successful
 turn to canonical durable conversation history. Expiry, invalidation, a
 non-resumable runtime, or any configured fallback route uses the cold
@@ -263,7 +317,7 @@ relies on that canonical history for context.
 
 ### Sandbox policy
 
-Sandbox config is optional. A configured `sandbox` JSON block builds a fail-closed `@mono-agent/runtime-adapter` policy rooted at `runtime.workspace`.
+Sandbox config is optional. A configured `sandbox` JSON block builds a fail-closed `@mono-agent/turn/host` policy rooted at `runtime.workspace`.
 
 Enforced network modes are `none`, `localhost`, and `allowlist`. `allowlist` reads domains from `sandbox.network.allowlist`. `all`, bare `*`, and IPv6 literals are rejected because pinned SRT 0.0.64 cannot enforce them exactly. Migrate an existing native `network.mode: "all"` config to `none`, `localhost`, or an explicit allowlist; if unrestricted shell networking is intentional, set `sandbox.mode: "off"` and remove the network policy. Unsafe host-process fallback requires both `sandbox.fallback: "unsafe-host-process"` and `sandbox.unsafeAllowHostProcess: true`.
 
@@ -314,7 +368,40 @@ The normalized runtime map is an internal resolved form, not a JSON config field
 
 ## Architecture
 
+Summary reasoning uses `runtime.compaction.effort` (default `auto`: none when
+supported, otherwise low/the minimum supported level), independently of
+conversation effort. `runtime.compaction.failureCooldownMs` defaults to 900000;
+zero disables unchanged paid-failure suppression. The summary text target and
+its bounded adaptive thinking allowance are distinct from conversation output.
+
+
+`memory.profile.enabled` is a validated BuJo-only boolean, default off,
+enabling a deterministic owner label profile. See [owner context](../../docs/memory/capture-and-recall.md#optional-bujo-owner-context)
+for budgets, privacy boundaries and retained-session behavior.
+
+
+### Optional supported intentions and recency
+
+BuJo-only `memory.capture.intentLifecycle`, `memory.recall.intentExpiry` and
+`memory.recall.recency` independently default off. Owner-supported intention
+proposals reuse note statuses and `due=`, with superseded history for changes;
+generic terminal/supersession validity is unchanged. Expiry excludes all dated
+and done/dropped notes automatically (including future/ambiguous legacy dates),
+and reviewed deliberate reads use inclusive ends. Recency reorders qualified
+deliberate event/unlabelled-note hits only, at most 0.02 with a 30-day half-life;
+facts/preferences and automatic scores do not decay. Review legacy dates through
+curate before enablement. No new persisted field, date backfill or task list.
+See [intention lifecycle and recency](../../docs/memory/capture-and-recall.md#optional-intention-lifecycle-and-deliberate-recency).
+
+
 ### Data flow
+
+Reply-file storage defaults are config-owned; the per-file default uses the
+contracts attachment bound. Runtime retry delays come from turn host/config,
+while attempt counts and JSON validation remain config policy.
+
+`hasRetiredPiSessionsRoot` shares presence detection with administrative readers;
+callers retain their own container guards and error details.
 
 Configuration follows one deterministic pipeline:
 
@@ -329,11 +416,13 @@ Configuration follows one deterministic pipeline:
 
 | Module | Purpose |
 | --- | --- |
-| `json-source.ts` | Typed JSON file shape plus safe read/write operations. |
-| `layered-loader.ts` | JSON file loading and JSON-path diagnostics. |
-| `config.ts` | Authoritative parsing, defaults, validation, and redaction. |
+| `json-types.ts`, `json-source.ts` | Authored JSON shapes and generic settings I/O adaptation. |
+| `errors.ts`, `retired-fields.ts` | Typed diagnostics and ordered retired-field policy. |
+| `load.ts` | JSON/default loading and per-path/version warning deduplication. |
+| `config.ts`, `parse/` | Explicit validation pipeline and domain parsers, preserving first-error order. |
 | `types.ts`, `enums.ts` | Resolved config contracts and closed value sets. |
-| `config-view.ts` | Source-annotated, secret-safe settings UI model. |
+| `redact.ts` | Secret-safe projection without credential resolution. |
+| `config-view.ts`, `view/` | Ordered section composition, field provenance and advisory warnings. |
 
 ## Public API
 
@@ -357,73 +446,31 @@ Every symbol exported by each public code entrypoint is listed below.
 ```text
 ALLOW_ALL_TOOLS
 ArtifactRetentionConfig
-BuildMonoAgentConfigViewInput
 CORE_CONFIG_FIELD_IDS
 ConfigViewField
-ConfigViewFieldId
-ConfigViewFieldSource
 ConfigViewSection
-ConfigViewSectionStatus
+DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES
 EFFORT_LEVELS
 EffortLevel
-LoadMonoAgentConfigInput
 MAX_AGENT_NAME_LENGTH
 MEMORY_BACKENDS
 MEMORY_EMBEDDINGS_INSTRUCTIONS
 MEMORY_EMBEDDINGS_PROVIDERS
-MEMORY_LLM_JSON_PATHS
 MEMORY_LLM_PROVIDERS
 MEMORY_MODES
 MEMORY_WRITE_MODES
-MemoryAgentHostLlmConfig
-MemoryBackend
-MemoryConsolidationConfig
-MemoryEmbeddingsCircuitBreakerConfig
-MemoryEmbeddingsConfig
-MemoryEmbeddingsInstructions
-MemoryEmbeddingsProvider
-MemoryLlmConfig
-MemoryLlmProvider
 MemoryMode
-MemoryOllamaLlmConfig
-MemoryWriteMode
-MonoAgentArtifactRetentionJson
 MonoAgentConfig
 MonoAgentConfigError
-MonoAgentConfigErrorCode
-MonoAgentConfigErrorDetails
 MonoAgentConfigJson
-MonoAgentLocalProviderJson
-MonoAgentLocalProviderModelJson
-MonoAgentMemoryConsolidationJson
-MonoAgentMemoryEmbeddingsCircuitBreakerJson
 MonoAgentMemoryEmbeddingsJson
-MonoAgentMemoryLlmJson
-MonoAgentModelSelectionJson
-MonoAgentProviderJson
-MonoAgentProvidersJson
 MonoAgentRuntimeFallbackJson
-PiNativeProviderConfig
-ProviderCoverageRoute
-ProviderDefinition
 RENAMED_TOOL_NAMES
-RETIRED_CONFIG_FIELDS
-ReadMonoAgentConfigJsonResult
-RedactedLocalProviderDefinition
-RedactedMemoryConfig
-RedactedMemoryEmbeddingsConfig
-RedactedMonoAgentConfig
-RedactedProviderDefinition
-RemovedConfigWarningsInput
-ResolveJsonMonoAgentConfigInput
-ResolvedProviders
-RuntimeFallbackConfig
-SessionMode
-assertConfiguredProviderCoverage
 assertNoRetiredMonoAgentConfig
 buildMonoAgentConfigView
 findJsonSecretConfigWarnings
 findRemovedConfigWarnings
+hasRetiredPiSessionsRoot
 loadMonoAgentConfig
 modelReferenceFromConfigJson
 readMonoAgentConfigJson
@@ -439,7 +486,7 @@ writeMonoAgentConfigJson
 
 ## Dependency Boundary
 
-`@mono-agent/config` may depend on `@mono-agent/agent-contracts` and `@mono-agent/runtime-adapter`. It must not depend on communication adapters, agent harness, or UI packages.
+`@mono-agent/config` may depend on `@mono-agent/contracts` and `@mono-agent/turn/host`. It must not depend on communication adapters, agent harness, or UI packages.
 
 ## What This Package Does Not Own
 
@@ -466,3 +513,13 @@ pnpm --filter @mono-agent/config run build
 pnpm --filter @mono-agent/config run typecheck
 pnpm --filter @mono-agent/config run test
 ```
+
+Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or `restart --clear-sessions`. That evidence is never served while a purge is pending.
+
+`runtime.session.continuity.packEnabled` also defaults to true: deterministic
+historical evidence accompanies cold canonical replay, within 16000 estimated
+tokens and actual target headroom, with no model call. False keeps capture and
+retrieval without injection; `enabled: false` takes precedence. True native
+resumes do not accumulate packs. Per-message replay pays pack input tokens each
+turn. Legacy records without exact shared identities can overlap the replay
+window; omissions and uncertain overlap are reported, never guessed by text.

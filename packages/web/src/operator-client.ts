@@ -1,4 +1,8 @@
-import { parseProviderUsageSnapshot, type ProviderUsageId, type ProviderUsageSnapshot } from "@mono-agent/agent-contracts";
+import { compactionMarkerDiagnostic } from "./conversation-markers.js";
+import { parseCredentialSnapshot, parseCredentialSaved, type CredentialSaveRequest, type CredentialRequest } from "@mono-agent/channel-operator/client";
+import { parseCapabilityActionsSnapshot, parseCapabilityActionPreview, parseCapabilityActionSaved, MAX_CAPABILITY_ACTION_BYTES, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
+import { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES, type CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
+import { isAgentCompactionAccounting, parseProviderUsageSnapshot, parseProviderUsageHistory, type ProviderUsageHistory, type ProviderUsageHistoryQuery, type ProviderUsageId, type ProviderUsageSnapshot } from "@mono-agent/contracts";
 import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
   AGENT_CONTEXT_IMPORT_VERSION,
@@ -13,7 +17,9 @@ import {
   parseProviderAuthSessionSnapshot,
   parseProviderAuthStatusSnapshot,
   parseProviderAuthCheckSessionSnapshot,
+  type BuildIdentity,
   MAX_INFO_BODY_BYTES,
+  parseBuildIdentity,
   MAX_INFO_PROVIDER_ID_BYTES,
   MAX_INFO_PROVIDER_ITEMS,
   MAX_INFO_PROVIDER_LABEL_BYTES,
@@ -37,7 +43,7 @@ import {
   type ProviderAuthStatusSnapshot,
   type ProviderAuthCheckSessionSnapshot,
   type ProviderAuthCheckStartInput,
-} from "@mono-agent/agent-contracts";
+} from "@mono-agent/contracts";
 
 import type {
   WebChannelConfigView,
@@ -53,7 +59,7 @@ import type {
   WebSkillInfo,
   WebSkillRegistry,
 } from "./contracts.js";
-import { errorMessage, WebConsoleError } from "./errors.js";
+import { WebConsoleError } from "./errors.js";
 import { isTrustedOperatorBaseUrl } from "./discovery.js";
 import {
   fetchLongLivedHostWake,
@@ -61,7 +67,7 @@ import {
   operatorResponseFromFinishFrame,
   OperatorStreamFrameTooLargeError,
   readOperatorStreamFrames,
-} from "@mono-agent/operator-adapter/client";
+} from "@mono-agent/channel-operator/client";
 
 const OPERATOR_WIRE_SCHEMA = 1;
 // Align with the ten-minute agent/wake budget, with room for provider cleanup.
@@ -76,6 +82,9 @@ const MAX_MCP_APP_RESULT_BYTES = 1024 * 1024;
 const PRESERVED_MCP_APP_OPERATOR_ERRORS = new Map<string, number>([
   ["app_audit_incomplete", 409],
   ["app_audit_failed", 507],
+]);
+const PRESERVED_CAPABILITY_ERRORS = new Map<string, number>([
+  ["capabilities_unavailable", 503], ["capabilities_unsupported", 501],
 ]);
 const PRESERVED_PROVIDER_AUTH_ERRORS = new Map<string, number>([
   ["provider_auth_invalid_request", 400],
@@ -110,7 +119,7 @@ const PRESERVED_CONTEXT_IMPORT_ERRORS = new Map<string, number>([
 // oversized summary must cost the summary, never the whole response (which
 // shows the agent OFFLINE).
 //
-// Its bounds come from `@mono-agent/agent-contracts`, NOT from numbers chosen
+// Its bounds come from `@mono-agent/contracts`, NOT from numbers chosen
 // here. Chosen here, they drifted from the producer's in both directions and
 // each drift silently cost the operator a provider: a 129-byte id the catalog
 // published was dropped, and the route provider the producer deliberately
@@ -128,6 +137,7 @@ type OperatorSkillRegistry =
 
 export interface OperatorConnection {
   readonly baseUrl: string;
+  /** @deprecated One-release forwarding to older keyed agents only; ignored by current agents. */
   readonly apiKey?: string;
   /** Independent owner-only bearer for process-job routes. */
   readonly processJobsBearer?: string;
@@ -144,8 +154,13 @@ export type OperatorRestartResponse =
   | { readonly kind: "refused"; readonly reason: string };
 
 export interface OperatorInfo {
+  readonly build?: BuildIdentity;
+  readonly startedAt?: string;
   /** Always fail closed on older or malformed producers. */
   readonly restart: OperatorRestartSupport;
+  readonly supportsCapabilitySetup?: true;
+  readonly supportsCapabilityActions?: true;
+  readonly supportsCredentialSetup?: true;
   readonly schema: number;
   readonly pid?: number;
   readonly label?: string;
@@ -181,6 +196,8 @@ export interface OperatorInfo {
   readonly supportsProviderAuth?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;
+  readonly supportsProviderUsageHistory?: true;
+  readonly supportsProviderUsageHistoryClear?: true;
   readonly supportsProviderAuthChecks?: true;
 }
 
@@ -270,6 +287,11 @@ export class OperatorClient {
     if (body.schema !== OPERATOR_WIRE_SCHEMA) {
       throw new WebConsoleError("unsupported_operator_schema", `Agent operator schema ${body.schema} is not supported.`, 502);
     }
+    const build = parseBuildIdentity(body.build);
+    const startedAt = typeof body.startedAt === "string"
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(body.startedAt)
+      ? body.startedAt
+      : undefined;
     const models = stringArray(body.models);
     const modelOptions = parseModelOptions(body.modelOptions);
     const providers = parseProviders(body.providers);
@@ -281,12 +303,12 @@ export class OperatorClient {
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
     return {
       schema: body.schema,
+      ...(build === undefined ? {} : { build }),
+      ...(startedAt === undefined ? {} : { startedAt }),
       ...(Number.isSafeInteger(body.pid) && (body.pid as number) > 0 ? { pid: body.pid as number } : {}),
-      restart: this.apiKey === undefined
-        ? { supported: false, reason: "Agent restart requires a configured operator API key." }
-        : !Number.isSafeInteger(body.pid) || (body.pid as number) <= 0
-          ? { supported: false, reason: "Agent restart needs a verified process identity." }
-          : parseRestartSupport(capabilities?.restart),
+      restart: !Number.isSafeInteger(body.pid) || (body.pid as number) <= 0
+        ? { supported: false, reason: "Agent restart needs a verified process identity." }
+        : parseRestartSupport(capabilities?.restart),
       ...(typeof body.label === "string" ? { label: body.label } : {}),
       ...(typeof body.model === "string" ? { model: body.model } : {}),
       ...(typeof body.effort === "string" ? { effort: body.effort } : {}),
@@ -307,10 +329,18 @@ export class OperatorClient {
       ...(replyAttachments === undefined ? {} : { replyAttachments }),
       ...(mcpApps === undefined ? {} : { mcpApps }),
       ...(cron?.read === true ? { cron: { read: true, actions: cron.actions === true } } : {}),
+      ...(record(capabilities?.credentialSetup)?.version === 1 && record(capabilities?.credentialSetup)?.save === true ? { supportsCredentialSetup: true as const } : {}),
       ...(capabilities?.jobs === true ? { supportsJobs: true } : {}),
+      ...(record(capabilities?.capabilityActions)?.version === 1 && record(capabilities?.capabilityActions)?.preview === true && record(capabilities?.capabilityActions)?.save === true ? { supportsCapabilityActions: true as const } : {}),
+      ...(record(capabilities?.capabilitySetup)?.version === 1
+        && record(capabilities?.capabilitySetup)?.read === true ? { supportsCapabilitySetup: true as const } : {}),
       ...(record(capabilities?.providerUsage)?.version === 1 ? {
         supportsProviderUsage: true,
         ...(record(capabilities?.providerUsage)?.refresh === true ? { supportsProviderUsageRefresh: true } : {}),
+        ...(record(record(capabilities?.providerUsage)?.history)?.version === 1 ? {
+          supportsProviderUsageHistory: true,
+          ...(record(record(capabilities?.providerUsage)?.history)?.clear === true ? { supportsProviderUsageHistoryClear: true } : {}),
+        } : {}),
       } : {}),
       ...(record(capabilities?.providerAuth)?.version === 1 ? { supportsProviderAuth: true } : {}),
       ...(record(record(capabilities?.providerAuth)?.checks)?.version === 1
@@ -360,6 +390,57 @@ export class OperatorClient {
     throw new WebConsoleError("restart_unconfirmed", "The restart response could not be confirmed.", 502);
   }
 
+  async credentials(operation: "read" | "save" | "retry", input?: CredentialSaveRequest | CredentialRequest) {
+    try {
+      const errors = new Map([["credential_invalid", 400], ["credential_conflict", 409], ["credential_unavailable", 409], ["credential_outcome_unknown", 503]]);
+      const response = await this.request(`${this.baseUrl}/v1/credentials${operation === "read" ? "" : `/${operation}`}`, {
+        method: operation === "read" ? "GET" : "POST", headers: { ...this.headers(operation !== "read"), ...(operation === "read" ? { "X-Mono-Agent-Credential-Inventory": "extended" } : {}) },
+        ...(input === undefined ? {} : { body: JSON.stringify(input) }), signal: AbortSignal.timeout(35_000),
+      }, errors);
+      const value: unknown = JSON.parse(await readBoundedBody(response, 16 * 1024, "credential_outcome_unknown"));
+      return operation === "read" ? parseCredentialSnapshot(value) : parseCredentialSaved(value);
+    } catch (error) {
+      const code = error instanceof WebConsoleError && ["credential_invalid", "credential_conflict", "credential_unavailable"].includes(error.code) ? error.code : "credential_outcome_unknown";
+      throw new WebConsoleError(code, "Credential operation could not be confirmed. Refresh status; never automatically replay a save.", code === "credential_invalid" ? 400 : code === "credential_outcome_unknown" ? 502 : 409);
+    }
+  }
+
+  async capabilityActions(...args: [operation: "read"] | [operation: "preview", input: CapabilityActionInput] | [operation: "save", input: CapabilityActionSaveInput]) {
+    const [operation, input] = args;
+    const failures: Readonly<Record<string, { readonly status: number; readonly message: string }>> = {
+      capability_action_conflict: { status: 409, message: "Settings or process changed; refresh and review a new preview." },
+      capability_action_unavailable: { status: 409, message: "This action is unavailable; use manual setup guidance." },
+      capability_action_invalid: { status: 409, message: "The configuration this would write is no longer valid. Run mono-agent validate in the owner terminal." },
+      capability_action_failed: { status: 503, message: "Settings could not be confirmed; inspect them before retrying." },
+      capability_actions_unsupported: { status: 501, message: "Update the agent to enable features from the console." },
+    };
+    try {
+      const response = await this.request(`${this.baseUrl}/v1/capability-actions${operation === "read" ? "" : `/${operation}`}`, {
+        method: operation === "read" ? "GET" : "POST", headers: this.headers(operation !== "read"),
+        ...(input === undefined ? {} : { body: JSON.stringify(input) }), signal: AbortSignal.timeout(35_000),
+      }, new Map(Object.entries(failures).map(([code, failure]) => [code, failure.status])));
+      const value: unknown = JSON.parse(await readBoundedBody(response, MAX_CAPABILITY_ACTION_BYTES, "operator_capability_actions_too_large"));
+      return operation === "read" ? parseCapabilityActionsSnapshot(value) : operation === "preview" ? parseCapabilityActionPreview(value) : parseCapabilityActionSaved(value);
+    } catch (error) {
+      const known = error instanceof WebConsoleError ? failures[error.code] : undefined;
+      if (known !== undefined && error instanceof WebConsoleError && known.status === error.status) throw new WebConsoleError(error.code, known.message, known.status);
+      throw new WebConsoleError("capability_action_failed", "Capability action outcome could not be confirmed; refresh and inspect settings before retrying.", 502);
+    }
+  }
+
+  async capabilitySetup(signal?: AbortSignal): Promise<CapabilitySetupSnapshot> {
+    const response = await this.request(`${this.baseUrl}/v1/capabilities`, {
+      headers: this.headers(false), ...(signal === undefined ? {} : { signal }),
+    }, PRESERVED_CAPABILITY_ERRORS);
+    try {
+      return parseCapabilitySetupSnapshot(JSON.parse(await readBoundedBody(response, MAX_CAPABILITY_SETUP_BYTES, "operator_capabilities_too_large")));
+    } catch (error) {
+      if (error instanceof WebConsoleError || signal?.aborted
+        || (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))) throw error;
+      throw new WebConsoleError("operator_capabilities_invalid", "The agent returned an invalid capability report.", 502);
+    }
+  }
+
   async providerUsage(provider?: ProviderUsageId, signal?: AbortSignal): Promise<ProviderUsageSnapshot> {
     const response = await this.request(`${this.baseUrl}/v1/provider-usage${provider === undefined ? "" : `?provider=${encodeURIComponent(provider)}`}`, {
       headers: this.headers(false), ...(signal === undefined ? {} : { signal }),
@@ -372,6 +453,27 @@ export class OperatorClient {
       method: "POST", headers: this.headers(true), body: "{}", ...(signal === undefined ? {} : { signal }),
     });
     return parseProviderUsageSnapshot(JSON.parse(await readBoundedBody(response, 128 * 1024, "operator_provider_usage_too_large")));
+  }
+
+  async providerUsageHistory(query: ProviderUsageHistoryQuery, signal?: AbortSignal): Promise<ProviderUsageHistory> {
+    const search = new URLSearchParams(Object.entries(query));
+    const response = await this.request(`${this.baseUrl}/v1/provider-usage/history?${search}`, {
+      headers: this.headers(false), ...(signal === undefined ? {} : { signal }),
+    });
+    const body = await readBoundedBody(response, 2 * 1024 * 1024, "operator_provider_usage_history_too_large");
+    try { return parseProviderUsageHistory(JSON.parse(body)); }
+    catch { throw new WebConsoleError("operator_provider_usage_history_invalid", "Invalid quota history response.", 502); }
+  }
+
+  async clearProviderUsageHistory(provider?: ProviderUsageId, signal?: AbortSignal): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/v1/provider-usage/history${provider === undefined ? "" : `?provider=${encodeURIComponent(provider)}`}`, {
+      method: "DELETE", headers: this.headers(true), body: "{}", ...(signal === undefined ? {} : { signal }),
+    });
+    const body = await readBoundedBody(response, 1024, "operator_provider_usage_history_too_large");
+    let value: unknown;
+    try { value = JSON.parse(body); }
+    catch { throw new WebConsoleError("operator_provider_usage_history_invalid", "Invalid history clear response.", 502); }
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length) throw new WebConsoleError("operator_provider_usage_history_invalid", "Invalid history clear response.", 502);
   }
 
   async providerAuthStatus(signal?: AbortSignal): Promise<ProviderAuthStatusSnapshot> {
@@ -597,6 +699,7 @@ export class OperatorClient {
           signal: AbortSignal.timeout(MANUAL_COMPACTION_TIMEOUT_MS),
         },
         PRESERVED_COMPACTION_ERRORS,
+        this.liveInputFetchImpl,
       );
     } catch (error) {
       if ((error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))
@@ -607,7 +710,7 @@ export class OperatorClient {
     }
     let raw: unknown;
     try {
-      raw = JSON.parse(await readBoundedBody(response, 2048, "compaction_response_too_large")) as unknown;
+      raw = JSON.parse(await readBoundedBody(response, 8192, "compaction_response_too_large")) as unknown;
     } catch {
       throw new WebConsoleError("invalid_compaction_response", "The agent returned invalid compaction data.", 502);
     }
@@ -619,9 +722,11 @@ export class OperatorClient {
       || (body.tokensAfter !== undefined && (typeof body.tokensAfter !== "number" || !Number.isFinite(body.tokensAfter) || body.tokensAfter < 0))) {
       throw new WebConsoleError("invalid_compaction_response", "The agent returned invalid compaction data.", 502);
     }
+    if (body.accounting !== undefined && !isAgentCompactionAccounting(body.accounting)) throw new WebConsoleError("invalid_compaction_response", "Invalid compaction accounting.", 502);
     return {
+      ...(isAgentCompactionAccounting(body.accounting) ? { accounting: body.accounting } : {}),
       status: body.status as AgentManualCompactionResult["status"], trigger: "manual", operationId: body.operationId,
-      ...(typeof body.reason === "string" ? { reason: body.reason.slice(0, 128) } : {}),
+      ...compactionMarkerDiagnostic({ status: body.status, reason: body.reason, httpStatus: body.httpStatus }),
       ...(typeof body.tokensBefore === "number" ? { tokensBefore: body.tokensBefore } : {}),
       ...(typeof body.tokensAfter === "number" ? { tokensAfter: body.tokensAfter } : {}),
       tokenCountsExact: body.tokenCountsExact === true,
@@ -981,6 +1086,7 @@ export class OperatorClient {
   private headers(json: boolean): Record<string, string> {
     return {
       ...(json ? { "content-type": "application/json" } : {}),
+      // Remove legacy key forwarding after one published release.
       ...(this.apiKey === undefined ? {} : { authorization: `Bearer ${this.apiKey}` }),
     };
   }
@@ -1001,13 +1107,13 @@ export class OperatorClient {
       });
     } catch (error) {
       if (signal?.aborted === true) throw error;
-      throw new WebConsoleError("agent_unreachable", `Agent is unreachable (${errorMessage(error)}).`, 502);
+      throw new WebConsoleError("agent_unreachable", "Agent is unreachable.", 502);
     }
     if (response.status !== 200 && response.status !== 428) {
-      const detail = await readBodyPrefix(response, MAX_ERROR_BODY_BYTES).catch(() => "");
+      await readBodyPrefix(response, MAX_ERROR_BODY_BYTES).catch(() => "");
       throw new WebConsoleError(
         response.status === 401 ? "agent_unauthorized" : "agent_http_error",
-        `Agent responded ${response.status}${detail.length === 0 ? "." : `: ${detail.slice(0, 300)}`}`,
+        `Agent responded ${response.status}.`,
         502,
       );
     }
@@ -1037,7 +1143,7 @@ export class OperatorClient {
       response = await fetchImpl(url, { ...init, redirect: "error" });
     } catch (error) {
       if (init.signal?.aborted === true) throw error;
-      throw new WebConsoleError("agent_unreachable", `Agent is unreachable (${errorMessage(error)}).`, 502);
+      throw new WebConsoleError("agent_unreachable", "Agent is unreachable.", 502);
     }
     if (!response.ok && !response.headers.get("content-type")?.includes("application/x-ndjson")) {
       const detail = await readBodyPrefix(response, MAX_ERROR_BODY_BYTES).catch(() => "");
@@ -1061,7 +1167,7 @@ export class OperatorClient {
       }
       throw new WebConsoleError(
         response.status === 401 ? "agent_unauthorized" : "agent_http_error",
-        `Agent responded ${response.status}${detail.length === 0 ? "." : `: ${detail.slice(0, 300)}`}`,
+        `Agent responded ${response.status}.`,
         502,
       );
     }

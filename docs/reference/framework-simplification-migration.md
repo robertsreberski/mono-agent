@@ -22,7 +22,7 @@ Retired config fields produce migration errors. Real sandbox enforcement, tool a
 
 Pass typed `toolLimits` and `compaction` inputs to runtime calls. The flat `runOptions.settings` bag and the `resolveRuntimePolicies` migration helper have been removed. The policy resolver accepts typed policy groups directly and retains model-derived defaults and bounded values.
 
-Use `createRuntime` and its per-instance `configureTools` method for tool configuration. The process-global `configureToolRuntime`, `readToolRuntime`, `resetToolRuntime`, and `readRuntimeBrand` API has been removed. Direct calls through `@mono-agent/agent-runtime/agent/tools/index.js`, including its path guards, must pass `{ ctx: createToolContext(...) }` using `@mono-agent/agent-runtime/agent/tools/shared/tool-context.js`. Immutable default branding does not provide a shared mutable tool environment.
+Use `createRuntime` and its per-instance `configureTools` method for tool configuration. The process-global `configureToolRuntime`, `readToolRuntime`, `resetToolRuntime`, and `readRuntimeBrand` API has been removed. Direct calls through `@mono-agent/turn/tools`, including its path guards, must pass `{ ctx: createToolContext(...) }` using `@mono-agent/turn/tools`. Immutable default branding does not provide a shared mutable tool environment.
 
 The runtime has one Pi bridge. Public bridge listing/resolution remains available; provider and model fallback still operate through the router.
 
@@ -109,7 +109,7 @@ app.
 First-party Phoenix/OTLP export, the `@mono-agent/observability/run-export`
 subpath, `observability.exporters`, `MONO_AGENT_OBSERVABILITY_EXPORTERS`, exporter
 status/probing, and `mono-agent backfill` are removed. The local JSONL recorder,
-`mono-agent runs`, `runs audit`, `runs report`, `RunHistory`, trace-source
+`mono-agent runs`, `runs audit`, `runs report`, `History`, trace-source
 discovery, failover details, and provider-neutral `RunExporter` /
 `createCompositeRunRecorder` contracts remain.
 
@@ -138,18 +138,18 @@ tools, and configured external memory services can still use the network.
 
 ## Retired terminal renderer
 
-The first-party terminal renderer is removed on the current unreleased source
-branch: `mono-agent tui`, `mono-agent help tui`, the standalone
+The first-party terminal renderer is removed in the published `0.26.0`
+release: `mono-agent tui`, `mono-agent help tui`, the standalone
 `mono-agent-tui` binary, and direct `@mono-agent/tui` imports no longer provide a
 renderer. Use `mono-agent web run --loopback` for live operation, `mono-agent runs list` and
 `mono-agent runs show <run-id>` for bounded offline run diagnostics, and
 `mono-agent config` for the resolved configuration view.
 
-This source change does not mutate consumer folders or runtime data and does not
-deprecate or remove the historical npm artifact. Version `0.22.0` still contains
-the renderer, so keep the complete known-good version set already in use until
-consumer scripts and imports have been migrated. No compatibility exports were
-relocated merely to preserve old renderer API names.
+The upgrade does not mutate consumer folders or runtime data. The historical
+`@mono-agent/tui` npm package is deprecated with a pointer to `mono-agent web`
+from `@mono-agent/app`, but remains installable. Keep the complete known-good
+version set already in use until consumer scripts and imports have been migrated.
+No compatibility exports were relocated merely to preserve old renderer API names.
 
 The shared endpoint is not retired. Keep `tui.*`, `MONO_AGENT_TUI_*`, the `tui`
 channel/source id, `metadata.channels.tui`, `/gui`, and the public operator wire
@@ -158,6 +158,15 @@ compatibility identifiers. Validate the updated consumer before restarting it.
 
 ## Operator integrations
 
-The shared Node client transport is available at `@mono-agent/operator-adapter/client`. Web and ACP clients reuse its stream parsing and long-lived fetch implementation while retaining their own endpoint/authentication rules and frame ceilings. Multipart terminal replies and bounded final frames without a trailing newline are handled consistently.
+The shared Node client transport is available at `@mono-agent/channel-operator/client`. Web and ACP clients reuse its stream parsing and long-lived fetch implementation while retaining their own endpoint/authentication rules and frame ceilings. Multipart terminal replies and bounded final frames without a trailing newline are handled consistently.
 
 Browser wire types use canonical type-only imports. UI-only types stay in the frontend, and server runtime code is not imported into browser bundles. Notification previews and channel log sanitizers share their respective generic implementations while preserving channel-specific credential handling.
+
+## History hard cutover
+
+<!-- mono-agent-doc-history:v1 {"path":"docs/reference/framework-simplification-migration.md","line":168} -->
+> **Breaking: History replaces ConversationHistory, SessionHistory, and RunHistory without aliases or an opt-out.** Remove `tools.history` entirely, including `tools.history.unified`. Replace removed names and their former snake_case/MCP spellings in allowlists and denylists with `History`; allowing History grants all host-supported history scopes, while denying it blocks the whole tool. Update custom souls and prompts to call History with required scope `"said"` for retained conversation text, `"tools"` for prior tool calls/results, or `"runs"` for run outcomes. Use `search`/`get`; run inspection uses `get`, not `inspect`, and `run_id` is unsupported. Stale configuration and soul references fail validation. Run `mono-agent validate` before restarting. Stored history and historical tool names are not rewritten or deleted.
+
+**Programmatic API:** Remove `ConversationHarnessOptions.defaultCore`, `toolHistory.conversationHistoryAvailable`, `toolHistory.sessionHistoryAvailable`, `toolHistory.unifiedHistory`, and `ToolHistoryRunBinding.unifiedHistory`. The `UnifiedHistoryAvailability` export and the legacy `HistoryToolAvailability` shape are removed. Removed JavaScript options fail explicitly. Hosts report availability as `{said, tools, runs}` and pass positive `appOwnedHistory` ownership for app-tool capture. Custom hosts without the app History tool get no-tool guidance.
+
+Any `tools.history` key is rejected, including `{}` and `{unified:false}`. Reword even prose mentions of retired tool names in custom souls before upgrading; identity, skills and subagent prompts receive doctor warnings. New agents default to History in the safe-tools list, granting tools and runs as well as said when supported by the host. Allowing History may broaden an old single-scope policy; no per-scope replacement policy exists. Rollback restores the complete previous binary/config/soul set, not a flag. There is no history-storage migration.

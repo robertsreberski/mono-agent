@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmod, lstat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,10 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MAX_AGENT_REPLY_PARTS,
+  manualCompactionReasons,
   type AgentReplyPart,
   type AgentStreamWireFrame,
   type ProcessJobProjection,
-} from "@mono-agent/agent-contracts";
+} from "@mono-agent/contracts";
 
 import type {
   WebAgentSummary,
@@ -25,13 +27,18 @@ import {
   WEB_THREAD_SEARCH_MAX,
   WEB_THREAD_SEARCH_MIN_QUERY,
   WebStore,
+  INTERRUPTED_QUESTION_NOTE,
   applyDeltaOps,
   diffParts,
   type StoredTurnFinish,
 } from "../store.js";
+import { compactionFailureDetail, compactionReasonLabels } from "../../webapp/src/manual-compaction.js";
+// Exercise the actual turn selector and store together, without a provider or
+// a substitute runtime. This source import intentionally adds no public API.
+import { finalReplyText } from "../../../turn/src/execution/pi/reply-text.js";
 import { WebConsoleError } from "../errors.js";
 import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
-import { fakeProcessJob, temporaryRoot } from "./helpers.js";
+import { fakeProcessJob, temporaryRoot, pendingParentInterruptions } from "./helpers.js";
 // The console replays these same vectors, so they live where both suites can
 // take them verbatim rather than each inventing its own reading of an op.
 import { MESSAGE_DELTA_VECTORS } from "../../webapp/src/test/message-delta-vectors.js";
@@ -134,6 +141,41 @@ function transcriptMarkers(store: WebStore, threadId: string, kind: "model" | "p
 }
 
 describe("WebStore", () => {
+  it("holds the PDF budget and hydration in one transaction against external writers", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const store = await WebStore.open({ stateDir: join(root, "state") });
+    store.replaceAgents([agent()]); const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "Budgeted request", attachmentIds: [] });
+    store.completeTurn(turn.turnId, "Budgeted reply");
+    const other = new DatabaseSync(store.paths.database); other.exec("PRAGMA busy_timeout=1");
+    const holder = store as unknown as { database: DatabaseSync }; const real = holder.database;
+    const change = () => other.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([{ type: "text", text: "Concurrent replacement" }]), turn.assistantMessageId);
+    let attempted = false;
+    holder.database = new Proxy(real, {
+      get(target, property) {
+        const value = Reflect.get(target, property) as unknown;
+        if (typeof value !== "function") return value;
+        if (property !== "prepare") return value.bind(target);
+        return (sql: string) => {
+          if (sql.includes("WITH ordered AS MATERIALIZED")) {
+            attempted = true;
+            expect(change).toThrow(/locked|busy/iu);
+          }
+          return (value as (sql: string) => object).call(target, sql);
+        };
+      },
+    }) as DatabaseSync;
+    try {
+      const snapshot = store.pdfMessages(thread.id);
+      expect(attempted).toBe(true);
+      expect(JSON.stringify(snapshot.messages)).toContain("Budgeted reply");
+      expect(JSON.stringify(snapshot.messages)).not.toContain("Concurrent replacement");
+      holder.database = real;
+      expect(change).not.toThrow(); // Commit released the lock.
+      expect(JSON.stringify(store.pdfMessages(thread.id).messages)).toContain("Concurrent replacement");
+    } finally { holder.database = real; other.close(); store.close(); }
+  });
+
   it("drops retired monitor activity on read without rewriting historical message bytes", async () => {
     const root = await temporaryRoot();
     cleanup.push(root);
@@ -1132,7 +1174,7 @@ describe("WebStore", () => {
     store.close();
   });
 
-  it("projects an applied human steer as one inline marker, not a Steered tool row", async () => {
+  it("Duplicate consumption/receipt settles once as one applied row and inline marker", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);
     const store = await WebStore.open({ stateDir: join(base, "state") });
@@ -1179,6 +1221,8 @@ describe("WebStore", () => {
       receivedAt: "2026-09-12T10:00:01.000Z",
       quote: { text: "the sync approach", messageId: turn.userMessageId },
     });
+    expect(assistant?.parts.filter((part) => part.type === "steer")).toHaveLength(1);
+    expect(detail.messages.filter((message) => message.id === reserved.message.id)).toHaveLength(1);
     // The steered user row keeps its standalone identity for search and quotes.
     expect(detail.messages.find((message) => message.id === reserved.message.id)).toMatchObject({
       role: "user",
@@ -1355,6 +1399,42 @@ describe("WebStore", () => {
   // the console reads interactionId/answered from the persisted part to re-render an
   // answered card after a reload, and without it every answered card degraded to
   // "Question unavailable".
+  it.each(["restart", "agent-restart", "cancelled", "failed", "existing-note"])("Pending AskUser becomes a durable interruption note (%s)", async (cause) => {
+    const base = await temporaryRoot(); cleanup.push(base); const stateDir = join(base, "state");
+    const open = () => WebStore.open({ stateDir, clock: () => new Date("2000-01-01T00:00:00.000Z") });
+    let store = await open(); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one"), turn = store.beginTurn({ threadId: thread.id, text: "Fictional question task.", attachmentIds: [] });
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "tool_call_started", id: "fictional-ask", name: "mcp__host__ask_user", arguments: { message: "Fictional question." } } }]);
+    if (cause === "existing-note") store.applyStreamFrames(turn.turnId, [{ kind: "append", delta: "The question was interrupted. Answer in a new message; no tool was replayed." }]);
+    if (cause === "agent-restart") store.interruptTurnForRestart(turn.turnId);
+    else if (cause !== "restart") store.failTurn(turn.turnId, { message: "Fictional interruption.", cancelled: cause === "cancelled" });
+    store.close(); store = await open();
+    const message = store.getMessage(turn.assistantMessageId)!;
+    // Quoted provider text is not a stored interruption marker.
+    expect(message.parts.filter((part) => part.type === "text" && part.text === INTERRUPTED_QUESTION_NOTE)).toHaveLength(cause === "existing-note" ? 2 : 1);
+    expect(message.parts.filter((part) => part.type === "text" && part.interruptedQuestion)).toHaveLength(1);
+    expect(message.parts.find((part) => part.type === "tool-call")).toEqual({ type: "tool-call", toolCallId: "fictional-ask", toolName: "mcp__host__ask_user", args: { message: "Fictional question." }, status: "failed" });
+    store.interruptTurn(turn.turnId); store.close(); store = await open();
+    expect(store.getMessage(turn.assistantMessageId)).toEqual(message); store.close();
+  });
+
+  it.each(["answered", "expired", "result", "completed"])("does not interrupt an AskUser card with %s evidence", async (kind) => {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state"), clock: () => new Date("2000-01-01T00:00:00.000Z") });
+    store.replaceAgents([agent()]); const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "Fictional task.", attachmentIds: [] });
+    store.applyStreamFrames(turn.turnId, [
+      { kind: "event", event: { type: "tool_call_started", id: "fictional-ask", name: "AskUser" } },
+      ...(kind === "completed" ? [] : [{ kind: "event" as const, event: { type: "tool_call_completed" as const, id: "fictional-ask", name: "AskUser",
+        ...(kind === "result" ? { content: "Fictional terminal result." } : { structuredContent: { status: kind, answered: kind === "answered", interactionId: "fictional-ask" } }) } }]),
+    ]);
+    const before = store.getMessage(turn.assistantMessageId)!.parts.find((part) => part.type === "tool-call");
+    if (kind === "completed") store.completeTurn(turn.turnId, "Fictional reply."); else store.interruptTurn(turn.turnId);
+    const parts = store.getMessage(turn.assistantMessageId)!.parts;
+    expect(parts.find((part) => part.type === "tool-call")).toEqual(before);
+    expect(JSON.stringify(parts)).not.toContain("The question was interrupted."); store.close();
+  });
+
   it("persists an MCP tool's structuredContent beside its text result", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);
@@ -2255,15 +2335,114 @@ describe("WebStore", () => {
     expect(id).toBe(turn.assistantMessageId);
     expect(store.getThreadDetail(thread.id)?.messages.find((m) => m.parts[0]?.type === "conversation-marker" && m.parts[0].kind === "compaction" && m.parts[0].operationId === "no-answer")?.parts[0]).toMatchObject({ reason: "nothing_to_compact" });
     store.recordManualCompaction(thread.id, { status: "succeeded", trigger: "manual", operationId: "c1", tokensBefore: 50_000, tokensAfter: 10_000 });
-    store.recordManualCompaction(thread.id, { status: "failed", trigger: "manual", operationId: "unknown-reason", reason: "synthetic-provider-detail" });
+    store.recordManualCompaction(thread.id, { status: "failed", trigger: "manual", operationId: "unknown-reason", reason: "synthetic-provider-detail" as never });
     const markers = store.getThreadDetail(thread.id)?.messages.filter((m) => m.role === "system" && m.parts[0]?.type === "conversation-marker" && m.parts[0].kind === "compaction");
     expect(markers).toHaveLength(3);
     expect(markers?.find((m) => m.parts[0]?.type === "conversation-marker" && m.parts[0].kind === "compaction" && m.parts[0].operationId === "unknown-reason")?.parts[0]).not.toHaveProperty("reason");
+    expect(JSON.stringify(store.getThreadDetail(thread.id))).not.toContain("synthetic-provider-detail");
     const next = store.beginTurn({ threadId: thread.id, text: "follow up", attachmentIds: [] });
     expect(store.conversationMarkersForTurn(next.turnId)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "compaction", operationId: "c1" })]));
     expect(JSON.stringify(store.getThreadDetail(thread.id)?.messages.find((m) => m.id === id)?.parts)).toContain('"status":"succeeded"');
     expect(store.getThreadDetail(other.id)?.messages).toEqual([]);
     store.close();
+  });
+
+  it("round-trips every allow-listed compaction reason from the store to the webapp detail", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    try {
+      store.replaceAgents([agent()]);
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Fictional inventory check", attachmentIds: [] });
+      for (const reason of [...manualCompactionReasons, "unknown_future_code"]) {
+        store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "runtime_telemetry", kind: "context_compaction",
+          data: { operationId: reason === "unknown_future_code" ? "fictional-future" : reason, status: "failed",
+            trigger: "proactive", reason, message: "Fictional unsafe provider text", httpStatus: reason === "rate_limited" ? 429 : "unsafe" } } }]);
+      }
+      store.completeTurn(turn.turnId, "Done");
+      for (const reason of manualCompactionReasons) {
+        store.recordManualCompaction(thread.id, { status: "failed", trigger: "manual", operationId: `manual-${reason}`, reason });
+      }
+      const messages = store.getThreadDetail(thread.id, { limit: 100 })!.messages;
+      const markers = messages.flatMap(message => message.parts)
+        .filter(part => part.type === "conversation-marker" && part.kind === "compaction");
+      expect(markers).toHaveLength(manualCompactionReasons.length * 2 + 1);
+      for (const marker of markers) {
+        if (marker.operationId === "fictional-future") {
+          expect(marker).not.toHaveProperty("reason");
+          expect(marker).not.toHaveProperty("httpStatus");
+          expect(compactionFailureDetail(marker)).toBeUndefined();
+        } else {
+          const reason = marker.operationId.replace(/^manual-/, "") as (typeof manualCompactionReasons)[number];
+          expect(marker.reason).toBe(reason);
+          const label = compactionReasonLabels[reason];
+          expect(label).toBeTruthy();
+          if (marker.trigger === "automatic" && reason === "rate_limited") {
+            expect(marker.httpStatus).toBe(429);
+            expect(compactionFailureDetail(marker)).toBe("Provider rate limit reached (HTTP 429).");
+          } else {
+            expect(compactionFailureDetail(marker)).toBe(label);
+            expect(marker).not.toHaveProperty("httpStatus");
+          }
+        }
+      }
+      expect(JSON.stringify(messages)).not.toMatch(/unknown_future_code|Fictional unsafe provider text/);
+    } finally { store.close(); }
+  });
+
+  it("hides unpaid automatic no-ops and their inline running rows, but keeps paid skips and refusals", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    try {
+      store.replaceAgents([agent()]);
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Fictional inventory check", attachmentIds: [] });
+      const apply = (operationId: string, status: string, reason?: string, accounting?: unknown) => store.applyStreamFrames(turn.turnId, [{
+        kind: "event", event: { type: "runtime_telemetry", kind: "context_compaction", data: { operationId, status, trigger: "proactive", reason, accounting } },
+      }]);
+      apply("fictional-unpaid", "running");
+      expect(JSON.stringify(store.getThreadDetail(thread.id))).toContain("fictional-unpaid");
+      apply("fictional-unpaid", "skipped", "nothing_to_compact", { requests: [] });
+      apply("fictional-guard", "skipped", "below_trigger");
+      apply("fictional-paid", "skipped", "nothing_to_compact", { requests: [{ providerInvoked: true }] });
+      apply("fictional-refused", "skipped", "protected_tuples_missing");
+      apply("fictional-degraded", "succeeded", "protected_tuples_missing");
+      apply("fictional-overshoot", "succeeded", "summary_budget_exceeded");
+      apply("fictional-unsafe-note", "succeeded", "provider_error");
+      const detail = store.getThreadDetail(thread.id)!;
+      const markers = detail.messages.flatMap(message => message.parts)
+        .filter(part => part.type === "conversation-marker" && part.kind === "compaction");
+      expect(markers.map(({ operationId, status, reason }) => [operationId, status, reason])).toEqual([
+        ["fictional-paid", "skipped", "nothing_to_compact"], ["fictional-refused", "skipped", "protected_tuples_missing"],
+        ["fictional-degraded", "succeeded", "protected_tuples_missing"], ["fictional-overshoot", "succeeded", "summary_budget_exceeded"],
+        ["fictional-unsafe-note", "succeeded", undefined],
+      ]);
+      expect(JSON.stringify(detail)).not.toMatch(/fictional-unpaid|fictional-guard/);
+    } finally { store.close(); }
+  });
+
+  it("persists additive session boundary facts as opaque telemetry across reopen", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "hello", attachmentIds: [] });
+    const event = { type: "runtime_telemetry" as const, kind: "session_boundary", data: {
+      kind: "resume_replay", reason: "model_change", context: "reconstructed", replayedMessageCount: 4,
+      toolProjectionBytes: 100, toolProjectionRecords: 1, coverageStartTimestamp: "2030-01-01T00:00:00Z",
+    } };
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event }]);
+    store.completeTurn(turn.turnId, "done");
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const assistant = reopened.getThreadDetail(thread.id)?.messages.find((message) => message.id === turn.assistantMessageId);
+      expect(assistant?.parts).toContainEqual({ type: "telemetry", event: "runtime_telemetry", data: event });
+    } finally { reopened.close(); }
   });
 
   it("retains a lost manual compaction response as an unknown timeline row across restart", async () => {
@@ -2513,6 +2692,58 @@ describe("WebStore", () => {
       "text",
     ]);
     store.close();
+  });
+
+  it.each([
+    { file: false, before: "The draft is ready.", terminal: "" },
+    { file: false, before: "The draft is ready.", terminal: "An offline copy is available too." },
+    { file: true, before: "The draft is ready.", terminal: "" },
+    { file: true, before: "The draft is ready.", terminal: "An offline copy is available too." },
+    { file: false, before: "", terminal: "The draft is ready." },
+  ])("stores selected presentation prose once, preserving earlier responses (%j)", async ({ file, before, terminal }) => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "Prepare a draft", attachmentIds: [] });
+    const messages = [
+      { text: "Checking the draft.", tool: "Read" },
+      { text: before, tool: "mcp__reply__SuggestReplies" },
+      ...(file ? [{ text: "File attached.", tool: "PublishReplyFile" }] : []),
+      { text: terminal },
+    ];
+    const nativeMessages = messages.map(({ text, tool }) => ({
+      role: "assistant",
+      content: [
+        { type: "text", text },
+        ...(tool ? [{ type: "toolCall", name: tool }] : []),
+      ],
+    }));
+    const frames: AgentStreamWireFrame[] = messages.flatMap(({ text, tool }, index) => [
+      ...(text ? [{ kind: "append" as const, delta: text }] : []),
+      ...(tool ? [{ kind: "event" as const, event: {
+        type: "tool_call_started" as const, id: `tool-${index}`, name: tool, arguments: {},
+      } }] : []),
+    ]);
+    store.applyStreamFrames(turn.turnId, frames);
+    const answer = finalReplyText(nativeMessages, messages.map(({ text }) => text));
+    expect(answer).toBe([before, ...(file ? ["File attached."] : []), terminal].filter(Boolean).join("\n\n"));
+    const detail = store.completeTurn(turn.turnId, answer);
+    const expected = [
+      { type: "text", text: "Checking the draft." },
+      { type: "text", text: answer },
+    ];
+    // Ordinary tool prose stays visible in its streamed slot; the selected
+    // answer moves into canonical storage exactly once, even with no ending.
+    expect(detail.messages.at(-1)?.parts.filter((part) => part.type === "text")).toEqual(expected);
+    expect(detail.messages.at(-1)?.parts.filter((part) => part.type === "tool-call")).toHaveLength(file ? 3 : 2);
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    expect(reopened.getThreadDetail(thread.id)?.messages.at(-1)?.parts.filter((part) => part.type === "text"))
+      .toEqual(expected);
+    reopened.close();
   });
 
   it("appends only the text the runtime added after the stream closed", async () => {
@@ -2961,6 +3192,32 @@ describe("WebStore", () => {
     const parts = reopened.getThreadDetail(thread.id)!.messages.flatMap((message) => message.parts);
     expect(parts.find((part) => part.type === "process-job")).toMatchObject({ job: { subagentProgress: job.subagentProgress } });
     reopened.close();
+  });
+
+  it("persists unknown job money as browser markers and reopens its nullable accounting", async () => {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const job: ProcessJobProjection = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }),
+      tool: "Agent", kind: "internal", instanceId: "synthetic-helper", childStillBusy: false,
+      subagentProgress: { revision: 1, profile: "Synthetic helper", toolCalls: 0, failedCalls: 0, recent: [], costUsd: null, knownCostUsd: 2 } };
+    store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, processJob: job, deliveryKey: job.wake.deliveryKey });
+    const raw = new DatabaseSync(store.paths.database);
+    const rows = raw.prepare("SELECT parts_json FROM messages WHERE thread_id = ?").all(thread.id);
+    expect(JSON.stringify(rows)).toContain("costUnknown");
+    expect(JSON.stringify(rows)).not.toContain('costUsd\\":null');
+    raw.close(); store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const cost = await reopened.threadUsage(thread.id);
+      expect(cost.total).toMatchObject({ costUsd: null, knownCostUsd: 2 });
+      const parts = reopened.getThreadDetail(thread.id)?.messages.flatMap((message) => message.parts);
+      expect(parts).toContainEqual(expect.objectContaining({ type: "process-job", job: expect.objectContaining({
+        subagentProgress: expect.objectContaining({ costUsd: null, knownCostUsd: 2 }),
+      }) }));
+    } finally { reopened.close(); }
   });
 
   it("reads future or malformed persisted job token usage without relaxing ingest", async () => {
@@ -6375,6 +6632,47 @@ describe("WebStore conversation projects", () => {
     }
   });
 
+  it("keeps failed-before-dispatch and historical zero omissions numeric, with detached spend outside the month", async () => {
+    const { store, clock } = await openStore();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const project = store.createProject({ sourceId: "agent-one", name: "Synthetic project", context: "" });
+      const thread = store.createThread("agent-one", { projectId: project.id });
+      pricedTurn(store, thread.id, 3);
+      const refused = store.beginTurn({ threadId: thread.id, text: "Synthetic refusal", attachmentIds: [] });
+      store.failTurn(refused.turnId, { message: "Synthetic pre-dispatch refusal" });
+      const parts = JSON.stringify([{ type: "subagent", name: "Synthetic helper", toolCallId: "synthetic-legacy", status: "complete", calls: [] }]);
+      const when = new Date(clock.now).toISOString();
+      raw.prepare("INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status) VALUES (?, ?, 'assistant', ?, ?, ?, 'complete')")
+        .run("synthetic-legacy-zero", thread.id, parts, when, when);
+      const job: ProcessJobProjection = { ...fakeProcessJob({ conversationId: `web:${thread.id}`, state: "succeeded" }), tool: "Agent", kind: "internal",
+        instanceId: "synthetic-helper", childStillBusy: false, timestamps: { admittedAt: when, startedAt: when, queueDeadlineAt: when, runtimeDeadlineAt: when, completedAt: when },
+        subagentProgress: { revision: 1, profile: "Synthetic helper", toolCalls: 0, failedCalls: 0, recent: [] } };
+      store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, processJob: job, deliveryKey: job.wake.deliveryKey });
+      expect((await store.threadUsage(thread.id)).total.costUsd).toBe(3);
+      expect(store.getProject(project.id)?.monthUsd).toBe(3);
+      const priced: ProcessJobProjection = { ...job, subagentProgress: { revision: 2, profile: "Synthetic helper", toolCalls: 0, failedCalls: 0, recent: [], costUsd: 2 } };
+      store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, processJob: priced, deliveryKey: job.wake.deliveryKey });
+      expect((await store.threadUsage(thread.id)).total.costUsd).toBe(5);
+      expect(store.getProject(project.id)?.monthUsd).toBe(3);
+      expect(raw.prepare("SELECT parts_json FROM messages WHERE id = 'synthetic-legacy-zero'").get()).toEqual({ parts_json: parts });
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("keeps a project month's total unknown separately from its known spend", async () => {
+    const { store } = await openStore();
+    try {
+      const project = store.createProject({ sourceId: "agent-one", name: "Synthetic project", context: "" });
+      const thread = store.createThread("agent-one", { projectId: project.id });
+      pricedTurn(store, thread.id, 3);
+      const turn = store.beginTurn({ threadId: thread.id, text: "Synthetic unpriced work", attachmentIds: [] });
+      store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", cumulativeUsd: null } }]);
+      store.completeTurn(turn.turnId, "Synthetic reply");
+      expect(store.getProject(project.id)).toMatchObject({ monthUsd: null, monthKnownUsd: 3 });
+      expect((await store.threadUsage(thread.id)).total).toMatchObject({ costUsd: null, knownCostUsd: 3 });
+    } finally { store.close(); }
+  });
+
   it("sums only the current UTC month's priced usage", async () => {
     const { store, clock } = await openStore();
     try {
@@ -7066,6 +7364,33 @@ describe("durable conversation markers", () => {
 });
 
 describe("thread usage aggregation", () => {
+  it("retains manual compaction slices through memoization and sequence invalidation", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const store = await WebStore.open({ stateDir: join(root, "state") });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      raw.prepare(`INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status)
+        VALUES (?, ?, 'assistant', ?, ?, ?, 'complete')`).run("fictional-answer", thread.id,
+        JSON.stringify([{ type: "telemetry", event: "usage_update", data: { cumulativeUsd: 0.5 } }]), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
+      expect((await store.threadUsage(thread.id)).total.costUsd).toBe(0.5);
+      const receipt = { status: "failed" as const, trigger: "manual" as const, operationId: "fictional-summary", accounting: {
+        version: 2 as const, usageIncluded: false as const, requests: [{ requestId: "fictional-summary:1", model: "faux:summary", status: "rejected" as const,
+          input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costUsd: 1.25 }] } };
+      store.recordManualCompaction(thread.id, receipt);
+      store.recordManualCompaction(thread.id, receipt);
+      store.recordManualCompaction(thread.id, { ...receipt, operationId: "fictional-local-rejection", accounting: {
+        ...receipt.accounting, requests: [{ ...receipt.accounting.requests[0]!, requestId: "fictional-local:1", providerInvoked: false,
+          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }] } });
+      for (let i = 0; i < 2; i += 1) {
+        const usage = await store.threadUsage(thread.id);
+        expect(usage.total.costUsd).toBe(1.75);
+        expect(usage.compaction).toMatchObject({ requests: 1, costUsd: 1.25 });
+      }
+    } finally { raw.close(); store.close(); }
+  });
+
   it("loads persisted subagent parts with extended or malformed optional usage", async () => {
     const root = await temporaryRoot(); cleanup.push(root);
     const store = await WebStore.open({ stateDir: join(root, "state") });
@@ -7211,7 +7536,9 @@ describe("thread usage aggregation", () => {
       const turn = store.beginTurn({ threadId: thread.id, text: "Example prompt", attachmentIds: [] });
       expect((await store.threadUsage(thread.id)).settledAssistantTurns).toBe(0);
       store.completeTurn(turn.turnId, "Example answer");
-      expect(await store.threadUsage(thread.id)).toMatchObject({ settledAssistantTurns: 1, total: {} });
+      const usage = await store.threadUsage(thread.id);
+      expect(usage).toMatchObject({ settledAssistantTurns: 1 });
+      expect(usage.total).not.toHaveProperty("costUsd");
     } finally { store.close(); }
   });
 
@@ -7246,36 +7573,30 @@ describe("parent turn interruption ledger", () => {
     raw.close();
     const migrated = await WebStore.open({ stateDir });
     try {
-      expect(migrated.pendingParentInterruptions("agent-one")).toEqual([]);
+      expect(pendingParentInterruptions(migrated, "agent-one")).toEqual([]);
       migrated.markTurnDispatchStarted(interrupted.turnId, "old-generation");
       migrated.markTurnDispatchStarted(failed.turnId, "old-generation");
       migrated.markTurnDispatchStarted(cancelled.turnId, "old-generation");
       expect(migrated.reconcileParentInterruptions("agent-one", "new-generation")).toHaveLength(2);
       expect(migrated.reconcileParentInterruptions("agent-one", "new-generation")).toEqual([]);
-      expect(migrated.pendingParentInterruptions("agent-one").map((row) => row.wakeKey))
+      expect(pendingParentInterruptions(migrated, "agent-one").map((row) => row.turnId))
         .toEqual(expect.arrayContaining([
-          `parent-interruption:agent-one:${interrupted.turnId}`,
-          `parent-interruption:agent-one:${failed.turnId}`,
+          interrupted.turnId, failed.turnId,
         ]));
       expect(migrated.getThreadDetail(running.id)?.messages.at(-1)?.parts)
         .toEqual(expect.arrayContaining([expect.objectContaining({ type: "text", text: expect.stringContaining("AgentManage inspect") })]));
-      expect(migrated.pendingParentInterruptions("agent-one")).toHaveLength(2);
-      expect(migrated.claimParentInterruptionWake("agent-one", failed.turnId)).toBe(true);
-      expect(migrated.claimParentInterruptionWake("agent-one", failed.turnId)).toBe(false);
-      // An attempted dispatch with no confirmation is ambiguous after a crash.
-      const afterAttempt = new DatabaseSync(migrated.paths.database);
-      expect(afterAttempt.prepare("SELECT state FROM parent_turn_interruptions WHERE turn_id = ?")
-        .get(failed.turnId)).toMatchObject({ state: "attempted" });
-      afterAttempt.close();
-      migrated.completeParentInterruptionWake("agent-one", failed.turnId, interrupted.turnId);
-      expect(migrated.pendingParentInterruptions("agent-one")).toHaveLength(1);
+      expect(pendingParentInterruptions(migrated, "agent-one")).toHaveLength(2);
+      const next = migrated.beginTurn({ threadId: failedThread.id, text: "Fictional explicit request", attachmentIds: [] });
+      expect(migrated.markTurnDispatchStarted(next.turnId, "new-generation", true)).toContain("The turn was not replayed");
+      expect(migrated.markTurnDispatchStarted(next.turnId, "new-generation", true)).toBe("");
+      expect(pendingParentInterruptions(migrated, "agent-one")).toHaveLength(1);
       expect(migrated.getThreadDetail(legacyThread.id)?.messages).toHaveLength(2);
     } finally { migrated.close(); }
   });
 });
 
-describe("persisted interruption wake boundary", () => {
-  it("retains only one notice after reopen and expires an unattempted wake", async () => {
+describe("persisted interruption advisory boundary", () => {
+  it("retains one notice after reopen and carries advisory context without expiry", async () => {
     const root = await temporaryRoot(); cleanup.push(root);
     const stateDir = join(root, "state");
     let now = new Date("2026-09-01T09:00:00.000Z");
@@ -7290,14 +7611,13 @@ describe("persisted interruption wake boundary", () => {
     try {
       expect(reopened.reconcileParentInterruptions("agent-one", "generation-b")).toHaveLength(1);
       expect(reopened.reconcileParentInterruptions("agent-one", "generation-c")).toEqual([]);
-      expect(reopened.pendingParentInterruptions("agent-one")).toHaveLength(1);
-      expect(reopened.claimParentInterruptionWake("agent-one", turn.turnId, turn.turnId)).toBe(true);
-      reopened.deferParentInterruptionWake("agent-one", turn.turnId, turn.turnId);
-      expect(reopened.pendingParentInterruptions("agent-one")).toHaveLength(1);
-      now = new Date(now.getTime() + 11 * 60_000);
-      reopened.expireParentInterruptionWake("agent-one", turn.turnId);
-      expect(reopened.claimParentInterruptionWake("agent-one", turn.turnId)).toBe(false);
-      expect(reopened.pendingParentInterruptions("agent-one")).toEqual([]);
+      expect(pendingParentInterruptions(reopened, "agent-one")).toHaveLength(1);
+      now = new Date(now.getTime() + 24 * 60 * 60_000);
+      expect(pendingParentInterruptions(reopened, "agent-one")).toHaveLength(1);
+      const next = reopened.beginTurn({ threadId: thread.id, text: "Fictional next request", attachmentIds: [] });
+      expect(reopened.markTurnDispatchStarted(next.turnId, "generation-c", true)).toContain("The turn was not replayed");
+      expect(reopened.markTurnDispatchStarted(next.turnId, "generation-c", true)).toBe("");
+      expect(pendingParentInterruptions(reopened, "agent-one")).toEqual([]);
     } finally { reopened.close(); }
   });
 });
@@ -7406,5 +7726,301 @@ describe("wake attempt reconciliation", () => {
     reopened.completeProcessJobWake({ ...input, attemptToken: next, disposition: "follow_up", turnId: started.turnId });
     expect(reopened.reserveProcessJobWake({ ...input, wakeRecovery: proof })).toEqual({ kind: "completed", disposition: "follow_up" });
     reopened.close();
+  });
+});
+
+it("uses stored interruption markers, not quoted notice text, including user Stop", async () => {
+  const base = await temporaryRoot(); cleanup.push(base);
+  let store = await WebStore.open({ stateDir: join(base, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const quoted = store.beginTurn({ threadId: thread.id, text: "Fictional task", attachmentIds: [] });
+    store.applyStreamFrames(quoted.turnId, [{ kind: "append", delta: INTERRUPTED_QUESTION_NOTE }]);
+    store.failTurn(quoted.turnId, { message: "Stopped", cancelled: true });
+    expect(store.parentInterruptionNotes(quoted.turnId).questionInterrupted).toBe(false);
+    const interrupted = store.beginTurn({ threadId: thread.id, text: "Fictional question", attachmentIds: [] });
+    store.applyStreamFrames(interrupted.turnId, [
+      { kind: "append", delta: INTERRUPTED_QUESTION_NOTE },
+      { kind: "event", event: { type: "tool_call_started", id: "fictional-ask", name: "AskUser", arguments: { message: "Which option?" } } },
+    ]);
+    store.failTurn(interrupted.turnId, { message: "Stopped", cancelled: true });
+    expect(store.parentInterruptionNotes(interrupted.turnId).questionInterrupted).toBe(true);
+    const parts = store.getMessage(interrupted.assistantMessageId)!.parts;
+    expect(parts.filter((part) => part.type === "text" && part.interruptedQuestion)).toEqual([
+      { type: "text", text: INTERRUPTED_QUESTION_NOTE, interruptedQuestion: true },
+    ]);
+    expect(parts.find((part) => part.type === "tool-call")).toMatchObject({ status: "failed" });
+    store.close(); store = await WebStore.open({ stateDir: join(base, "state") });
+    expect(store.parentInterruptionNotes(interrupted.turnId).questionInterrupted).toBe(true);
+    expect(store.parentInterruptionNotes(quoted.turnId).questionInterrupted).toBe(false);
+  } finally { store.close(); }
+});
+
+it("opens shipped interruption rows without repeating attempted wakes, and carries expired context once", async () => {
+  const root = await temporaryRoot(); cleanup.push(root); const stateDir = join(root, "state");
+  const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+  const rows = ["attempted", "expired"].map((state) => {
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "Fictional interrupted request", attachmentIds: [] });
+    store.markTurnDispatchStarted(turn.turnId, "fictional-old-generation");
+    store.failTurn(turn.turnId, { message: "Fictional process loss", code: "agent_connection_lost" });
+    return { state, thread, turn };
+  });
+  store.reconcileParentInterruptions("agent-one", "fictional-new-generation");
+  const path = store.paths.database; store.close();
+  const legacy = new DatabaseSync(path);
+  for (const row of rows) legacy.prepare("UPDATE parent_turn_interruptions SET state = ?, deadline = '2000-01-01T00:00:00.000Z' WHERE turn_id = ?").run(row.state, row.turn.turnId);
+  legacy.close();
+  const reopened = await WebStore.open({ stateDir });
+  try {
+    expect(reopened.reconcileParentInterruptions("agent-one", "fictional-new-generation")).toEqual([]);
+    expect(pendingParentInterruptions(reopened, "agent-one")).toHaveLength(1);
+    for (const row of rows) {
+      const next = reopened.beginTurn({ threadId: row.thread.id, text: "Fictional explicit answer", attachmentIds: [] });
+      const context = reopened.markTurnDispatchStarted(next.turnId, "fictional-new-generation", true);
+      if (row.state === "expired") expect(context).toContain("The turn was not replayed"); else expect(context).toBe("");
+      expect(reopened.markTurnDispatchStarted(next.turnId, "fictional-new-generation", true)).toBe("");
+    }
+    const database = new DatabaseSync(path, { readOnly: true });
+    try { expect(database.prepare("SELECT state FROM parent_turn_interruptions ORDER BY state").all()).toEqual([{ state: "attempted" }, { state: "completed" }]); }
+    finally { database.close(); }
+  } finally { reopened.close(); }
+});
+
+describe("ReadConversation scoped prose", () => {
+  const at = "2001-01-01T00:00:00.000Z";
+  async function fixture() {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent(), agent("agent-two")]);
+    const thread = store.createThread("agent-one");
+    const origin = store.createThread("agent-one");
+    const active = store.beginTurn({ threadId: origin.id, text: "Find the sketch", attachmentIds: [] });
+    const scope = { sourceId: "agent-one", threadId: origin.id, turnId: active.turnId, readConversation: true as const };
+    type Page = { messages: { id: string; text: string; offset: number; textCursor?: string }[]; olderCursor?: string; newerCursor?: string; scanLimited?: true };
+    const read = (args: Record<string, unknown> = {}, from = scope) => store.consoleToolOperation(from, {
+      operationId: "fixture-read-conversation", tool: "ReadConversation", args: { conversationId: thread.id, ...args },
+    }).result as Page;
+    const say = (text: string, answer: string, threadId = thread.id) => {
+      const turn = store.beginTurn({ threadId, text, attachmentIds: [] });
+      store.completeTurn(turn.turnId, answer);
+      return turn;
+    };
+    return { store, thread, active, read, say, scope };
+  }
+
+  it("returns archived owner and wake prose, never other parts, attachment metadata or unprovenanced rows", async () => {
+    const { store, thread, read, say, scope } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const first = say("Draft the sketch", "First answer");
+      const upload = store.createUpload({ name: "FILE_SENTINEL.png", contentType: "image/png", kind: "image", declaredSize: 5 });
+      await writeFile(store.attachmentPath(upload), "asset", { mode: 0o600 });
+      store.markUploadComplete(upload.id, 5);
+      const voiceText = 'Audio transcript 1 ("voice.webm"):\nUse the blue tile.';
+      const owner = store.beginTurn({ threadId: thread.id, text: voiceText, attachmentIds: [upload.id],
+        quote: { messageId: first.assistantMessageId, text: "QUOTE_SENTINEL" } });
+      store.completeTurn(owner.turnId, "Second answer");
+      const wake = store.beginAssistantTurn({ threadId: thread.id, prompt: "PROMPT_SENTINEL",
+        scheduledWake: { type: "scheduled-wake", occurrenceId: "fictional-wake", scheduledAt: at, firedAt: at,
+          timezone: "UTC", message: "WAKE_SENTINEL" } });
+      store.completeTurn(wake.turnId, "Mosaic confirmed by the morning check.");
+      const put = raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?");
+      const ownerParts = raw.prepare("SELECT parts_json FROM messages WHERE id = ?").get(owner.userMessageId)!.parts_json as string;
+      put.run(JSON.stringify([...JSON.parse(ownerParts),
+        { type: "telemetry", event: "fixture-adornment", data: "NONPROSE_SENTINEL" }]), owner.userMessageId);
+      put.run(JSON.stringify([...store.getThreadDetail(thread.id)!.messages.find(m => m.id === wake.assistantMessageId)!.parts,
+        { type: "process-job-wake", jobId: "JOB_SENTINEL", deliveryKey: "DELIVERY_SENTINEL", disposition: "follow_up" },
+        { type: "tool-call", toolCallId: "tool-fixture", toolName: "Read", result: "RESULT_SENTINEL", status: "complete" },
+        { type: "reasoning", text: "REASONING_SENTINEL" }, { type: "text", text: "NOTE_SENTINEL", interruptedQuestion: true }]), wake.assistantMessageId);
+      raw.prepare(`INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status)
+        VALUES ('imported-fixture', ?, 'assistant', ?, ?, ?, 'complete')`)
+        .run(thread.id, JSON.stringify([{ type: "text", text: "IMPORT_SENTINEL" }]), at, at);
+      store.recordManualCompaction(thread.id, { status: "failed", trigger: "manual", operationId: "fictional-compaction" });
+      const running = store.beginTurn({ threadId: thread.id, text: "RUNNING_SENTINEL", attachmentIds: [] });
+      expect(JSON.stringify(read({ limit: 8 }))).not.toContain("RUNNING_SENTINEL");
+      store.interruptTurn(running.turnId);
+      store.patchThread(thread.id, { archived: true });
+      const before = store.getThread(thread.id);
+      const page = read({ limit: 8 });
+      expect(page.messages).toHaveLength(5);
+      expect(page.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: owner.userMessageId, role: "user", origin: "owner", text: voiceText, omittedParts: 3 }),
+        expect.objectContaining({ id: owner.assistantMessageId, role: "assistant", origin: "owner", text: "Second answer" }),
+        expect.objectContaining({ id: wake.assistantMessageId, role: "assistant", origin: "wake", text: "Mosaic confirmed by the morning check.", omittedParts: expect.any(Number) }),
+      ]));
+      expect(JSON.stringify(page)).not.toContain("_SENTINEL");
+      const search = store.consoleToolOperation(scope, { operationId: "fixture-search-conversation", tool: "SearchConversations", args: { query: "mosaic" } });
+      expect(search.result).toMatchObject({ conversations: [{ id: thread.id, readAnchorMessageId: wake.assistantMessageId }] });
+      expect(read({ anchorMessageId: wake.assistantMessageId, limit: 1 }).messages).toMatchObject([{ id: wake.assistantMessageId, origin: "wake" }]);
+      expect(raw.prepare("SELECT count(*) AS n FROM console_tool_operations").get()).toEqual({ n: 0 });
+      expect(store.getThread(thread.id)).toEqual(before);
+      expect(() => store.consoleToolOperation({ kind: "external", channel: "telegram", sourceId: scope.sourceId,
+        turnKey: "fixture-external-turn", pid: 123 }, { operationId: "fixture-external-read", tool: "ReadConversation",
+        args: { conversationId: thread.id } })).toThrowError(expect.objectContaining({ code: "console_tool_unavailable" }));
+      raw.prepare("UPDATE threads SET trigger_kind = 'cron' WHERE id = ?").run(thread.id);
+      expect(() => read()).toThrowError(expect.objectContaining({ code: "thread_not_found" }));
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("shows applied steer prose and omits delivery telemetry and unconsumed inputs", async () => {
+    const { store, thread, read } = await fixture();
+    try {
+      const turn = store.beginTurn({ threadId: thread.id, text: "Start a draft", attachmentIds: [] });
+      const applied = store.reserveLiveInput(thread.id, "Use the smaller frame");
+      store.markLiveInputApplied(applied.input.id);
+      store.reserveLiveInput(thread.id, "PENDING_SENTINEL");
+      store.completeTurn(turn.turnId, "The draft fits.");
+      const page = read({ limit: 8 });
+      expect(page.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: applied.message.id, role: "user", origin: "owner", text: "Use the smaller frame", omittedParts: 1 }),
+      ]));
+      expect(JSON.stringify(page)).not.toContain("PENDING_SENTINEL");
+    } finally { store.close(); }
+  });
+
+  function seedSparseRange(raw: DatabaseSync, threadId: string, count: number) {
+    // Cheap candidate checks pass, but assistant-only turns with no wake or
+    // owner provenance fail at the expensive admission step.
+    raw.exec("BEGIN");
+    const turn = raw.prepare(`INSERT INTO turns (id, thread_id, status, text, assistant_message_id, started_at, finished_at)
+      VALUES (?, ?, 'complete', '', ?, ?, ?)`);
+    const message = raw.prepare(`INSERT INTO messages (id, thread_id, turn_id, role, parts_json, created_at, updated_at, status)
+      VALUES (?, ?, ?, 'assistant', '[{"type":"text","text":"INELIGIBLE_SENTINEL"}]', ?, ?, 'complete')`);
+    for (let i = 1; i <= count; i++) {
+      const created = new Date(Date.parse(at) + i * 1000).toISOString();
+      const turnId = randomUUID(), id = randomUUID();
+      turn.run(turnId, threadId, id, created, created);
+      message.run(id, threadId, turnId, created, created);
+    }
+    raw.exec("COMMIT");
+  }
+
+  it("fills a page past multiple batches of ineligible keys", async () => {
+    const { store, thread, read, say } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const original = say("Early question", "Early answer");
+      raw.prepare("UPDATE turns SET started_at = ? WHERE id = ?").run(at, original.turnId);
+      seedSparseRange(raw, thread.id, 48);
+      const page = read();
+      expect(page.messages.map(m => m.text)).toEqual(["Early question", "Early answer"]);
+      expect(page).not.toHaveProperty("scanLimited");
+      expect(page).not.toHaveProperty("olderCursor");
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("resumes from capped sparse pages without skipping evidence, even through an empty page", async () => {
+    const { store, thread, read, say } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const original = say("Early question", "Early answer");
+      raw.prepare("UPDATE turns SET started_at = ? WHERE id = ?").run(at, original.turnId);
+      seedSparseRange(raw, thread.id, 270);
+      const late = store.beginAssistantTurn({ threadId: thread.id, prompt: "Check the sketch",
+        scheduledWake: { type: "scheduled-wake", occurrenceId: "fixture-wake", scheduledAt: at, firedAt: at, timezone: "UTC" } });
+      store.completeTurn(late.turnId, "Latest answer");
+      const first = read();
+      expect(first).toMatchObject({ messages: [{ text: "Latest answer" }], scanLimited: true, olderCursor: expect.any(String) });
+      const gap = read({ cursor: first.olderCursor });
+      expect(gap).toMatchObject({ messages: [], scanLimited: true, olderCursor: expect.any(String) });
+      expect(gap.olderCursor).not.toBe(first.olderCursor);
+      const oldest = read({ cursor: gap.olderCursor });
+      expect(oldest.messages.map(m => m.text)).toEqual(["Early question", "Early answer"]);
+      expect(oldest.olderCursor).toBeUndefined();
+      expect(oldest.newerCursor).toBeTypeOf("string");
+      const later = [];
+      for (let cursor = oldest.newerCursor, pages = 0; cursor; pages++) {
+        expect(pages).toBeLessThan(4);
+        const page = read({ cursor });
+        later.push(...page.messages.map(m => m.text));
+        cursor = page.newerCursor;
+      }
+      expect(later).toEqual(["Latest answer"]);
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("pages tied keys in both directions and refuses foreign targets, anchors and cursors", async () => {
+    const { store, thread, read, active, say, scope } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const first = say("On the workbench", "Keep the sketch");
+      say("What about the color?", "Blue tile");
+      const last = say("Anything else?", "No further edits");
+      // Make creation and turn timestamps identical; role and storage tie-breaks still make progress.
+      raw.prepare("UPDATE turns SET started_at = ? WHERE thread_id = ?").run(at, thread.id);
+      raw.prepare("UPDATE messages SET created_at = ? WHERE thread_id = ?").run(at, thread.id);
+      const order = store.getThreadDetail(thread.id)!.messages.filter(m => m.role !== "system").map(m => m.id);
+      const anchor = read({ anchorMessageId: first.assistantMessageId, limit: 1 });
+      expect(anchor.messages.map(m => m.id)).toEqual([first.assistantMessageId]);
+      expect(anchor).toMatchObject({ olderCursor: expect.any(String), newerCursor: expect.any(String) });
+      const older = [];
+      for (let cursor = anchor.olderCursor; cursor;) {
+        const page = read({ cursor }); older.unshift(...page.messages.map(m => m.id)); cursor = page.olderCursor;
+        expect(older.length).toBeLessThan(order.length);
+      }
+      const newer = [];
+      for (let cursor = anchor.newerCursor; cursor;) {
+        const page = read({ cursor }); newer.push(...page.messages.map(m => m.id)); cursor = page.newerCursor;
+        expect(newer.length).toBeLessThan(order.length);
+      }
+      expect([...older, first.assistantMessageId, ...newer]).toEqual(order);
+      expect(read({ limit: 1 }).messages.map(m => m.id)).toEqual([last.assistantMessageId]);
+      expect(read({ limit: 8 }).messages.map(m => m.id)).toEqual(order);
+      expect(read({ limit: 8 })).not.toHaveProperty("olderCursor");
+      const other = store.createThread("agent-one");
+      const foreign = store.createThread("agent-two");
+      say("Another agent", "FOREIGN_SENTINEL", foreign.id);
+      const webhook = store.createThread("agent-one");
+      raw.prepare("UPDATE threads SET trigger_kind = 'webhook' WHERE id = ?").run(webhook.id);
+      for (const id of [scope.threadId, foreign.id, webhook.id, "00000000-0000-4000-8000-000000000001", `web:${thread.id}`]) {
+        expect(() => read({ conversationId: id })).toThrowError(expect.objectContaining({ code: "thread_not_found" }));
+      }
+      expect(() => read({ anchorMessageId: active.userMessageId })).toThrowError(expect.objectContaining({ code: "conversation_anchor_unavailable" }));
+      for (const args of [{ conversationId: other.id, cursor: anchor.olderCursor }, { cursor: "bad" },
+        { cursor: anchor.olderCursor, limit: 1 }, { cursor: anchor.olderCursor, anchorMessageId: active.userMessageId }]) {
+        expect(() => read(args)).toThrowError(expect.objectContaining({ code: "invalid_conversation_cursor" }));
+      }
+      expect(() => read({ limit: 9 })).toThrowError(expect.objectContaining({ code: "invalid_console_tool" }));
+      const next = store.beginTurn({ threadId: other.id, text: "Another owner request", attachmentIds: [] });
+      expect(() => read({ cursor: anchor.olderCursor }, { ...scope, threadId: other.id, turnId: next.turnId }))
+        .toThrowError(expect.objectContaining({ code: "invalid_conversation_cursor" }));
+      store.patchThread(thread.id, { archived: true });
+      await store.deleteArchivedThread(thread.id);
+      expect(() => read({ cursor: anchor.olderCursor })).toThrowError(expect.objectContaining({ code: "thread_not_found" }));
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("bounds escaped UTF-8 bytes, resumes an exact long message, and excludes oversized source rows", async () => {
+    const { store, thread, read, say } = await fixture();
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      const contents = "\0".repeat(8191) + "🌿" + "é".repeat(5000);
+      const first = say("Start with a long answer", contents);
+      const oversized = say("A valid user prompt", "Answer to omit");
+      raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([
+        { type: "text", text: "OVERSIZE_SENTINEL" }, { type: "tool-call", result: "x".repeat(2 * 1024 * 1024) },
+      ]), oversized.assistantMessageId);
+      const anchored = read({ anchorMessageId: first.assistantMessageId });
+      expect(anchored.messages.map(m => m.id)).toEqual([first.assistantMessageId]);
+      expect(anchored.messages[0]?.text).toBe("\0".repeat(8191));
+      expect(Buffer.byteLength(JSON.stringify({ result: anchored }))).toBeLessThan(64 * 1024);
+      let restored = "";
+      for (let message = anchored.messages[0]; message;) {
+        expect(message.offset).toBe(Buffer.byteLength(restored));
+        expect(Buffer.byteLength(message.text)).toBeLessThanOrEqual(8192);
+        restored += message.text;
+        expect(restored.length).toBeLessThanOrEqual(contents.length);
+        message = message.textCursor === undefined ? undefined : read({ cursor: message.textCursor }).messages[0];
+      }
+      expect(restored).toBe(contents);
+      expect(read({ cursor: anchored.newerCursor }).messages.map(m => m.text)).toEqual(["A valid user prompt"]);
+      expect(read({ cursor: anchored.olderCursor }).messages.map(m => m.text)).toEqual(["Start with a long answer"]);
+      expect(() => read({ anchorMessageId: oversized.assistantMessageId })).toThrowError(expect.objectContaining({ code: "conversation_anchor_unavailable" }));
+      raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([{ type: "text", text: "Changed" }]), first.assistantMessageId);
+      expect(() => read({ cursor: anchored.messages[0]?.textCursor })).toThrowError(expect.objectContaining({ code: "invalid_conversation_cursor" }));
+      expect(JSON.stringify(read({ conversationId: thread.id, limit: 8 }))).not.toContain("OVERSIZE_SENTINEL");
+    } finally { raw.close(); store.close(); }
   });
 });

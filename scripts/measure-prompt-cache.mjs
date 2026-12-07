@@ -1,16 +1,18 @@
 #!/usr/bin/env node
+import { measurementCosts, assertMeasurementThreshold } from "./lib/prompt-cache-cost.mjs";
 import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createConfiguredAgentHarness, createConfiguredAgentRuntime } from "@mono-agent/agent-app";
+import { createConfiguredConversationHarness, createConfiguredAgentRuntime } from "@mono-agent/app";
+import { acquireAgentRootOwnership, releaseAgentRootOwnershipWhenIdle } from "../packages/app/dist/durable-state/agent-root-coordinator.js";
 
 const WORKTREE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCENARIOS = new Set(["multi-turn", "durable-reopen", "stateless", "concurrent", "recall-changing", "capability-change"]);
 const TRANSPORTS = new Set(["auto", "sse", "websocket", "websocket-cached"]);
 const MAX_REPORT_EVENTS = 1_024;
 
-const piAiPackageRoot = () => resolve(dirname(fileURLToPath(import.meta.resolve("@mono-agent/agent-app"))), "..", "node_modules", "@earendil-works", "pi-ai");
+const piAiPackageRoot = () => resolve(dirname(fileURLToPath(import.meta.resolve("@mono-agent/app"))), "..", "node_modules", "@earendil-works", "pi-ai");
 
 function parseArgs(argv) {
   const result = {};
@@ -107,10 +109,10 @@ const ratio = ({ input, cacheRead, cacheWrite }) => {
 
 function makeConfig(root, model, scenario, piAuthPath, toolsEnabled = true) {
   return {
-    runtime: { model, maxTurns: 4, workspace: root, session: { mode: scenario === "stateless" ? "per-message" : "continuous", idleTimeoutMs: 60_000 } },
+    runtime: { model, maxTurns: 4, workspace: root, session: { root: join(root, "pi-sessions"), mode: scenario === "stateless" ? "per-message" : "continuous", idleTimeoutMs: 60_000 } },
     providers: {
       ...(piAuthPath === undefined ? {} : { piAuthPath }),
-      piNative: { piSessionsRoot: join(root, "pi-sessions") },
+      piNative: {},
     },
     context: { identityPath: join(root, "IDENTITY.md"), selectedSkills: [] },
     tools: { allowedTools: toolsEnabled ? ["Read"] : [], disallowedTools: [] },
@@ -130,18 +132,22 @@ function recallFixture() {
   };
 }
 
-function collectRun(events, response, labels) {
+export function collectRun(events, response, labels) {
   const requests = [];
   const contextUsageSnapshots = [];
   let currentRequest;
   let historyMode = "unknown";
   const compactionEvents = [];
   const reseedEvents = [];
+  const retainedResumeEvents = [];
+  const handoffEvents = [];
+  const historyReplayEvents = [];
+  const unclassifiedBoundaryEvents = [];
   const controlEvents = [];
   for (const event of events.slice(0, MAX_REPORT_EVENTS)) {
     if (event?.type === "turn_context") {
       historyMode = event.historyOmitted === true ? "provider-session" : Number(event.historyCount) > 0 ? "replayed" : "fresh";
-      if (event.historyOmitted !== true && Number(event.historyCount) > 0) reseedEvents.push({ kind: "canonical_history_replay", historyCount: Number(event.historyCount) });
+      if (event.historyOmitted !== true && Number(event.historyCount) > 0) historyReplayEvents.push({ kind: "canonical_history_replay", historyCount: Number(event.historyCount) });
     }
     if (event?.type === "prompt_cache_diagnostic") {
       currentRequest = { ...event, input: null, cacheRead: null, cacheWrite: null, output: null, cacheHitRatio: null, costUsd: null, costSource: "unavailable", historyMode };
@@ -154,13 +160,19 @@ function collectRun(events, response, labels) {
       if (currentRequest) Object.assign(currentRequest, snapshot, { cacheHitRatio: ratio({ input: snapshot.input ?? 0, cacheRead: snapshot.cacheRead ?? 0, cacheWrite: snapshot.cacheWrite ?? 0 }) });
     }
     if (event?.type === "context_compaction") compactionEvents.push({ status: event.status ?? "unknown", trigger: event.trigger ?? "unknown", tokensBefore: event.tokensBefore, tokensAfter: event.tokensAfter });
-    if (event?.type === "session_boundary" && event.kind === "resume_replay") reseedEvents.push({ kind: event.kind, reason: event.reason });
+    if (event?.type === "session_boundary") {
+      const boundary = { kind: event.kind, reason: event.reason, context: event.context };
+      if (event.context === "reconstructed") reseedEvents.push(boundary);
+      else if (event.context === "retained") retainedResumeEvents.push(boundary);
+      else if (event.context === "handoff") handoffEvents.push(boundary);
+      else unclassifiedBoundaryEvents.push(boundary);
+    }
     if (event?.type === "memory_recalled") controlEvents.push({ type: event.type, source: event.source, bytes: event.bytes });
     if (event?.type === "capabilities_resolved") controlEvents.push({ type: event.type, capabilitiesUsed: event.capabilitiesUsed });
   }
   const usage = response.metadata.runtime?.usage ?? {};
-  const totals = { input: usage.input_tokens ?? null, cacheRead: usage.cache_read_tokens ?? null, cacheWrite: usage.cache_creation_tokens ?? null, output: usage.output_tokens ?? null, costUsd: usage.cost_usd ?? null };
-  return { ...labels, responseStatus: response.failure === undefined ? "ok" : "failed", historyMode, requests, contextUsageSnapshots, runTotals: { ...totals, cacheHitRatio: [totals.input, totals.cacheRead, totals.cacheWrite].every(Number.isFinite) ? ratio({ input: totals.input, cacheRead: totals.cacheRead, cacheWrite: totals.cacheWrite }) : null }, compactionEvents, reseedEvents, controlEvents };
+  const totals = { input: usage.input_tokens ?? null, cacheRead: usage.cache_read_tokens ?? null, cacheWrite: usage.cache_creation_tokens ?? null, output: usage.output_tokens ?? null, costUsd: usage.cost_usd ?? null, ...(usage.cost_usd === null && typeof usage.known_cost_usd === "number" ? { knownCostUsd: usage.known_cost_usd } : {}) };
+  return { ...labels, responseStatus: response.failure === undefined ? "ok" : "failed", historyMode, requests, contextUsageSnapshots, runTotals: { ...totals, cacheHitRatio: [totals.input, totals.cacheRead, totals.cacheWrite].every(Number.isFinite) ? ratio({ input: totals.input, cacheRead: totals.cacheRead, cacheWrite: totals.cacheWrite }) : null }, compactionEvents, reseedEvents, historyReplayEvents, retainedResumeEvents, handoffEvents, unclassifiedBoundaryEvents, controlEvents };
 }
 
 async function fakeProvider(fixturePath) {
@@ -202,23 +214,25 @@ async function runScenario({ args, root, model, transport, runtimeOptions, piAut
   const collectLifecycle = (event) => {
     if (lifecycleEvents.length < MAX_REPORT_EVENTS) lifecycleEvents.push({ kind: event.kind, reason: event.reason });
   };
-  let spent = 0;
+  let spent = measurementCosts([]);
   for (let repeat = 0; repeat < repeats; repeat += 1) {
     let toolsEnabled = true;
     let config = makeConfig(root, model, scenario, piAuthPath, toolsEnabled);
     let runtime = createConfiguredAgentRuntime({ config, cwd: root });
-    let harness = await createConfiguredAgentHarness({ config, cwd: root, runtime, memory: scenario === "recall-changing" ? recallFixture() : undefined, runtimeOptions: { ...runtimeOptions, effort, promptCacheDiagnostics: true, piTransport: transport }, onSessionEvent: collectLifecycle });
+    let harness;
     try {
+      harness = await createConfiguredConversationHarness({ config, cwd: root, runtime, memory: scenario === "recall-changing" ? recallFixture() : undefined, runtimeOptions: { ...runtimeOptions, effort, promptCacheDiagnostics: true, piTransport: transport }, onSessionEvent: collectLifecycle });
       for (let turn = 0; turn < turns; turn += 1) {
         if ((scenario === "durable-reopen" || scenario === "capability-change") && turn === Math.ceil(turns / 2)) {
-          await harness.dispose?.();
-          await runtime.disposeAllSessions?.();
+          try { await harness.dispose?.(); }
+          finally { await runtime.disposeAllSessions?.(); }
           if (scenario === "capability-change") toolsEnabled = false;
           config = makeConfig(root, model, scenario, piAuthPath, toolsEnabled);
           runtime = createConfiguredAgentRuntime({ config, cwd: root });
-          harness = await createConfiguredAgentHarness({ config, cwd: root, runtime, memory: scenario === "recall-changing" ? recallFixture() : undefined, runtimeOptions: { ...runtimeOptions, effort, promptCacheDiagnostics: true, piTransport: transport }, onSessionEvent: collectLifecycle });
+          harness = await createConfiguredConversationHarness({ config, cwd: root, runtime, memory: scenario === "recall-changing" ? recallFixture() : undefined, runtimeOptions: { ...runtimeOptions, effort, promptCacheDiagnostics: true, piTransport: transport }, onSessionEvent: collectLifecycle });
         }
         const execute = async (conversation) => {
+          assertMeasurementThreshold(spent, ceiling);
           const events = [];
           const repetitionMarker = hash(`${root}:${repeat}`).slice(0, 12);
           const response = await harness.run({
@@ -232,21 +246,19 @@ async function runScenario({ args, root, model, transport, runtimeOptions, piAut
           });
           const collected = collectRun(events, response, { repeat: repeat + 1, turn: turn + 1, conversation: conversation + 1 });
           runs.push(collected);
-          spent += Number(collected.runTotals.costUsd) || 0;
-          if (ceiling !== undefined && spent > ceiling) {
-            throw new Error("Observed spend exceeded the secondary post-response stop threshold; measurement stopped. This threshold is not a hard ceiling.");
-          }
+          spent = measurementCosts(runs.map((run) => run.runTotals));
+          assertMeasurementThreshold(spent, ceiling);
         };
         if (scenario === "concurrent") await Promise.all(Array.from({ length: conversations }, (_, conversation) => execute(conversation)));
         else await execute(0);
       }
     } finally {
-      await harness.dispose?.();
-      await runtime.disposeAllSessions?.();
+      try { await harness?.dispose?.(); }
+      finally { await runtime.disposeAllSessions?.(); }
     }
   }
-  const aggregate = runs.reduce((sum, run) => ({ input: sum.input + (run.runTotals.input ?? 0), cacheRead: sum.cacheRead + (run.runTotals.cacheRead ?? 0), cacheWrite: sum.cacheWrite + (run.runTotals.cacheWrite ?? 0), output: sum.output + (run.runTotals.output ?? 0), costUsd: sum.costUsd + (run.runTotals.costUsd ?? 0) }), { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: 0 });
-  return { runs, lifecycleEvents, cumulativeTotals: { ...aggregate, cacheHitRatio: ratio(aggregate) } };
+  const aggregate = runs.reduce((sum, run) => ({ input: sum.input + (run.runTotals.input ?? 0), cacheRead: sum.cacheRead + (run.runTotals.cacheRead ?? 0), cacheWrite: sum.cacheWrite + (run.runTotals.cacheWrite ?? 0), output: sum.output + (run.runTotals.output ?? 0), costUsd: 0 }), { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: 0 });
+  return { runs, lifecycleEvents, cumulativeTotals: { ...aggregate, ...measurementCosts(runs.map((run) => run.runTotals)), cacheHitRatio: ratio(aggregate) } };
 }
 
 async function preflight(argv) {
@@ -264,17 +276,23 @@ async function preflight(argv) {
 }
 
 // Only pre-flight failures use natural exit; failures after runtime setup stay uncaught.
-const prepared = await preflight(process.argv.slice(2)).catch((error) => {
+const prepared = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  ? await preflight(process.argv.slice(2)).catch((error) => {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   process.exitCode = 1;
   return undefined;
-});
+}) : undefined;
 if (prepared !== undefined) {
   const { args, scenario, output, fixtureTokens, requestedTransport, live } = prepared;
   const tempParent = join(WORKTREE, ".mono-agent", "cache-benchmark");
   await mkdir(tempParent, { recursive: true });
-  const root = await mkdtemp(join(tempParent, "state-"));
+  const scratch = await mkdtemp(join(tempParent, "state-"));
+  const root = join(scratch, "agent");
+  let ownership;
   try {
+    await mkdir(root);
+    await mkdir(join(scratch, "home"), { mode: 0o700 });
+    ownership = await acquireAgentRootOwnership(root, { homeDir: join(scratch, "home") });
     const fixture = Array.from({ length: fixtureTokens }, (_, index) => `cache-fixture-${index % 97}`).join(" ");
     const fixturePath = join(root, "fixture.txt");
     await writeFile(join(root, "IDENTITY.md"), "You are a bounded prompt-cache measurement agent.", { mode: 0o600 });
@@ -282,11 +300,12 @@ if (prepared !== undefined) {
     const fake = live === undefined ? await fakeProvider(fixturePath) : undefined;
     const measured = await runScenario({ args, root, model: live?.model ?? fake.model, transport: live?.transport ?? requestedTransport, runtimeOptions: live?.runtimeOptions ?? fake?.runtimeOptions ?? {}, piAuthPath: live?.piAuthPath, ceiling: live?.ceiling });
     const piPackage = JSON.parse(await readFile(join(piAiPackageRoot(), "package.json"), "utf8"));
-    const report = { schema: 2, mode: live === undefined ? "dry-run" : "live", scenario, model: (live?.model ?? fake.model).reference, effort: typeof args.effort === "string" ? args.effort : "none", transport: live?.transport ?? requestedTransport, piVersion: piPackage.version, sampling: { turns: boundedInteger(args.turns, scenario === "stateless" ? 34 : 4, "turns", 1, 40), repeats: boundedInteger(args.repeats, 1, "repeats", 1, 10), conversations: boundedInteger(args.conversations, scenario === "concurrent" ? 2 : 1, "conversations", 1, 8) }, fixture: { tokensRequested: fixtureTokens, bytes: Buffer.byteLength(fixture), sha256: hash(fixture) }, generatedAt: new Date().toISOString(), ...measured };
+    const report = { schema: 3, mode: live === undefined ? "dry-run" : "live", scenario, model: (live?.model ?? fake.model).reference, effort: typeof args.effort === "string" ? args.effort : "none", transport: live?.transport ?? requestedTransport, piVersion: piPackage.version, sampling: { turns: boundedInteger(args.turns, scenario === "stateless" ? 34 : 4, "turns", 1, 40), repeats: boundedInteger(args.repeats, 1, "repeats", 1, 10), conversations: boundedInteger(args.conversations, scenario === "concurrent" ? 2 : 1, "conversations", 1, 8) }, fixture: { tokensRequested: fixtureTokens, bytes: Buffer.byteLength(fixture), sha256: hash(fixture) }, generatedAt: new Date().toISOString(), ...measured };
     await mkdir(dirname(output), { recursive: true });
     await writeFile(output, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
     process.stdout.write(`${JSON.stringify({ output: relative(WORKTREE, output), mode: report.mode, scenario, runs: report.runs.length, requests: report.runs.reduce((sum, run) => sum + run.requests.length, 0), cacheHitRatio: report.cumulativeTotals.cacheHitRatio })}\n`);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    try { if (ownership) await releaseAgentRootOwnershipWhenIdle(ownership); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
   }
 }

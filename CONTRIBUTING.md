@@ -24,9 +24,9 @@ install that version if you need to match CI byte for byte.
 Run focused package commands while iterating:
 
 ```bash
-pnpm --filter @mono-agent/agent-app run typecheck
-pnpm --filter @mono-agent/agent-app run test
-pnpm --filter @mono-agent/agent-app run build
+pnpm --filter @mono-agent/app run typecheck
+pnpm --filter @mono-agent/app run test
+pnpm --filter @mono-agent/app run build
 ```
 
 Replace the filter with the package that owns the change. Before opening a PR, run the risk-based lane documented in `skills/verify-green/SKILL.md`; `pnpm run verify:all` is the repository-wide verdict.
@@ -60,6 +60,12 @@ golden consumer fixtures for `local-agent-alpha` and `local-agent-beta`. The con
 checks use redacted fixtures, `liveness:false`, no network probes, and no
 secrets by default.
 
+Hosted CI runs two independent Node-matrix jobs with 60-minute limits:
+`Verify` builds and tests packages; `Checks and packaging` runs the remaining
+checks, consumer contracts, typecheck, and tarball/packed-consumer validation.
+Both install and build their own workspace. The PR release dry run waits for
+both, and `Required verdict` aggregates both alongside the site/browser jobs.
+
 To run only the consumer fixture contracts:
 
 ```bash
@@ -86,12 +92,12 @@ git diff --check
 For package-level work:
 
 ```bash
-pnpm --filter @mono-agent/agent-runtime run build
-pnpm --filter @mono-agent/agent-runtime run typecheck
-pnpm --filter @mono-agent/agent-runtime run test
+pnpm --filter @mono-agent/turn run build
+pnpm --filter @mono-agent/turn run typecheck
+pnpm --filter @mono-agent/turn run test
 ```
 
-Replace `@mono-agent/agent-runtime` with the package under test.
+Replace `@mono-agent/turn` with the package under test.
 
 ## Generated documentation
 

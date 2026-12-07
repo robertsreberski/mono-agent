@@ -1,10 +1,12 @@
-import { suppressesNotification } from "@mono-agent/agent-contracts";
+import { cacheUsageMetrics } from "./cache-usage.js";
+import { recordedCost } from "./recorded-cost.js";
+import { inclusiveRecordedCost, runUpkeepAccounting, sessionTokenTotals, upkeepEventAccounting } from "./upkeep-totals.js";
+import { suppressesNotification } from "@mono-agent/contracts";
 
 import { compactString } from "./content.js";
 import { isRecord } from "./guards.js";
 import { deriveRunSource } from "./run-source.js";
 import type { FailoverAttempt, RunSummary, RuntimeEventLike } from "./types.js";
-import { cacheUsageMetrics } from "./cache-usage.js";
 
 /**
  * Pure run -> UI "Session" mapping. Turns a recorded run ({@link RunSummary} plus
@@ -125,14 +127,17 @@ export interface SessionStepUsage {
   readonly i: number;
   readonly o: number;
   readonly c: number;
-  readonly cost: number;
+  readonly cost: number | null;
+  readonly knownCostUsd?: number;
 }
 
-/** Aggregate counters for a session. */
+/** Inclusive inference + upkeep cost and known token subtotals for a session. */
 export interface SessionTotals {
   readonly asst: number;
   readonly tcalls: number;
   readonly think: number;
+  /** Known subtotals across inference and upkeep; never interpret partial as measured zero. */
+  readonly tokensPartial?: true;
   readonly tokIn: number;
   readonly tokOut: number;
   readonly tokCache: number;
@@ -140,7 +145,8 @@ export interface SessionTotals {
   readonly tokCacheWrite?: number;
   readonly tokInputTotal?: number;
   readonly cacheHitRatio?: number;
-  readonly cost: number;
+  readonly cost: number | null;
+  readonly knownCostUsd?: number;
   readonly steps: number;
 }
 
@@ -166,6 +172,11 @@ export type SessionStep =
     }
   | {
       readonly k: "boundary";
+      readonly context?: "retained" | "reconstructed" | "handoff";
+      readonly replayedMessageCount?: number;
+      readonly toolProjectionBytes?: number;
+      readonly toolProjectionRecords?: number;
+      readonly coverageStartTimestamp?: string;
       readonly ts: string;
       readonly kind: string;
       readonly conversationId?: string;
@@ -199,6 +210,7 @@ export type SessionStep =
       readonly ts: string;
       readonly type: "runtime_telemetry";
       readonly kind: string;
+      readonly continuityPack?: { readonly reason?: string; readonly degradedReason?: string; readonly tokens?: number; readonly ownerEntries?: number; readonly toolEntries?: number; readonly summaryEntries?: number; readonly evidenceEntries?: number; readonly omittedCount?: number; readonly unknownOverlap?: number; readonly ownerDeduped?: number; readonly toolReserved?: number };
     }
   | {
       readonly k: "runtime";
@@ -365,12 +377,21 @@ export function mapRunToSession(
     });
   }
 
+  let accountingPartial = summary.upkeepAccountingPartial === true;
+  const upkeep = runUpkeepAccounting(summary, events.flatMap(upkeepEventAccounting), () => { accountingPartial = true; });
+  let inclusive = upkeep.length || accountingPartial ? inclusiveRecordedCost(summary, upkeep) : undefined;
+  if (inclusive && accountingPartial) inclusive = { ...inclusive, totalUsd: null, partial: true };
+  const recorded = inclusive ? { total: inclusive.totalUsd, known: inclusive.knownCostUsd } : recordedCost(summary);
+  const tokens = { ...(upkeep.length || accountingPartial ? sessionTokenTotals(summary.usage, upkeep) : tokenTotals(summary.usage)) };
+  if (accountingPartial) { delete tokens.tokInputTotal; delete tokens.cacheHitRatio; }
   const totals: SessionTotals = {
     asst: walk.asstCount,
     tcalls: walk.tcallCount,
     think: walk.thinkCount,
-    ...tokenTotals(summary.usage),
-    cost: resolveCost(summary),
+    ...tokens,
+    ...(accountingPartial ? { tokensPartial: true as const } : {}),
+    cost: recorded.total === undefined ? 0 : recorded.total,
+    ...(recorded.known === undefined ? {} : { knownCostUsd: recorded.known }),
     steps: events.length,
   };
 
@@ -737,6 +758,12 @@ function sessionBoundaryStep(event: RuntimeEventLike, ts: string): Extract<Sessi
     k: "boundary",
     ts,
     kind,
+    ...(["retained", "reconstructed", "handoff"].includes(String(source?.context))
+      ? { context: source!.context as "retained" | "reconstructed" | "handoff" } : {}),
+    ...Object.fromEntries(["replayedMessageCount", "toolProjectionBytes", "toolProjectionRecords"]
+      .filter((key) => Number.isSafeInteger(source?.[key]) && (source![key] as number) >= 0)
+      .map((key) => [key, source![key]])),
+    ...(readString(source?.coverageStartTimestamp) === undefined ? {} : { coverageStartTimestamp: readString(source?.coverageStartTimestamp)! }),
     ...(conversationId === undefined ? {} : { conversationId }),
     ...(baseConversationId === undefined ? {} : { baseConversationId }),
     ...(previousConversationId === undefined ? {} : { previousConversationId }),
@@ -747,6 +774,17 @@ function sessionBoundaryStep(event: RuntimeEventLike, ts: string): Extract<Sessi
 
 function runtimeStep(event: RuntimeEventLike, ts: string): Extract<SessionStep, { k: "runtime" }> | undefined {
   const type = readString(event.type);
+  const telemetryData = isRecord(event.data) ? event.data : undefined;
+  if (["continuity_pack_injected", "continuity_pack_skipped"].includes(type ?? "") || type === "runtime_telemetry" && ["continuity_pack_injected", "continuity_pack_skipped"].includes(readString(event.kind) ?? "")) {
+    const source = type === "runtime_telemetry" ? telemetryData ?? {} : event;
+    const safeLabel = (value: unknown) => typeof value === "string" && /^[a-z_]{1,64}$/u.test(value) ? value : undefined;
+    return { k: "runtime", ts, type: "runtime_telemetry", kind: type === "runtime_telemetry" ? readString(event.kind)! : type!, continuityPack: {
+      ...(safeLabel(source.reason) ? { reason: safeLabel(source.reason)! } : {}),
+      ...(safeLabel(source.degradedReason) ? { degradedReason: safeLabel(source.degradedReason)! } : {}),
+      ...Object.fromEntries(["tokens", "ownerEntries", "toolEntries", "summaryEntries", "evidenceEntries", "omittedCount", "unknownOverlap", "ownerDeduped", "toolReserved"]
+        .filter(key => Number.isSafeInteger(source[key]) && (source[key] as number) >= 0).map(key => [key, source[key]])),
+    } };
+  }
   if (type === "runtime_warning") {
     const message = readString(event.message) ?? readString(event.summary) ?? "runtime warning";
     const kind = readString(event.warningKind) ?? readString(event.warning_kind);
@@ -954,13 +992,6 @@ function tokenTotals(usage: unknown): Pick<SessionTotals, "tokIn" | "tokOut" | "
   };
 }
 
-/** Prefer the observer aggregate `cost.cumulativeUsd`, else `usage.cost_usd`, else 0. */
-function resolveCost(summary: RunSummary): number {
-  const fromCost = isRecord(summary.cost) ? finiteNumber(summary.cost.cumulativeUsd) : undefined;
-  if (fromCost !== undefined) return fromCost;
-  const fromUsage = isRecord(summary.usage) ? finiteNumber(summary.usage.cost_usd) : undefined;
-  return fromUsage ?? 0;
-}
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;

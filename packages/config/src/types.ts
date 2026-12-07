@@ -1,6 +1,12 @@
-import type { LocalProviderDefinition, PiTransport, ProviderDefinition, RuntimeCompactionPolicy, RuntimeModelReference } from "@mono-agent/runtime-adapter";
-import type { SandboxPolicy } from "@mono-agent/runtime-adapter";
-import type { RedactedSecretValue } from "@mono-agent/agent-contracts";
+import type {
+  LocalProviderDefinition,
+  PiTransport,
+  ProviderDefinition,
+  RuntimeCompactionPolicy,
+  RuntimeModelReference,
+} from "@mono-agent/turn/host/types";
+import type { SandboxPolicy } from "@mono-agent/turn/host/types";
+import type { RedactedSecretValue } from "@mono-agent/contracts";
 
 import type {
   EFFORT_LEVELS,
@@ -69,7 +75,7 @@ export interface MemoryEmbeddingsConfig {
    * resolves embeddings below this root at `/v1/embeddings`.
    */
   readonly endpoint?: string;
-  /** Resolved key value (inline or read from `apiKeyEnv` at load time). */
+  /** Inline key value only; `apiKeyEnv` is resolved by the runtime at call time. */
   readonly apiKey?: string;
   /**
    * Name of the env var configured for the key. Optional-auth local providers
@@ -219,6 +225,8 @@ export interface MonoAgentSubagentModelChoice {
  * is never registered.
  */
 export interface MonoAgentSubagentsConfig {
+  /** Provider outage recovery per assistant request: 0–180000 ms, default 120000; 0 keeps legacy retries. */
+  readonly providerRetryBudgetMs?: number;
   readonly instances?: {
     /** Default true when subagents are enabled. */
     readonly enabled?: boolean;
@@ -283,6 +291,7 @@ export interface MonoAgentConfig {
     readonly compaction?: RuntimeCompactionPolicy;
     readonly workspace: string;
     readonly session: {
+      readonly root?: string;
       readonly mode: SessionMode;
       readonly idleTimeoutMs: number;
       /** Daily/none session rollover; default "none". */
@@ -298,6 +307,12 @@ export interface MonoAgentConfig {
        * (non-cron) turns are unaffected. Default false (no behavior change).
        */
       readonly isolateProactive?: boolean;
+      /** Default-on retained conversation evidence; no memory backend required. */
+      readonly continuity?: { readonly enabled: boolean; readonly packEnabled?: boolean; readonly ledgerEnabled?: boolean; readonly upkeep?: { readonly enabled: boolean; readonly requireRequestCap?: boolean; readonly extractionModel?: RuntimeModelReference } };
+      /** OFF-default Web-only durable model switching. Stop older writers first. */
+      readonly modelSwitch?: {
+        readonly enabled: boolean;
+      };
     };
   };
   /**
@@ -345,7 +360,7 @@ export interface MonoAgentConfig {
     readonly maxBytes: number;
     readonly writeMode: MemoryWriteMode;
     /** Optional capture controls; reconcileModel selects only the classifier's agent-host model. */
-    readonly capture?: { readonly focus?: string; readonly only?: readonly ("fact" | "preference" | "lesson")[]; readonly reconcileModel?: string; readonly cron?: boolean; readonly webhook?: boolean };
+    readonly capture?: { readonly focus?: string; readonly only?: readonly ("fact" | "preference" | "lesson")[]; readonly reconcileModel?: string; readonly cron?: boolean; readonly webhook?: boolean; readonly intentLifecycle?: boolean };
     /** Embedding provider for semantic memory recall; keyword fallback when unset. */
     readonly embeddings?: MemoryEmbeddingsConfig;
     /** LLM for bujo capture and effective tier selection. */
@@ -359,6 +374,10 @@ export interface MonoAgentConfig {
      * disabling automatic memory context.
      */
     readonly recallTool?: { readonly enabled: boolean };
+    /** BuJo-only intention expiry and deliberate recency; independently default off. */
+    readonly recall?: { readonly intentExpiry?: boolean; readonly recency?: boolean };
+    /** BuJo-only deterministic owner label profile; default off. */
+    readonly profile?: { readonly enabled: boolean };
     /**
      * Agent-callable `Remember` tool that durably stores one explicitly stated
      * fact. Deterministic and append-only; it takes no chat LLM. Defaults on for
@@ -381,6 +400,9 @@ export interface MonoAgentConfig {
       readonly readableRoots: readonly string[];
       readonly writableRoots: readonly string[];
     };
+    /** BuJo-only, owner-web dated conversation evidence; absent means disabled. */
+    readonly conversationSearch?: { readonly datedSnippets: boolean };
+    readonly conversationRead?: { readonly enabled: boolean };
     /** Opt-in local desktop control via the separately installed cua-driver. */
     readonly computerUse?: {
       readonly backend: "cua-driver";
@@ -489,11 +511,12 @@ export interface PiNativeProviderConfig {
   readonly piMaxRetries?: number;
   /** Maximum delay between retry attempts, in milliseconds (default 60000). */
   readonly maxRetryDelayMs?: number;
+  /** Conversation assistant-request outage window (0–180000 ms, default 120000; 0 restores legacy). */
+  readonly requestRetryBudgetMs?: number;
   /**
    * Directory for durable JSONL session storage. When set, provider sessions
    * persist to disk and resume across restarts; unset keeps sessions in-memory.
    */
-  readonly piSessionsRoot?: string;
 }
 
 export type RedactedLocalProviderDefinition = Omit<LocalProviderDefinition, "apiKey"> & {
@@ -508,11 +531,11 @@ export type RedactedMemoryEmbeddingsConfig = Omit<MemoryEmbeddingsConfig, "apiKe
   readonly apiKey?: RedactedSecretValue;
 };
 
-export type RedactedOllamaWebSearchConfig = Omit<OllamaWebSearchConfig, "apiKey"> & {
+type RedactedOllamaWebSearchConfig = Omit<OllamaWebSearchConfig, "apiKey"> & {
   readonly apiKey?: RedactedSecretValue;
 };
 
-export type RedactedToolsConfig = Omit<MonoAgentConfig["tools"], "web"> & {
+type RedactedToolsConfig = Omit<MonoAgentConfig["tools"], "web"> & {
   readonly web?: Omit<NonNullable<MonoAgentConfig["tools"]["web"]>, "search"> & {
     readonly search: Omit<NonNullable<MonoAgentConfig["tools"]["web"]>["search"], "ollama"> & {
       readonly ollama?: RedactedOllamaWebSearchConfig;

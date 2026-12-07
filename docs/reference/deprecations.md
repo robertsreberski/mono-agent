@@ -18,6 +18,10 @@ documentation together, then remove the completed row from this table.
 
 No deprecated surface currently has a scheduled removal.
 
+## Deprecations without scheduled removal
+
+No runtime adapter aliases remain.
+
 ## Removed surfaces
 
 These surfaces were removed outright as part of pre-1.0 curation. CLI spellings
@@ -26,6 +30,10 @@ programmatic surfaces are simply no longer exported.
 
 | Removed surface | Replacement |
 | --- | --- |
+| `@mono-agent/runtime-adapter` | `@mono-agent/turn/host` subpaths; see the runtime migration guide |
+| `resolveRuntimeBridge` | `resolveEngineTurnAdapter` |
+| `generatePiNativeResponse` | `generateEngineTurnResponse` |
+| `piNativeRuntimeBridge` | `engineTurnAdapter` |
 | `mono-agent restart --force` | `mono-agent restart --clear-sessions` (same effect) |
 | `mono-agent metrics` | `mono-agent runs` (equivalently `mono-agent runs report`) |
 | `mono-agent audit-runs` and its `--artifact-dir` flag | `mono-agent runs audit --artifacts <path>` |
@@ -37,10 +45,17 @@ programmatic surfaces are simply no longer exported.
 | `mono-agent-tui` and direct `@mono-agent/tui` imports | Remove the renderer integration and compose against the maintained package that owns the required capability; no compatibility exports were relocated |
 | CLI flag `--fallback-models <csv>` | Repeat `--fallback <ref>` and, when needed, `--fallback-effort <level>` |
 | `memory-bujo` standalone CLI bin | `mono-agent memory <subcommand>` from the agent folder |
-| Runtime compatibility exports `./ai/backend.js`, `./ai/registry.js`, `findProviderForModel`, `listProviders`, and backend capability/provider constants | `resolveRuntimeBridge` and `listRuntimeBridges` |
+| Runtime compatibility exports `./ai/backend.js`, `./ai/registry.js`, `findProviderForModel`, `listProviders`, and backend capability/provider constants | `resolveEngineTurnAdapter` and `listRuntimeBridges` |
 | Memory helpers `reflect`, `ReflectDeps`, `ReflectResult`, and no-op `applyDecay` | Supported capture, consolidate, reconcile, and store APIs |
 | BuJo English automatic-recall helpers (`composeRecallBlock`, `selectAutomaticRecallHits`, `hasConflictingAutomaticRecallEvidence`, `isConversationRelativeQuery`, `AUTO_RECALL_MAX_HITS`, `AUTO_RECALL_RELATIVE_SCORE`) | `selectPossiblyRelevantRecallHits` for score-only context; `BujoMemoryStore.recallWithOutcome()` for explicit retrieval |
 | First-party Phoenix/OTLP package, `observability.exporters`, `MONO_AGENT_OBSERVABILITY_EXPORTERS`, `mono-agent backfill`, exporter status/probing, and `@mono-agent/observability/run-export` | Bounded local JSONL artifacts, `mono-agent runs` / `runs audit` / `runs report`, trace-source discovery, and provider-neutral `RunExporter` composition. Perform any final legacy export before upgrading with the complete working version set already in use. |
+
+Retired npm package names are marked deprecated on the registry and point at
+their replacement: the pre-0.26.0 names (`@mono-agent/agent-app`,
+`agent-harness`, `agent-runtime`, `agent-contracts`, `agent-orchestrator`,
+`runtime-adapter` and the `*-adapter` channel and trigger packages) and older
+packages such as `@mono-agent/tui` and `@mono-agent/session-web`. Their
+published versions stay installable; they receive no further releases.
 
 First-party Phoenix/OTLP support is removed without an automatic replacement.
 Active legacy JSON/env values fail with fixed secret-safe guidance; absent, blank,
@@ -61,11 +76,12 @@ reachability checks found no supported caller. Unknown `live` config now fails
 strict validation instead of being ignored. `MONO_AGENT_WEB_AUTH_TOKEN` is no
 longer read by any code; its only reader was the removed `sessions` command.
 
-The terminal-renderer removal is current unreleased source truth. It does not
-change already installed releases, migrate consumer folders, or deprecate or
-remove the historical package from npm. Version `0.22.0` still contains the
-renderer. Direct package/bin consumers must keep a complete known-good version
-set until they remove that integration. The `tui.*`, `MONO_AGENT_TUI_*`,
+The terminal-renderer removal is included in the published `0.26.0` release. It
+does not change already installed releases or migrate consumer folders. The
+historical `@mono-agent/tui` package is deprecated on npm with a pointer to
+`mono-agent web` from `@mono-agent/app`, but remains installable. Direct
+package/bin consumers must keep a complete known-good version set until they
+remove that integration. The `tui.*`, `MONO_AGENT_TUI_*`,
 `metadata.channels.tui`, channel/source id, `/gui`, and public operator wire
 names remain maintained compatibility contracts for web, ACP, and jobs clients.
 
@@ -102,7 +118,7 @@ A rejected model reference names its concrete replacement in the message
 print — for example `` runtime.model `codex:gpt-5.6-terra` is not a valid
 runtime model reference: codex is no longer a runtime backend; use
 openai-codex:gpt-5.6-terra ``. See
-[the runtime migration guide](https://github.com/robertsreberski/mono-agent/blob/main/packages/agent-runtime/MIGRATION.md)
+[the runtime migration guide](https://github.com/robertsreberski/mono-agent/blob/main/packages/turn/MIGRATION.md)
 for the full per-agent checklist.
 
 ## Permanent compatibility

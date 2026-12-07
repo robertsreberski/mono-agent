@@ -184,7 +184,7 @@ and result callbacks receive separate copies of the same sanitized outcome.
 The status map is adapter-owned, bounded process memory; it is not durable and
 is cleared by restart. Conversation history has a different owner. The adapter
 forwards the exact `conversationId` to its responder, and the config-first
-agent-app responder applies the host's durable history/session policy. A custom
+app responder applies the host's durable history/session policy. A custom
 responder may provide another policy or no persistence at all.
 
 Harness response metadata is an external boundary. `metadata.summary` may include normal run status, model, usage, and failure information, but never the compiled `systemPrompt`. The harness removes it on success and early-failure paths, and the webhook adapter sanitizes untrusted custom responders again for sync responses, async storage/status reads, and result callbacks. Private local recorder artifacts may retain the prompt for operator inspection; it is not serialized onto webhook surfaces.
@@ -225,7 +225,7 @@ webhook's loopback-only default (`allowNonLoopback: false`). If you expose the
 endpoint beyond loopback, configure `apiKey` (required) and put the service
 behind TLS plus the reverse-proxy controls appropriate for the integration.
 
-A pinned model can stay warm across requests with the same explicit `conversationId` when continuous sessions are enabled. The unique per-request default `conversationId` still starts separate conversations. Changing the requested model retires the old provider epoch and cold-seeds a new one from canonical history; repeated requests on that model can resume its durable transcript when `piSessionsRoot` is configured. Overrides to configured local providers are supported: mono-agent recomputes the target provider's endpoint and capabilities. An unconfigured or invalid local target clears the inherited endpoint block and is rejected rather than accidentally using the host provider. An `effort`-only request keeps the same model chain and the same provider-session binding.
+A pinned model can stay warm across requests with the same explicit `conversationId` when continuous sessions are enabled. The unique per-request default `conversationId` still starts separate conversations. Changing the requested model retires the old provider epoch and cold-seeds a new one from canonical history; repeated requests on that model can resume its durable transcript when `runtime.session.root` is configured. Overrides to configured local providers are supported: mono-agent recomputes the target provider's endpoint and capabilities. An unconfigured or invalid local target clears the inherited endpoint block and is rejected rather than accidentally using the host provider. An `effort`-only request keeps the same model chain and the same provider-session binding.
 
 ## Multiple endpoints
 

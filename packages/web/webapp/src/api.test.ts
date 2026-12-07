@@ -1087,3 +1087,44 @@ describe("conversation usage validator", () => {
     expect(() => parseThreadUsage({ ...response, total: { tokens: { ...response.total.tokens, input: NaN } } })).toThrow();
   });
 });
+
+it("validates optional compaction usage before it can reach ContextDisplay", () => {
+  const base = { total: {}, byModel: [], computedAt: "2026-01-01T00:00:00Z" };
+  const compaction = { requests: 1, requestsWithUsage: 0, costPartial: true };
+  expect(parseThreadUsage({ ...base, compaction }).compaction).toEqual(compaction);
+  for (const invalid of [[], { ...compaction, costUsd: {} }, { ...compaction, requests: 0 },
+    { ...compaction, requests: 1.5 }, { ...compaction, requestsWithUsage: 2 }, { ...compaction, requestsWithUsage: -1 },
+    { ...compaction, requestsWithUsage: 0.5 }, { ...compaction, tokens: { input: 1.5, output: 0, cacheRead: 0, cacheWrite: 0 } }]) {
+    expect(() => parseThreadUsage({ ...base, compaction: invalid })).toThrow("Invalid conversation usage response");
+  }
+});
+
+it("normalizes unknown usage without treating unmarked omissions as free", () => {
+  const base = { byModel: [], computedAt: "2026-01-01T00:00:00Z" };
+  expect(parseThreadUsage({ ...base, total: { costUnknown: true, knownCostUsd: 2 } }).total)
+    .toMatchObject({ costUsd: null, knownCostUsd: 2 });
+  expect(parseThreadUsage({ ...base, total: {} }).total.costUsd).toBeUndefined();
+  expect(() => parseThreadUsage({ ...base, total: { costUnknown: false } })).toThrow();
+  expect(() => parseThreadUsage({ ...base, total: { costUnknown: true, knownCostUsd: -1 } })).toThrow();
+});
+
+it("validates and rehydrates the upkeep slice without treating unknown spend as zero", async () => {
+  const { parseThreadUsage } = await import("./api");
+  const usage = { total: { costUnknown: true, knownCostUsd: 0.01 }, upkeep: { operations: 1, costUnknown: true, knownCostUsd: 0 }, byModel: [{ model: "fictional:extractor", costUnknown: true }], computedAt: "2026-05-17T10:00:00Z" };
+  expect(parseThreadUsage(usage).upkeep).toMatchObject({ costUsd: null, knownCostUsd: 0, operations: 1 });
+  for (const invalid of [{ operations: -1 }, { operations: 1.2 }, { operations: 1, costUsd: -0.01 }, { operations: 1, tokensPartial: false }]) expect(() => parseThreadUsage({ ...usage, upkeep: invalid })).toThrow();
+});
+
+
+describe("capability setup reads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("sends exact origin and preserves the caller abort signal", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ cards: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    await api.capabilitySetup("garden agent", controller.signal);
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/agents/garden%20agent/capabilities", expect.objectContaining({
+      signal: controller.signal, headers: expect.objectContaining({ "X-Mono-Agent-Web-Origin": window.location.origin }),
+    }));
+  });
+});

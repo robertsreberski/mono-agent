@@ -1,6 +1,6 @@
 {
   "name": "@mono-agent/web",
-  "version": "0.25.1",
+  "version": "0.28.0",
   "description": "Always-on assistant-ui web console for discovering and chatting with local mono-agent instances.",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -19,33 +19,52 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./schema/console-api.v1.schema.json": "./schema/console-api.v1.schema.json",
+    "./schema/console-api.v1.routes.json": "./schema/console-api.v1.routes.json",
+    "./schema/console-api.v1.fixtures.json": "./schema/console-api.v1.fixtures.json",
+    "./schema/message-delta-vectors.v1.json": "./schema/message-delta-vectors.v1.json"
   },
   "files": [
     "dist",
+    "assets/pdf-fonts",
+    "schema",
     "webapp/dist",
     "README.md"
   ],
   "scripts": {
     "build": "pnpm --dir webapp install --frozen-lockfile && pnpm --dir webapp run build && tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --dir webapp run typecheck:storybook",
-    "test": "vitest run src/__tests__ && pnpm --dir webapp run test"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.contract.json && pnpm --dir webapp run typecheck:storybook",
+    "test": "pnpm run check:api-contract && vitest run src/__tests__ && pnpm --dir webapp run test",
+    "generate:api-contract": "node scripts/generate-api-contract.mjs",
+    "check:api-contract": "node scripts/generate-api-contract.mjs --check",
+    "smoke:pdf": "node scripts/smoke-pdf-export.mjs"
   },
   "dependencies": {
-    "@mono-agent/agent-contracts": "workspace:0.25.1",
-    "@mono-agent/config": "workspace:0.25.1",
-    "@mono-agent/observability": "workspace:0.25.1",
-    "@mono-agent/operator-adapter": "workspace:0.25.1",
-    "compression": "1.8.1",
+    "@mono-agent/channel-operator": "workspace:0.28.0",
+    "@mono-agent/config": "workspace:0.28.0",
+    "@mono-agent/contracts": "workspace:0.28.0",
+    "@mono-agent/observability": "workspace:0.28.0",
+    "compression": "1.8.2",
     "cron-parser": "5.5.0",
     "express": "^5.1.0",
+    "pdfkit": "0.20.2",
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "unified": "11.0.5",
     "web-push": "3.6.7"
   },
   "devDependencies": {
+    "@mono-agent/conversation": "workspace:0.28.0",
+    "@mono-agent/turn": "workspace:0.28.0",
     "@types/compression": "^1.8.1",
     "@types/express": "^5.0.2",
+    "@types/pdfkit": "0.17.7",
     "@types/web-push": "3.6.4",
-    "undici": "8.11.2"
+    "ajv": "^8.20.0",
+    "pdfjs-dist": "6.5.438",
+    "ts-json-schema-generator": "^2.9.0",
+    "undici": "8.12.2"
   },
   "publishConfig": {
     "access": "public"

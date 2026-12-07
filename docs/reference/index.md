@@ -13,7 +13,7 @@ Use this section when you need to confirm an exact config key, env var, or cover
 
 | Page | What it gives you |
 | --- | --- |
-| [Release status](/reference/release-status/) | Which documented capabilities are in the current source but not yet in the latest published npm release, and how that is verified. |
+| [Release status](/reference/release-status/) | The verified 0.27.1 published baseline, upgrade boundary, retired npm names, and current source delta. |
 | [Package directory](/reference/packages/) | Every published package, its ownership tier and responsibility, and links to npm and the authoritative package README. |
 | [Capability ladder](/reference/capability-ladder/) | Where new capability work belongs before changing package boundaries or shared contracts. |
 | [Feature matrix](/reference/feature-matrix/) | Compact, scannable table of capabilities mapped to their primary config key, env var, and coverage type. |
@@ -21,7 +21,7 @@ Use this section when you need to confirm an exact config key, env var, or cover
 | [Feature registry](/reference/feature-registry/) | Authoritative, long-form checklist — the source of truth a new capability row is added to when a package ships a feature. |
 | [Deprecations & compatibility decisions](/reference/deprecations/) | Canonical removal versions and explicit permanent-compatibility decisions for legacy surfaces. |
 | [Setup security and managed runtime](/reference/setup-security/) | Low-level guided-secret, managed-runtime, single-instance, and snapshot-integrity guarantees kept out of the runnable Quickstart. |
-| [Worklab shared kernel decision](/reference/worklab-shared-kernel/) | ADR-style ecosystem decision: mono-agent and Worklab share `@mono-agent/agent-runtime` without merging product repositories. |
+| [Worklab shared kernel decision](/reference/worklab-shared-kernel/) | ADR-style ecosystem decision: mono-agent and Worklab share `@mono-agent/turn` without merging product repositories. |
 
 ## Coverage types
 

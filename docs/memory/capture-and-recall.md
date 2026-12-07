@@ -89,10 +89,9 @@ does not infer, provision, or configure an external service. The optional
 not a label extracted from text or `metadata.source`: `human-turn`, `trigger`, or
 `unknown` (the default for legacy and direct callers). An external store must
 preserve the distinction without silently upgrading unknown/trigger assertions
-into first-party evidence. Owner-authorized operator turns, including keyless
-loopback-only clients, are treated as the human owner; automation using that
-interface is consequently attributed as the owner. A keyless non-loopback
-operator endpoint is not trusted for human attribution. Channel adapters must
+into first-party evidence. All admitted operator turns are treated as `human-turn`, regardless of bind;
+automation using that interface is consequently attributed as the human owner.
+Payload provenance does not override this host stamp. Channel adapters must
 verify the sender before setting `human-turn`; a copied payload field is not
 verification. This provenance contract does not itself produce typed graph facts.
 
@@ -310,7 +309,7 @@ explicit-period question belongs to `MemoryJournal` when available.
 
 Interrupted-run recovery is also not a durable-memory query. For a request to
 pick up, continue, or recover interrupted work, the model-facing tool contract
-routes to `RunHistory {}` first when available. An empty `MemoryRecall` response
+routes to `History {scope:"runs"}` first when available. An empty `MemoryRecall` response
 repeats that conditional exact handoff so the agent does not keep rephrasing
 memory searches for evidence owned by run history.
 
@@ -320,7 +319,7 @@ memory searches for evidence owned by run history.
 
 ### How it is provisioned
 
-The configured harness auto-provisions `MemoryRecall` from the single `config.memory` block unless `config.memory.recallTool.enabled` is explicitly `false`. This default applies both to config loaded from disk and to direct `createConfiguredAgentHarness` / `createConfiguredAgentResponder` composition whose typed memory block omits `recallTool`. It exposes a request-scoped loopback MCP endpoint backed by the **same open store and retrieval service** as automatic recall. Identical normalized automatic/tool queries share one per-turn lookup; a different tool query may search again. No second SQLite handle, embedding request, or hand-maintained MCP config is involved. Caller-supplied request extensions are composed with the default tool instead of replacing it.
+The configured harness auto-provisions `MemoryRecall` from the single `config.memory` block unless `config.memory.recallTool.enabled` is explicitly `false`. This default applies both to config loaded from disk and to direct `createConfiguredConversationHarness` / `createConfiguredAgentResponder` composition whose typed memory block omits `recallTool`. It exposes a request-scoped loopback MCP endpoint backed by the **same open store and retrieval service** as automatic recall. Identical normalized automatic/tool queries share one per-turn lookup; a different tool query may search again. No second SQLite handle, embedding request, or hand-maintained MCP config is involved. Caller-supplied request extensions are composed with the default tool instead of replacing it.
 
 On this request-scoped configured-harness path, the tool also offers a deliberate
 `useOriginalQuery: true` mode. It reuses the bounded direct lookup already made for
@@ -399,7 +398,7 @@ Recall fuses two retrievers and re-ranks the result:
 - With embeddings, ranking is **embedding-first**: every candidate from either retriever is scored by its stored vector's cosine similarity (below `0.5` counts as no semantic evidence). Shared words add nothing by themselves; only exact names, numbers and dates earn a bounded bonus: each query anchor carries an equal share of up to `0.15` for numbers and dates and `0.08` for names. The embedding already reflects a name, so the smaller name bonus keeps records that only share a name from being lifted as far. A query word is such an anchor when it is a whole number, date or numeric identifier (`1988-11-02` never matches `1988-12-02`), or a word of at least three letters in the name of an entity associated with a candidate record; there is no question-word or stop-word list; matching normalizes Unicode and ignores case and accents (`Zoe` matches `Zoë`). A small **Reciprocal Rank Fusion (RRF)** rank hint breaks ties; salience/insight are small tie-breakers. `lastAccessedAt` and access counts are telemetry only and never affect ranking.
 - Without embeddings (Lite, or a temporary embedding outage), and for a record still waiting for its vector, evidence remains lexical term overlap as before.
 
-On web turns, recall and capture use the model-visible owner's unprefixed text rather than the host's project, tag, or conversation-marker envelope. Recall also uses the extracted attachment text, while capture keeps only redacted attachment metadata. The model still receives that envelope, and canonical history retains the dispatched text. This applies to bound live follow-ups too; other hosts use their existing message text. An authenticated direct adapter client can supply a matching trailing owner text that omits earlier model-visible context from capture; the web console always sends the whole owner message.
+On web turns, recall and capture use the model-visible owner's unprefixed text rather than the host's project, tag, or conversation-marker envelope. Recall also uses the extracted attachment text, while capture keeps only redacted attachment metadata. The model still receives that envelope, and canonical history retains the dispatched text. This applies to bound live follow-ups too; other hosts use their existing message text. A direct operator adapter client can supply a matching trailing owner text that omits earlier model-visible context from capture; the web console always sends the whole owner message.
 
 Automatic recall at the start of a turn shows a small **possibly relevant** block. The main agent model decides what matters; the block never claims to answer:
 
@@ -455,7 +454,7 @@ Only an explicit `MemoryRecall` call uses the graph, and expansion is determinis
 `MemoryJournal` answers broad retrospectives over explicit calendar dates from
 the curated local index. It complements `MemoryRecall`; it is not another
 search index, does not copy or auto-inject journals, and is not exact execution
-evidence. Use `RunHistory`/`SessionHistory` to substantiate exact tool inputs,
+evidence. Use `History`/`History` to substantiate exact tool inputs,
 results, failures, or interrupted execution.
 
 The first call requires all three range fields:
@@ -547,3 +546,178 @@ Journal and BuJo require an explicit, non-empty `memory.embeddings` **block**, b
 - [Embeddings](/memory/embeddings/) — the provider/model behind vector recall
 - [Consolidation](/memory/rituals/) — scheduled projection refresh and duplicate-group counting, without canonical-memory mutation
 - [Validation & CLI](/memory/validation-and-cli/) — `mono-agent validate` checks and `mono-agent memory` maintenance
+
+## Optional BuJo owner context
+
+`memory.profile.enabled` defaults to `false` and requires `memory.mode: "bujo"`:
+
+```json
+{
+  "memory": {
+    "profile": { "enabled": true }
+  }
+}
+```
+
+Add this block to an otherwise valid BuJo configuration. Automatic context is
+still restricted to host-verified owner web, TUI and ACP turns; Telegram, other
+speakers and triggers receive no automatic profile or recall block.
+
+`memory.profile.enabled` derives a profile from active owner-stated owner facts
+and agent-scope preferences in the existing label projection. It uses current,
+open notes only, omits conflicting/ended sources, dated intentions and episodes,
+and selects whole entries in newest-date then stable source-ID order. Timestamp
+expiry uses the host observation instant; civil end dates remain inclusive
+through the host's local day. The read-only profile CLI uses the same rule. The entire
+payload, including its heading, is at most 600 Unicode code points and also
+respects `memory.maxBytes`. Missing labels produce no profile. No model call,
+new file, store, version or history field is involved. Embedding failures do not
+erase the profile and emit only `memory_recall_unavailable`.
+
+With the profile enabled, a confirmed retained provider session excludes unchanged
+already-served recall/background lines. A profile enters a cold reseed or when
+its supported contents change. Preparation alone does not count: only a
+successful retained provider invocation establishes receipts. Isolated turns
+do not replace shared-session receipts, and Remember writes invalidate searches
+without discarding pending receipts. Host continuations do not load memory.
+The bounded
+volatile cache keeps at most 256 conversations and 256 served-line fingerprints
+per conversation. Receipts disappear on reset, disposal or
+restart. If receipt knowledge is lost while the host still confirms retained
+provider context, automatic reinjection is conservatively suppressed until a
+cold reseed; deliberate memory tools remain available. A full receipt set also
+suppresses further automatic warm injection rather than forgetting served lines.
+
+Opt-in automatic blocks are omitted from content-bearing `turn_context` traces;
+only their byte count is recorded. The model/provider still receives the block.
+Disabling the profile restores the existing automatic retrieval path, but cannot
+erase blocks already retained by a provider session.
+
+## Optional intention lifecycle and deliberate recency
+
+Three independent BuJo-only switches default off. Add them to an otherwise
+valid BuJo configuration; capture still requires `writeMode: "capture"`:
+
+```json
+{
+  "memory": {
+    "capture": { "intentLifecycle": true },
+    "recall": { "intentExpiry": true, "recency": true }
+  }
+}
+```
+
+**Tasks remain authoritative in the task app.** Memory is not a second task
+list. `memory.capture.intentLifecycle` lets the extraction model propose a
+consequential intention only when the outer host-verified owner's user turn
+supports it. The sentence retains the intention meaning and state, in any
+language. Optional `intentState` maps `planned/pending/done/abandoned` to the
+existing note statuses `scheduled/open/done/dropped`. Ordinary open facts do not
+become pending intentions. Other speakers, triggers and assistant/tool/document
+claims cannot supply these proposals.
+
+Optional extraction/API `validTo` is an inclusive civil end, stored as existing
+`due=` / `dueAt`, **never** generic `MemoryRecord.validTo` or SQLite `valid_to`.
+Undated plans/pending intentions acquire no date. Relative ends use the immutable
+trusted admission context's UTC calendar, preserving stated timezone and
+uncertainty; no unstated date or timezone is invented. A supported explicit
+zone may use its inclusive last-millisecond end with the applicable ISO offset
+(`YYYY-MM-DDT23:59:59.999±HH:MM`, or `Z`); an uncertain offset means omit the
+proposal. Without a stated zone, keep the civil date only. Split or clamped
+sentences lose lifecycle proposals rather than transferring them to unsupported
+siblings. Supported intention changes use reconcile `SUPERSEDE`, including a
+classifier `UPDATE` or a `NOOP` whose state/end changes: the old sentence remains
+history. Repeating an intention without its end is not withdrawal: a NOOP
+retains the existing end, and replacements inherit it unless a supported new end
+is supplied. Deliberate fact-sheet currentness combines label validity with the
+source note's currentness, retaining expired rows as historical. A passed end
+never implies completion and never mutates a status.
+
+`memory.recall.intentExpiry` is a **conservative automatic read policy**:
+exclude **all dated notes**, even before their end, plus done/dropped notes,
+from similarity, scoped guidance and person cards. The optional profile already
+omits dated/closed notes. There is no persisted intention marker,
+so an open pending note's date cannot be distinguished from an ambiguous legacy
+`due=`. Neither is automatically asserted. Unexpired dated plans also stay in
+the task app; this policy does not promise automatic reminder coverage.
+
+Under this option, deliberate `MemoryRecall` currentness treats a **reviewed**
+note `dueAt` as an inclusive validity end, just like the existing event end.
+Date-only ends remain current through the host's local civil day (daemon
+process timezone); offset ends remain current through their inclusive instant.
+Task deadlines retain their existing meaning. Closed statuses still show their
+status prefix. Generic supersession/terminal validity is unchanged.
+
+Before enabling, drain pending capture and use the existing private
+[reviewed curate audit](/memory/validation-and-cli/#review-intention-dates-before-enabling-expiry).
+There is **no backfill**, automatic legacy reinterpretation/mutation, new field,
+marker or migration. Review/remove/retype ambiguous dated sources before using
+policy-aware deliberate currentness; automatic exclusion alone does not prove
+what an old date meant. Retained extraction plans/outbox actions finish their
+already-admitted proposals rather than being retrospectively reclassified.
+`intentExpiry` does not require `intentLifecycle`: reviewed legacy reads and
+capture rollback must remain independent.
+
+Separately, `memory.recall.recency` adds at most **0.02** as a secondary ordering
+term with a **30-day half-life**, only in deliberate hybrid BuJo recall (including
+original-query mode). It applies to events without fact/preference labels and
+unlabelled notes, not facts, preferences, labelled notes or tasks. Future,
+missing and invalid recording instants earn no recency term. Qualification uses
+the unchanged base-score floor `0.65` and tail margin `0.15`; below-floor hits
+cannot be rescued. Returned scores and candidate membership stay unchanged;
+original-query mode keeps its uncut below-floor tail in place. Automatic lookup,
+profile, guidance, journal chronology, salience and access telemetry do not
+change. The bounded fifty-hit deliberate superset remains the limit.
+
+Flags absent/off preserve capture prompts, schemas, outputs and canonical bytes;
+Lite/Journal do not adopt these policies. Disable switches independently to
+roll back reads/new capture, but an older reader can surface dated or completed
+notes again, and no switch removes blocks already retained by a provider.
+Retained-session de-duplication uses actual invocation receipts; a profile
+source ending sends one changed/empty profile replacement, not repeated text.
+Keep recency off until separately reviewed usefulness evidence supports it;
+scripted regressions are not real-model extraction or retrieval-quality proof.
+
+### Automatic recall and conversation provenance
+
+Automatic similarity recall excludes records whose known `source.session`
+matches the current logical conversation, including different daily
+`#YYYY-MM-DD` buckets. This prevents an earlier status from the active dialogue
+being reintroduced as current background. Filtering occurs before score/line
+selection; explicit `MemoryRecall`, including its original-query mode, remains
+unchanged. The standalone local store's automatic `load()` follows the same rule.
+
+Journal/Lite completed-turn projection and explicit Remember preserve the host
+conversation id in `source.session`. Web turns already use `web:<thread-id>`;
+no bare-thread-id alias is guessed. New canonical bullets also record it durably
+as optional `source_session=<encoded id>` metadata at the end of their
+`<!--mem ...-->` comment: BuJo capture ADD and SUPERSEDE stamp the capturing
+conversation, a text-changing UPDATE names the conversation that changed it, and
+NOOP and the superseded old line keep the provenance they had. The value is the
+most recent capture session that contributed to the line, not proof of who
+authored every historical claim, and it comes only from the host-supplied
+conversation id, never from model output. Rebuild restores it from Markdown, so
+it survives restart, reconcile and safe rebuild.
+
+The index mirrors each line's own recorded value: a Remember retried from
+another conversation after a partial write keeps the original session, and an id
+that cannot be stored is unknown in Markdown and SQLite alike. Memory health
+reports an index session that disagrees with the Markdown provenance.
+
+Records without a known source conversation (lines written before this metadata,
+ids longer than 512 UTF-8 bytes, or malformed/duplicated metadata) stay eligible
+for automatic and explicit recall. They are labelled `source conversation
+unknown` beside, and independent of, any semantic attribution such as `you said`.
+Known other-conversation hits render as before, and a known source conversation id
+is never shown to the model. Old lines are not backfilled: nothing is guessed from
+text, file names or earlier index rows. Label/card readers do not expose
+provenance. This is not a content-based staleness detector.
+
+Daily files that are not rewritten stay byte-for-byte unchanged. Rewriting a
+daily file re-serializes all of its bullets, which (as before) also normalizes
+legacy one-line bullets to the two-line form.
+
+Downgrade limitation: older releases ignore `source_session` when reading, but
+any rewrite of a daily file by an older writer (for example a status change,
+curation or migration) re-serializes its bullets without the metadata. Those
+lines then read as `source conversation unknown` after upgrading again.

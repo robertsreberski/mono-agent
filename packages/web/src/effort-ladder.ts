@@ -36,7 +36,7 @@ export const TOGGLE_EFFORT_LEVELS = ["high", "none"] as const;
 /**
  * What one route says about its own reasoning. A `modelOptions` entry (the
  * configured shortlist) and a `/v1/models` catalog row are built from the same
- * `resolveAdvertisedModelEffort` shape in `@mono-agent/agent-app`, so one rule
+ * `resolveAdvertisedModelEffort` shape in `@mono-agent/app`, so one rule
  * reads both.
  */
 export interface EffortAdvertisement {
@@ -87,8 +87,8 @@ export function effectiveModelForAgent(
  * The ladder one advertisement resolves to, or `undefined` when it said
  * nothing at all and the caller's floor applies.
  *
- * Read the producer's vocabulary (`agent-app/src/model-effort-capabilities.ts`,
- * `runtime-adapter/src/local-providers.ts`) rather than the field names:
+ * Read the producer's vocabulary (`packages/app/src/providers/model-effort-capabilities.ts`,
+ * `packages/turn/src/host/providers/local-providers.ts`) rather than the field names:
  *
  *   - `reasoning: false` / `reasoningMode: "none"` — takes no grade at all.
  *   - `reasoningMode: "toggle"` — binary thinking; graded levels would lie.

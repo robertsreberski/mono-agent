@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,16 +23,71 @@ for (const name of packageNames) {
 const importSpecifiers = packageNames.flatMap((name) =>
   publicExportSpecifiers(name, packageManifests.get(name)));
 
+// Prove the installed lightweight entry before loading any memory/storage modules.
+if (packageNames.includes("@mono-agent/memory")) {
+  const targetUrl = import.meta.resolve("@mono-agent/memory/health-metadata");
+  const count = execFileSync(process.execPath, ["--input-type=module", "--eval", `
+    import { registerHooks } from "node:module";
+    const target = ${JSON.stringify(targetUrl)};
+    const allowed = new Set([target, new URL("./conversation.js", target).href]);
+    registerHooks({ load(url, context, next) {
+      if (!allowed.has(url)) throw new Error("Health metadata imported another module: " + url);
+      return next(url, context);
+    } });
+    const metadata = await import(target);
+    console.log(metadata.MEMORY_HEALTH_ISSUE_CODES.length);
+  `], { encoding: "utf8" });
+  assert.equal(count.trim(), "25");
+}
+
+// Exercise pure routing in a fresh process before any SDK entry is loaded.
+if (packageNames.includes("@mono-agent/channel-telegram")) {
+  const targetUrl = import.meta.resolve("@mono-agent/channel-telegram/conversation");
+  execFileSync(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { registerHooks } from "node:module";
+    const target = ${JSON.stringify(targetUrl)};
+    const allowed = new Set([target, new URL("./conversation.js", target).href]);
+    registerHooks({ load(url, context, next) {
+      if (!allowed.has(url)) throw new Error("Conversation routing loaded another module: " + url);
+      return next(url, context);
+    } });
+    const routing = await import(target);
+    assert.deepEqual(Object.keys(routing).sort(), ["formatTelegramConversationTarget", "parseTelegramConversationId", "telegramMessageThreadId"]);
+    const topic = routing.parseTelegramConversationId("telegram:-1001:12#bucket");
+    assert.deepEqual(topic, { chatId: -1001, messageThreadId: 12 });
+    assert.equal(routing.formatTelegramConversationTarget(topic), "telegram:-1001:12");
+    assert.equal(routing.telegramMessageThreadId({ message_thread_id: 12, is_topic_message: true }), 12);
+    assert.equal(routing.parseTelegramConversationId("telegram:1:0"), undefined);
+  `], { encoding: "utf8" });
+}
+
 for (const specifier of importSpecifiers) {
-  if (specifier.endsWith("/package.json")) {
+  // JSON export subpaths (package.json, published schemas) need the JSON import attribute.
+  if (specifier.endsWith(".json")) {
     await import(specifier, { with: { type: "json" } });
   } else {
     await import(specifier);
   }
 }
 
-if (packageNames.includes("@mono-agent/agent-app")) {
-  const appManifest = packageManifests.get("@mono-agent/agent-app");
+if (packageNames.includes("@mono-agent/conversation")) {
+  const api = await import("@mono-agent/conversation");
+  for (const name of ["createConversationHarness", "createConversationResponder", "ConversationHarnessError", "ConversationHarnessFailureError"]) {
+    assert.equal(typeof api[name], "function");
+  }
+  for (const name of ["createAgentHarness", "createAgentResponder", "AgentHarnessError", "AgentHarnessFailureError"]) {
+    assert.equal(Object.hasOwn(api, name), false);
+  }
+  assert.equal(new api.ConversationHarnessError("fixture", "Fixture failure").name, "ConversationHarnessError");
+  assert.equal(new api.ConversationHarnessFailureError({ kind: "fixture", message: "Fixture failure" }).name, "ConversationHarnessFailureError");
+}
+
+if (packageNames.includes("@mono-agent/app")) {
+  const api = await import("@mono-agent/app");
+  assert.equal(typeof api.createConfiguredConversationHarness, "function");
+  assert.equal(Object.hasOwn(api, "createConfiguredAgentHarness"), false);
+  const appManifest = packageManifests.get("@mono-agent/app");
   if (typeof appManifest.bin === "object" && appManifest.bin["mono-agent-memory-recall"] !== undefined) {
     throw new Error("Packed app still publishes the retired memory-recall binary.");
   }
@@ -39,7 +96,7 @@ if (packageNames.includes("@mono-agent/agent-app")) {
   }
   await assertRemovedImport("@mono-agent/observability/otel", "ERR_PACKAGE_PATH_NOT_EXPORTED");
   await assertRemovedImport("@mono-agent/observability/run-export", "ERR_PACKAGE_PATH_NOT_EXPORTED");
-  if (target === "@mono-agent/agent-app") {
+  if (target === "@mono-agent/app") {
     await assertRemovedImport("@mono-agent/observability-phoenix", "ERR_MODULE_NOT_FOUND");
     await assertRemovedImport("@opentelemetry/otlp-transformer", "ERR_MODULE_NOT_FOUND");
     await assertRemovedImport("@opentelemetry/sdk-trace-base", "ERR_MODULE_NOT_FOUND");
@@ -49,11 +106,53 @@ if (packageNames.includes("@mono-agent/agent-app")) {
   await verifyRetiredTuiAndRunInspection();
 }
 
-if (packageNames.includes("@mono-agent/agent-runtime")) {
-  await assertRemovedImport(
-    "@mono-agent/agent-runtime/agent/tools/shared/runtime-context.js",
-    "ERR_PACKAGE_PATH_NOT_EXPORTED",
-  );
+if (packageNames.includes("@mono-agent/turn")) {
+  await assertRemovedImport("@mono-agent/runtime-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/agent-app", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/agent-harness", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/agent-runtime", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/agent-contracts", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/slack-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/telegram-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/openai-api-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/operator-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/cron-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/webhook-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/whatsapp-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/messenger-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/a2a-adapter", "ERR_MODULE_NOT_FOUND");
+  await assertRemovedImport("@mono-agent/agent-orchestrator", "ERR_MODULE_NOT_FOUND");
+
+  for (const removed of ["@mono-agent/engine", "@mono-agent/engine/sessions.js", "@mono-agent/engine/owned-fs.js"]) {
+    await assertRemovedImport(removed, "ERR_MODULE_NOT_FOUND");
+  }
+  const root = await import("@mono-agent/turn");
+  assert.equal(typeof root.createRuntime, "function");
+  assert.equal("generateEngineTurnResponse" in root, false);
+  const ai = await import("@mono-agent/turn/ai");
+  for (const api of [root, ai]) {
+    for (const removed of ["resolveRuntimeBridge", "generatePiNativeResponse", "piNativeRuntimeBridge", "assertEngineTurnModelRef"]) {
+      assert.equal(removed in api, false);
+    }
+  }
+  assert.equal(typeof ai.generateEngineTurnResponse, "function");
+  assert.equal(ai.engineTurnAdapter.execute, ai.generateEngineTurnResponse);
+  assert.equal(ai.engineTurnAdapter.id, "pi");
+  assert.equal(await ai.resolveEngineTurnAdapter({ provider: "fictional", model: "fixture", reference: "fictional:fixture" }), ai.engineTurnAdapter);
+  assert.equal(typeof ai.createCodexAppServerClient, "function");
+  const tools = await import("@mono-agent/turn/tools");
+  assert.equal(typeof tools.createToolContext, "function");
+  assert.equal(typeof tools.execToolRun, "function");
+  for (const removed of [
+    "ai/failure.js", "ai/cost.js", "ai/runtime/model-refs.js", "ai/runtime/registry.js", "ai/live-input-prompt.js",
+    "ai/file-change-stats.js", "ai/providers/codex/app-server-client.js", "agent/tools/index.js", "agent/tools/shared/ripgrep.js",
+    "agent/prompt/skill-index.js", "agent/allowlists.js", "agent/transcript.js", "agent/compaction.js", "agent/tools/shared/tool-context.js",
+    "agent/tools/shared/runtime-context.js",
+  ]) await assertRemovedImport("@mono-agent/turn/" + removed, "ERR_PACKAGE_PATH_NOT_EXPORTED");
+}
+
+if (packageNames.includes("@mono-agent/turn")) {
+  await verifyEngineRoundTrip();
 }
 
 if (packageNames.includes("@mono-agent/observability")) {
@@ -65,9 +164,9 @@ if (packageNames.includes("@mono-agent/config")) {
 }
 
 const cliSmokes = [
-  { packageName: "@mono-agent/agent-app", binName: "mono-agent", args: ["--help"], statuses: [0] },
+  { packageName: "@mono-agent/app", binName: "mono-agent", args: ["--help"], statuses: [0] },
   {
-    packageName: "@mono-agent/agent-app",
+    packageName: "@mono-agent/app",
     binName: "mono-agent",
     args: ["backfill"],
     statuses: [2],
@@ -113,10 +212,10 @@ console.log(
 );
 
 async function verifyRetiredTuiAndRunInspection() {
-  const appManifest = packageManifests.get("@mono-agent/agent-app");
+  const appManifest = packageManifests.get("@mono-agent/app");
   const relativeCli = typeof appManifest.bin === "string" ? appManifest.bin : appManifest.bin?.["mono-agent"];
   if (typeof relativeCli !== "string") throw new Error("Packed app is missing mono-agent bin.");
-  const cli = join(installedPackageDirectory("@mono-agent/agent-app"), relativeCli);
+  const cli = join(installedPackageDirectory("@mono-agent/app"), relativeCli);
   const cwd = await mkdtemp(join(tmpdir(), "mono-agent-packed-retired-tui-"));
   const artifacts = join(cwd, "artifacts");
   const secret = `sk-${"A".repeat(48)}`;
@@ -202,7 +301,7 @@ async function verifyRetiredExporterMigration() {
   const cwd = await mkdtemp(join(tmpdir(), "mono-agent-packed-config-"));
   const configPath = join(cwd, "mono-agent.config.json");
   const base = {
-    runtime: { model: "pi:openai-codex:gpt-5.5" },
+    runtime: { model: "pi:openai-codex:gpt-6.1-terra" },
     context: { identityPath: "IDENTITY.md" },
   };
   try {
@@ -323,4 +422,89 @@ async function runCapturedCli(command, args, cwd) {
     child.on("error", (error) => resolve({ status: 1, stdout, stderr: `${stderr}${error.message}` }));
     child.on("close", (status) => resolve({ status: status ?? 1, stdout, stderr }));
   });
+}
+
+async function verifyEngineRoundTrip() {
+  const entrypoints = {
+    "@mono-agent/turn/engine": [
+      "JsonlSessionRepo",
+      "MemorySessionRepo",
+      "createRunDriver",
+      "projectContext",
+      "projectInheritedContext",
+      "digestTurnInput",
+      "HANDOFF_SUMMARY_FIELDS",
+      "estimateHandoffTokens",
+      "validateHandoffSummary",
+      "ENGINE_CONTEXT",
+      "calculateContextTokens",
+      "compact",
+      "estimateContextTokens",
+      "estimateTokens",
+      "getLastAssistantUsage",
+      "prepareCompaction",
+      "shouldCompact",
+      "generateSummaryWithRequest"
+    ],
+    "@mono-agent/turn/engine/sessions.js": [
+      "resolveDurableNativeSessionRepo",
+      "resolveSession",
+      "discardUncommittedSession",
+      "commitSession",
+      "rollbackAbortedTurn",
+      "cleanupSessionOnThrow",
+      "captureSessionRecovery",
+      "recoverDurableNativeSession",
+      "reconcileNativeSessionTurn",
+      "retireDurableNativeSession",
+      "salvageDurableNativeSession",
+      "detachDurableNativeSession",
+      "createManagedNativeJournalStorage",
+      "NativeEvidenceCapacityError",
+      "assertNativeSessionAccess",
+      "normalizeDurableSessionsRoot",
+      "probeUnsupportedSessionsRoot",
+      "validateSessionTurn",
+      "isJournalStorageError",
+      "NativeSuspendedError",
+      "settleNativeSession",
+      "createSessionRegistry",
+      "nativeSessionRegistry"
+    ],
+    "@mono-agent/turn/engine/owned-fs.js": [
+      "OwnedFileDamagedError",
+      "assertIdentity",
+      "isOwned",
+      "listOwned",
+      "publishAtomic",
+      "readOwned",
+      "sameIdentity",
+      "syncDir",
+      "unchanged"
+    ]
+  };
+  for (const [specifier, expected] of Object.entries(entrypoints)) {
+    const actual = Object.keys(await import(specifier)).sort();
+    if (JSON.stringify(actual) !== JSON.stringify(expected.sort())) throw new Error(`Unexpected engine exports from ${specifier}: ${actual}`);
+  }
+  for (const removed of ["session-store.js", "legacy-import.js", "journal-types.js", "journal-schema.js", "run-driver.js", "retry-stream.js", "session-context.js", "context.js", "compaction-kit/compaction.js", "journal-reader.js"]) {
+    await assertRemovedImport(`@mono-agent/turn/engine/${removed}`, "ERR_PACKAGE_PATH_NOT_EXPORTED");
+  }
+  const { JsonlSessionRepo, projectContext } = await import("@mono-agent/turn/engine");
+  const sessionsRoot = await mkdtemp(join(tmpdir(), "engine-packed-"));
+  const repo = new JsonlSessionRepo({ sessionsRoot });
+  try {
+    const session = await repo.create({ id: "packed-session" });
+    await session.beginTurn("synthetic:packed");
+    await session.openOperation("packed-operation", { model: { provider: "faux", id: "fictional-model" } });
+    await session.appendMessage({ role: "user", content: "Fictional packed request.", timestamp: 1 });
+    await session.closeOperation("packed-operation", "completed");
+    await session.endTurn("synthetic:packed", "completed");
+    await session.sync(); await session.close();
+    const reopened = await repo.open((await repo.list())[0]);
+    const context = projectContext(await reopened.getEntries());
+    if (context.messages.length !== 1 || context.messages[0].content !== "Fictional packed request."
+      || reopened.metadata.journalId !== session.metadata.journalId) throw new Error("Packed engine round trip failed.");
+    await reopened.close();
+  } finally { await repo.close(); await rm(sessionsRoot, { recursive: true, force: true }); }
 }

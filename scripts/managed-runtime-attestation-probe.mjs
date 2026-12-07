@@ -29,7 +29,7 @@ export function parseManagedRuntimeAttestationProbeArgs(argv) {
 
 /**
  * Content-free read-only bridge between the fleet checker and the built
- * agent-app's managed-runtime/snapshot contracts.
+ * app's managed-runtime/snapshot contracts.
  */
 export async function runManagedRuntimeAttestationProbe(
   argv = process.argv.slice(2),
@@ -44,14 +44,14 @@ export async function runManagedRuntimeAttestationProbe(
   const { repo, runtimeCliPath, cwd, configPath, envFile, expectedSnapshot, nodeAbi, launchProof } = parsed;
 
   try {
-    const dist = join(repo, "packages", "agent-app", "dist");
+    const dist = join(repo, "packages", "app", "dist");
     const [runtimeModule, snapshotModule, snapshotKeyModule, packagesModule, approvalModule, launchdModule] = await Promise.all([
-      import(pathToFileURL(join(dist, "background-runtime.js")).href),
-      import(pathToFileURL(join(dist, "background-snapshot.js")).href),
-      import(pathToFileURL(join(dist, "background-snapshot-key.js")).href),
-      import(pathToFileURL(join(dist, "managed-runtime-packages.js")).href),
-      import(pathToFileURL(join(dist, "approved-background-snapshot.js")).href),
-      import(pathToFileURL(join(dist, "launchd.js")).href),
+      import(pathToFileURL(join(dist, "service/managed-runtime/background-runtime.js")).href),
+      import(pathToFileURL(join(dist, "service/background/background-snapshot.js")).href),
+      import(pathToFileURL(join(dist, "service/background/background-snapshot-key.js")).href),
+      import(pathToFileURL(join(dist, "service/managed-runtime/managed-runtime-packages.js")).href),
+      import(pathToFileURL(join(dist, "service/background/approved-background-snapshot.js")).href),
+      import(pathToFileURL(join(dist, "service/launchd/launchd.js")).href),
     ]);
     const proofKey = await snapshotKeyModule.loadBackgroundSnapshotKey(configPath);
     const durableInputs = await snapshotModule.captureDurableBackgroundInputs({
@@ -76,10 +76,10 @@ export async function runManagedRuntimeAttestationProbe(
       env: durableInputs.environment,
     });
     const attestation = await runtimeModule.attestManagedBackgroundRuntime({
-      currentCliPath: join(repo, "packages", "agent-app", "dist", "cli.js"),
+      currentCliPath: join(repo, "packages", "app", "dist", "cli.js"),
       runtimeCliPath,
       nodeAbi,
-      packageSource: join(repo, "packages", "agent-app"),
+      packageSource: join(repo, "packages", "app"),
       additionalPackages,
     });
     if (attestation?.schema !== "mono-agent.managed-runtime-attestation.v1"

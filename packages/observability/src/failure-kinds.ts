@@ -17,7 +17,7 @@ export interface KnownRunFailureKindDescription {
 
 export interface DescribeRunFailureKindInput {
   readonly status?: RunSummaryStatus;
-  readonly failureKind?: string | null;
+  readonly failureKind?: string | null | undefined;
 }
 
 export const KNOWN_RUN_FAILURE_KINDS = [
@@ -116,6 +116,12 @@ export const KNOWN_RUN_FAILURE_KINDS = [
     label: "Provider session busy",
     explanation: "The runtime tried to use a provider session that was already executing another turn.",
     nextStep: "Wait for the in-flight turn to finish, then retry or use a separate session.",
+  },
+  {
+    kind: "native_retained_summary_unavailable",
+    label: "Retained-summary integrity",
+    explanation: "The native session's retained-summary receipt failed integrity validation; saved native evidence was preserved.",
+    nextStep: "Inspect the preserved journal and integrity diagnostic, then use explicitly approved reconstruction or start a new conversation. Do not downgrade its reader or edit receipt metadata.",
   },
   {
     kind: "exception",

@@ -1,14 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { redactMonoAgentConfig, resolveJsonMonoAgentConfig } from "../config.js";
-import {
-  buildMonoAgentConfigView,
-  findJsonSecretConfigWarnings,
-  findRemovedConfigWarnings,
-  sameJsonValue,
-} from "../config-view.js";
-import type { ConfigViewSection } from "../config-view.js";
-import type { MonoAgentConfigJson } from "../json-source.js";
+import { resolveJsonMonoAgentConfig } from "../config.js";
+import { redactMonoAgentConfig } from "../redact.js";
+import { buildMonoAgentConfigView } from "../config-view.js";
+import type { ConfigViewSection } from "../view/types.js";
+import type { MonoAgentConfigJson } from "../json-types.js";
 
 function buildView(json: MonoAgentConfigJson): readonly ConfigViewSection[] {
   const complete: MonoAgentConfigJson = {
@@ -40,6 +36,27 @@ describe("buildMonoAgentConfigView", () => {
     expect(field(sections, "runtime.effort")).toMatchObject({ source: "default" });
     expect(new Set(sections.flatMap((section) => section.fields).map((entry) => entry.source)))
       .toEqual(new Set(["json", "default"]));
+  });
+
+  it("shows the absolute compaction ceiling default, override and opt-out", () => {
+    expect(field(buildView({}), "runtime.compaction.maxInputTokens")).toMatchObject({ value: "200000", source: "default" });
+    expect(field(buildView({ runtime: { compaction: { maxInputTokens: 300_000 } } }), "runtime.compaction.maxInputTokens"))
+      .toMatchObject({ value: "300000", source: "json" });
+    expect(field(buildView({ runtime: { compaction: { maxInputTokens: 0 } } }), "runtime.compaction.maxInputTokens"))
+      .toMatchObject({ value: "disabled", source: "json" });
+    expect(field(buildView({ runtime: { compaction: { maxInputTokens: 200_000 } } }), "runtime.compaction.maxInputTokens"))
+      .toMatchObject({ source: "json", restatesDefault: true });
+  });
+
+  it("shows the numeric conversation outage budget and JSON provenance even when retries are disabled", () => {
+    const id = "providers.piNative.requestRetryBudgetMs";
+    expect(field(buildView({}), id)).toEqual({ id, label: "Pi request outage budget (ms)", value: "120000", source: "default" });
+    expect(field(buildView({ providers: { piNative: { piMaxRetries: 0 } } }), id))
+      .toMatchObject({ value: "120000", source: "default" });
+    for (const requestRetryBudgetMs of [0, 120_000, 180_000]) {
+      expect(field(buildView({ providers: { piNative: { piMaxRetries: 0, requestRetryBudgetMs } } }), id))
+        .toEqual({ id, label: "Pi request outage budget (ms)", value: String(requestRetryBudgetMs), source: "json" });
+    }
   });
 
   it("marks JSON values that restate a default", () => {
@@ -88,3 +105,6 @@ describe("sameJsonValue", () => {
     expect(sameJsonValue([1, 2], [2, 1])).toBe(false);
   });
 });
+
+import { sameJsonValue } from "../view/fields.js";
+import { findJsonSecretConfigWarnings, findRemovedConfigWarnings } from "../view/warnings.js";
