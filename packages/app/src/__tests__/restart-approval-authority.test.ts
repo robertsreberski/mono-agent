@@ -75,7 +75,7 @@ it("timed-out late completion can only dispose, never publish", async () => {
     return new Promise((resolve) => { finish = resolve; });
   });
   const pending = authority.verifyFresh!();
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(7_500);
   const token = await pending;
   expect(token.reason).toContain("timed out"); expect(signal?.aborted).toBe(true);
   finish!({ supported: true, publish, dispose });
@@ -115,7 +115,7 @@ it("cannot share a late prepared verdict through dedupe into a later POST's fres
   await vi.advanceTimersByTimeAsync(0);
   // Model an overdue adapter/worker while timer callbacks are delayed. A later
   // POST shares the same promise, not a new origin deadline.
-  vi.setSystemTime(started + 6_501);
+  vi.setSystemTime(started + 8_501);
   const laterPost = authority.verifyFresh!();
   finish!({ supported: true, publish, dispose });
   const [first, later] = await Promise.all([firstPost, laterPost]);
@@ -132,10 +132,10 @@ it("expires a completed preparation at its input origin deadline even before the
   let finish: ((value: PreparedSupervisedRestartInputs) => void) | undefined;
   const { authority, latch } = fixture(() => new Promise((resolve) => { finish = resolve; }));
   const pending = authority.verifyFresh!(); await vi.advanceTimersByTimeAsync(0);
-  vi.setSystemTime(started + 4_900);
+  vi.setSystemTime(started + 7_400);
   finish!({ supported: true, publish, dispose: async () => undefined });
   const token = await pending; expect(token.supported).toBe(true);
-  vi.setSystemTime(started + 5_001);
+  vi.setSystemTime(started + 7_501);
   expect(authority.accept(token).kind).toBe("refused");
   expect(publish).not.toHaveBeenCalled(); expect(latch.exitCode).toBe(0);
 });
