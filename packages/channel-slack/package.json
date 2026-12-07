@@ -1,6 +1,6 @@
 {
   "name": "@mono-agent/channel-slack",
-  "version": "0.27.1",
+  "version": "0.28.0",
   "description": "Slack Socket Mode communication adapter for host-compatible runtimes.",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -31,8 +31,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@mono-agent/contracts": "workspace:0.27.1",
-    "ws": "^8.21.1"
+    "@mono-agent/contracts": "workspace:0.28.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/ws": "^8.18.1"

@@ -60,7 +60,7 @@ export async function readBoundedOwnerOnlyFileWithStats(
   const pathInfo = await lstat(path);
   assertOwnerOnlySingleLinkStats(pathInfo, path, label);
   const flags = fsConstants.O_RDONLY
-    | (process.platform === "win32" ? 0 : fsConstants.O_NOFOLLOW);
+    | (process.platform === "win32" ? 0 : fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(path, flags);
@@ -72,11 +72,17 @@ export async function readBoundedOwnerOnlyFileWithStats(
     if (before.size > maxBytes) {
       throw new Error(`${label} exceeds its ${String(maxBytes)} byte safety limit: ${path}`);
     }
-    const body = await handle.readFile();
+    const body = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < body.length) {
+      const { bytesRead } = await handle.read(body, offset, body.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
     const after = await handle.stat();
     assertOwnerOnlySingleLinkStats(after, path, label);
     if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size
-      || body.byteLength !== before.size) {
+      || offset !== before.size) {
       throw new Error(`${label} changed while it was being read: ${path}`);
     }
     return { text: body.toString("utf8"), bytes: body.byteLength };

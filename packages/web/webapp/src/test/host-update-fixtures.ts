@@ -1,0 +1,72 @@
+import type { HostUpdateStatus, HostUpdateView } from "../types";
+
+const at = "2030-01-02T12:00:00.000Z";
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+const C = "c".repeat(40);
+
+/** Fictional host-update states for unit and browser tests. */
+export const availableNightly: HostUpdateStatus = {
+  channel: "nightly", channelSource: "default", enrollment: "default",
+  install: { sourceKind: "existing-checkout", packageVersion: "0.27.1", build: { state: "attested", commit: A, sourceState: "clean", completedAt: at } },
+  target: { channel: "nightly", ref: "main", commit: B }, relation: "behind", availability: { state: "available" },
+  changes: { kind: "commits", from: A, to: B, total: 3, truncated: true, commits: [
+    { commit: B, subject: "feat(web): show the <b>console</b> update view" },
+    { commit: C, subject: "fix(app): keep the example agent responsive" },
+  ] },
+  rollout: { targetBuilt: false, restart: { state: "target_not_built", ownedRunning: 2, onTarget: 0, needsRestart: 1, unknown: 0 } },
+  inventory: "launchd",
+  services: [
+    { id: "svc_0000000000000001", kind: "agent", displayName: "atlas", ownership: "owned", ownershipEvidence: "loaded",
+      ownershipReason: "controlled by this install's CLI (verified against the loaded definitions)", loaded: true, needsRestart: true,
+      runningBuild: { state: "known", version: "0.27.0", commit: C, sourceState: "clean", matchesInstall: false, matchesTarget: false } },
+    { id: "svc_0000000000000002", kind: "web-console", displayName: "Web console", ownership: "owned", ownershipEvidence: "loaded",
+      ownershipReason: "controlled by this install's CLI (verified against the loaded definition)", loaded: true, needsRestart: false,
+      runningBuild: { state: "known", version: "0.27.1", commit: A, sourceState: "clean", matchesInstall: true, matchesTarget: false } },
+    { id: "svc_0000000000000003", kind: "agent", displayName: "beacon", ownership: "managed-elsewhere", ownershipEvidence: "loaded",
+      ownershipReason: "controlled by a different mono-agent install (verified against the loaded definitions)", loaded: true, needsRestart: false,
+      runningBuild: { state: "known", version: "0.26.0", matchesInstall: false, matchesTarget: false } },
+    { id: "svc_0000000000000004", kind: "agent", displayName: "comet", ownership: "unknown", ownershipEvidence: "none",
+      ownershipReason: "no recovery helper records this agent's controller CLI", loaded: false, needsRestart: false,
+      runningBuild: { state: "unknown", reason: "not_running" } },
+  ],
+  lastCheckedAt: at, lastAttemptAt: at, stale: false, staleReason: null, error: null, autoCheck: true, allowConsoleApply: false,
+  apply: { available: false, reasons: [{ code: "apply_unavailable", message: "Applying updates is not available in this version; this view is read-only." }] },
+};
+
+export const upToDate: HostUpdateStatus = {
+  ...availableNightly, relation: "equal", availability: { state: "up-to-date" }, changes: { kind: "none" },
+  target: { channel: "nightly", ref: "main", commit: A },
+  rollout: { targetBuilt: true, restart: { state: "on_target", ownedRunning: 1, onTarget: 1, needsRestart: 0, unknown: 0 } },
+  services: [{ ...availableNightly.services[1]!, runningBuild: { state: "known", version: "0.27.1", commit: A, sourceState: "clean", matchesInstall: true, matchesTarget: true } }],
+};
+
+export const restartPending: HostUpdateStatus = {
+  ...upToDate,
+  rollout: { targetBuilt: true, restart: { state: "restart_pending", ownedRunning: 2, onTarget: 1, needsRestart: 1, unknown: 0 } },
+  services: [availableNightly.services[0]!, upToDate.services[0]!],
+};
+
+export const checkFailed: HostUpdateStatus = {
+  ...availableNightly, stale: true, staleReason: "check_failed", lastAttemptAt: "2030-01-02T18:00:00.000Z",
+  error: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at: "2030-01-02T18:00:00.000Z" },
+};
+
+export const neverChecked: HostUpdateStatus = {
+  ...availableNightly, target: null, relation: null, availability: null, changes: null, lastCheckedAt: null, lastAttemptAt: null,
+  stale: true, staleReason: "never_checked", rollout: { targetBuilt: null, restart: { state: "no_target", ownedRunning: 2, onTarget: 0, needsRestart: 0, unknown: 2 } },
+};
+
+export const stableNotes: HostUpdateStatus = {
+  ...availableNightly, channel: "stable", channelSource: "policy", enrollment: "enrolled",
+  install: { sourceKind: "npm-install", packageVersion: "0.27.1", build: { state: "not-applicable" } },
+  target: { channel: "stable", ref: "v0.28.0", version: "0.28.0" },
+  changes: { kind: "release-notes", version: "0.28.0", source: "github-release", text: "## Highlights\n- [link](javascript:alert(1)) stays text\n- <img src=x>", truncated: false },
+};
+
+export const notOffered = (reason: string, message: string): HostUpdateStatus => ({
+  ...availableNightly, relation: "ahead", availability: { state: "not-available", reason, message },
+  changes: { kind: "unavailable", code: "not_offered", reason: message },
+});
+
+export const view = (status: HostUpdateStatus, checking = false): HostUpdateView => ({ update: { state: "ready", status }, checking });

@@ -1642,6 +1642,20 @@
             }
           }
         },
+        "conversationRead": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Opt in to ReadConversation on verified owner web turns. Reads bounded user and assistant prose from other ordinary chats of this agent, including archived chats. Requires tool policy permission; no memory prerequisite. Disabled by default.",
+              "examples": [
+                true
+              ],
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
         "computerUse": {
           "type": "object",
           "additionalProperties": false,

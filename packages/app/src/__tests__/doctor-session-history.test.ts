@@ -22,9 +22,10 @@ import {
   type ContinuityPreparation,
   type ToolHistoryWriterOptions,
 } from "@mono-agent/conversation";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { lazyConfiguredToolHistory } from "../composition/configured-tool-history.js";
+import { validateMonoAgentFolder } from "../doctor/doctor.js";
 import { sessionToolHistorySection } from "../doctor/doctor-session-history.js";
 import { ensureStartable } from "../service/start-preflight.js";
 
@@ -105,6 +106,36 @@ const binding = {
 } as const;
 
 describe("sessionToolHistorySection", () => {
+  it("skips only the full scan in supervised restart preflight, not ordinary validation", async () => {
+    const root = await tempRoot();
+    const writer = await openWriter(root, { continuityEnabled: true });
+    try {
+      const cwd = join(root, "..");
+      const configPath = join(cwd, "mono-agent.config.json");
+      await writeFile(join(cwd, "IDENTITY.md"), "# Example agent\n");
+      await writeFile(configPath, JSON.stringify({
+        runtime: { model: "openai-codex:gpt-6.1-terra" },
+        context: { identityPath: "./IDENTITY.md" },
+        artifacts: { dir: join(cwd, "artifacts") },
+      }));
+      const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+      try {
+        await expect(ensureStartable({ configPath }, {}, { cwd, supervisedRestartPreflight: true }))
+          .resolves.toEqual({ ok: true });
+        expect(prepare).not.toHaveBeenCalledWith("PRAGMA integrity_check");
+        expect(prepare).toHaveBeenCalledWith("PRAGMA application_id");
+        expect(prepare).toHaveBeenCalledWith("PRAGMA user_version");
+        expect(prepare).toHaveBeenCalledWith("PRAGMA journal_mode");
+        expect(prepare).toHaveBeenCalledWith(expect.stringContaining("SELECT name FROM sqlite_master"));
+
+        prepare.mockClear();
+        const report = await validateMonoAgentFolder({ cwd, configPath, env: {}, liveness: false });
+        expect(report.structurallyValid).toBe(true);
+        expect(prepare).toHaveBeenCalledWith("PRAGMA integrity_check");
+      } finally { prepare.mockRestore(); }
+    } finally { await writer.close(); }
+  });
+
   it("reports pending and invalid purge counts without ids or paths, even with no active continuity writer", async () => {
     const root = await tempRoot(); await mkdir(root, { recursive: true, mode: 0o700 });
     const pending = join(root, ".continuity-purge-" + "a".repeat(64) + ".json");

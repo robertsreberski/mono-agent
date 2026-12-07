@@ -93,6 +93,11 @@ it keeps automatic semantic titles current, while a user rename permanently
 wins. Allow-all exposes eligible tools; a specific allowlist must name each one.
 `MemoryJournal` also requires `memory.recallTool.enabled` and an affirmative local
 browse capability. See the History section below for host-specific scope support.
+To read a different web chat, enable `tools.conversationRead.enabled: true` and
+allow `ReadConversation` on the existing `mono-agent-console-projects` server.
+Only verified owner web turns can use it, for ordinary same-agent chats
+(including archives). Find the bare id by search/list; page prose without
+changing the target. No memory backend is required.
 `@mono-agent/app` also owns rich reply composition. `PublishReplyFile`
 copies a confined generated file into owner-private integrity storage and is
 available under allow-all (or by exact name in a restrictive policy). Supported
@@ -104,8 +109,9 @@ sandboxed Apps, and machine/verbatim adapters preserve answer text when they
 cannot represent a part. `SuggestReplies` is a web-only app-owned request-scoped tool for non-blocking
 quick reply choices, including web-bound job wakes: 2–8 distinct trimmed
 single-line labels, each 1–75 characters. A later call replaces the reply's
-choices; one set counts against the shared 20-part budget. A click sends the
-label as a new user turn; use `AskUser` when the current run must wait.
+choices; one set counts against the shared 20-part budget. Clicking appends
+the label to the web composer for the operator to combine or edit before
+sending. Use `AskUser` when the current run must wait.
 Restrictive `tools.allowedTools` must name `SuggestReplies`; deny wins.
 
 `ProposeRestart` is another app-owned request-scoped
@@ -116,10 +122,11 @@ only a proposal and requires the operator to confirm in the web console.
 
 These three presentation tools share one description contract in
 `src/mcp/reply-presentation.ts`: they attach to the visible reply, the user sees
-only normal assistant text (never reasoning), and the complete answer is written
-as normal text before the call. Their successful results are factual receipts
-with no composing instructions. This is model guidance, not guaranteed
-compliance or a repair of existing history.
+only normal assistant text (never reasoning). Write the complete answer first,
+then call all presentation tools for the reply in one final batch, once per
+file for `PublishReplyFile`. On Pi, a successful app-owned presentation-only
+batch ends the model loop after the receipts. If no reply text exists, Pi asks
+for it once with tools disabled and preserves the parts. Receipts remain factual.
 
 ```ts
 import { createToolPolicy, toolPolicyToRuntimeOptions } from "@mono-agent/conversation";

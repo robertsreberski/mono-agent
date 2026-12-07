@@ -24,6 +24,8 @@ export interface ManagedRuntimeLaunchVerification {
   readonly installRoot: string;
   /** Operator-facing provenance derived from the same verified marker. */
   readonly provenanceDetail: string;
+  readonly sourceClosureSha256: string;
+  readonly nodeAbi: string;
   readonly packageVersion: string;
   readonly cliSha256: string;
 }

@@ -28,6 +28,7 @@ export async function ensureStartable(
     readonly cwd?: string;
     readonly configPath?: string;
     readonly verifiedRuntimeProvenanceDetail?: string;
+    readonly supervisedRestartPreflight?: boolean;
   } = {},
 ): Promise<PreflightResult> {
   const cwd = options.cwd ?? process.cwd();
@@ -41,7 +42,7 @@ export async function ensureStartable(
     configPath,
     liveness: false,
     ignoreDuplicateKeys: true,
-
+    supervisedRestartPreflight: options.supervisedRestartPreflight === true,
     ...(options.verifiedRuntimeProvenanceDetail === undefined
       ? {}
       : { verifiedRuntimeProvenanceDetail: options.verifiedRuntimeProvenanceDetail }),

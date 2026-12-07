@@ -13,8 +13,8 @@ The shipped command line lives in `@mono-agent/app`: the config-first host that 
 The bare `mono-agent` npm name isn't ours — npm rejects it as too similar to an unrelated `monoagent` package — so the installer follows npm's `create-*` convention (`create-mono-agent`), which `npm create mono-agent` resolves natively.
 :::
 
-:::note[Published release: 0.27.1]
-All 20 current catalog packages have npm `latest` set to `0.27.1` (registry checked 2026-11-16). Current `main` carries unreleased changes after `v0.27.1`: console usage analytics with on-demand subscription quota history and a manual-compaction fix, shipping in the next release. [Release status](/reference/release-status/) covers the package renames, deprecated-but-installable old npm names, and the upgrade boundary. Use a [source build](#run-an-unreleased-build) only when evaluating later unreleased changes.
+:::note[Published release: 0.28.0]
+All 20 current catalog packages have npm `latest` set to `0.28.0` (registry checked 2026-12-07). There is no package-behavior delta after `v0.28.0` at the audited `main` revision. [Release status](/reference/release-status/) covers the package renames, deprecated-but-installable old npm names, and the upgrade boundary. Use a [source build](#run-an-unreleased-build) only when evaluating later unreleased changes.
 :::
 
 ## Prerequisites
@@ -111,7 +111,7 @@ A warning identifies an older `mono-agent` that takes precedence on PATH.
 
 | Option | Behavior |
 | --- | --- |
-| `--version latest` or `--version 0.27.1` | Choose latest (default) or an exact published CLI version. Node remains pinned by the installer. |
+| `--version latest` or `--version 0.28.0` | Choose latest (default) or an exact published CLI version. Node remains pinned by the installer. |
 | `--non-interactive` | Never prompt; installs are already unattended. |
 | `--add-to-path` | Opt in to the marked Bash/Zsh PATH block. |
 | `--uninstall --yes` | Remove the CLI subtree and unchanged marked PATH blocks; refuse if detected service definitions reference it. |
@@ -170,7 +170,24 @@ file bytes and modes are preserved, but atomic replacement does not retain
 hard-link identity, ACLs or extended attributes. Unsafe CLI paths or unrecognized
 ownership markers are refused.
 
-### Manage Node yourself (including Windows)
+### Windows: use WSL2
+
+Native Windows is not supported yet. It is not tested in CI, and some features
+assume a POSIX host: the Bash tool runs `/bin/bash`, background process jobs
+need POSIX process groups, managed sandbox setup is macOS-only, and
+owner-private files rely on Unix file modes rather than Windows ACLs.
+
+Run mono-agent inside [WSL2](https://learn.microsoft.com/windows/wsl/install)
+instead. From PowerShell, run `wsl --install` (Ubuntu by default) and open the
+Ubuntu terminal, then follow the Linux steps on this page, starting with the
+private Node installer above. WSL2 is a glibc Linux environment, so the
+installer and the Linux instructions apply. Without a systemd user manager in WSL,
+use `mono-agent start --foreground`. Open the console from your Windows browser
+at the loopback URL it prints. Keep the agent folder inside the Linux
+filesystem (for example `~/my-agent`) rather than under `/mnt/c`, which is
+slower and does not carry Unix file modes.
+
+### Manage Node yourself
 
 With Node.js >=24.15.0 already installed, install the `create-mono-agent` package
 globally to get the `mono-agent` command on your `PATH`:
@@ -336,6 +353,16 @@ version='<published-version>' # Replace with the published version you want to i
 npm i -g "@mono-agent/app@$version"
 npm exec --package "@mono-agent/app@$version" -- mono-agent init
 ```
+
+To see whether a newer build is available before upgrading, run
+`mono-agent update status` (local only) or `mono-agent update check` (asks the
+trusted upstream and the npm registry). Both report the channel (`nightly` for
+a source checkout, `stable` for an npm install), the installed build, the
+target, what changed, and which managed services would need a restart.
+`mono-agent update channel <stable|nightly>`, `update console-apply
+<enable|disable>`, and `update auto-check <enable|disable>` only change what is
+checked and recorded; none of them installs, builds, or restarts anything yet,
+so upgrade with the installer or npm as above.
 
 Source collaborators can review each version's notes in the repository
 `CHANGELOG.md` and match them to its immutable source tag. Public installers can

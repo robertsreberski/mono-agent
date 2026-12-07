@@ -15,7 +15,8 @@ Follow [Tutorial: your first agent](/getting-started/tutorial/): five steps from
 
 ```bash
 curl -fsSL https://mono-agent.dev/install.sh | sh   # macOS/glibc Linux; private Node, no sudo
-# or, with your own Node.js >= 24.15.0 (including Windows): npm i -g create-mono-agent
+# Windows: run the same command inside WSL2
+# or, with your own Node.js >= 24.15.0: npm i -g create-mono-agent
 mkdir my-agent && cd my-agent
 mono-agent init                # guided wizard on a TTY; scaffold-only with flags
 mono-agent start               # background service on macOS and Linux
@@ -24,8 +25,8 @@ mono-agent web run --loopback  # foreground console; keep this terminal open
 
 Then open `http://127.0.0.1:5050`, choose the agent, and start a conversation. `web run` binds the console's HTTP listener to this computer and configures no proxy route, but it does not remove one that already exists — an earlier managed start, a Serve handler, or your own proxy can still make it reachable elsewhere, so check `tailscale serve status` or your proxy before treating the console as local-only. The managed `mono-agent web start` service runs in the background with the same fresh loopback bind, and on macOS it re-verifies an existing mono-agent-owned Tailscale Serve route or publishes a new one only with `--share-tailnet`; other proxies and routes are not inspected, so no bind alone proves local-only access. Neither mode has an application login. The [setup reference](/getting-started/quickstart/) explains every branch of that path, including what a bare `init` proves before it calls the agent ready, and [Install & prerequisites](/getting-started/install/) covers both console modes, pinned installs, one-shot scaffolding, and source builds.
 
-:::caution[These docs describe `main`, not the latest release]
-The latest published npm release is `create-mono-agent@0.27.1` (registry checked 2026-11-16; all 20 current catalog packages are at `0.27.1`). It includes the package renames and framework, Phoenix/OTLP, Supermemory, and terminal-renderer retirements. Retired npm names are deprecated but remain installable. Host preflight and the console Capabilities page with its Enable actions, credential fields, and Undo are included in the published release. [Release status](/reference/release-status/) covers the upgrade boundary and the current source delta.
+:::note[Published release: 0.28.0]
+The latest published npm release is `create-mono-agent@0.28.0` (registry checked 2026-12-07; all 20 current catalog packages are at `0.28.0`). It includes the package renames and framework, Phoenix/OTLP, Supermemory, and terminal-renderer retirements. Retired npm names are deprecated but remain installable. Host preflight and the console Capabilities page with its Enable actions, credential fields, and Undo are included in the published release. There is no package-behavior delta after `v0.28.0` at the audited `main` revision. [Release status](/reference/release-status/) covers the upgrade boundary and any later source-only changes.
 :::
 
 ## What you get

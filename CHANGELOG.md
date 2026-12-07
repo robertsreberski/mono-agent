@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- Fix supervised restarts from the console timing out on agents with large
+  tool-history databases. `mono-agent validate` still runs the full integrity
+  check.
+
+## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
+
+- **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
+  tool replaces `ConversationHistory`, `SessionHistory` and `RunHistory`, and
+  any `tools.history` config key is now rejected. Update allowlists,
+  denylists and custom souls as described in the "Remove the split
+  conversation-history tool surface" entry below, then run
+  `mono-agent validate` before restarting.
+
+- Let verified owner web turns opt in to `ReadConversation` to read another
+  chat's user and assistant prose in pages, including archived chats of the
+  same agent, without exposing tool results or changing the conversation.
+
+- Fix dependency vulnerabilities in `cross-spawn` and `ws` across the
+  framework and bundled web console dependency graphs.
+
+- Add `mono-agent update status|check|channel|console-apply|auto-check`: a
+  read-only update check that shows the install's channel (nightly by commit,
+  stable by npm release), built version, target, what changed, and which
+  managed services run a build that differs from the install and need a
+  restart. The managed console adds a Console updates view (also in the
+  command palette) and checks in the background about every 6 hours, at most
+  once a minute host-wide (outbound requests to the trusted git upstream, the
+  npm registry, or GitHub release metadata, depending on install and channel;
+  disable with `mono-agent update auto-check disable`). Nothing is installed
+  or restarted yet.
+
+- Keep scheduled agent recovery on its private runtime while a checkout is
+  building, has no valid build marker, or has an update hold. Show holds and
+  loaded helper guard capability in `mono-agent update status` (capability in
+  JSON).
+- Bound console update reads in older browsers and show neutral labels for
+  unfamiliar update status values.
+
+- Show the running agent and console builds in Agent settings, with a hint
+  when package versions, known commits, or known source states differ.
+
+- End Pi turns after successful `SuggestReplies`, `ProposeRestart`, or
+  `PublishReplyFile` batches that contain only those app-owned tools. Deliver
+  the written answer without another model request, or ask for missing reply
+  text once with tools disabled while keeping the attached parts.
+
+- Let web console quick reply buttons append to the composer instead of sending
+  immediately, so you can combine, edit, and send suggestions yourself.
+
+- Recommend WSL2 for Windows in the install docs, tutorial, README and
+  homepage. Native Windows is untested and lacks POSIX-only features such as
+  the Bash tool and background process jobs, so the docs no longer present
+  `npm i -g create-mono-agent` as the Windows route.
+
 - Redesign the mono-agent.dev homepage as "The coworker in a folder": a real,
   validated example agent folder shown file by file, mixed model routes, the
   phone console, memory, and a two-command setup, in light and dark. The blog

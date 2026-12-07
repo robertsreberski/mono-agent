@@ -220,6 +220,28 @@
       "queryType": "ApiProviderQuery"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/host/update",
+      "requestType": "NoBody",
+      "responseType": "ApiHostUpdate",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "claimed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/host/update/check",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiHostUpdateCheck",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/agents/:id/restart",
       "requestType": "ApiEmpty",

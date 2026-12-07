@@ -1,6 +1,6 @@
 import type { TuiChannelOverrides } from "../types.js";
 import { currentProcessJobWakeRecovery } from "../../process-jobs/process-jobs-context.js";
-import type { ProviderUsageOperator } from "@mono-agent/contracts";
+import type { BuildIdentity, ProviderUsageOperator } from "@mono-agent/contracts";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -28,6 +28,7 @@ import {
 
 import { buildChannelConfigView } from "../channel-config-view.js";
 import type { ChannelDriver, ChannelStartInput, RunningChannel } from "../types.js";
+import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { appPackageVersion } from "../../host/package-version.js";
 import { buildProviderModelCatalog } from "../../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../../composition/runtime-routes.js";
@@ -266,6 +267,7 @@ interface AppOwnedTuiChannelDriver extends ChannelDriver<TuiAdapterConfig> {
     capabilitySetup?: TuiAdapterOptions["capabilitySetup"],
     capabilityActions?: TuiAdapterOptions["capabilityActions"],
     credentialSetup?: TuiAdapterOptions["credentialSetup"],
+    buildIdentity?: BuildIdentity,
   ): Promise<RunningChannel>;
 }
 
@@ -286,6 +288,7 @@ export function startAppOwnedTuiChannel(
   capabilitySetup?: TuiAdapterOptions["capabilitySetup"],
   capabilityActions?: TuiAdapterOptions["capabilityActions"],
   credentialSetup?: TuiAdapterOptions["credentialSetup"],
+  buildIdentity?: BuildIdentity,
 ): Promise<RunningChannel> | undefined {
   if (!appOwnedTuiDrivers.has(driver)) return undefined;
   return (driver as AppOwnedTuiChannelDriver)[APP_OWNED_TUI_START](
@@ -297,6 +300,7 @@ export function startAppOwnedTuiChannel(
     capabilitySetup,
     capabilityActions,
     credentialSetup,
+    buildIdentity,
   );
 }
 
@@ -330,7 +334,7 @@ export function createTuiChannelDriver(
     async start(input) {
       return await this[APP_OWNED_TUI_START](input, undefined, undefined, undefined);
     },
-    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup) {
+    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity) {
       const adapterModule = await loadTuiModule();
       const adapterFactory = overrides.adapterFactory ?? adapterModule.startTuiAdapter;
       const deliverNotification = overrides.deliverNotification ?? deliverWebNotification;
@@ -506,8 +510,10 @@ export function createTuiChannelDriver(
         return { models: [], truncated: false };
       };
 
+      const build = buildIdentity ?? await processBuildIdentity();
       const buildInfo = async (): Promise<TuiAdapterInfo> => {
         return {
+          ...(build === undefined ? {} : { build }),
           model: modelReferenceKey(input.coreConfig.runtime.model),
           ...(input.coreConfig.runtime.effort === undefined ? {} : { effort: input.coreConfig.runtime.effort }),
           models: infoModelKeys,
