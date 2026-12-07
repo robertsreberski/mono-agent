@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- Fix `AgentManage` steers to detached children: record offers before delivery,
+  update the console job card as delivery settles, and identify unconfirmed
+  steers in the parent completion wake.
 - Fix transient database locks making `History` report that retained
   conversation text or tool history is unavailable.
-
 - Fix supervised restarts from the console timing out on agents with large
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.

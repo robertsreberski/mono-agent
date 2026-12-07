@@ -32,15 +32,22 @@ export interface SubagentStopProof {
   readonly resumable: boolean;
   readonly disposition: string | null;
 }
+export interface SubagentSteerAdmission {
+  readonly offerId: string;
+  readonly deadlineAt: number;
+  readonly signal?: AbortSignal;
+  readonly onOffered: () => void;
+}
 /** Delivery is an observation of this offer only, never a claim about the child's answer. */
 export interface SubagentSteerProof {
   readonly jobId: string;
+  readonly offerId: string;
   readonly delivery: "consumed" | "offered" | "rejected" | "unsupported";
   readonly reason?: string;
 }
 export interface InternalProcessJobsController {
   stop?(identity: SubagentStopIdentity): Promise<SubagentStopProof>;
-  steer?(identity: SubagentStopIdentity, text: string): Promise<SubagentSteerProof>;
+  steer?(identity: SubagentStopIdentity, text: string, admission: SubagentSteerAdmission): Promise<SubagentSteerProof>;
   readonly managed?: boolean;
   startInternal(request: InternalProcessJobRequest): Promise<ProcessJobStartResult>;
 }

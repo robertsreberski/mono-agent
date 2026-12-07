@@ -740,12 +740,22 @@ What older binaries see after an upgrade:
 
 Rolling back to an older binary on macOS: stop every upgraded agent first. An
 older binary quarantines a pending process-job transaction that carries new
-evidence and then refuses to open that store. Remove the process-job
-`stateDir` only if you accept discarding its job records and output.
+evidence and then refuses to open that store. Remove the process-job `stateDir`
+only if you accept discarding its job records and output.
 Web-control state is shared by every agent on the account, so mixed versions
 are normal there. If an agent reports web coordination as unavailable, run
 `mono-agent web-control reset` from the upgraded CLI once no web request is
 active; it clears leases and cooldowns.
+
+### Detached subagent steering: rollback on any platform
+
+Older binaries cannot read process-job records with detached steer evidence in
+`processJobs.stateDir`. Older web binaries also validate retained messages when
+opening the console SQLite database (`web.sqlite`, normally under
+`~/.mono-agent/web`); a stored card with steer settlements can prevent the
+console from opening even after restoring compatible process-job state.
+Keep the upgraded readers for both stores, or stop their writers and restore
+compatible backups of both affected stores before rolling back.
 
 ### Stale lock reclaim and the owner-lock mutation gates
 
