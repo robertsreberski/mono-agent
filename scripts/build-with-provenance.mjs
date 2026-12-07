@@ -11,7 +11,9 @@ import {
   lstatSync,
   openSync,
   realpathSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +46,16 @@ const REQUIRED_EXECUTABLES = Object.freeze([
   "packages/app/dist/cli.js",
 ]);
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const APP_SOURCE_STAMP = "packages/app/dist/build-identity.json";
+
+function clearAppSourceStamp(repo) {
+  rmSync(resolve(repo, APP_SOURCE_STAMP), { force: true });
+}
+
+function stampAppSource(repo, { gitSha, sourceState }) {
+  if (!/^[0-9a-f]{40}$/u.test(gitSha)) return;
+  writeFileSync(resolve(repo, APP_SOURCE_STAMP), `${JSON.stringify({ commit: gitSha, sourceState })}\n`, { flag: "wx" });
+}
 
 function sameFileIdentity(left, right) {
   return left.dev === right.dev && left.ino === right.ino;
@@ -372,6 +384,7 @@ function runPortableBuild(repo, runCommand, commands) {
   // claim after changing outputs. It deliberately publishes no replacement.
   try {
     clearBuildMarker(repo, { syncDirectory: false });
+    clearAppSourceStamp(repo);
   } catch {
     return { exitCode: 1, error: "stale build marker could not be cleared" };
   }
@@ -425,6 +438,7 @@ export function runBuildWithProvenance(options = {}) {
   let result;
   try {
     clearBuildMarker(repo);
+    clearAppSourceStamp(repo);
     if (!markerFilesAreIgnored(repo, runCommand, gitExecutable)) {
       result = { exitCode: 1, error: "build provenance files are not ignored" };
     } else {
@@ -453,6 +467,7 @@ export function runBuildWithProvenance(options = {}) {
               let dependencyDigest;
               let deploymentStateBefore;
               try {
+                stampAppSource(repo, before);
                 deploymentStateBefore = computeDeploymentStateFingerprint(repo);
                 outputDigest = computeBuildOutputDigest(repo, { sync: true });
                 dependencyDigest = computeRuntimeDependencyDigest(repo);
@@ -522,11 +537,19 @@ export function runBuildWithProvenance(options = {}) {
     result = { exitCode: 1, error: "build provenance lifecycle failed" };
   }
 
+  if (result.exitCode !== 0) {
+    try {
+      clearAppSourceStamp(repo);
+    } catch {
+      result = { exitCode: 1, error: "failed build identity could not be cleared" };
+    }
+  }
   try {
     releaseBuildLock(repo, lock);
   } catch {
     try {
       clearBuildMarker(repo);
+      clearAppSourceStamp(repo);
     } catch {
       // The lock remains a fail-closed probe signal if cleanup itself failed.
     }

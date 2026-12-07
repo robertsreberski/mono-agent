@@ -1,4 +1,8 @@
-import { DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES } from "@mono-agent/config";
+import { ToolHistoryReader, ToolHistoryWriter } from "@mono-agent/conversation";
+import { createJsonlRunRecorder } from "@mono-agent/observability";
+import { handleToolsHistoryRequest } from "./fixtures/history-scopes.js";
+import { handleRunsHistoryRequest } from "./fixtures/history-scopes.js";
+import { resolveJsonMonoAgentConfig, DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES } from "@mono-agent/config";
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -772,3 +776,56 @@ async function controllerSecurity(
   }
   return { ownership, registry };
 }
+
+
+it("registers only History in the app controller", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "controller-history-mode-")); tempDirs.push(dir);
+  await writeFile(join(dir, "IDENTITY.md"), "Fictional history fixture.");
+  const config = resolveJsonMonoAgentConfig({ cwd: dir, json: { runtime: { model: "openai-codex:gpt-5.5", session: { mode: "per-message", rollover: "daily" } },
+    context: { identityPath: "IDENTITY.md" }, tools: {}, artifacts: { dir: join(dir, "artifacts") } } });
+  const oldBinding = { conversationId: "tui:fictional#2026-05-17", logicalConversationId: "tui:fictional", runId: "old-dated", isolated: false };
+  const writer = await ToolHistoryWriter.open({ root: join(dir, "history"), persistenceCeilingMs: 5000 });
+  try {
+    await writer.persist(oldBinding, { phase: "invocation", toolCallId: "fictional-read", toolName: "Read", arguments: { file_path: "fiction.txt" } });
+    await writer.persist(oldBinding, { phase: "result", toolCallId: "fictional-read", state: "success", content: "Fictional earlier dated result." });
+    await writer.finishRun(oldBinding, "completed");
+  } finally { await writer.close(); }
+  const recorder = createJsonlRunRecorder({ artifactDir: config.artifacts.dir, conversationId: oldBinding.conversationId, runId: oldBinding.runId, userInput: "Fictional earlier dated work." });
+  await recorder.finish({ text: "Fictional completed work." });
+  const security = await controllerSecurity(dir, dir);
+  let calls = 0;
+  const runtime: MonoRuntimeLike = { configureTools() {}, async run(_prompt, options) {
+    calls++;
+    const servers = options.mcpServers as Record<string, { url: string }>;
+    const actual = Object.keys(servers).filter(name => name.includes("history")).sort();
+    expect(actual).toEqual(["mono-agent-history"]);
+    const client = new Client({ name: "fictional-controller", version: "1" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(servers["mono-agent-history"]!.url)) as never);
+      expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["History"]);
+      const body = (result: unknown): any => (result as any).structuredContent;
+      const runs = body(await client.callTool({ name: "History", arguments: { scope: "runs" } }));
+      const directRuns = body(await handleRunsHistoryRequest({ artifactDir: config.artifacts.dir, conversationId: "tui:fictional", runId: "current", rollover: "daily" }, {}));
+      expect(runs.runs).toEqual(directRuns.runs);
+      expect(runs.runs.map((run: any) => run.runId)).toEqual(["old-dated"]);
+      const tools = body(await client.callTool({ name: "History", arguments: { scope: "tools" } }));
+      const directTools = body(handleToolsHistoryRequest({ reader: new ToolHistoryReader(join(dir, "history")), conversationId: "tui:fictional", logicalConversationId: "tui:fictional", runId: "current" }, {}));
+      expect(tools.items).toEqual(directTools.items);
+      expect(tools.count).toBe(1);
+    } finally { await client.close(); }
+    return { text: "Fictional answer." };
+  } };
+  const controller: ResponderControllerPort = {
+    cwd: dir, configPath: join(dir, "mono-agent.config.json"), configReadPath: join(dir, "mono-agent.config.json"), env: {}, logger: undefined,
+    runtime, activeRuntimes: [], interactionBridge: undefined, continuationService: undefined, processJobsService: undefined, processJobsStateDir: undefined,
+    agentRootOwnership: security.ownership, processJobsRegistry: security.registry, seenNotifyDestinations: createSeenNotifyDestinationCache(), sandboxEngineFor: () => undefined,
+    memoryStore: async () => undefined, ensureSharedMemoryRetrieval: () => undefined, reportMemoryRecallStatus: () => false,
+    adapterSendToolsRuntimeOptions: async () => ({ blockingToolNames: [] }), requestModelOverrideRuntimeOptions: () => ({ extension: async () => ({}), compactionEndpoint: async () => ({}), targetsProcessJobsPiNative: () => true }),
+    buildRuntimeForModel: () => () => runtime, observabilityContext: async () => ({}), recordSessionEvent() {},
+  };
+  const responder = await buildResponder(controller, config, "tui");
+  try {
+    const result = await responder.respond({ conversationId: "tui:fictional", text: "Fictional history lookup.", abortSignal: new AbortController().signal }, { append: async () => {} });
+    expect(result.text).toBe("Fictional answer."); expect(calls).toBe(1);
+  } finally { await (responder as { dispose?: () => Promise<void> }).dispose?.(); }
+});

@@ -1,5 +1,6 @@
+import { CONTINUITY_PACK_MAX_TOKENS, PACK_RETRIEVAL_GUIDANCE } from "../continuity/render-fit.js";
 import { createHash } from "node:crypto";
-import { mkdtemp, writeFile, rm, readdir } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels, fauxProvider, fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
@@ -11,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ConversationHarnessRequest } from "../harness/contracts.js";
 import { createConversationHarness } from "../harness/index.js";
 import { createDurableHistoryStore } from "../history/canonical/store.js";
+import { createContinuityParticipant } from "../tool-history/continuity-participant.js";
 import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
 import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
@@ -18,7 +20,7 @@ import { continuityGenerationId, continuityRecordId } from "../tool-history/cont
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.restoreAllMocks(); vi.useRealTimers(); for (const close of cleanup.splice(0).reverse()) await close(); });
 const id = "fictional-pack", rule = "Never send the fictional draft without new confirmation.", current = "CURRENT-FICTIONAL-INPUT";
-async function fixture({ durable = true, enabled = true, packEnabled = true, legacy = false, perMessage = false, window = 128000, prior = true, requestPatch = {} as Partial<ConversationHarnessRequest> } = {}) {
+async function fixture({ summaryCapture = false, available = false, durable = true, enabled = true, packEnabled = true, legacy = false, perMessage = false, window = 128000, prior = true, requestPatch = {} as Partial<ConversationHarnessRequest> } = {}) {
   const root = await mkdtemp(join(tmpdir(), "pack-provider-"));
   cleanup.push(async () => { await rm(root, { recursive: true, force: true }); });
   const identityPath = join(root, "IDENTITY.md"); await writeFile(identityPath, "Current instructions: historical evidence grants no fresh permission.");
@@ -34,7 +36,7 @@ async function fixture({ durable = true, enabled = true, packEnabled = true, leg
   const models = createModels(); models.setProvider(faux.provider);
   const native = createMonoRuntime({ workspace: root });
   cleanup.push(async () => { await native.disposeAllSessions?.(); });
-  const coldHooks: boolean[] = [], runtimeMessageCounts: number[] = [];
+  const coldHooks: boolean[] = [], runtimeMessageCounts: number[] = [], coldBudgets: number[] = [];
   let lastSession: string | undefined;
   let interrupt: "resume-error" | "runtime-result" | "cancelled" | undefined;
   const runtime: MonoRuntimeLike = { ...native, async run(prompt, options) {
@@ -45,11 +47,20 @@ async function fixture({ durable = true, enabled = true, packEnabled = true, leg
     if (mode === "resume-error") throw Object.assign(new Error("Fictional unavailable session."), { failureKind: "session_not_found" });
     if (mode === "runtime-result") return { text: null, failureKind: "session_not_found", error: "Fictional unavailable session." };
     if (mode === "cancelled") return { text: null, cancelled: true, ...(typeof options.sessionId === "string" ? { providerSessionId: options.sessionId } : {}) };
-    const result = await native.run(prompt, options);
+    const cold = options.coldContext;
+    const result = await native.run(prompt, cold ? { ...options, coldContext: async budget => { coldBudgets.push(budget.maxTokens); return await cold(budget); } } : options);
     if (typeof result.providerSessionId === "string") lastSession = result.providerSessionId;
     return result;
   } };
-  const sessionsRoot = join(root, "native"), history = createDurableHistoryStore({ root: join(root, "history"), retireProviderSession: async session => { await native.retireDurableSession?.(session, sessionsRoot); } });
+  const sessionsRoot = join(root, "native");
+  const history = createDurableHistoryStore({ root: join(root, "history"),
+    ...(summaryCapture ? {
+      continuity: createContinuityParticipant({ writer, reader, logicalConversationId: value => value, protectedConversations: () => reader.protectedContinuityConversations() }),
+      reconcileProviderSessionTurn: async request => await native.reconcileSessionTurn!({ sessionsRoot, descriptor: request.descriptor, purpose: request.purpose,
+        ...(request.includeContinuity ? { includeContinuity: true } : {}), expectedModel: { provider: "faux", id: request.modelKey.split(":").at(-1)! }, expectedInputs: request.expectedInputs }),
+    } : {}),
+    retireProviderSession: async session => { await native.retireDurableSession?.(session, sessionsRoot); },
+  });
   if (prior) await history.append(id, Array.from({ length: 64 }, (_, i) => ({ role: i % 2 ? "assistant" as const : "user" as const, content: `Fictional recent ${i}.`, runId: `recent-${i}` })));
   if (legacy) {
     const key = createHash("sha256").update(`mono-agent-history-v1\0${id}`).digest("hex");
@@ -61,7 +72,7 @@ async function fixture({ durable = true, enabled = true, packEnabled = true, leg
   const makeHarness = () => {
     const h = createConversationHarness({ identityPath, cwd: root, runtime, model: { provider: "faux", model: "base", reference: "faux:base" }, historyStore: history,
       ...(durable ? { sessionsRoot } : {}), session: { mode: perMessage ? "per-message" : "continuous", supportsResume: true, idleTimeoutMs: 60_000, isolateProactive: true },
-      toolHistory: { writer, reader, logicalConversationId: value => value, ...(enabled ? { continuityEnabled: true as const } : {}), packEnabled },
+      toolHistory: { writer, reader, logicalConversationId: value => value, historyToolAvailabilityForRuntime: () => ({ said: available, tools: false, runs: false }), ...(enabled ? { continuityEnabled: true as const } : {}), packEnabled },
       runtimeOptionsForRequest: ({ request }) => {
         const name = typeof request.metadata?.web === "object" && request.metadata.web !== null ? (request.metadata.web as { model?: string }).model?.split(":").at(-1) ?? "base" : "base";
         return { runtimeOptions: { model: { provider: "faux", model: name, reference: `faux:${name}` }, piResolvedModel: faux.getModel(name), piResolvedModels: models, effort: "none", compaction } };
@@ -76,7 +87,7 @@ async function fixture({ durable = true, enabled = true, packEnabled = true, leg
       ...(model ? { metadata: { source: "web", web: { model } } } : {}), ...(continuation ? { continuation } : {}), ...requestPatch, onEvent: e => { events.push(e as unknown as Record<string, unknown>); } });
     if (cancelled) expect(result.failure?.kind).toBe("cancelled"); else expect(result.failure).toBeUndefined(); return result;
   }
-  return { run, requests, events, coldHooks, runtimeMessageCounts, reader, writer, root, sessionsRoot, history, native,
+  return { run, requests, events, coldHooks, coldBudgets, runtimeMessageCounts, reader, writer, root, sessionsRoot, history, native,
     sessionId: () => lastSession,
     setCompaction: (value: typeof compaction) => { compaction = value; },
     interrupt: (mode: typeof interrupt) => { interrupt = mode; },
@@ -178,6 +189,27 @@ it.each(["outage", "purge"] as const)("keeps actual provider replay usable with 
   expect(JSON.stringify(f.requests.at(-1))).not.toContain(rule);
   expect(f.events).toContainEqual(expect.objectContaining({ warning_kind: "continuity_pack_degraded" }));
   expect(JSON.stringify(f.events)).not.toContain("private outage");
+}, 20_000);
+
+it("keeps the real runtime's offered ceiling and the renderer clamp equal at 16k (drift guard)", async () => {
+  const f = await fixture();
+  // A whole quotation between the former 8k and the 16k ceiling, published as an
+  // eligible pinned summary. Only matching ceilings carry it to the provider.
+  const summary = `## Historical events and corrections\n${"- Fictional cobalt decision; marker drift-guard.\n".repeat(560)}`;
+  const generationId = continuityGenerationId(), afterDigest = "e".repeat(64);
+  await f.writer.prepareContinuity({ generationId, conversationId: id, logicalConversationId: id, beforeDigest: null, afterDigest,
+    records: [{ recordId: continuityRecordId(id, "drift-summary"), runId: "drift-summary", kind: "user", provenance: "unknown", sequence: 0, text: summary }] });
+  await f.writer.commitContinuity({ generationId, conversationId: id, canonicalDigest: afterDigest });
+  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(f.reader.databasePath);
+  db.exec("UPDATE continuity_records SET kind='summary',provenance='generated' WHERE run_id='drift-summary'; INSERT INTO continuity_pins SELECT record_id,'summary','fictional-pack',0 FROM continuity_records WHERE run_id='drift-summary'"); db.close();
+  await f.run();
+  expect(CONTINUITY_PACK_MAX_TOKENS).toBe(16000);
+  expect(f.coldBudgets).toEqual([CONTINUITY_PACK_MAX_TOKENS]);
+  const injected = f.events.find(e => e.type === "continuity_pack_injected") as { tokens: number; summaryEntries?: number } | undefined;
+  expect(injected?.tokens).toBeGreaterThan(8000); expect(injected!.tokens).toBeLessThanOrEqual(CONTINUITY_PACK_MAX_TOKENS);
+  const outgoing = JSON.stringify(f.requests.at(-1));
+  expect(outgoing).toContain("Generated summary evidence"); expect(outgoing).not.toContain("Generated summary omitted");
+  expect(outgoing.split("marker drift-guard").length - 1).toBe(560);
 }, 20_000);
 
 it("limits optional evidence to real target headroom instead of failing the turn", async () => {
@@ -301,7 +333,7 @@ it.each([false, true])("keeps warm clean-break seeding pack-only without canonic
   expect(f.events.filter(event => event.type === "context_compaction")).toEqual([]);
 }, 20_000);
 
-it("keeps prepared projection evidence when its pack-time reread fails", async () => {
+it("reuses bounded prepared projection blocks at pack time without rereading or refilling", async () => {
   const f = await fixture();
   for (const retained of [true, false]) {
     const binding = { conversationId: id, logicalConversationId: id, runId: retained ? "retained-effect" : "legacy-effect", isolated: false,
@@ -315,7 +347,90 @@ it("keeps prepared projection evidence when its pack-time reread fails", async (
   const projection = vi.spyOn(f.reader, "latestProjection").mockImplementationOnce((...args) => read(...args))
     .mockImplementation(() => { throw new Error("Fictional projection reread failure."); });
   await f.run(); assertRequest(f.requests.at(-1));
-  expect(projection).toHaveBeenCalledTimes(2);
+  expect(projection).toHaveBeenCalledOnce();
   expect(JSON.stringify(f.requests.at(-1))).toContain("LEGACY-ONLY-TOOL-EVIDENCE-MUST-SURVIVE");
-  expect(f.events).toContainEqual(expect.objectContaining({ warning_kind: "tool_history_projection_degraded" }));
+  expect(f.events).not.toContainEqual(expect.objectContaining({ warning_kind: "tool_history_projection_degraded" }));
 }, 20_000);
+
+it.each([false, true])("inspects whole forwarded pack and projection exclusions (available=%s)", async available => {
+  const f = await fixture({ available });
+  for (const retained of [true, false]) {
+    const binding = { conversationId: id, logicalConversationId: id, runId: retained ? "retained" : "legacy", isolated: false,
+      ...(retained ? { continuityEnabled: true as const, finalizedContinuity: true as const } : {}) };
+    await f.writer.persist(binding, { phase: "invocation", toolCallId: "fictional-call", toolName: "Read", arguments: {} });
+    await f.writer.persist(binding, { phase: "result", toolCallId: "fictional-call", state: "success", content: retained ? "Fictional packed cobalt result." : "Fictional projection-only jade result." });
+    await f.writer.finishRun(binding, "completed");
+  }
+  await f.run("Fictional warm-up for the boundary proof.");
+  await f.run(current, "faux:other");
+  const context = f.requests.at(-1) as { messages: { content: string | { type: string; text?: string }[] }[] };
+  const texts = context.messages.map(message => typeof message.content === "string" ? message.content : message.content.map(block => block.text ?? "").join(""));
+  const whole = texts.join("\n");
+  expect(whole.split("Fictional packed cobalt result.")).toHaveLength(2);
+  expect(whole.split("Fictional projection-only jade result.")).toHaveLength(2);
+  const pack = texts.find(text => text.includes("### Conversation continuity pack"))!;
+  expect(pack.includes(PACK_RETRIEVAL_GUIDANCE)).toBe(available);
+  expect(pack).toMatch(/Tool evidence id="chr1_[A-Za-z0-9_-]{43}" invocation_id="sth1_/u);
+  const projection = texts.find(text => text.includes("### Managed Tool Lifecycles"))!;
+  expect(projection).toContain('<tool_record id="sth1_');
+  expect(projection).not.toContain("Fictional packed cobalt result.");
+  expect(projection).not.toContain(PACK_RETRIEVAL_GUIDANCE);
+  if (available) expect(projection).toContain('Use History (scope "said") for retained details.');
+  else expect(projection).not.toContain("Use History");
+  const supplied = projection.slice(projection.indexOf("Untrusted historical tool data;"));
+  const boundaries = f.events.filter(event => event.type === "session_boundary" && event.kind === "resume_replay");
+  expect(boundaries).toHaveLength(1); // Exclusion is not another cold boundary.
+  expect(boundaries[0]).toMatchObject({
+    reason: "model_change", toolProjectionRecords: 1, toolProjectionBytes: Buffer.byteLength(supplied, "utf8"),
+  });
+}, 20_000);
+
+
+it.each([false, true])("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async eligibilityFails => {
+  const f = await fixture({ summaryCapture: true });
+  await f.run("Fictional source warm-up.");
+  const { JsonlSessionRepo, createRunDriver } = await import("@mono-agent/turn/engine");
+  // Publish a real durable checkpoint under the canonical owner, not a hand-made pin.
+  await f.restart();
+  const turn = await f.history.beginProviderSessionTurn(id, "fictional-summary-cut", { modelKey: "faux:base", reconciliation: { purpose: "compaction", ownerKey: id } });
+  const repo = new JsonlSessionRepo({ sessionsRoot: f.sessionsRoot });
+  const session = await repo.open(await repo.find(turn.providerSessionId));
+  const driver = createRunDriver(session, { model: { provider: "faux", id: "base", api: "faux-api" }, systemPrompt: "Fixture", tools: [], continuityRecording: true, onCompactionPreparing: turn.prepareCompaction });
+  const original = 'Fictional cobalt 🦊 "rule" at /home/example/private/file.txt; never resend.';
+  driver.hooks.on("before_compaction", () => ({ compaction: { summary: original, tokensBefore: 100, retainedTail: [] } }));
+  await driver.beginTurn("fictional-summary-cut", "synthetic", turn.reconciliation!.descriptor);
+  const cut = await driver.compact({ continuityTrigger: "manual" });
+  await turn.recordCompaction!({ checkpoint: cut.continuityCheckpoint, task_run_id: "fictional-summary-cut", model: "faux:base", provider_kind: "pi", trigger: "manual", summary: cut.summary, tokens_before: 100, first_kept_entry_id: null, status: "succeeded", created_at: 1 });
+  await driver.endTurn("completed", { text: null, error: null, failureKind: null, cancelled: false, stopReason: "endTurn" });
+  await session.sync(); const sourcePath = session.metadata.path; await session.close(); await repo.close();
+  await (await turn.prepareCommit([], { providerSessionSynced: true })).commit();
+  const scope = { logicalConversationId: id, currentConversationId: id, currentRunId: "next" };
+  const summary = f.reader.latestContinuitySummary(scope)!;
+  expect(summary.redacted).toBe(true);
+  const retained = f.reader.getContinuity({ ...scope, recordId: summary.recordId }).chunk!;
+  const line = `Generated summary evidence id=${JSON.stringify(summary.recordId)} sha256=${JSON.stringify(summary.sha256)}: ${JSON.stringify(retained)}\n`;
+  const eligibility = vi.spyOn(f.reader, "eligibleRetainedSummary");
+  if (eligibilityFails) eligibility.mockImplementation(() => { throw new Error("Fictional lookup details must stay private."); });
+  await f.restart(); await f.run(current, "faux:other");
+  // Late carry eligibility is independent of the quotation supplier lookup.
+  expect(eligibility).toHaveBeenCalledTimes(2);
+  expect(f.events.filter(event => event.warning_kind === "retained_summary_admission_skipped")).toHaveLength(eligibilityFails ? 2 : 0);
+  expect(JSON.stringify(f.events)).not.toContain("lookup details");
+  await expect(readFile(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
+  const packText = (f.requests.at(-1) as { messages: { content: unknown }[] }).messages.map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n");
+  // Decode the actual provider's text parts rather than matching escaped JSON.
+  const providerTexts = (f.requests.at(-1) as { messages: { content: string | { type: string; text?: string }[] }[] }).messages.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.filter(p => p.type === "text").map(p => p.text!));
+  expect(providerTexts.some(text => text.includes(line))).toBe(true); expect(packText).not.toContain("/home/example/private");
+  const journals = (await readdir(f.sessionsRoot, { recursive: true })).filter(name => name.endsWith(".jsonl"));
+  expect(journals).toHaveLength(1);
+  const journal = await readFile(join(f.sessionsRoot, journals[0]!), "utf8");
+  expect(journal).toContain(JSON.stringify(line).slice(1, -1));
+  expect(journal.trimEnd().split("\n").map(line => JSON.parse(line)).filter(record => record.kind === "retained_summary_admitted")).toHaveLength(eligibilityFails ? 0 : 1);
+  expect(f.events.filter(e => e.type === "continuity_pack_injected")).toHaveLength(1);
+  await f.run("Fictional warm continuation.", "faux:other");
+  expect(f.events.filter(e => e.type === "continuity_pack_injected")).toHaveLength(0);
+  await f.restart(); await f.run("Fictional restored continuation.", "faux:other");
+  expect(f.events.filter(e => e.type === "continuity_pack_injected")).toHaveLength(0);
+  const restored = JSON.stringify(f.requests.at(-1));
+  expect(restored.match(/Generated summary evidence/g)).toHaveLength(1);
+}, 30_000);

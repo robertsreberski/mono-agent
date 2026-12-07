@@ -1,3 +1,4 @@
+import { readServiceRecord } from "../service/web/record.js";
 import type { ManagedBackgroundRuntimeInput } from "../service/managed-runtime/types.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -286,6 +287,41 @@ describe("runWebCommand", () => {
     expect(output).not.toContain("192.168.2.42");
     expect(output).not.toContain("100.64.0.7");
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("binds the managed console's listener before any host-update work", async () => {
+    const home = await testHome();
+    const registryDir = join(home, "registry");
+    await mkdir(registryDir, { mode: 0o700 });
+    const events: string[] = [];
+    const stop = vi.fn(async () => undefined);
+    const startServer = vi.fn(async (_options: unknown) => {
+      events.push("listen");
+      return { url: "http://127.0.0.1:5050/", host: "127.0.0.1", port: 5050, stop };
+    });
+    const adapter = {
+      status: vi.fn(), check: vi.fn(), checking: () => false,
+      start: vi.fn(() => { events.push("start"); }),
+      stop: vi.fn(() => { events.push("stop"); }),
+    };
+    const createHostUpdate = vi.fn((input: { managed: boolean }) => {
+      events.push(`create:${String(input.managed)}`);
+      return adapter as never;
+    });
+    const code = await runWebCommand(
+      { positionals: ["run"], host: "127.0.0.1", env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir, MONO_AGENT_MANAGED_WEB_WORKER: "1" } },
+      {
+        platform: "darwin", homeDir: home, prepareState, startServer, createHostUpdate,
+        startManagedLogMonitor: () => ({ stop: vi.fn() }),
+        waitForShutdown: async () => { events.push("serving"); },
+        discoverNetworkAddresses: () => [],
+        stdout: { write: () => undefined },
+      },
+    );
+    expect(code).toBe(0);
+    // Synchronous construction, listener first, update work only after it is bound.
+    expect(events).toEqual(["create:true", "listen", "start", "serving", "stop"]);
+    expect(startServer.mock.calls[0]?.[0]).toMatchObject({ hostUpdate: adapter });
   });
 
   it("runs foreground on the LAN default without adding authentication", async () => {
@@ -1462,7 +1498,11 @@ describe("runWebCommand", () => {
     expect(plist).toContain("<string>MONO_AGENT_WEB_PUSH_SUBJECT=mailto:owner@example.test</string>");
     expect(plist).toContain("<string>--theme</string>");
     expect(plist).toContain("<string>terracotta</string>");
-    expect(JSON.parse(await readFile(paths.recordPath, "utf8"))).toMatchObject({ theme: "terracotta" });
+    const record = JSON.parse(await readFile(paths.recordPath, "utf8")) as Record<string, unknown>;
+    expect(record).toMatchObject({ theme: "terracotta", runtimeCli: "/managed/dist/cli.js", runtimeNode: expect.stringMatching(/^\//u) });
+    // The canonical controller CLI lets `mono-agent update` prove which install owns the console.
+    expect(record.controllerCli).toMatch(/\/dist\/cli\.js$|\/src\/cli\.js$/u);
+    expect((await readServiceRecord(paths.recordPath)).kind).toBe("valid");
   });
 
   it("preserves the recorded theme when restart does not override it", async () => {

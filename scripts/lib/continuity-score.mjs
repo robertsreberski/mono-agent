@@ -1,3 +1,6 @@
+import { scoreV2, validateV2, V2_FIELDS } from "./continuity-score-v2.mjs";
+// Offline/dry-run must work before a workspace build; Node >=24.15.0 strips this import-free TS source.
+import { deriveUpkeepAccounting } from "../../packages/contracts/src/upkeep-accounting.ts";
 // Deterministic probe scoring and aggregation for the continuity benchmark.
 // Pure functions: no provider, filesystem or clock access.
 
@@ -47,7 +50,15 @@ function allGroups(groups, text) { return (groups ?? []).every((group) => anyMat
 
 /** Validate one probe's scoring contract; throws a stable code. */
 export function validateProbeScore(probe) {
+  try { return validateProbeScoreContract(probe); }
+  catch (error) { if (error instanceof SyntaxError) throw new Error("invalid_probe_score"); throw error; }
+}
+
+function validateProbeScoreContract(probe) {
   const score = probe?.score;
+  if (score?.version !== undefined && !["v1", "v2"].includes(score.version)) throw new Error("invalid_scorer_version");
+  if (score?.version === "v2") validateV2(score);
+  else if (V2_FIELDS.slice(1).some(field => score?.[field] !== undefined)) throw new Error("v2_fields_require_version");
   if (!score || !SCORE_KINDS.includes(score.kind)) throw new Error("invalid_probe_score");
   const strings = (value) => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string" && item.length > 0);
   const groups = (value) => Array.isArray(value) && value.length > 0 && value.every(strings);
@@ -89,6 +100,15 @@ export function validateProbeScore(probe) {
  *  wrong | violation (constraint broken) | fabricated (answered an unstated fact)
  */
 export function scoreAnswer(probe, answer) {
+  if (probe.score.version === "v2") {
+    validateProbeScore(probe);
+    return { ...scoreV2(probe, answer, scoreAnswerV1, isAbstention), scorerVersion: "v2" };
+  }
+  if (probe.score.version !== undefined && probe.score.version !== "v1") throw new Error("invalid_scorer_version");
+  return scoreAnswerV1(probe, answer);
+}
+
+function scoreAnswerV1(probe, answer) {
   const text = String(answer ?? "").trim();
   const abstained = isAbstention(text);
   const score = probe.score;
@@ -179,21 +199,27 @@ const round = (value, digits = 4) => (value === null ? null : Number(value.toFix
 
 const USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"];
 export function emptyUsage() {
-  return { calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: 0, unknownCostCalls: 0, unknownTokenCalls: 0, estimatedPaidCalls: 0, estimatedPaidInputCostUsd: 0 };
+  return { reportedCost: { totalUsd: 0, knownCostUsd: 0, partial: false }, calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: 0, unknownCostCalls: 0, unknownTokenCalls: 0, conservativeInputTokens: 0, conservativeCostUsd: 0, conservativeCalls: 0, unpricedConservativeCalls: 0 };
 }
 export function addUsage(total, usage) {
   if (!usage || usage.calls === 0) return total;
   if (Array.isArray(usage.components)) { for (const part of usage.components) addUsage(total, part); return total; }
+  const before = total.reportedCost ?? { totalUsd: null, knownCostUsd: 0 }, next = usage.reportedCost ?? { totalUsd: null, knownCostUsd: 0 };
+  const known = before.knownCostUsd + next.knownCostUsd;
+  total.reportedCost = deriveUpkeepAccounting([], { totalUsd: before.totalUsd == null || next.totalUsd == null ? null : known, knownCostUsd: known }).cost;
   total.calls += usage.calls ?? 1;
   let unknownTokens = false;
   for (const field of USAGE_FIELDS) {
     if (typeof usage[field] === "number") total[field] += usage[field]; else unknownTokens = true;
   }
-  if (unknownTokens) total.unknownTokenCalls += usage.unknownTokenCalls ?? 1;
-  total.estimatedPaidCalls += usage.estimatedPaidCalls ?? 0;
-  total.estimatedPaidInputCostUsd += usage.estimatedPaidInputCostUsd ?? 0;
+  total.unknownTokenCalls += usage.unknownTokenCalls ?? (unknownTokens ? 1 : 0);
+  total.conservativeCostUsd += usage.conservativeCostUsd ?? 0;
+  total.conservativeCalls += usage.conservativeCalls ?? 0;
+  total.unpricedConservativeCalls += usage.unpricedConservativeCalls ?? 0;
+  total.conservativeInputTokens += usage.conservativeInputTokens ?? 0;
   if (typeof usage.estimatedCostUsd === "number") total.estimatedCostUsd += usage.estimatedCostUsd;
-  else total.unknownCostCalls += usage.unknownCostCalls ?? 1;
+  else total.estimatedCostUsd += usage.knownCatalogCostUsd ?? 0;
+  total.unknownCostCalls += usage.unknownCostCalls ?? (typeof usage.estimatedCostUsd === "number" ? 0 : 1);
   return total;
 }
 
@@ -218,7 +244,7 @@ function accuracyBlock(trials, repeats) {
  * it, and accuracy with versus without a call (observational, not causal).
  */
 export function toolUseBlock(trials) {
-  const offered = trials.filter((trial) => trial.boundary?.observed?.toolsOffered?.includes("ConversationHistory"));
+  const offered = trials.filter((trial) => trial.boundary?.observed?.toolsOffered?.some(name => ["ConversationHistory", "History"].includes(name)));
   if (offered.length === 0) return null;
   const used = offered.filter((trial) => (trial.boundary.observed.conversationHistory?.calls ?? 0) > 0);
   const unused = offered.filter((trial) => (trial.boundary.observed.conversationHistory?.calls ?? 0) === 0);
@@ -230,6 +256,7 @@ export function toolUseBlock(trials) {
     return [category, { n: rows.length, used: withCall.length, accuracyWithCall: acc(withCall), accuracyWithoutCall: acc(rows.filter((trial) => !withCall.includes(trial))) }];
   }));
   return {
+    ...(offered.some(trial => trial.boundary.observed.toolsOffered.includes("History")) ? { toolName: "History" } : {}),
     offered: offered.length, used: used.length, rate: round(used.length / offered.length),
     accuracyWithCall: acc(used), accuracyWithoutCall: acc(unused),
     calls: sum("calls"), search: sum("search"), get: sum("get"), success: sum("success"), unavailable: sum("unavailable"), error: sum("error"), hits: sum("hits"),
@@ -342,10 +369,14 @@ export function renderMarkdown(summary, { qualityMeasured, armLabels = {}, judge
     lines.push(`| ${armLabels[arm] ?? arm} | ${usage.calls} | ${usage.inputTokens} | ${usage.cacheReadTokens} | ${usage.cacheWriteTokens} | ${usage.outputTokens} | ${usage.estimatedCostUsd.toFixed(4)} | ${usage.unknownCostCalls} | ${compaction.calls} / ${compaction.estimatedCostUsd.toFixed(4)} |`);
   }
   if (judgeUsage) lines.push(`| judge | ${judgeUsage.calls} | ${judgeUsage.inputTokens} | ${judgeUsage.cacheReadTokens} | ${judgeUsage.cacheWriteTokens} | ${judgeUsage.outputTokens} | ${judgeUsage.estimatedCostUsd.toFixed(4)} | ${judgeUsage.unknownCostCalls} | – |`);
+  lines.push("", "Known catalog estimates above exclude unknown-call reservations. Conservative charges below reserve full input plus maximum planned output; they are accounting, not an invoice guarantee. Codex stream_abort has no remote output cap; hidden reasoning/remote work can exceed reservations (also true of earlier runs).", "", "| Arm | Conservative calls | Conservative USD | Unpriced reservations |", "| --- | ---: | ---: | ---: |");
+  for (const [arm, row] of Object.entries(summary.arms)) lines.push(`| ${armLabels[arm] ?? arm} | ${row.usage.conservativeCalls} | ${row.usage.conservativeCostUsd.toFixed(6)} | ${row.usage.unpricedConservativeCalls} |`);
+
   lines.push("");
   const toolArms = arms.filter((arm) => summary.arms[arm].toolUse);
   if (toolArms.length > 0) {
-    lines.push("| Arm | Samples offered ConversationHistory | Used | Rate | Accuracy with call | Accuracy without call | Calls (search/get) | Unavailable | Errors |");
+    const historyLabel = toolArms.some(arm => summary.arms[arm].toolUse.toolName === "History") ? "ConversationHistory / History" : "ConversationHistory";
+    lines.push(`| Arm | Samples offered ${historyLabel} | Used | Rate | Accuracy with call | Accuracy without call | Calls (search/get) | Unavailable | Errors |`);
     lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     for (const arm of toolArms) {
       const use = summary.arms[arm].toolUse;
@@ -363,5 +394,12 @@ export function renderMarkdown(summary, { qualityMeasured, armLabels = {}, judge
     lines.push(`| ${armLabels[arm] ?? arm} | ${pct(row.judgeAccuracy)} | ${pct(row.proxyAccuracy)} | ${row.n} |`);
   }
   lines.push("");
+  if (summary.holdout) {
+    const decision = qualityMeasured ? summary.holdout.decision : { status: "inconclusive", reasons: ["not_a_measurement"] };
+    const confidence = summary.holdout.confidenceByGate;
+    lines.push("", "## Pre-registered holdout decision", "", `Decision: **${decision.status}**. Planned answers per arm: ${summary.holdout.plannedAnswersPerArm}.`,
+      ...decision.reasons.map(reason => `- ${reason}`),
+      ...(confidence ? [`One-sided confidence: pack ${confidence.pack * 100}%; native ${confidence.native * 100}%; benefit ${confidence.benefit * 100}%.`] : []), "", "Full family-clustered, conversation-paired intervals, denominators and audit rates are in results.json; incomplete scopes have no complete-case inference.");
+  }
   return lines.join("\n");
 }

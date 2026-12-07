@@ -1,0 +1,832 @@
+import { estimateContextTokens as estimateProviderContext } from "@earendil-works/pi-ai/utils/estimate";
+import { summaryRequestOptions } from "../../execution/pi/compaction/summary-policy.js";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { JsonlSessionRepo } from "../../engine/session-store.js";
+import { createRunDriver } from "../../engine/run-driver.js";
+import { resolveRetainedSummaryAdmission } from "../../engine/retained-summary.js";
+import { estimateTokens, prepareCompaction } from "../../engine/compaction-kit/compaction.js";
+import { checkNativeInheritedPrefix } from "../../execution/pi/handoff-producer.js";
+import { projectContext, projectInheritedContext } from "../../engine/request-projection.js";
+import { createMidRunCompaction } from "../../execution/pi/compaction/mid-run-compaction.js";
+import { createCompactionUsage, manualCompactionAccounting } from "../../telemetry/compaction-usage.js";
+import { tryCompact, runReactiveCompaction } from "../../execution/pi/compaction/compaction-driver.js";
+
+import { createSummaryBudget, historicalTuples, protectedHistoricalInput } from "../../engine/compaction-kit/historical-preservation.js";
+import { formatFileOperations } from "../../engine/compaction-kit/utils.js";
+
+const tuple = "- Permit; m1; pending; no approval.";
+const history = `## Historical events and corrections\n${tuple}\n## Pending items\n- None`;
+const answer = (text: string) => ({ role: "assistant", stopReason: "stop", content: [{ type: "text", text }], usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+
+async function fixture(summary = history, inherited = false, admitted: boolean | "carry" = false, seedText?: string, strictRecording = false) {
+  const inheritedProjection = { messages: [{ role: "user", content: "Fictional inherited prefix.", timestamp: 1 }], coverage: { version: 1, sources: [{ journalId: "frozen", sourceTipId: "tip", sourceSeq: 7, sourceDigest: "3".repeat(64) }] } };
+  const root = await mkdtemp(join(tmpdir(), "historical-liveness-"));
+  const repo = new JsonlSessionRepo({ sessionsRoot: root });
+  const raw = await repo.create({ cwd: "/fictional", ...(inherited ? { hostAuthority: { version: 1, rootId: "1".repeat(64), authorityId: "2".repeat(64), ownerKey: "fictional-owner", historyBucket: "fictional-bucket" }, assertOwned: async () => {} } : {}) });
+  let candidate: any, access: any, seed: string | undefined;
+  if (admitted) {
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const binding = { version: 1, logicalConversationId: "fictional-owner", conversationId: "fictional-bucket", recordId: "record", generationId: "generation",
+      sha256: hash(summary), retainedBytes: Buffer.byteLength(summary), sourceEpoch: "source", sourceRevision: 1,
+      publication: { journalId: "source-journal", operationId: "source-cut", sourceDigest: hash("coverage"), summaryDigest: hash(summary) } };
+    const entry = `Generated summary evidence id="record" sha256="${hash(summary)}": ${JSON.stringify(summary)}\n`;
+    seed = await raw.appendMessage({ role: "user", content: seedText ?? (admitted === "carry" ? "Fictional canonical replay." : entry), timestamp: 1 });
+    candidate = { binding, selection: { recordId: binding.recordId, generationId: binding.generationId, sha256: binding.sha256,
+      retainedBytes: binding.retainedBytes, packSha256: hash(entry), entry: { startByte: 0, endByte: Buffer.byteLength(entry), sha256: hash(entry) } } };
+    if (admitted === "carry") delete candidate.selection;
+    access = { destination: { logicalConversationId: "fictional-owner", conversationId: "fictional-bucket", epoch: "destination", handleId: raw.metadata.id },
+      assertCurrent: async () => {}, resolve: async () => ({ text: summary }) };
+  } else await raw.appendCompaction({ summary, tokensBefore: 10000, retainedTail: [], details: { readFiles: [], modifiedFiles: [] } });
+  const faux = fauxProvider({ models: [{ id: "liveness", contextWindow: 100000, maxTokens: 10000 }], tokensPerSecond: 1000000 });
+  const models = createModels(); models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage([fauxText("Fictional run continued.")])]);
+  const model = faux.getModel();
+  const completeSimple = vi.fn(async (..._args: any[]): Promise<any> => answer("Legacy lossy summary."));
+  const driver = createRunDriver(raw, { model, models, systemPrompt: "Fictional rules.", tools: [], ...(access ? { retainedSummaryAccess: access } : {}), ...(inherited ? { inheritedProjection } : {}) });
+  if (admitted) {
+    await driver.beginTurn("fictional-admission", "host", { kind: "host", ownerKey: "fictional-owner", historyBucket: "fictional-bucket", handleId: raw.metadata.id, turnId: "fictional-admission", baseRevision: 0 });
+    await driver.admitRetainedSummary(candidate, seed!); await driver.endTurn("completed");
+  }
+  const session = { getEntries: () => raw.getEntries(), buildContext: async () => inherited ? projectInheritedContext(await raw.getEntries(), inheritedProjection) : projectContext(await raw.getEntries()) };
+  const harness = { models: { completeSimple }, compactionFailureKey: root, getModel: () => model, waitForIdle: () => driver.waitForIdle(),
+    setCompactionSettings: (settings: any) => driver.setCompactionSettings(settings),
+    setMidRunCompactionArmed: (armed: boolean) => driver.setMidRunCompactionArmed(armed), subscribe: (listener: any) => driver.subscribe(listener),
+    on: (_type: string, handler: any) => driver.hooks.on("before_compaction", handler), compact: () => driver.compact(), prompt: vi.fn((text: string) => driver.prompt(text)) };
+  const events: any[] = [], warnings: any[] = [];
+  const policy = { enabled: true, summaryMaxTokens: 1000, keepRecentTokens: 1000, compactionMinSavingsTokens: 0, effort: "none", failureCooldownMs: 900000 };
+  const compact = (trigger: string, abortSignal?: AbortSignal) => tryCompact(harness, { trigger, abortSignal, ...(strictRecording ? { continuityRecording: true } : {}), onEvent: (event: any) => events.push(event), runtimeWarnings: warnings, session, policy });
+  const grow = async () => { for (let i = 0; i < 2; i++) await raw.appendMessage({ role: "user", content: "Fictional context. ".repeat(2000), timestamp: 2 }); };
+  return { root, raw, session, harness, driver, faux, completeSimple, events, warnings, policy, compact, grow, access,
+    close: async () => { await driver.close(); await raw.close(); await repo.close(); await rm(root, { recursive: true, force: true }); } };
+}
+
+// Exercise the old refusal/retry guard in its explicitly strict recording lane.
+const strictFixture = (summary = history) => fixture(summary, false, false, undefined, true);
+
+it("the real checkpoint scheduler ignores pre-cut usage in its retained tail", async () => {
+  const f = await fixture();
+  const beforeCompact = vi.fn(async () => ({ cancel: true }));
+  const remove = f.driver.hooks.on("before_compaction", beforeCompact);
+  try {
+    const retained = { ...answer("Fictional prior answer"), timestamp: 3, usage: { ...answer("").usage, input: 90_000, totalTokens: 90_001 } };
+    await f.raw.appendMessage(retained);
+    await f.raw.appendCompaction({ summary: history, tokensBefore: 90_001, retainedTail: [retained], details: {} });
+    expect((await f.session.buildContext()).messages).toContainEqual(retained);
+    await f.driver.setCompactionSettings({ enabled: true, reserveTokens: 50_001, keepRecentTokens: 1000 });
+    f.driver.setMidRunCompactionArmed(true);
+    expect((await f.driver.prompt("Continue the fictional permit review.")).status).toBe("completed");
+    expect(beforeCompact).not.toHaveBeenCalled();
+  } finally { remove(); await f.close(); }
+});
+
+it("a real journal/driver refusal never suppresses reactive overflow: bypass, commit, and continue the run", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.events.at(-1)).toMatchObject({ status: "skipped", reason: "protected_tuples_missing" });
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    const before = await f.raw.getEntries();
+    expect(before.filter((entry: any) => entry.type === "compaction")).toHaveLength(1);
+    const runState = { session: f.session, sessionBaselineCount: 0, compaction: { policy: f.policy, diagnostics: {}, applied: false, compactedThisRun: false, reactiveAttempted: false } };
+    const result = await runReactiveCompaction(runState, { harness: f.harness, runtime: { model: { contextWindow: 100000 } }, resolved: { reference: "faux:liveness" }, options: {},
+      promptText: "Continue fictional work.", reference: "faux:liveness", onEvent: (event: any) => f.events.push(event), runtimeWarnings: f.warnings,
+      state: { stopReason: "error" }, runError: new Error("context length exceeded"), captureState: async () => ({ stopReason: "stop" }) });
+    expect(result.runError).toBeNull();
+    expect(f.completeSimple).toHaveBeenCalledTimes(3); // history + failed correction, then one legacy-count overflow request
+    expect(f.harness.prompt).toHaveBeenCalledTimes(1);
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "historical_preservation_bypassed", reason: "protected_tuples_missing" }));
+    expect(f.events.some(event => event.reason === "recent_identical_failure")).toBe(false);
+    expect((await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction")).toHaveLength(2);
+    expect(JSON.stringify(await f.session.buildContext())).toContain("Fictional run continued.");
+  } finally { await f.close(); }
+});
+
+it("monotone protected growth in real driver cuts reaches unfits and bypasses instead of dead-ending", async () => {
+  const f = await strictFixture();
+  try {
+    let current = history;
+    f.completeSimple.mockImplementation(async (_model?: any, context?: any) => {
+      const protectedInput = JSON.stringify(context).includes("<protected-historical-tuples>");
+      current = protectedInput ? current.replace("\n## Pending items", `\n- New event ${f.completeSimple.mock.calls.length}; ${"fictional detail ".repeat(20)}; pending.\n## Pending items`) : "Legacy compacted history.";
+      return answer(current);
+    });
+    const sizes: number[] = [];
+    for (let cut = 0; cut < 20; cut++) {
+      await f.grow();
+      const calls = f.completeSimple.mock.calls.length;
+      expect((await f.compact("proactive")).applied).toBe(true);
+      expect(f.completeSimple).toHaveBeenCalledTimes(calls + 1);
+      const preservation = f.events.at(-1).accounting.preservation;
+      sizes.push(preservation.protectedBytes);
+      if (preservation.bypassReason) break;
+    }
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "historical_preservation_bypassed", reason: "protected_history_unfits" }));
+    expect(sizes.length).toBeGreaterThan(3);
+    expect(sizes.every((size, index) => index === 0 || size > sizes[index - 1]!)).toBe(true);
+    expect(JSON.stringify(await f.session.buildContext())).toContain("Legacy compacted history.");
+  } finally { await f.close(); }
+});
+
+it.each(["manual", "reactive_overflow"])("%s reuses oversized protected output without another summary request", async trigger => {
+  const f = await fixture();
+  try {
+    await f.grow();
+    f.completeSimple.mockImplementation(async () => answer(history + "\n" + "Fictional prose. ".repeat(400)));
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "historical_preservation_bypassed", reason: "summary_budget_exceeded" }));
+  } finally { await f.close(); }
+});
+
+it("idle proactive pays once per growth step, but changed protected history permits another attempt", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    for (let attempt = 0; attempt < 3; attempt++) expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(f.events.at(-1).reason).toBe("preservation_growth_required");
+    await f.grow();
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(4);
+    await f.raw.appendCompaction({ summary: history.replace(tuple, `${tuple} Changed event.`), tokensBefore: 10000,
+      retainedTail: (await f.session.buildContext()).messages?.filter((message: any) => ["user", "assistant"].includes(message.role)), details: { readFiles: [], modifiedFiles: [] } });
+    await f.raw.appendMessage({ role: "user", content: "Fictional changed summary delta.", timestamp: 3 });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(6);
+  } finally { await f.close(); }
+});
+it.each(["", "(none)", "- (none)", "None", "- None"])("healthy zero-tuple section %s adds no warning/accounting key", async placeholder => {
+  const f = await fixture(`## Historical events and corrections\n${placeholder}\n## Pending items\n- None`);
+  try {
+    await f.grow();
+    expect((await f.compact("proactive")).applied).toBe(true);
+    expect(f.warnings).toEqual([]);
+    expect(f.completeSimple.mock.calls[0]![2].maxTokens).toBe(1000);
+    expect(f.events.at(-1).accounting).not.toHaveProperty("preservation");
+  } finally { await f.close(); }
+});
+it.each(["manual", "reactive_overflow"].flatMap(trigger => [false, true].map(split => ({ trigger, split }))))("protected truncation bypasses in $trigger split=$split with at most one extra request", async ({ trigger, split }) => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    if (split) await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    f.completeSimple.mockImplementation(async () => f.completeSimple.mock.calls.length === 1 ? { ...answer(history), stopReason: "length" } : answer(history));
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(split ? 3 : 2);
+    expect(f.events.at(-1).accounting.requests[0]).toMatchObject({ reason: "output_truncated", providerInvoked: true });
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "historical_preservation_bypassed", reason: "output_truncated" }));
+  } finally { await f.close(); }
+});
+it("a protected length refusal is not cached as a failed provider request before reactive recovery", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    f.completeSimple.mockResolvedValueOnce({ ...answer(history), stopReason: "length" });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.events.at(-1).reason).toBe("output_truncated");
+    expect((await f.compact("reactive_overflow")).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(f.events.some(event => event.reason === "recent_identical_failure")).toBe(false);
+  } finally { await f.close(); }
+});
+it.each([false, true])("ready inherited-prefix admission bypasses its actual proactive preservation veto, truncated=%s", async truncated => {
+  expect(await checkNativeInheritedPrefix([{ role: "user", content: "Fictional inherited prefix.", timestamp: 1 }], { maxTokens: 10000, contextWindow: 100000, reasoning: false }, { summaryMaxTokens: 1000 })).toEqual({ status: "ready" });
+  const f = await fixture(history, true);
+  try {
+    await f.grow();
+    if (truncated) f.completeSimple.mockResolvedValueOnce({ ...answer(history), stopReason: "length" });
+    expect((await f.compact("proactive")).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(truncated ? 2 : 1);
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "historical_preservation_bypassed", reason: truncated ? "output_truncated" : "protected_tuples_missing" }));
+    const checkpoint = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction").at(-1);
+    expect(checkpoint.checkpoint.inheritedCoverage.sources[0].journalId).toBe("frozen");
+  } finally { await f.close(); }
+});
+it("a changed split prefix cannot repay an idle refusal below the shared growth threshold", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    expect((await f.compact("proactive")).applied).toBe(false);
+    await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "x".repeat(5000) }], timestamp: 3 });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(f.events.at(-1).reason).toBe("preservation_growth_required");
+    await f.compact("proactive");
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+  } finally { await f.close(); }
+});
+it("successful manual recovery clears the idle refusal baseline even with unchanged protected tuples", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    await f.compact("proactive");
+    f.completeSimple.mockResolvedValueOnce(answer(history));
+    expect((await f.compact("manual")).applied).toBe(true);
+    await f.raw.appendMessage({ role: "user", content: "x".repeat(8000), timestamp: 3 });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(5);
+    expect(f.events.at(-1).reason).toBe("protected_tuples_missing");
+  } finally { await f.close(); }
+});
+
+it.each(["manual", "reactive_overflow"])("%s retries only a truncated split prefix with legacy caps", async trigger => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    f.completeSimple.mockImplementation(async () => f.completeSimple.mock.calls.length === 2 ? { ...answer(history), stopReason: "length" } : answer(history));
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(3);
+    expect(f.completeSimple.mock.calls[2]![2].maxTokens).toBeGreaterThan(f.completeSimple.mock.calls[1]![2].maxTokens);
+    expect(JSON.stringify(f.completeSimple.mock.calls[2]![1])).not.toContain("<protected-historical-tuples>");
+    expect(f.events.at(-1).accounting.requests[1]).toMatchObject({ reason: "output_truncated", providerInvoked: true });
+  } finally { await f.close(); }
+});
+it("legacy truncation after the single extra retry fails normally without looping", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    f.completeSimple.mockResolvedValue({ ...answer(history), stopReason: "length" });
+    expect((await f.compact("manual")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(f.completeSimple.mock.calls[1]![2].maxTokens).toBe(1000);
+    expect(JSON.stringify(f.completeSimple.mock.calls[1]![1])).not.toContain("<protected-historical-tuples>");
+    expect(f.events.at(-1).status).toBe("failed");
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(f.events.at(-1).reason).toBe("recent_identical_failure");
+  } finally { await f.close(); }
+});
+
+it("shares a single paid refusal across idle, threshold checkpoints and new run controllers until real transcript growth", async () => {
+  const f = await strictFixture();
+  const runState = { session: f.session, sessionBaselineCount: 0, compaction: { policy: { ...f.policy, contextWindow: 100000, triggerTokens: 10000 },
+    diagnostics: { context_fixed_overhead_tokens: 10000, context_user_message_tokens: 0 }, applied: false, compactedThisRun: false, reactiveAttempted: false } };
+  const arm = () => createMidRunCompaction(runState, { harness: f.harness, options: { continuityRecording: true }, reference: "faux:liveness", onEvent: (event: any) => f.events.push(event), runtimeWarnings: f.warnings });
+  let controller = arm();
+  try {
+    f.faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage([fauxText("Fictional continuation.")])));
+    await f.grow();
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(await controller.arm()).toBe(true);
+    const unchanged = await f.driver.prompt("Continue fictional work.");
+    expect(unchanged.status).toBe("completed");
+    expect(f.events.at(-1)).toMatchObject({ reason: "preservation_growth_required", accounting: { midRun: true } });
+    expect(f.completeSimple).toHaveBeenCalledTimes(2); // fixed overhead is not new transcript growth
+    await controller.disarm();
+    controller = arm(); // a fresh turn/controller cannot repay the idle refusal
+    expect(await controller.arm()).toBe(true);
+    await f.driver.prompt("Continue unchanged fictional work.");
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    await f.raw.appendMessage({ role: "user", content: "Fictional growth. ".repeat(4000), timestamp: 4 });
+    await f.driver.prompt("Continue after meaningful growth.");
+    expect(f.completeSimple).toHaveBeenCalledTimes(4);
+    expect(f.events.at(-1)).toMatchObject({ reason: "protected_tuples_missing", accounting: { midRun: true, splitTurn: false } });
+    await controller.disarm();
+    await f.compact("proactive"); // threshold refusal also suppresses the next idle check
+    expect(f.completeSimple).toHaveBeenCalledTimes(4);
+    expect(f.events.at(-1).reason).toBe("preservation_growth_required");
+    expect((await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction")).toHaveLength(1);
+  } finally { await controller.disarm(); await f.close(); }
+});
+it("bounds split-cut refusals across idle and advancing mid-run tool steps by shared transcript growth", async () => {
+  const f = await strictFixture();
+  const runState = { session: f.session, sessionBaselineCount: 0, compaction: { policy: { ...f.policy, contextWindow: 100000, triggerTokens: 10000 },
+    diagnostics: { context_fixed_overhead_tokens: 0, context_user_message_tokens: 0 }, applied: false, compactedThisRun: false, reactiveAttempted: false } };
+  const cuts: { tokens: number; prefix: string; firstKeptId: string; splitTurn: boolean }[] = [];
+  // Observe the real driver's cuts before the controller, without replacing its
+  // preparation/dispatch path. A moving cut must not reset the paid baseline.
+  const unobserve = f.driver.hooks.on("before_compaction", (event: any) => {
+    const prepared = prepareCompaction(event.branchEntries, { keepRecentTokens: f.policy.keepRecentTokens }).value;
+    const context = projectContext(event.branchEntries).messages!;
+    cuts.push({ tokens: context.reduce((sum: number, message: any) => sum + estimateTokens(message), 0),
+      prefix: JSON.stringify(prepared.turnPrefixMessages), splitTurn: prepared.isSplitTurn,
+      firstKeptId: event.branchEntries.find((entry: any) => entry.type === "message" && entry.message === prepared.retainedTail[0])?.id });
+  });
+  const controller = createMidRunCompaction(runState, { harness: f.harness, options: { continuityRecording: true }, reference: "faux:liveness",
+    onEvent: (event: any) => f.events.push(event), runtimeWarnings: f.warnings });
+  const observed: { calls: number; tokens: number }[] = [];
+  const step = vi.fn(async () => ({ content: [{ type: "text", text: "Fictional step completed." }] }));
+  f.driver.setTools([{ name: "FictionalStep", description: "Fictional bounded step", parameters: { type: "object", properties: {} }, execute: step }]);
+  try {
+    await f.grow();
+    await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "a".repeat(6000) }], timestamp: 3 });
+    await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "b".repeat(2400) }], timestamp: 4 });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.events.at(-1)).toMatchObject({ reason: "protected_tuples_missing", accounting: { splitTurn: true } });
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    const baseline = cuts[0]!.tokens, growth = Math.max(8192, Math.ceil(baseline * 0.1));
+    expect(growth).toBe(8192);
+    f.faux.setResponses(Array.from({ length: 8 }, (_, index) => () => {
+      observed.push({ calls: f.completeSimple.mock.calls.length, tokens: cuts.at(-1)!.tokens });
+      return index === 7 ? fauxAssistantMessage([fauxText("Fictional run completed.")])
+        : fauxAssistantMessage([fauxText("c".repeat(5600)), fauxToolCall("FictionalStep", {}, { id: `fictional-step-${index}` })]);
+    }));
+    expect(await controller.arm()).toBe(true);
+    // This pending prompt shifts the idle cut to the next assistant while both
+    // remain split. Subsequent tool rounds each move it further by >1,000 tokens.
+    expect((await f.driver.prompt("p".repeat(2000))).status).toBe("completed");
+    expect(step).toHaveBeenCalledTimes(7);
+    expect(observed).toHaveLength(8);
+    expect(cuts).toHaveLength(9); // idle + initial request + seven tool-round checkpoints
+    expect(cuts.every(cut => cut.splitTurn)).toBe(true);
+    expect(new Set(cuts.map(cut => cut.firstKeptId)).size).toBe(cuts.length);
+    expect(cuts.every(cut => typeof cut.firstKeptId === "string")).toBe(true);
+    expect(new Set(cuts.map(cut => cut.prefix)).size).toBe(cuts.length);
+    expect(observed.map(row => row.calls)).toEqual([2, 2, 2, 2, 2, 2, 4, 4]);
+    for (const row of observed.slice(0, 6)) expect(row.tokens - baseline).toBeLessThan(growth);
+    for (let index = 1; index < observed.length; index++) {
+      const added = observed[index]!.tokens - observed[index - 1]!.tokens;
+      expect(added).toBeGreaterThan(1000);
+      expect(added).toBeLessThan(growth);
+    }
+    expect(observed[6]!.tokens - baseline).toBeGreaterThanOrEqual(growth);
+    expect(observed[7]!.tokens - observed[6]!.tokens).toBeLessThan(Math.max(8192, Math.ceil(observed[6]!.tokens * 0.1)));
+    expect(f.events.filter(event => event.reason === "protected_tuples_missing")).toHaveLength(2);
+    expect(f.events.filter(event => event.accounting?.midRun && event.status === "skipped").every(event => event.accounting.splitTurn)).toBe(true);
+    await controller.disarm();
+    await f.compact("proactive"); // growth-paid threshold refusal also gates idle, despite a changed prefix
+    expect(f.completeSimple).toHaveBeenCalledTimes(4);
+    expect(f.events.at(-1).reason).toBe("preservation_growth_required");
+    expect((await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction")).toHaveLength(1);
+  } finally { await controller.disarm(); unobserve(); await f.close(); }
+});
+it("zero-tuple legacy truncation remains a cached provider failure", async () => {
+  const f = await strictFixture("## Goal\nFictional continuation without historical tuples.");
+  try {
+    await f.grow();
+    f.completeSimple.mockResolvedValue({ ...answer("Legacy partial output"), stopReason: "length" });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.events.at(-1)).toMatchObject({ status: "failed", accounting: { requests: [expect.objectContaining({ reason: "output_truncated" })] } });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.events.at(-1).reason).toBe("recent_identical_failure");
+    f.completeSimple.mockResolvedValueOnce(answer("Recovered fictional summary."));
+    const runState = { session: f.session, sessionBaselineCount: 0, compaction: { policy: f.policy, diagnostics: {}, applied: false, compactedThisRun: false, reactiveAttempted: false } };
+    const overflow = { harness: f.harness, runtime: {}, resolved: { reference: "faux:liveness-overflow" }, options: {},
+      promptText: "Continue fictional work.", reference: "faux:liveness", onEvent: (event: any) => f.events.push(event), runtimeWarnings: f.warnings,
+      state: { stopReason: "error" }, runError: new Error("context length exceeded"), captureState: async () => ({ stopReason: "stop" }) };
+    const result = await runReactiveCompaction(runState, overflow);
+    expect(result.runError).toBeNull();
+    expect(f.events.at(-1)).toMatchObject({ trigger: "overflow", status: "succeeded" });
+    await runReactiveCompaction(runState, overflow);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect(f.harness.prompt).toHaveBeenCalledTimes(1);
+  } finally { await f.close(); }
+});
+it("keeps partial native usage defined across durable reload without inventing a complete bill", async () => {
+  const f = await strictFixture();
+  try {
+    await f.grow();
+    f.completeSimple.mockResolvedValueOnce({ ...answer(history), stopReason: "length", usage: undefined }).mockResolvedValue(answer(history));
+    expect((await f.compact("manual")).applied).toBe(true);
+    const native = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction").at(-1);
+    expect(native.usage).toMatchObject({ input: 1, output: 1, totalTokens: 2, partial: true, cost: { total: 0 } });
+    const collector = createCompactionUsage(); collector.observe(f.events.at(-1));
+    expect(collector.slice()).toMatchObject({ input_tokens: 1, output_tokens: 1, cost_usd: null, cost_partial: true, known_cost_usd: 0 });
+    expect(manualCompactionAccounting(collector.slice())).toMatchObject({ usageIncluded: false, requests: [{ costUsd: null }, { costUsd: 0 }] });
+    await f.raw.sync();
+    const metadata = f.raw.metadata;
+    await f.driver.close(); await f.raw.close();
+    const reopenedRepo = new JsonlSessionRepo({ sessionsRoot: f.root }), reopened = await reopenedRepo.open(metadata);
+    try {
+      const entries = await reopened.getEntries();
+      expect(entries.filter((entry: any) => entry.type === "compaction").at(-1).usage).toEqual(native.usage);
+      const projected = projectContext(entries).messages!;
+      expect(JSON.stringify(projected)).toContain("Permit; m1; pending; no approval.");
+      expect(projected.filter((message: any) => message.role === "compactionSummary").every((message: any) => message.usage === undefined)).toBe(true);
+    } finally { await reopened.close(); await reopenedRepo.close(); }
+  } finally { await f.close(); }
+});
+
+it.each([false, true])("authenticated cold predecessor reaches ordinary/split protection before budgeting (split=%s)", async split => {
+  const f = await fixture(history, false, true);
+  try {
+    await f.grow();
+    if (split) await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.events.at(-1)).toMatchObject({ reason: "protected_tuples_missing", accounting: { splitTurn: split, preservation: { protectedTupleCount: 1 } } });
+    expect(JSON.stringify(f.completeSimple.mock.calls[0]![1])).toContain("<previous-summary>");
+    expect(JSON.stringify(f.completeSimple.mock.calls[0]![1])).toContain("<protected-historical-tuples>");
+    expect((await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction")).toHaveLength(0);
+    await f.grow(); f.completeSimple.mockResolvedValue(answer(history));
+    expect((await f.compact("proactive")).applied).toBe(true);
+    const cut = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction").at(-1);
+    expect(cut.checkpoint.retainedSummaryCoverage.admissionId).toBe(f.raw.validator.retainedSummaryAdmission.id);
+  } finally { await f.close(); }
+});
+it.each(["manual", "reactive_overflow"])("authenticated cold predecessor preserves %s liveness bypass", async trigger => {
+  const f = await fixture(history, false, true);
+  try {
+    await f.grow();
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "historical_preservation_bypassed", reason: "protected_tuples_missing" }));
+  } finally { await f.close(); }
+});
+it("shares active admission's paid refusal across the real idle and threshold hooks", async () => {
+  const f = await fixture(history, false, true);
+  const state = { session: f.session, sessionBaselineCount: 0, compaction: { policy: { ...f.policy, contextWindow: 100000, triggerTokens: 10000 },
+    diagnostics: { context_fixed_overhead_tokens: 10000, context_user_message_tokens: 0 }, applied: false, compactedThisRun: false, reactiveAttempted: false } };
+  const controller = createMidRunCompaction(state, { harness: f.harness, options: {}, reference: "faux:liveness", onEvent: (event: any) => f.events.push(event), runtimeWarnings: f.warnings });
+  try {
+    await f.grow(); expect((await f.compact("proactive")).applied).toBe(false); expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(await controller.arm()).toBe(true);
+    expect((await f.driver.prompt("Continue fictional work.")).status).toBe("completed");
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.events.at(-1)).toMatchObject({ reason: "preservation_growth_required", accounting: { midRun: true } });
+    expect((await f.raw.getEntries()).some((entry: any) => entry.type === "compaction")).toBe(false);
+  } finally { await controller.disarm(); await f.close(); }
+});
+
+it("commits the paid retained-only cut when steering queues input during generation, before and after coverage", async () => {
+  const f = await fixture(history, false, true);
+  try {
+    await f.grow();
+    await f.driver.beginTurn("fictional-steered", "synthetic", { kind: "host", ownerKey: "fictional-owner", historyBucket: "fictional-bucket", handleId: f.raw.metadata.id, turnId: "fictional-steered", baseRevision: 1,
+      reconciliation: { version: 1, purpose: "compaction", fenceDigest: "a".repeat(64), initialInputId: null } });
+    f.completeSimple.mockImplementation(async () => {
+      const before = { tip: f.raw.tip, seq: f.raw.seq };
+      await f.driver.steer("Fictional queued input.", { inputId: `steer-${f.completeSimple.mock.calls.length}` });
+      expect(f.raw.tip).toBe(before.tip); expect(f.raw.seq).toBeGreaterThan(before.seq);
+      return answer(history);
+    });
+    for (let index = 0; index < 2; index++) {
+      const attempt = await f.compact("proactive");
+      expect(attempt.applied, JSON.stringify({ index, attempt, events: f.events, warnings: f.warnings })).toBe(true);
+      expect((await f.raw.getEntries()).at(-1).checkpoint.retainedSummaryCoverage.admissionId).toBe(f.raw.validator.retainedSummaryAdmission.id);
+      if (index === 0) await f.grow();
+    }
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    expect([...f.raw.validator.inputs.values()].filter((input: any) => input.state === "queued")).toHaveLength(2);
+    await f.driver.endTurn("completed", { text: null, error: null, failureKind: null, cancelled: false, stopReason: "compaction" });
+  } finally { await f.close(); }
+});
+
+it.each([false, true])("counts the seed quotation, previous summary and protected frames in provider headroom (split=%s)", async split => {
+  const f = await fixture(history, false, true);
+  try {
+    await f.grow();
+    if (split) await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    await f.compact("proactive");
+    const context = f.completeSimple.mock.calls[0]![1], prompt = context.messages[0].content[0].text;
+    expect(prompt).toContain(JSON.stringify(history)); // Quoted copy in the actual seed pack.
+    expect(prompt).toContain(`<previous-summary>\n${history}\n</previous-summary>`);
+    expect(prompt).toContain("<protected-historical-tuples>");
+    const input = estimateProviderContext(context).tokens;
+    const recorded = f.events.at(-1).accounting.requests[0], minimum = recorded.minimumAnswerTokens;
+    const model = { ...f.harness.getModel(), contextWindow: input + 4096 + minimum - 1, maxTokens: 10000 };
+    const policy = (value: any) => summaryRequestOptions(model, value, { maxTokens: recorded.textTargetTokens }, "none", minimum);
+    const full = policy(context);
+    expect(full.metadata.availableProviderTokens).toBe(minimum - 1); expect(full.canDispatch).toBe(false);
+    for (const remove of [JSON.stringify(history), `<previous-summary>\n${history}\n</previous-summary>\n\n`, /<protected-historical-tuples>[\s\S]*?<\/protected-historical-tuples>\s*/u]) {
+      const reduced = structuredClone(context); reduced.messages[0].content[0].text = prompt.replace(remove, "");
+      expect(estimateProviderContext(reduced).tokens).toBeLessThan(input);
+      expect(policy(reduced).canDispatch).toBe(true);
+    }
+  } finally { await f.close(); }
+});
+
+it("applies a cut without retained coverage when source disappears after the summary, warning only once", async () => {
+  const f = await fixture(history, false, true);
+  try {
+    await f.grow();
+    const warnings: any[] = [], append = vi.spyOn(f.raw, "appendCompaction");
+    f.driver.subscribe((event: any) => { if (event.code === "retained_summary_legacy_fallback") warnings.push(event); });
+    const resolve = vi.fn(async (): Promise<{ text: string } | undefined> => ({ text: history }));
+    f.access.resolve = resolve;
+    f.completeSimple.mockImplementation(async () => {
+      const result = answer(history); // Generation completed while the source was available.
+      resolve.mockResolvedValue(undefined); // Purge before the driver's post-summary recheck/append.
+      return result;
+    });
+    expect((await f.compact("manual")).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledOnce(); expect(resolve).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalledOnce(); expect(append.mock.calls[0]![3]).toBeUndefined();
+    const cuts = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction");
+    expect(cuts).toHaveLength(1); expect(cuts[0].checkpoint.retainedSummaryCoverage).toBeUndefined();
+    expect(warnings).toHaveLength(1); expect(JSON.stringify(warnings)).not.toContain(history);
+    const warn = vi.fn();
+    expect(await resolveRetainedSummaryAdmission(f.raw, f.access, warn)).toBeUndefined();
+    expect(resolve).toHaveBeenCalledTimes(2); expect(warn).not.toHaveBeenCalled(); expect(warnings).toHaveLength(1);
+  } finally { await f.close(); }
+});
+
+// The pack remains ordinary conversation data even at the future 16k ceiling.
+// It is not the omitted predecessor, and PR2 does not raise the shipping cap.
+it.each(["proactive", "manual", "reactive_overflow"].flatMap(trigger => [false, true].map(split => ({ trigger, split }))))("drops a retained-only predecessor before any dispatch: $trigger split=$split", async ({ trigger, split }) => {
+  const source = `## Goal
+${"Fictional source detail. ".repeat(18000)}
+
+${history}`;
+  const maximalPack = "Fictional pack evidence. ".repeat(2100).slice(0, 47952);
+  const f = await fixture(source, false, "carry", maximalPack);
+  try {
+    f.harness.getModel().contextWindow = 50000;
+    await f.grow();
+    if (split) await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    f.completeSimple.mockImplementation(async (_model, context) => {
+      const text = JSON.stringify(context);
+      expect(text).not.toContain("<previous-summary>");
+      expect(text).not.toContain("<protected-historical-tuples>");
+      expect(text).not.toContain("Fictional source detail.");
+      expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "retained_summary_legacy_fallback", reason: "destination_headroom" }));
+      return answer("Legacy compacted context.");
+    });
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(split ? 2 : 1);
+    const cut = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction").at(-1);
+    expect(cut.checkpoint.retainedSummaryCoverage).toBeUndefined();
+    expect(f.raw.validator.retainedSummaryAdmission.kind).toBe("reseed_predecessor_admitted");
+    // Branch-local native precedence, then rewind to the still-active receipt.
+    expect(await resolveRetainedSummaryAdmission(f.raw, f.access)).toBeUndefined();
+    await f.raw.moveTo(f.raw.validator.retainedSummaryAdmission.payload.seed.entryId);
+    expect((await resolveRetainedSummaryAdmission(f.raw, f.access))?.text).toBe(source);
+  } finally { await f.close(); }
+});
+it("drops an oversized retained split-reuse output envelope before dispatch, even with zero tuples", async () => {
+  const f = await fixture(`## Goal
+${"Fictional reused history. ".repeat(2000)}`, false, "carry", "Fictional canonical prefix. ".repeat(400));
+  try {
+    // Keep the seed inside the turn prefix; no separate history call is needed.
+    await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    const result = await f.compact("proactive");
+    expect(result.applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "retained_summary_legacy_fallback", reason: "destination_headroom" }));
+    expect((await f.raw.getEntries()).at(-1).checkpoint.retainedSummaryCoverage).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+it.each(["proactive", "manual", "reactive_overflow"].flatMap(trigger => [false, true].map(split => ({ trigger, split }))))("keeps a fitted whole carry with maximal pack protected and covered: $trigger split=$split", async ({ trigger, split }) => {
+  const source = `## Goal
+${"Fictional source detail. ".repeat(2600)}
+
+${history}`;
+  const f = await fixture(source, false, "carry", "Fictional pack evidence. ".repeat(2100).slice(0, 47952));
+  try {
+    await f.grow();
+    if (split) await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    f.completeSimple.mockImplementation(async () => answer(history));
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(split ? 2 : 1);
+    expect(JSON.stringify(f.completeSimple.mock.calls[0]![1])).toContain("<previous-summary>");
+    expect(JSON.stringify(f.completeSimple.mock.calls[0]![1])).toContain("<protected-historical-tuples>");
+    expect(f.warnings).not.toContainEqual(expect.objectContaining({ warning_kind: "retained_summary_legacy_fallback" }));
+    expect((await f.raw.getEntries()).at(-1).checkpoint.retainedSummaryCoverage.admissionId).toBe(f.raw.validator.retainedSummaryAdmission.id);
+  } finally { await f.close(); }
+});
+it("retains a carry for reconsideration when even the legacy request cannot fit", async () => {
+  const f = await fixture(`## Goal
+${"Fictional source detail. ".repeat(3000)}
+
+${history}`, false, "carry", "Fictional pack. ".repeat(3000));
+  try {
+    f.harness.getModel().contextWindow = 2000; await f.grow();
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).not.toHaveBeenCalled();
+    expect(f.events.at(-1).reason).toBe("insufficient_summary_headroom");
+    expect((await f.raw.getEntries()).some((entry: any) => entry.type === "compaction")).toBe(false);
+    expect((await resolveRetainedSummaryAdmission(f.raw, f.access))?.admissionId).toBe(f.raw.validator.retainedSummaryAdmission.id);
+  } finally { await f.close(); }
+});
+
+it.each([100, 300])("preflights the effective bypass frame at the exact destination boundary (tuple size=%s)", async repeats => {
+  const source = `## Historical events and corrections\n- Fictional condition; ${"recorded evidence. ".repeat(repeats)}\n## Pending items\n- Review.`;
+  const high = await fixture(source, false, "carry");
+  const low = await fixture(source, false, "carry");
+  const reason = repeats === 100 ? "protected_template_unfits" : "protected_history_unfits";
+  try {
+    await high.grow();
+    expect((await high.compact("manual")).applied).toBe(true);
+    const context = high.completeSimple.mock.calls[0]![1];
+    const recorded = high.events.at(-1).accounting.requests[0];
+    expect(high.events.at(-1).accounting.preservation.bypassReason).toBe(reason);
+    expect(context.messages[0].content[0].text).toContain(`<previous-summary>\n${source}\n</previous-summary>`);
+    expect(JSON.stringify(context)).not.toContain("<protected-historical-tuples>");
+    const model = low.harness.getModel();
+    model.contextWindow = estimateProviderContext(context).tokens + 4096 + recorded.minimumAnswerTokens;
+    const options = { maxTokens: recorded.textTargetTokens };
+    expect(summaryRequestOptions(model, context, options, "none", recorded.minimumAnswerTokens).canDispatch).toBe(true);
+    const framed = structuredClone(context);
+    framed.messages[0].content[0].text = framed.messages[0].content[0].text.replace("</previous-summary>\n\n",
+      `</previous-summary>\n\n${protectedHistoricalInput(historicalTuples(source))}`);
+    expect(summaryRequestOptions(model, framed, options, "none", recorded.minimumAnswerTokens).canDispatch).toBe(false);
+    await low.grow();
+    expect((await low.compact("manual")).applied).toBe(true);
+    expect(low.completeSimple).toHaveBeenCalledOnce();
+    expect(low.completeSimple.mock.calls[0]![1].messages[0].content[0].text).toContain(`<previous-summary>\n${source}\n</previous-summary>`);
+    expect(JSON.stringify(low.completeSimple.mock.calls[0]![1])).not.toContain("<protected-historical-tuples>");
+    expect(low.warnings).not.toContainEqual(expect.objectContaining({ warning_kind: "retained_summary_legacy_fallback" }));
+    expect(low.events.at(-1).accounting.preservation.bypassReason).toBe(reason);
+    expect((await low.raw.getEntries()).at(-1).checkpoint.retainedSummaryCoverage.admissionId).toBe(low.raw.validator.retainedSummaryAdmission.id);
+  } finally { await high.close(); await low.close(); }
+});
+
+it("keeps the whole carry when only the dispatch frame-only input fallback fits", async () => {
+  const source = `## Historical events and corrections\n- Fictional condition; ${"recorded evidence. ".repeat(40)}\n## Pending items\n- Review.`;
+  const high = await fixture(source, false, "carry");
+  const low = await fixture(source, false, "carry");
+  try {
+    await high.grow(); high.completeSimple.mockResolvedValue(answer(source));
+    expect((await high.compact("proactive")).applied).toBe(true);
+    const framed = high.completeSimple.mock.calls[0]![1];
+    const recorded = high.events.at(-1).accounting.requests[0];
+    expect(high.events.at(-1).accounting.preservation.bypassReason).toBeNull();
+    const frame = protectedHistoricalInput(historicalTuples(source));
+    expect(framed.messages[0].content[0].text).toContain(frame);
+    const unframed = structuredClone(framed);
+    unframed.messages[0].content[0].text = unframed.messages[0].content[0].text.replace(frame, "");
+    const model = low.harness.getModel(), legacyMinimum = low.policy.summaryMaxTokens;
+    model.contextWindow = estimateProviderContext(unframed).tokens + 4096 + legacyMinimum;
+    expect(summaryRequestOptions(model, framed, { maxTokens: recorded.textTargetTokens }, "none", recorded.minimumAnswerTokens).canDispatch).toBe(false);
+    expect(summaryRequestOptions(model, unframed, { maxTokens: legacyMinimum }, "none", legacyMinimum).canDispatch).toBe(true);
+    await low.grow();
+    expect((await low.compact("proactive")).applied).toBe(true);
+    expect(low.completeSimple).toHaveBeenCalledOnce();
+    const actual = low.completeSimple.mock.calls[0]![1].messages[0].content[0].text;
+    expect(actual).toContain(`<previous-summary>\n${source}\n</previous-summary>`);
+    expect(actual).not.toContain("<protected-historical-tuples>");
+    expect(low.events.at(-1).accounting.preservation.bypassReason).toBe("protected_input_unfits");
+    expect(low.events.at(-1).accounting.requests[0]).toMatchObject({ minimumAnswerTokens: legacyMinimum, textTargetTokens: legacyMinimum, providerInvoked: true });
+    expect(low.warnings).not.toContainEqual(expect.objectContaining({ warning_kind: "retained_summary_legacy_fallback" }));
+    expect((await low.raw.getEntries()).at(-1).checkpoint.retainedSummaryCoverage.admissionId).toBe(low.raw.validator.retainedSummaryAdmission.id);
+  } finally { await high.close(); await low.close(); }
+});
+
+it.each([
+  { name: "fits", draftCount: 25, revisionCount: 28, revisionTokens: 10740, useRevision: true, note: undefined },
+  { name: "does not improve preservation", draftCount: 25, revisionCount: 25, revisionTokens: 10740, useRevision: false, note: "protected_tuples_missing" },
+  { name: "restores only some tuples", draftCount: 25, revisionCount: 26, revisionTokens: 10740, useRevision: true, note: "protected_tuples_missing" },
+  { name: "exceeds the composed target", draftCount: 25, revisionCount: 28, revisionTokens: 11100, useRevision: true, note: "summary_budget_exceeded" },
+  { name: "is not needed for a size-only overrun", draftCount: 28, revisionCount: 28, revisionTokens: 10740, useRevision: false, note: "summary_budget_exceeded" },
+])("commits a warm 12k cut when the draft revision $name", async ({ draftCount, revisionCount, revisionTokens, useRevision, note }) => {
+  const tuples = Array.from({ length: 28 }, (_, i) => `- Fictional archive item ${i + 1}; version A superseded by B; review pending.`);
+  const section = (count: number) => `## Historical events and corrections\n${tuples.slice(0, count).join("\n")}`;
+  const sized = (count: number, tokens: number) => {
+    const text = `${section(count)}\n\n## Critical Context\n`;
+    return text + "x".repeat(tokens * 4 - text.length);
+  };
+  const f = await fixture(section(28));
+  try {
+    f.policy.summaryMaxTokens = 12000;
+    const model = { ...f.harness.getModel(), provider: "openai-codex", api: "openai-codex-responses" };
+    f.harness.getModel = () => model;
+    const budget = createSummaryBudget(12000, estimateTokens);
+    const file = "/fictional/inventory";
+    const extraChars = 4 * (964 - budget.estimate(formatFileOperations([file], [])));
+    const readFile = file + "/archive".repeat(Math.floor(extraChars / 8)) + "x".repeat(extraChars % 8);
+    const metadata = formatFileOperations([readFile], []);
+    await f.raw.appendCompaction({ summary: section(28), tokensBefore: 10000, retainedTail: [], details: { readFiles: [readFile] } });
+    await f.grow();
+    await f.grow(); // Leave real savings even after retaining one recent message.
+    const draft = sized(draftCount, 11510);
+    const revision = sized(revisionCount, revisionTokens);
+    expect(budget.estimate(draft + metadata)).toBe(12474);
+    if (revisionTokens === 10740) expect(budget.estimate(revision + metadata)).toBe(11704);
+    f.completeSimple.mockResolvedValueOnce(answer(draft)).mockResolvedValueOnce(answer(revision));
+    expect((await f.compact("proactive")).applied).toBe(true);
+    const attempted = draftCount < 28;
+    const missingTupleCount = 28 - (useRevision ? revisionCount : draftCount);
+    expect(f.completeSimple).toHaveBeenCalledTimes(attempted ? 2 : 1);
+    const event = f.events.at(-1);
+    expect(event).toMatchObject({ type: "context_compaction", status: "succeeded",
+      accounting: { splitTurn: false, preservation: { protectedTupleCount: 28, missingTupleCount,
+        bypassReason: note ?? null, finalSummaryEstimateTokens: (useRevision ? revisionTokens : 11510) + 964 } } });
+    expect(event.reason).toBe(note);
+    expect(event.accounting.requests[0]).toMatchObject({ textTargetTokens: 9380, generatedSummaryTokens: 11510 });
+    expect(event.accounting.preservation.revision).toEqual(!attempted ? undefined : useRevision ? { status: "accepted" }
+      : { status: "rejected", reason: "tuples_missing", missingTupleCount: 28 - revisionCount });
+    if (attempted) {
+      expect(event.accounting.requests[1]).toMatchObject({ textTargetTokens: 8828, generatedSummaryTokens: revisionTokens, recoveryReason: "protected_tuples_missing" });
+      expect(f.completeSimple.mock.calls[1]![1].systemPrompt).toContain("at most 35312 UTF-16 characters");
+    }
+    const checkpoints = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction");
+    expect(checkpoints).toHaveLength(3);
+    expect(checkpoints.at(-1).summary).toBe((useRevision ? revision : draft) + metadata);
+  } finally { await f.close(); }
+});
+
+it.each(["proactive", "manual"])("keeps the paid split prefix and best history for warm %s", async trigger => {
+  const f = await fixture();
+  try {
+    await f.grow();
+    await f.raw.appendMessage({ role: "assistant", content: [{ type: "text", text: "Fictional suffix. ".repeat(2000) }], timestamp: 3 });
+    const draft = "## Goal\n- Review archived crates.";
+    const prefix = "## Context for Suffix\n- Count the crates.";
+    f.completeSimple.mockResolvedValueOnce(answer(draft)).mockResolvedValueOnce(answer(prefix)).mockResolvedValueOnce(answer(history));
+    expect((await f.compact(trigger)).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(3);
+    const event = f.events.at(-1);
+    expect(event).toMatchObject({ status: "succeeded", accounting: { splitTurn: true, preservation: { revision: { status: "accepted" }, missingTupleCount: 0 } } });
+    expect(event.accounting.requests[2].recoveryReason).toBe("protected_tuples_missing");
+    const checkpoint = (await f.raw.getEntries()).at(-1);
+    expect(checkpoint.summary).toBe(history + "\n\n---\n\n**Turn Context (split turn):**\n\n" + prefix);
+  } finally { await f.close(); }
+});
+
+it("keeps a nonempty truncated warm draft with all protected tuples", async () => {
+  const f = await fixture();
+  try {
+    await f.grow();
+    f.completeSimple.mockResolvedValueOnce({ ...answer(history), stopReason: "length" });
+    expect((await f.compact("manual")).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.events.at(-1)).toMatchObject({ status: "succeeded", reason: "output_truncated" });
+    expect((await f.raw.getEntries()).at(-1).summary).toBe(history);
+  } finally { await f.close(); }
+});
+
+it("keeps the warm model window as a hard bound even for a paid summary that saves tokens", async () => {
+  const f = await fixture();
+  try {
+    const model = { ...f.harness.getModel(), contextWindow: 40_000 };
+    f.harness.getModel = () => model;
+    await f.grow();
+    await f.grow();
+    f.completeSimple.mockResolvedValueOnce(answer(`${history}\n## Critical Context\n${"x".repeat(80_000)}`));
+    expect((await tryCompact(f.harness, { trigger: "proactive", onEvent: (event: any) => f.events.push(event),
+      runtimeWarnings: f.warnings, session: f.session, policy: f.policy, fixedOverheadTokens: 12_000 })).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(1);
+    expect(f.events.at(-1)).toMatchObject({ status: "skipped", reason: "context_too_large" });
+    expect((await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction")).toHaveLength(1);
+  } finally { await f.close(); }
+});
+
+it("corrects a missing occurrence with one summary-only request and commits the exact provider revision", async () => {
+  const predecessor = history.replace(tuple, `${tuple}\n${tuple}\n- Fictional independent event.`);
+  const draft = history.replace(tuple, `${tuple}\n- Fictional independent event.`);
+  const revised = `${predecessor}\n\n## Next Steps\n- Finish fictional review.`;
+  const f = await fixture(predecessor);
+  try {
+    await f.grow();
+    f.completeSimple.mockResolvedValueOnce(answer(draft)).mockResolvedValueOnce(answer(revised));
+    expect((await f.compact("proactive")).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(2);
+    const [, context, options] = f.completeSimple.mock.calls[1]!;
+    const contents = context.messages[0].content;
+    expect(contents).toContain(JSON.stringify(draft));
+    expect(contents).toContain(protectedHistoricalInput([tuple]));
+    expect(contents).not.toContain("Fictional context.");
+    expect(context.tools ?? []).toEqual([]);
+    expect(options).toMatchObject({ maxRetries: 0, transport: "sse", cacheRetention: "none" });
+    expect(f.events.at(-1)).toMatchObject({ status: "succeeded", accounting: { requests: [
+      { requestOrdinal: 1, providerInvoked: true, status: "succeeded", output: 1 },
+      { requestOrdinal: 2, providerInvoked: true, status: "succeeded", recoveryReason: "protected_tuples_missing", output: 1 },
+    ], preservation: { missingTupleCount: 0, bypassReason: null, hostCarriedBytes: 0, revision: { status: "accepted" } } } });
+    const usage = createCompactionUsage();
+    usage.observe(f.events.at(-1));
+    expect(usage.slice()).toMatchObject({ input_tokens: 2, output_tokens: 2, cost_usd: 0 });
+    const checkpoints = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction");
+    expect(checkpoints).toHaveLength(2);
+    expect(checkpoints.at(-1).summary).toBe(revised);
+  } finally { await f.close(); }
+});
+
+it.each([
+  ["over byte limit", "over_length"],
+  ["provider throws", "provider_error"],
+  ["provider error reply", "provider_error"],
+  ["truncated reply", "not_stop"],
+  ["empty reply", "empty"],
+  ["abort before correction", "aborted"],
+  ["abort during correction", "aborted"],
+  ["aborted reply", "aborted"],
+])("records %s and reports %s for an unusable revision", async (failure, reason) => {
+  const f = await fixture();
+  const abort = new AbortController();
+  try {
+    await f.grow();
+    f.completeSimple.mockImplementationOnce(async () => {
+      if (failure === "abort before correction") abort.abort();
+      return answer("Fictional omission.");
+    }).mockImplementationOnce(async (_model, _context, options) => {
+      if (failure === "provider throws") throw new Error("Fictional provider error");
+      if (failure === "abort during correction") {
+        abort.abort();
+        expect(options.signal.aborted).toBe(true);
+      }
+      if (failure === "provider error reply") return { ...answer(history), stopReason: "error", errorMessage: "Fictional provider error" };
+      if (failure === "truncated reply") return { ...answer(history), stopReason: "length" };
+      if (failure === "aborted reply") return { ...answer(history), stopReason: "aborted" };
+      return answer(failure === "over byte limit" ? "雪".repeat(350_000) : failure === "empty reply" ? " \n " : history);
+    });
+    const result = await f.compact("proactive", abort.signal);
+    expect(result.applied).toBe(!abort.signal.aborted);
+    expect(f.completeSimple).toHaveBeenCalledTimes(failure === "abort before correction" ? 1 : 2);
+    const event = f.events.at(-1);
+    if (!abort.signal.aborted) expect(event).toMatchObject({ type: "context_compaction", status: "succeeded", reason: "protected_tuples_missing",
+      accounting: { preservation: { missingTupleCount: 1, bypassReason: "protected_tuples_missing", refusalReason: null } } });
+    expect(event.accounting.preservation.revision).toEqual({ status: "rejected", reason, ...(reason === "over_length" ? { summaryBytes: 1_050_000 } : {}) });
+    const checkpoints = (await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction");
+    expect(checkpoints).toHaveLength(abort.signal.aborted ? 1 : 2);
+    if (!abort.signal.aborted) expect(checkpoints.at(-1).summary).toBe("Fictional omission.");
+  } finally { await f.close(); }
+});

@@ -146,7 +146,10 @@ function hookHarness({ sourceMessages = reducibleMessages(), summary = "short su
   };
 }
 
-function freshRunState(session: ReturnType<typeof fakeSession>, { policy }: { policy?: Policy } = {}) {
+function freshRunState(session: {
+  getEntries: () => Promise<readonly unknown[]>;
+  buildContext: () => Promise<{ messages: readonly unknown[] }>;
+}, { policy }: { policy?: Policy } = {}) {
   return {
     session,
     sessionBaselineCount: 0,
@@ -546,10 +549,41 @@ describe("runProactiveCompaction — trigger math", () => {
     });
   });
 
+  it("does not trigger after a successful cut with stale usage in its retained tail", async () => {
+    const beforeCut = assistantMessage("Fictional retained answer.");
+    beforeCut.usage = { ...beforeCut.usage, totalTokens: 530_000, input: 529_900, output: 100 };
+    const summary = "Fictional compacted inventory.";
+    const entries: (Omit<FixtureEntry, "parentId"> | { type: "compaction"; id: string; checkpoint: { summaryMessage: { role: string; summary: string } }; retainedTail: FixtureMessage[] })[] = [
+      { type: "message", id: "before", message: beforeCut },
+      { type: "compaction", id: "cut", checkpoint: { summaryMessage: { role: "compactionSummary", summary } }, retainedTail: [beforeCut] },
+    ];
+    const session = { getEntries: async () => entries, buildContext: async () => ({ messages: buildHarnessSessionContext(entries) }) };
+    const livePolicy = { ...policy(), contextWindow: 1_000_000, triggerTokens: 500_000 };
+    const runState = freshRunState(session, { policy: livePolicy });
+    const harness = { waitForIdle: vi.fn(), compact: vi.fn() };
+    const onEvent = vi.fn();
+    await runProactiveCompaction(runState, { harness, systemPrompt: "Fictional rules", options: {}, tools: [],
+      promptText: "Continue the inventory.", reference: "faux:m", onEvent, runtimeWarnings: [] });
+    expect(runState.compaction.diagnostics).toMatchObject({ context_compaction_estimate_source: "estimate" });
+    expect(runState.compaction.diagnostics.context_request_estimate_tokens).toBeLessThan(500_000);
+    expect(harness.waitForIdle).not.toHaveBeenCalled();
+    expect(harness.compact).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(await estimateCurrentContextTokens(session, 100)).toEqual({
+      tokens: 100 + buildHarnessSessionContext(entries).reduce((sum, message) => sum + estimateTokens(message), 0), source: "estimate",
+    });
+
+    const afterCut = assistantMessage("Fictional fresh response.");
+    afterCut.usage = { ...afterCut.usage, totalTokens: 40_000, input: 39_900, output: 100 };
+    const trailing = userMessage("New fictional inventory task.");
+    entries.push({ type: "message", id: "after", message: afterCut }, { type: "message", id: "pending", message: trailing });
+    expect(await estimateCurrentContextTokens(session, 100, 25)).toEqual({ tokens: 40_000 + estimateTokens(trailing) + 25, source: "usage" });
+  });
+
   it("compacts, records diagnostics, and re-anchors the baseline when the estimate crosses the trigger", async () => {
     // Large fixed overhead pushes the estimate over triggerTokens.
     const fixture = hookHarness();
-    const runState = freshRunState(fixture.session, { policy: policy() });
+    const runState = freshRunState(fixture.session, { policy: policy({ contextWindow: 20_000 }) });
     await runProactiveCompaction(runState, {
       harness: fixture.harness, systemPrompt: "s",
       options: { compaction: {} }, // fixed overhead ON
@@ -832,7 +866,7 @@ describe("host envelopes at compaction boundaries", () => {
 });
 
 describe("terminal compaction accounting", () => {
-  it.each(["length", "empty", "aborted", "error", "throw", "no_savings", "success"])("retains operation accounting for %s and preserves context on rejection", async (mode) => {
+  it.each(["length", "empty", "aborted", "error", "throw", "no_savings", "success"])("retains operation accounting for %s and commits only usable replies", async (mode) => {
     const fixture = hookHarness();
     const original = [...fixture.messages];
     const events: CompactionEvent[] = [];
@@ -843,16 +877,17 @@ describe("terminal compaction accounting", () => {
     });
     await (tryCompact as TryCompact)(fixture.harness, { trigger: "proactive", session: fixture.session, onEvent: (event) => events.push(event), runtimeWarnings: [], fixedOverheadTokens: 321,
       policy: { keepRecentTokens: 4000, summaryMaxTokens: 2000, compactionMinSavingsTokens: mode === "no_savings" ? 500000 : 0 } });
-    expect(events.map((event) => event.status)).toEqual(["running", mode === "success" ? "succeeded" : mode === "no_savings" ? "skipped" : "failed"]);
+    const applied = mode === "success" || mode === "length";
+    expect(events.map((event) => event.status)).toEqual(["running", applied ? "succeeded" : mode === "no_savings" ? "skipped" : "failed"]);
     const terminal = events[1]!;
     expect(terminal.accounting.requests).toHaveLength(1);
     expect(terminal.accounting.requests[0]!.costUsd).toBe(mode === "throw" ? null : 0.03);
     expect(terminal.accounting.fullRequestBefore - terminal.accounting.transcriptBefore).toBe(321);
     expect(terminal.accounting.policy.summaryMaxTokens).toBe(2000);
-    expect(terminal.accounting.afterSource).toBe(mode === "success" ? "persisted" : mode === "no_savings" ? "preview" : null);
+    expect(terminal.accounting.afterSource).toBe(applied ? "persisted" : mode === "no_savings" ? "preview" : null);
     expect(JSON.stringify(events)).not.toMatch(/PRIVATE|secret|private generated/u);
-    expect(fixture.persistedCount()).toBe(mode === "success" ? 1 : 0);
-    if (mode !== "success") expect(fixture.messages).toEqual(original);
+    expect(fixture.persistedCount()).toBe(applied ? 1 : 0);
+    if (!applied) expect(fixture.messages).toEqual(original);
     expect(fixture.handlerCount()).toBe(0);
   });
 });

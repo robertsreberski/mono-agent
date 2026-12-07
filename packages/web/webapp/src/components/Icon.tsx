@@ -25,6 +25,9 @@ export type IconName =
   | "file"
   | "folder"
   | "key"
+  | "play"
+  | "pause"
+  | "mic"
   | "menu"
   | "more"
   | "new"
@@ -43,6 +46,8 @@ export type IconName =
   | "threads";
 
 const paths: Record<IconName, React.ReactNode> = {
+  play: <path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none" />,
+  pause: <><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" /><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" /></>,
   refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1" /></>,
   tag: <><path d="M3 3h7l11 11-7 7L3 10z" /><circle cx="7" cy="7" r="1" /></>,
   activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
@@ -131,6 +136,7 @@ const paths: Record<IconName, React.ReactNode> = {
     </>
   ),
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
+  mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" /></>,
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   more: <path d="M5 12h.01M12 12h.01M19 12h.01" />,
   new: <path d="M12 5v14M5 12h14" />,

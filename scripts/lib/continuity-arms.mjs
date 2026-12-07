@@ -40,8 +40,8 @@ const runtime = (patch) => Object.freeze({ runtime: Object.freeze(patch) });
 export const CONTINUITY_OFF = runtime({ session: { continuity: { enabled: false } } });
 export const CONTINUITY_ON = runtime({ session: { continuity: { enabled: true, packEnabled: false } } });
 export const CONTINUITY_PACK_ON = runtime({ session: { continuity: { enabled: true, packEnabled: true } } });
-export const CONVERSATION_HISTORY_TOOL = "ConversationHistory";
-/** The reader may call only ConversationHistory: no built-in tools, as in every other probe. */
+export const CONVERSATION_HISTORY_TOOL = "History";
+/** The reader may call only History: no built-in tools, as in every other probe. */
 const HISTORY_TOOL_ONLY = Object.freeze({ tools: Object.freeze({ allowedTools: Object.freeze([CONVERSATION_HISTORY_TOOL]) }) });
 
 export const ARMS = Object.freeze([
@@ -109,7 +109,7 @@ export const ARMS = Object.freeze([
   }),
   // Planned continuity-state arms (B children). Patches and evidence are the
   // intended contract; they stay unavailable until the production feature lands.
-  // B1 (#1337): durable retained evidence plus the read-only ConversationHistory
+  // B1 (#1337): durable retained evidence plus the read-only History
   // tool. Nothing is injected; any gain depends on the reader calling the tool.
   // The sidecar pins its absolute artifact root, so these arms fork in place
   // (restore the snapshot at the checkpoint's own path, probe in a fresh process)
@@ -117,7 +117,7 @@ export const ARMS = Object.freeze([
   Object.freeze({
     id: "continuity-store",
     label: "(g) continuity store (B1)",
-    description: "As cold-rebuild (history bound to the alternate model, probe on the reader through the default model-change reseed), with runtime.session.continuity enabled throughout and ConversationHistory offered to the reader.",
+    description: "As cold-rebuild (history bound to the alternate model, probe on the reader through the default model-change reseed), with runtime.session.continuity enabled throughout and History offered to the reader.",
     available: true, sessionConfig: CONTINUITY_ON, fork: "in-place", families: ["original", "long"],
     replayBinding: "alternate", midCheckpoint: null, restart: false,
     probeConfig: HISTORY_TOOL_ONLY,
@@ -137,7 +137,7 @@ export const ARMS = Object.freeze([
   Object.freeze({
     id: "continuity-store-compaction",
     label: "(h) continuity store + one compaction (B1)",
-    description: "As compaction-1 (native session, smallest proactive trigger at the probe), with runtime.session.continuity enabled throughout and ConversationHistory offered to the reader.",
+    description: "As compaction-1 (native session, smallest proactive trigger at the probe), with runtime.session.continuity enabled throughout and History offered to the reader.",
     available: true, sessionConfig: CONTINUITY_ON, fork: "in-place", families: ["original", "long"],
     replayBinding: "reader", midCheckpoint: null, restart: false,
     probeConfig: Object.freeze({ ...HISTORY_TOOL_ONLY, runtime: Object.freeze({ compaction: SMALL_PROACTIVE_COMPACTION }) }),
@@ -148,7 +148,7 @@ export const ARMS = Object.freeze([
   ...["continuity-pack-cold", "continuity-pack-boundary"].map(id => Object.freeze({
     id,
     label: id === "continuity-pack-cold" ? "(i) deterministic cold continuity pack" : "(B) cold continuity pack (boundary alias)",
-    description: "As continuity-store and cold-rebuild: alternate binding, reader model_change, no compaction. Default-on deterministic pack from retained v3 records, with ConversationHistory offered; no paid upkeep.",
+    description: "As continuity-store and cold-rebuild: alternate binding, reader model_change, no compaction. Default-on deterministic pack from retained v3 records, with History offered; no paid upkeep.",
     available: true, sessionConfig: CONTINUITY_PACK_ON, fork: "in-place", families: ["original", "long"],
     replayBinding: "alternate", midCheckpoint: null, restart: false,
     probeConfig: HISTORY_TOOL_ONLY,
@@ -178,6 +178,18 @@ export const ARMS = Object.freeze([
   }),
 ]);
 
+// Kept outside ARMS so recall-only arm inventories and defaults remain byte-identical.
+export const NATIVE_LOOKUP_ARM = Object.freeze({
+  id: "native-lookup", label: "Full native context + retained lookup (no pack)",
+  description: "Native reader binding, retained capture and retrieval; no compaction, pack, ledger or upkeep.",
+  available: true, sessionConfig: CONTINUITY_ON, fork: "in-place", families: ["original", "long"],
+  replayBinding: "reader", midCheckpoint: null, restart: false,
+  probeConfig: Object.freeze(mergePatch(HISTORY_TOOL_ONLY, runtime({ compaction: { enabled: false, maxInputTokens: 0 } }))),
+  expect: Object.freeze({ probeBoundary: null, probeCompactions: 0, midCompactions: 0,
+    evidence: ["continuity_records_retained", "conversation_history_offered", "store_healthy", "no_pack_injected"] }),
+  pressure: Object.freeze([{ metric: "probeInputTokens", min: 150_000 }]),
+});
+
 export const ARM_IDS = Object.freeze(ARMS.map((arm) => arm.id));
 export const AVAILABLE_ARM_IDS = Object.freeze(ARMS.filter((arm) => arm.available).map((arm) => arm.id));
 /** The four arms of the original (#1334) plan, kept for comparability reruns. */
@@ -189,7 +201,7 @@ export const DEFAULT_ARMS = Object.freeze({
 });
 
 export function armById(id) {
-  const arm = ARMS.find((candidate) => candidate.id === id);
+  const arm = [...ARMS, NATIVE_LOOKUP_ARM].find((candidate) => candidate.id === id);
   if (arm === undefined) throw new Error("unknown_arm");
   return arm;
 }
@@ -209,7 +221,8 @@ export function assertRunnableArms(ids, families) {
  * repeat-specific. Arms never share a checkpoint: probes forked from one share a
  * provider session identity and are therefore never run concurrently.
  */
-export function checkpointKey(arm, repeat) {
+export function checkpointKey(arm, repeat, probeMode) {
+  if (probeMode === "lookup-allowed-v3") return `lookup-v3-${checkpointKey(arm, repeat)}`;
   return arm.ledgerUpkeep ? `ledger-${arm.id}-r${repeat}` : arm.midCheckpoint === null ? `scripted-${arm.id}` : `mid-${arm.id}-r${repeat}`;
 }
 
@@ -236,7 +249,7 @@ export function verifyBoundary(expected, observed) {
     if (matching.length !== 1 || replays.length !== 1) reasons.push(`expected_one_${expected.boundary}_got_${replays.length}`);
   }
   // The boundary under test is the pre-turn compaction. A mid-run compaction can
-  // only follow a tool round (ConversationHistory arms) and is reported, not counted.
+  // only follow a tool round (History arms) and is reported, not counted.
   const preTurn = observed.compactions.filter((row) => row.midRun !== true);
   const succeeded = preTurn.filter((row) => row.status === "succeeded").length;
   const failed = preTurn.filter((row) => !["running", "succeeded"].includes(row.status)).length;
@@ -246,12 +259,19 @@ export function verifyBoundary(expected, observed) {
   return { verified: reasons.length === 0, reasons };
 }
 
+/** A zero-entry ledger still receives deterministic pack evidence. Section
+ * attribution changes do not turn injected owner/tool evidence into absence. */
+export function hasPackEvidence(pack) {
+  return ["ownerEntries", "toolEntries", "summaryEntries", "evidenceEntries"]
+    .some(key => Number.isInteger(pack?.[key]) && pack[key] > 0);
+}
+
 /**
  * Store-arm evidence: the replay retained records, the reader was offered
- * ConversationHistory, and nothing degraded the store. A degraded store makes
+ * History, and nothing degraded the store. A degraded store makes
  * the sample invalid (excluded), never a scored miss.
  */
-export function verifyStore(arm, { checkpointContinuity, observed }) {
+export function verifyStore(arm, { checkpointContinuity, observed, expectedLedgerEntries }) {
   if (!arm.expect.evidence?.includes("store_healthy")) return { applicable: false, healthy: true, reasons: [] };
   const reasons = [];
   if (!checkpointContinuity || !(checkpointContinuity.records > 0)) reasons.push("no_retained_records");
@@ -259,6 +279,7 @@ export function verifyStore(arm, { checkpointContinuity, observed }) {
   if (!observed.toolsOffered?.includes(CONVERSATION_HISTORY_TOOL)) reasons.push("conversation_history_not_offered");
   if ((observed.historyWarnings ?? 0) > 0) reasons.push(`tool_history_warnings:${observed.historyWarnings}`);
   if ((observed.conversationHistory?.unavailable ?? 0) > 0) reasons.push(`conversation_history_unavailable:${observed.conversationHistory.unavailable}`);
+  if (arm.expect.evidence.includes("no_pack_injected") && (observed.continuityPacks?.length || observed.offlineProviderPackCounts?.some(count => count > 0))) reasons.push("unexpected_pack_injected");
   if (arm.expect.evidence.includes("continuity_pack_injected")) {
     const packs = observed.continuityPacks ?? [];
     const pack = packs[0];
@@ -266,7 +287,8 @@ export function verifyStore(arm, { checkpointContinuity, observed }) {
       || !(pack.ownerEntries + pack.toolEntries + pack.summaryEntries + pack.evidenceEntries + (pack.ledgerEntries ?? 0) > 0)) reasons.push("continuity_pack_not_injected");
     if (pack && !["none", "overflow", "snapshot_bounds"].includes(pack.degradedReason)) reasons.push(`continuity_pack_degraded:${pack.degradedReason}`);
   }
-  if (arm.expect.evidence.includes("ledger_injected") && !(observed.continuityPacks?.[0]?.ledgerEntries > 0)) reasons.push("ledger_not_injected");
+  if (arm.expect.evidence.includes("ledger_injected") && !(observed.continuityPacks?.[0]?.ledgerEntries > 0)
+    && !(expectedLedgerEntries === 0 && observed.continuityPacks?.[0]?.ledgerEntries === 0 && hasPackEvidence(observed.continuityPacks?.[0]))) reasons.push("ledger_not_injected");
   return { applicable: true, healthy: reasons.length === 0, reasons };
 }
 
@@ -295,3 +317,12 @@ export function verifyPressure(arm, family, metrics) {
   }
   return { applicable: true, verified: reasons.length === 0, reasons };
 }
+
+// Separate E2 variants: leave the original recall inventories and defaults unchanged.
+export const E2_PROOF_PRESSURE_ARMS = Object.freeze(["ceiling", "restart-switch-compact"].map(id => Object.freeze({
+  ...armById(id), id: id === "ceiling" ? "continuity-pack-ceiling" : "continuity-pack-restart",
+  sessionConfig: CONTINUITY_PACK_ON, probeConfig: HISTORY_TOOL_ONLY, fork: "in-place",
+  expect: Object.freeze({ probeBoundary: id === "ceiling" ? null : "model_change", setupCompactions: 1, probeCompactions: 0, midCompactions: 0 }),
+  pressure: Object.freeze([{ metric: "compactionTokensBefore", min: DEFAULT_MAX_INPUT_TOKENS }]),
+  description: "E2 shipping 200k setup compaction followed by retained lookup; the restart variant also changes models in a fresh fixture process.",
+})));

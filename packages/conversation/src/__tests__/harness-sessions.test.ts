@@ -23,6 +23,7 @@ import {
 import type { ConversationHistoryStore } from "../index.js";
 import type { ConversationHarnessSessionOptions } from "../harness/contracts.js";
 import type { SkillsCache } from "../skills/index.js";
+import { HistoryOwnerBusyError } from "../history/canonical/claims.js";
 
 const tempDirs: string[] = [];
 const model = { sdk: "pi", provider: "openai-codex", model: "gpt-5.5", reference: "pi:openai-codex:gpt-5.5" } as const;
@@ -203,6 +204,7 @@ async function manualFixture(options: {
   readonly seedHistory?: boolean;
   readonly defaultPrivateEndpoint?: boolean;
   readonly withContext1M?: boolean;
+  readonly context1MOnlyInHook?: boolean;
 } = {}) {
   const identityPath = await identityFixture();
   const root = await mkdtemp(join(tmpdir(), "agent-manual-compact-"));
@@ -233,7 +235,7 @@ async function manualFixture(options: {
   const makeHarness = () => createConversationHarness({ identityPath, runtime: fake.runtime, model, historyStore,
     session, sessionsRoot: join(root, "pi"), runtimeOptionsForRequest,
     ...(options.withContext1M ? {
-      runtimeOptions: { context1MModels: { [`${model.provider}:${model.model}`]: true } },
+      ...(options.context1MOnlyInHook ? {} : { runtimeOptions: { context1MModels: { [`${model.provider}:${model.model}`]: true } } }),
       runtimeOptionsForManualCompaction: async (modelKey: string, context1M?: boolean) => ({ context1MModels: { [modelKey]: context1M ?? true } }),
     } : {}),
     ...(options.defaultPrivateEndpoint ? {
@@ -256,6 +258,18 @@ describe("ConversationHarness manual compaction", () => {
     expect(outcome).not.toHaveProperty("unexpected");
     await harness.run(request("manual", "next"));
     expect(fake.calls[1]?.options.sessionId).not.toBe(fake.calls[0]?.options.sessionId);
+  });
+
+  it("keeps failed diagnostics even when no usage was returned", async () => {
+    const { makeHarness } = await manualFixture({ run: async (_prompt, options) => ({ providerSessionId: options.sessionId,
+      manualCompaction: { status: "failed", trigger: "manual", operationId: "fictional", reason: "provider_overloaded", httpStatus: 529 } }) as unknown as RuntimeResult });
+    await expect(makeHarness().compactConversation!("manual")).resolves.toMatchObject({ status: "failed", reason: "provider_overloaded", httpStatus: 529 });
+  });
+
+  it("resolves the primary model's manual policy hook even without a web override", async () => {
+    const { fake, makeHarness } = await manualFixture({ withContext1M: true, context1MOnlyInHook: true });
+    await expect(makeHarness().compactConversation!("manual")).resolves.toMatchObject({ status: "succeeded" });
+    expect(fake.calls[0]?.options.context1MModels).toEqual({ [`${model.provider}:${model.model}`]: true });
   });
 
   it("passes explicit false through the manual policy hook even on the configured primary", async () => {
@@ -361,10 +375,9 @@ describe("ConversationHarness manual compaction", () => {
       const sessionId = fake.calls[0]?.options.sessionId as string;
       const before = await historyStore.load("manual");
       failNextCommit.armed = failure === "commit";
-      const error = await harness.compactConversation!("manual").catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(ConversationHarnessError);
-      expect(error).toMatchObject({ failureKind: "compaction_failed" });
-      expect(String((error as Error).message)).not.toContain("PRIVATE");
+      const outcome = await harness.compactConversation!("manual");
+      expect(outcome).toMatchObject({ status: "failed", reason: failure === "sync" ? "session_unavailable" : failure === "commit" ? "commit_failed" : "internal_error" });
+      expect(JSON.stringify(outcome)).not.toContain("PRIVATE");
       expect(fake.invalidatedSessions).toContain(sessionId);
       expect(await historyStore.load("manual")).toEqual(before);
       await harness.run(request("manual", "next"));
@@ -453,11 +466,11 @@ describe("ConversationHarness manual compaction", () => {
     await harness.run(request("manual", "first"));
     const sessionId = fake.calls[0]?.options.sessionId as string;
     const before = await historyStore.load("manual");
-    const pending = harness.compactConversation!("manual").catch((error: unknown) => error);
+    const pending = expect(harness.compactConversation!("manual")).resolves.toMatchObject({ status: "failed", reason: "cancelled" });
     await vi.waitFor(() => { expect(fake.calls).toHaveLength(2); });
     await harness.dispose!();
     expect(seenSignal?.aborted).toBe(true);
-    expect(await pending).toMatchObject({ failureKind: "compaction_failed" });
+    await pending;
     expect(fake.invalidatedSessions).toContain(sessionId);
     expect(await historyStore.load("manual")).toEqual(before);
     const next = makeHarness();
@@ -483,7 +496,7 @@ describe("ConversationHarness manual compaction", () => {
     const pending = harness.compactConversation!("manual", undefined, controller.signal);
     await vi.waitFor(() => expect(fake.calls).toHaveLength(2));
     controller.abort();
-    await expect(pending).rejects.toMatchObject({ failureKind: "compaction_failed" });
+    await expect(pending).resolves.toMatchObject({ status: "failed", reason: "cancelled" });
     expect(seenSignal?.aborted).toBe(true);
     expect(await historyStore.load("manual")).toEqual(history);
     await expect(harness.compactConversation!("manual")).resolves.toMatchObject({ status: "succeeded" });
@@ -1429,6 +1442,43 @@ describe("ConversationHarness continuous sessions", () => {
     expect(fake.calls[2]?.options.sessionId).toBeUndefined();
     expect(JSON.stringify(fake.calls[2]?.options.messages)).toContain(HISTORY_MARKER);
     expect(fake.disposedSessions).toContain("ps-next");
+  });
+
+  it.each(["thrown", "result"] as const)("reports %s native journal contention without sessionless replay", async (mode) => {
+    const identityPath = await identityFixture();
+    const fake = createSessionFakeRuntime(async (_prompt, options) => {
+      if (options.sessionId !== undefined) {
+        if (mode === "thrown") throw Object.assign(new Error("Native journal catalogue ownership is busy"), {
+          code: "ERR_HARNESS_WRITER_BUSY", retryable: true,
+        });
+        return { failureKind: "native_journal_busy", error: "Native journal ownership is busy; please retry shortly.",
+          retryable: true, errorDetails: { code: "ERR_HARNESS_WRITER_BUSY", retryable: true } };
+      }
+      return { text: "Fictional answer", providerSessionId: "fictional-session" };
+    });
+    const harness = createConversationHarness({ identityPath, runtime: fake.runtime, model, session });
+    await harness.run(request("fictional-contention"));
+    const result = await harness.run(request("fictional-contention", "Fictional follow-up"));
+    expect(result.failure).toMatchObject({ kind: "native_journal_busy", message: expect.stringContaining("retry shortly"),
+      details: { code: "ERR_HARNESS_WRITER_BUSY", retryable: true } });
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[1]?.options.sessionId).toBe("fictional-session");
+  });
+
+  it.each([
+    ["history owner", new HistoryOwnerBusyError("Fictional history owner busy")],
+    ["session", Object.assign(new Error("Harness session is already open"), { code: "ERR_HARNESS_WRITER_BUSY" })],
+    ["native journal", Object.assign(new Error("Native journal catalogue ownership is busy"), { code: "ERR_HARNESS_WRITER_BUSY" })],
+  ])("uses neutral retry guidance for thrown %s contention before runtime dispatch", async (_resource, error) => {
+    const identityPath = await identityFixture();
+    const fake = createSessionFakeRuntime(async () => ({ text: "Must not dispatch" }));
+    const harness = createConversationHarness({ identityPath, runtime: fake.runtime, model,
+      runtimeOptionsForRequest: () => { throw error; } });
+    const result = await harness.run(request("fictional-storage-contention"));
+    expect(result.failure).toEqual({ kind: "native_journal_busy",
+      message: "Conversation storage is busy; please retry shortly.",
+      details: { code: "ERR_HARNESS_WRITER_BUSY", retryable: true } });
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("does not retry and invalidates a resumed provider attempt that throws without session failure details", async () => {

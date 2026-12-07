@@ -3,21 +3,27 @@ import type { Server } from "node:http";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { appOwnedMcpServerSpec } from "./app-owned-tool-policy.js";
 import { createLoopbackMcpEndpoint } from "./loopback-transport.js";
+import { markReplyPresentationServer } from "./reply-presentation.js";
+import { HISTORY_MCP_TOOL_NAME, HISTORY_TOOL_NAME } from "../request-tools/history-policy.js";
 import type { RuntimeOptionsExtension } from "../composition/runtime-option-extensions.js";
 
 /** Pi bounds MCP text content at 12,000 characters; leave framing headroom. */
 const REQUEST_SCOPED_MCP_MODEL_TEXT_MAX_CHARS = 10_000;
 const REQUEST_SCOPED_MCP_MAX_CURSOR_BYTES = 2_048;
-const REQUEST_SCOPED_MCP_NESTED_RESULT_OMISSION =
+export const REQUEST_SCOPED_MCP_NESTED_RESULT_OMISSION =
   "[nested history-tool result omitted; inspect the referenced record directly]";
 
 interface RequestScopedMcpEndpointOptions {
   readonly serverName: string;
   readonly startingMessage: string;
+  readonly replyPresentation?: true;
   /** A fresh server is required for every SDK-dispatched stateless HTTP request. */
   readonly createServer: (input: Parameters<RuntimeOptionsExtension>[0]) => McpServer;
   readonly onUnavailable?: (error: unknown) => void;
+  /** Frozen per-request policy aliases, shared with runtime advertising. */
+  readonly historyScopes?: Readonly<{ said: boolean; tools: boolean; runs: boolean }>;
   /** Optional code-only refusal before SDK input diagnostics; advertised schemas stay strict. */
   readonly toolCallError?: (tool: string, args: unknown) => string | undefined;
   /** Test seam for simulating loopback startup failure. */
@@ -38,8 +44,10 @@ export function createRequestScopedMcpRuntimeExtension(options: RequestScopedMcp
         ...(options.toolCallError === undefined ? {} : { toolCallError: options.toolCallError }),
         ...(options.listen === undefined ? {} : { listen: options.listen }),
       });
+      const spec = appOwnedMcpServerSpec(options.serverName, { type: "http", url: endpoint.url }, options.historyScopes);
+      if (options.replyPresentation) markReplyPresentationServer(spec);
       return {
-        runtimeOptions: { mcpServers: { [options.serverName]: { type: "http", url: endpoint.url } } },
+        runtimeOptions: { mcpServers: { [options.serverName]: spec } },
         cleanup: endpoint.close,
       };
     } catch (error) {
@@ -75,6 +83,11 @@ export function requestScopedNestedResult(
     : value;
 }
 
+/** Exact current History identity; the bare name needs positive host provenance. */
+export function isAppOwnedHistoryResult(toolName: string, appOwnedHistory: boolean): boolean {
+  return toolName === HISTORY_MCP_TOOL_NAME || (appOwnedHistory && toolName === HISTORY_TOOL_NAME);
+}
+
 export function splitRequestScopedModelText(
   section: string,
 ): Array<{ readonly type: "text"; readonly text: string }> {
@@ -88,7 +101,7 @@ export function splitRequestScopedModelText(
   }));
 }
 
-/** Unsigned cursor, matching RunHistory: structure + binding digest provide validation. */
+/** Unsigned cursor, matching History runs: structure + binding digest provide validation. */
 export function encodeRequestScopedCursor(value: Readonly<Record<string, unknown>>): string {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 }

@@ -1,3 +1,6 @@
+import { manualCompactionDiagnostic } from "@mono-agent/contracts";
+import { renderToolHistoryProjection } from "../tool-history/projection.js";
+import { withUpkeepAccounting } from "@mono-agent/observability";
 import { createContinuityPackSupplier } from "../continuity/pack.js";
 import { markContinuityTurnBatch } from "../tool-history/continuity-input.js";
 import { isAgentCompactionAccounting } from "@mono-agent/contracts";
@@ -163,6 +166,10 @@ export class ConversationHarnessImpl implements ConversationHarness {
 
   constructor(options: ConversationHarnessOptions, internalOptions: ConversationHarnessInternalOptions = {}) {
     if (Object.hasOwn(options, "piSessionsRoot") || (options.runtimeOptions && Object.hasOwn(options.runtimeOptions, "piSessionsRoot"))) throw new TypeError("piSessionsRoot was renamed to sessionsRoot; use sessionsRoot instead");
+    if (Object.hasOwn(options, "defaultCore")) throw new TypeError("defaultCore was removed; History is the only history tool.");
+    for (const key of ["sessionHistoryAvailable", "conversationHistoryAvailable", "unifiedHistory"]) {
+      if (options.toolHistory && Object.hasOwn(options.toolHistory, key)) throw new TypeError(`toolHistory.${key} was removed; use appOwnedHistory and historyToolAvailabilityForRuntime with said/tools/runs scopes.`);
+    }
     validateOptions(options);
     if ((options.memoryWriteMode === "append-host-summary" || options.memoryWriteMode === "capture")
       && typeof options.memory?.persistCompletedTurn !== "function") {
@@ -209,6 +216,9 @@ export class ConversationHarnessImpl implements ConversationHarness {
    * durable session through the runtime's guarded driver without a user
    * prompt. Canonical host history stays full; only the provider revision
    * advances (synced) or the epoch rotates fail-closed (unsynced/failed).
+   * Precondition rejections precede the local operation lease. Once accepted,
+   * failures/cancellation resolve a typed outcome after ownership cleanup;
+   * resolution does not imply provider dispatch or successful compaction.
    */
   async compactConversation(
     conversationId: string,
@@ -267,6 +277,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
     let providerTurn: ConversationHistoryProviderSessionTurn | undefined;
     let prepared: PreparedHistoryAppend | undefined;
     let slotHeld = false;
+    let committing = false;
     let cleanupMode: "preserve" | "legacy-current" = "legacy-current";
     const retire = async (...handles: readonly ProviderSessionHandle[]): Promise<void> => {
       await retireRunResultSession(this.options, this.runtimeForSession, this.sessionStore,
@@ -336,8 +347,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
       // prompt in the session JSONL, the summary request uses Pi's own
       // summarization instructions, and manual mode never generates a reply.
       // A later turn supplies its real prompt as usual.
-      const endpoint = modelKey === sessionModelKey(this.options.model) && compactionOptions?.context1M === undefined
-        ? undefined : await this.options.runtimeOptionsForManualCompaction?.(modelKey, compactionOptions?.context1M);
+      const endpoint = await this.options.runtimeOptionsForManualCompaction?.(modelKey, compactionOptions?.context1M);
       if (controller.signal.aborted) throw new ConversationHarnessError("compaction_failed", "Context compaction was cancelled.");
       const manualRuntimeOptions = mergeRuntimeOptions(this.options.runtimeOptions, endpoint);
       delete manualRuntimeOptions.onSessionTurnDetached;
@@ -355,7 +365,8 @@ export class ConversationHarnessImpl implements ConversationHarness {
         model: requestedModel,
         abortSignal: controller.signal,
         messages: warm ? [] : coldReplayMessages(history,
-          loadToolHistoryProjection(this.options, conversationId, runId, history)?.text),
+          renderToolHistoryProjection(loadToolHistoryProjection(this.options, conversationId, runId, history),
+            { said: false, tools: false, runs: false })?.text),
         sessionId,
         providerSessionId: sessionId,
         sessionTurn: providerTurn.reconciliation?.descriptor ?? { kind: "host", ownerKey: this.options.toolHistory?.logicalConversationId(conversationId) ?? conversationId,
@@ -385,20 +396,23 @@ export class ConversationHarnessImpl implements ConversationHarness {
       // the live handle: retire it before the durable record rotates the epoch.
       if (!synced && providerTurn.reconciliation === undefined) await retire({ providerSessionId: sessionId, modelKey });
       if (controller.signal.aborted) throw new ConversationHarnessError("compaction_failed", "Context compaction was cancelled.");
+      committing = true;
       prepared = await providerTurn.prepareCommit([], { providerSessionSynced: synced });
       if (providerTurn.reconciliation !== undefined) synced = providerTurn.reconciliation.settlement?.nativeReusable === true;
       if (controller.signal.aborted) throw new ConversationHarnessError("compaction_failed", "Context compaction was cancelled.");
       await prepared.commit();
       providerTurn = undefined;
       if (!synced) {
-        if (outcome?.status === "failed" && outcome.accounting && isAgentCompactionAccounting(outcome.accounting)) return {
+        if (outcome?.status === "failed") return {
           status: "failed", trigger: "manual", operationId: outcome.operationId,
-          ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+          ...manualCompactionDiagnostic(outcome),
           ...(outcome.tokensBefore === undefined ? {} : { tokensBefore: outcome.tokensBefore }),
           ...(outcome.tokensAfter === undefined ? {} : { tokensAfter: outcome.tokensAfter }),
-          tokenCountsExact: outcome.tokenCountsExact === true, accounting: outcome.accounting,
+          tokenCountsExact: outcome.tokenCountsExact === true,
+          ...(isAgentCompactionAccounting(outcome.accounting) ? { accounting: outcome.accounting } : {}),
         };
-        throw new ConversationHarnessError("compaction_failed", "Context compaction failed; the session was retired safely.");
+        return { status: "failed", trigger: "manual", operationId: outcome?.operationId ?? randomUUID(),
+          reason: accepted ? "session_unavailable" : "internal_error" };
       }
       // prepareCommit(synced) publishes exactly revision + 1 (durable-history.ts),
       // matching the turn path's saveSession.
@@ -407,7 +421,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
         status: outcome!.status,
         trigger: "manual",
         operationId: outcome!.operationId,
-        ...(outcome!.reason === undefined ? {} : { reason: outcome!.reason }),
+        ...(outcome!.reason === undefined ? {} : manualCompactionDiagnostic(outcome)),
         ...(outcome!.tokensBefore === undefined ? {} : { tokensBefore: outcome!.tokensBefore }),
         ...(outcome!.tokensAfter === undefined ? {} : { tokensAfter: outcome!.tokensAfter }),
         tokenCountsExact: outcome!.tokenCountsExact === true,
@@ -426,9 +440,10 @@ export class ConversationHarnessImpl implements ConversationHarness {
         }
         if (providerTurn.reconciliation === undefined) await retire({ providerSessionId: providerTurn.providerSessionId, modelKey });
       }
-      throw error instanceof ConversationHarnessError && error.failureKind.startsWith("compaction_")
-        ? error
-        : new ConversationHarnessError("compaction_failed", "Context compaction failed; the conversation history is unchanged.");
+      return { status: "failed", trigger: "manual", operationId: randomUUID(),
+        reason: controller.signal.aborted ? "cancelled"
+          : error instanceof ConversationHarnessError && error.failureKind === "compaction_busy" ? "busy"
+            : committing ? "commit_failed" : "internal_error" };
     } finally {
       signal?.removeEventListener("abort", onExternalAbort);
       this.compactionControllers.delete(controller);
@@ -598,18 +613,19 @@ export class ConversationHarnessImpl implements ConversationHarness {
     const continuationIsolated = request.continuation !== undefined;
     const isolated = proactiveIsolated || continuationIsolated;
     const mailboxEligible = !isolated;
-    const turnContinuityCollector = new UncommittedTurnCollector(this.options.toolHistory?.continuityEnabled === true);
+    const turnContinuityCollector = new UncommittedTurnCollector(this.options.toolHistory?.continuityEnabled === true,
+      this.options.toolHistory?.appOwnedHistory === true);
     let liveInputMailbox: LiveInputMailbox | undefined;
     let liveInputCloseReason: "closed" | "failed" = "failed";
     let toolHistoryStatus: "succeeded" | "failed" | "cancelled" = "failed";
-    const recorder = this.options.recorderFactory?.({
+    const recorder = withUpkeepAccounting(this.options.recorderFactory?.({
       runId,
       conversationId: request.conversationId,
       userInput: request.userMessage,
       isolated,
       ...(runSource.source === undefined ? {} : { source: runSource.source }),
       ...(runSource.sourceDetail === undefined ? {} : { sourceDetail: runSource.sourceDetail }),
-    }) ?? new NoopRunRecorder({ runId, conversationId: request.conversationId, isolated });
+    }) ?? new NoopRunRecorder({ runId, conversationId: request.conversationId, isolated }), runId, request.conversationId);
     await recorder.start?.();
 
     try {
@@ -679,6 +695,12 @@ export class ConversationHarnessImpl implements ConversationHarness {
     let context: BuiltAgentContext | undefined;
     const emit = (event: RuntimeEventLike): void => {
       if (!turnContinuityCollector.observeRuntimeEvent(event)) return;
+      recorder.onEvent(event);
+      request.onEvent?.(event);
+    };
+    // Host reconstruction accounting survives a cancellation seal. It carries
+    // no provider/tool transcript and must not be dropped as late runtime data.
+    const emitReconstructionBoundary = (event: RuntimeEventLike): void => {
       recorder.onEvent(event);
       request.onEvent?.(event);
     };
@@ -1082,6 +1104,12 @@ export class ConversationHarnessImpl implements ConversationHarness {
       turnContinuityCollector.seal(claim.outcome);
       const publication = publishTurnContinuity();
       continuityPromise = finalizeTurnContinuity(publication);
+      // Cancellation claims from an abort listener while the owning run may
+      // still await the provider. Observe the finalizer promise immediately:
+      // handling publication alone does not handle this derived rejection.
+      // Keep both promises rejected for their existing owners; only successful
+      // publication/republish may clear the fail-closed continuity barrier.
+      void continuityPromise.catch(() => undefined);
       this.registerTurnContinuityPublication(request.conversationId, claim.outcome, publication, republishTurnContinuity);
       return true;
     };
@@ -1412,7 +1440,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
         isolated,
         ...(exclusiveCapturedHistory === undefined ? {} : { historyOverride: exclusiveCapturedHistory }),
       }, emit);
-      if (coldReason !== undefined) {
+      if (coldReason !== undefined && preparedNativeTurn !== undefined) {
         const handoff = preparedNativeTurn !== undefined && coldReason === "model_change";
         emit({ type: "session_boundary", kind: "resume_replay", context: handoff ? "handoff" : "reconstructed",
           conversationId: request.conversationId, providerSessionId: providerAttributionSessionId,
@@ -1446,7 +1474,14 @@ export class ConversationHarnessImpl implements ConversationHarness {
           isolated,
           { modelKey: requestedModelKey, runtimeForSession: this.runtimeForSession, reconciliation: p2Turn,
             continuityPack, ...(coldReason === undefined ? {} : { boundaryReason: coldReason }),
+            onContextResolved: (resolved) => {
+              context = resolved.context;
+              if (coldReason !== undefined) emitReconstructionBoundary({ type: "session_boundary", kind: "resume_replay", context: "reconstructed",
+                conversationId: request.conversationId, providerSessionId: providerAttributionSessionId,
+                reason: coldReason, ...reconstructionFacts(resolved), timestamp: this.nowIso() });
+            },
             withContinuityOwner: providerHistoryTurn?.withContinuityOwner ?? exclusiveHistoryTurn?.withContinuityOwner,
+            providerSessionEpoch: providerHistoryTurn?.providerSessionEpoch,
             prepareCompaction: providerHistoryTurn?.prepareCompaction ?? exclusiveHistoryTurn?.prepareCompaction,
             recordCompaction: providerHistoryTurn?.recordCompaction ?? exclusiveHistoryTurn?.recordCompaction,
             ...(exclusiveCapturedHistory === undefined ? {} : { detachedHistoryOverride: exclusiveCapturedHistory }),
@@ -1458,7 +1493,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
           prepared.history,
           prepared.historyOmitted,
           prepared.historyAsMessages,
-          prepared.toolHistoryProjection,
+          prepared.toolProjection,
           attachmentContext,
           continuationCapabilities,
           turnContinuityCollector,
@@ -1498,16 +1533,6 @@ export class ConversationHarnessImpl implements ConversationHarness {
           isolated,
           ...(exclusiveCapturedHistory === undefined ? {} : { historyOverride: exclusiveCapturedHistory }),
         }, emit);
-        emit({
-          type: "session_boundary",
-          kind: "resume_replay",
-          context: "reconstructed",
-          ...reconstructionFacts(prepared),
-          conversationId: request.conversationId,
-          providerSessionId: staleResumeSessionId,
-          reason: shouldRetrySessionResumeError(resumeError) ? "resume_error" : "runtime_result",
-          timestamp: this.nowIso(),
-        });
         context = prepared.context;
         throwIfCancellationOwned();
         runtimeResult = await settleRuntime(runHarnessRuntime(
@@ -1525,7 +1550,15 @@ export class ConversationHarnessImpl implements ConversationHarness {
           isolated,
           { modelKey: requestedModelKey, runtimeForSession: this.runtimeForSession, reconciliation: p2Turn,
             continuityPack, boundaryReason: shouldRetrySessionResumeError(resumeError) ? "resume_error" : "runtime_result",
+            onContextResolved: (resolved) => {
+              context = resolved.context;
+              emitReconstructionBoundary({ type: "session_boundary", kind: "resume_replay", context: "reconstructed",
+                ...reconstructionFacts(resolved), conversationId: request.conversationId,
+                providerSessionId: staleResumeSessionId,
+                reason: shouldRetrySessionResumeError(resumeError) ? "resume_error" : "runtime_result", timestamp: this.nowIso() });
+            },
             withContinuityOwner: providerHistoryTurn?.withContinuityOwner ?? exclusiveHistoryTurn?.withContinuityOwner,
+            providerSessionEpoch: providerHistoryTurn?.providerSessionEpoch,
             prepareCompaction: providerHistoryTurn?.prepareCompaction ?? exclusiveHistoryTurn?.prepareCompaction,
             recordCompaction: providerHistoryTurn?.recordCompaction ?? exclusiveHistoryTurn?.recordCompaction,
             ...(exclusiveCapturedHistory === undefined ? {} : { detachedHistoryOverride: exclusiveCapturedHistory }),
@@ -1534,7 +1567,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
           prepared.history,
           prepared.historyOmitted,
           prepared.historyAsMessages,
-          prepared.toolHistoryProjection,
+          prepared.toolProjection,
           attachmentContext,
           continuationCapabilities,
           turnContinuityCollector,

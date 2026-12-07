@@ -984,6 +984,22 @@ describe("resolveJsonMonoAgentConfig", () => {
     expect(resolveBudget(0).providers?.piNative?.piMaxRetries).toBe(0);
   });
 
+  it("validates the independent parent request outage window, preserving zero", () => {
+    const resolveBudget = (requestRetryBudgetMs?: number) => resolveJsonMonoAgentConfig({
+      cwd: "/repo", json: { runtime: { model: "anthropic:claude-haiku-5-5" }, context: { identityPath: "IDENTITY.md" },
+        providers: { piNative: requestRetryBudgetMs === undefined ? {} : { requestRetryBudgetMs } } },
+    });
+    expect(resolveBudget().providers?.piNative?.requestRetryBudgetMs).toBeUndefined();
+    for (const budget of [0, 120_000, 180_000]) {
+      const config = resolveBudget(budget);
+      expect(config.providers?.piNative?.requestRetryBudgetMs).toBe(budget);
+      expect(redactMonoAgentConfig(config).providers?.piNative?.requestRetryBudgetMs).toBe(budget);
+    }
+    for (const invalid of [-1, 180_001, 1.5, Infinity, NaN, null, true, "bad"]) {
+      expect(() => resolveBudget(invalid as number)).toThrowError(expect.objectContaining({ code: "invalid_json" }));
+    }
+  });
+
   it("rejects an invalid pi transport", () => {
     expect(() =>
       resolveJsonMonoAgentConfig({
@@ -4627,5 +4643,19 @@ describe("dated conversation evidence opt-in", () => {
       expect(() => resolve({ ...bujo, tools: { conversationSearch } } as unknown as MonoAgentConfigJson))
         .toThrowError(expect.objectContaining({ code: "invalid_json", message: "conversation_search_invalid_config" }));
     }
+  });
+});
+
+describe("cross-conversation read opt-in", () => {
+  const resolve = (json: MonoAgentConfigJson) => resolveJsonMonoAgentConfig({ cwd: "/fixture", json });
+  it("preserves absent and explicit false while allowing explicit opt-in independently of memory", () => {
+    const baseline = resolve(baseJson);
+    expect(baseline.tools.conversationRead).toBeUndefined();
+    expect(resolve({ ...baseJson, tools: { conversationRead: {} } })).toEqual(baseline);
+    expect(resolve({ ...baseJson, tools: { conversationRead: { enabled: false } } })).toEqual(baseline);
+    expect(resolve({ ...baseJson, tools: { conversationRead: { enabled: true } } }).tools.conversationRead).toEqual({ enabled: true });
+  });
+  it.each([null, true, [], "true", { enabled: null }, { enabled: "true" }, { enabled: true, extra: true }])("rejects malformed configuration %j", (conversationRead) => {
+    expect(() => resolve({ ...baseJson, tools: { conversationRead } } as MonoAgentConfigJson)).toThrow(/conversation_read_invalid_config/u);
   });
 });

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveActiveMemoryDbPath, safeRebuildMemoryIndex } from "@mono-agent/memory/bujo";
 
 import { runCli } from "../cli.js";
+import * as startupRefusal from "../service/launchd/launchd-snapshot-refusal.js";
 
 let dir: string;
 let previousCwd: string;
@@ -116,6 +117,29 @@ async function closedLoopbackBaseUrl(): Promise<string> {
 }
 
 describe("runCli doctor runtime provenance", () => {
+  it.skipIf(process.platform !== "darwin").each(["snapshot-refused", "runtime-proof-refused"] as const)("makes validate and doctor fail visibly on a durable %s record", async (reason) => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Identity\n", "utf8");
+    const configPath = await writeConsumerConfig(dir, "mono-agent.config.json", {
+      runtime: { model: "openai-codex:gpt-5.6-terra" },
+      context: { identityPath: "./IDENTITY.md" },
+      providers: { piAuthPath: join(dir, "missing-auth.json") },
+    });
+    const refusal = vi.spyOn(startupRefusal, "readLaunchdStartupRefusal").mockResolvedValue(reason);
+    process.chdir(dir);
+    try {
+      const json = await captureRunCli(["validate", "--json", "--config", configPath]);
+      expect(json.code).toBe(1);
+      expect(JSON.parse(json.stdout)).toMatchObject({
+        ok: false, structurallyValid: false, operationallyReady: false,
+        sections: expect.arrayContaining([expect.objectContaining({ id: "managed-runtime-launch", status: "error" })]),
+      });
+      const text = await captureRunCli(["doctor", "--config", configPath]);
+      expect(text.code).toBe(1);
+      expect(text.stdout).toContain(reason === "snapshot-refused" ? startupRefusal.SNAPSHOT_REFUSAL_MESSAGE : "refused its finalized runtime proof");
+      expect(text.stdout).toContain(reason === "snapshot-refused" ? "mono-agent restart" : "mono-agent restart --config");
+    } finally { refusal.mockRestore(); }
+  });
+
   it("renders the unmanaged provenance of the CLI producing the report", async () => {
     await writeFile(join(dir, "IDENTITY.md"), "# Identity\n", "utf8");
     await writeConsumerConfig(dir, "mono-agent.config.json", {
@@ -187,7 +211,7 @@ describe("runCli validate --consumer", () => {
   it.each(["validate", "config"])("keeps %s --json stderr clean with deprecated monitors configuration", async (command) => {
     await writeFile(join(dir, "IDENTITY.md"), "# Identity\n", "utf8");
     await writeConsumerConfig(dir, "mono-agent.config.json", {
-      runtime: { model: "openai-codex:gpt-5.5" },
+      runtime: { model: "openai-codex:gpt-6.1-terra" },
       context: { identityPath: "./IDENTITY.md" },
       monitors: { enabled: true, unknownNestedKey: { ignored: true } },
     });
@@ -207,10 +231,10 @@ describe("runCli validate --consumer", () => {
     await mkdir(invocationDir, { recursive: true });
     await mkdir(consumerDir, { recursive: true });
     await writeFile(join(invocationDir, ".env"), "MONO_AGENT_MODEL=not-a-valid-model\n", "utf8");
-    await writeFile(join(consumerDir, ".env"), "MONO_AGENT_MODEL=openai-codex:gpt-5.5\n", "utf8");
+    await writeFile(join(consumerDir, ".env"), "MONO_AGENT_MODEL=openai-codex:gpt-6.1-terra\n", "utf8");
     await writeFile(join(consumerDir, "IDENTITY.md"), "# Consumer\n", "utf8");
     await writeConsumerConfig(consumerDir, "mono-agent.config.json", {
-      runtime: { model: "openai-codex:gpt-5.5" },
+      runtime: { model: "openai-codex:gpt-6.1-terra" },
       context: { identityPath: "./IDENTITY.md" },
     });
 
@@ -221,7 +245,7 @@ describe("runCli validate --consumer", () => {
     expect(result.code).toBe(0);
     expect(process.cwd()).toBe(invocationDir);
     expect(result.stdout).toContain(`Loaded ${join(consumerDir, "mono-agent.config.json")}.`);
-    expect(result.stdout).toContain("Primary model openai-codex:gpt-5.5");
+    expect(result.stdout).toContain("Primary model openai-codex:gpt-6.1-terra");
     expect(result.stderr).toBe("");
   });
 
@@ -230,10 +254,10 @@ describe("runCli validate --consumer", () => {
     const consumerDir = join(dir, "consumer");
     await mkdir(invocationDir, { recursive: true });
     await mkdir(consumerDir, { recursive: true });
-    await writeFile(join(consumerDir, ".env"), "MONO_AGENT_MODEL=openai-codex:gpt-5.5\n", "utf8");
+    await writeFile(join(consumerDir, ".env"), "MONO_AGENT_MODEL=openai-codex:gpt-6.1-terra\n", "utf8");
     await writeFile(join(consumerDir, "IDENTITY.alt.md"), "# Consumer\n", "utf8");
     const configPath = await writeConsumerConfig(consumerDir, "alternate.config.json", {
-      runtime: { model: "openai-codex:gpt-5.5" },
+      runtime: { model: "openai-codex:gpt-6.1-terra" },
       context: { identityPath: "./IDENTITY.alt.md" },
     });
 
@@ -254,7 +278,7 @@ describe("runCli validate --consumer", () => {
     await mkdir(consumerDir, { recursive: true });
     await writeFile(join(consumerDir, "IDENTITY.md"), "# Consumer\n", "utf8");
     await writeConsumerConfig(consumerDir, "mono-agent.config.json", {
-      runtime: { model: "openai-codex:gpt-5.5" },
+      runtime: { model: "openai-codex:gpt-6.1-terra" },
       context: { identityPath: "./IDENTITY.md" },
       memory: {
         mode: "lite",
@@ -282,7 +306,7 @@ describe("runCli validate --consumer", () => {
     await writeFile(activeDatabase, privateSentinel, "utf8");
     await writeFile(join(dir, "IDENTITY.md"), "# Identity\n", "utf8");
     await writeConsumerConfig(dir, "mono-agent.config.json", {
-      runtime: { model: "openai-codex:gpt-5.5" },
+      runtime: { model: "openai-codex:gpt-6.1-terra" },
       context: { identityPath: "./IDENTITY.md" },
       memory: {
         mode: "journal",

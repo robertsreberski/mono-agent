@@ -5,6 +5,8 @@ import type {
   CreateAttachment,
   PendingAttachment,
 } from "@assistant-ui/react";
+import { noteRecordingDuration, recordingDuration } from "./recording-metadata";
+import { VOICE_MAX_BYTES } from "./voice-recorder";
 import { api, uploadContent } from "./api";
 import type { UploadLimits, WebAttachment } from "./types";
 
@@ -88,8 +90,8 @@ const attachmentType = (contentType: string) =>
   contentType.startsWith("image/") ? ("image" as const) : ("document" as const);
 
 export class WebUploadAttachmentAdapter implements AttachmentAdapter {
-  readonly accept: string;
-  private readonly limits: UploadLimits;
+  accept = "";
+  private limits: UploadLimits;
   private readonly uploads = new Map<string, WebAttachment>();
   private readonly activeSizes = new Map<string, number>();
   private readonly transfers = new Map<
@@ -101,10 +103,111 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
   private readonly recovering = new Set<string>();
   private readonly files = new Map<string, File>();
   private readonly recoveryFiles = new WeakMap<File, string>();
+  private readonly recorded = new WeakSet<File>();
+  private readonly recordingSignals = new WeakMap<File, AbortSignal>();
+  private readonly recordings = new Map<string, { readonly file: File; text?: string }>();
+
+  registerRecording(file: File, signal?: AbortSignal): void {
+    this.recorded.add(file);
+    if (signal) this.recordingSignals.set(file, signal);
+  }
+  hasRecordings(attachments: readonly { id: string }[]): boolean { return attachments.some(({ id }) => this.recordings.has(id)); }
+  hasIncompleteRecording(attachments: readonly { file?: File; status: { type: string } }[]): boolean {
+    return attachments.some((item) => item.status.type === "incomplete" && item.file !== undefined && this.recorded.has(item.file));
+  }
+  recordingBudget(attachments: readonly { id: string; file?: File }[] = []): number {
+    // Failed chips still own browser bytes, even after their staged reservation
+    // is released. Include them so repeated failed recordings remain bounded.
+    const extra = attachments.filter(({ id }) => !this.activeSizes.has(id) && !this.sending.has(id) && !this.recovering.has(id));
+    if (this.activeSizes.size + extra.length >= this.limits.maxFilesPerTurn) return 0;
+    const used = [...this.activeSizes.values()].reduce((sum, size) => sum + size, 0)
+      + extra.reduce((sum, item) => sum + (item.file?.size ?? 0), 0);
+    return Math.max(0, Math.min(VOICE_MAX_BYTES, this.limits.maxFileBytes, this.limits.maxTurnBytes - used));
+  }
+  async prepareRecordedText(text: string, attachments: readonly { id: string; name?: string }[], threadId: string,
+    signal: AbortSignal, isCurrent: () => boolean): Promise<string> {
+    const sections: string[] = text ? [text] : [];
+    let number = 0;
+    for (const attachment of attachments) {
+      const recording = this.recordings.get(attachment.id);
+      if (!recording) continue; // Arbitrary audio uploads never enter transcription.
+      signal.throwIfAborted();
+      if (!isCurrent()) throw new DOMException("The conversation changed.", "AbortError");
+      if (recording.text === undefined) {
+        const result = await api.transcribe(threadId, recording.file, signal);
+        signal.throwIfAborted();
+        if (!isCurrent() || this.recordings.get(attachment.id) !== recording) throw new DOMException("The conversation changed.", "AbortError");
+        if (!result.text?.trim() || result.text.length > 8000) throw new Error("The transcript is empty or exceeds the transcription text limit.");
+        recording.text = result.text.trim();
+      }
+      sections.push(`Audio transcript ${++number} (${JSON.stringify(attachment.name ?? recording.file.name)}):\n${recording.text}`);
+    }
+    const composed = sections.join("\n\n");
+    if (composed.length > 200_000) throw new Error("The message and audio transcripts exceed the 200,000-character message limit.");
+    return composed;
+  }
+  snapshotFiles(attachments: readonly { id: string }[]) {
+    return attachments.map(({ id }) => {
+      const file = this.files.get(id);
+      if (!file) throw new Error("The attachment is no longer available on this device.");
+      return { id, file, recorded: this.recordings.has(id), duration: recordingDuration(file) };
+    });
+  }
+  restoreFiles(files: readonly { id: string; file: File; recorded: boolean; duration?: number }[]): void {
+    for (const entry of files) {
+      this.files.set(entry.id, entry.file);
+
+      if (entry.recorded) {
+        this.recorded.add(entry.file);
+        this.recordings.set(entry.id, { file: entry.file });
+        noteRecordingDuration(entry.file, entry.duration ?? 0);
+      }
+      this.recovering.add(entry.id);
+    }
+  }
+  async restage(attachments: readonly CompleteAttachment[], signal: AbortSignal): Promise<readonly CompleteAttachment[]> {
+    const files = this.snapshotFiles(attachments);
+    if (files.length > this.limits.maxFilesPerTurn || files.some(({ file }) => file.size > this.limits.maxFileBytes)
+      || files.reduce((sum, { file }) => sum + file.size, 0) > this.limits.maxTurnBytes) throw new Error("The saved files exceed the current attachment limits.");
+    const created: string[] = [];
+    const next: CompleteAttachment[] = [];
+    try {
+      for (const [index, entry] of files.entries()) {
+        signal.throwIfAborted();
+        const reservation = await api.createUpload(entry.file);
+        created.push(reservation.id);
+        signal.throwIfAborted();
+        const upload = await uploadContent(reservation, entry.file, () => undefined, signal);
+        signal.throwIfAborted();
+        this.uploads.set(upload.id, upload);
+        this.files.set(upload.id, entry.file);
+        if (entry.recorded) this.recordings.set(upload.id, { file: entry.file });
+        this.sending.add(upload.id);
+        const url = upload.contentUrl ?? `/api/v1/uploads/${encodeURIComponent(upload.id)}/content`;
+        next.push({ ...attachments[index]!, id: upload.id, content: attachments[index]!.type === "image"
+          ? [{ type: "image", image: url, filename: upload.name }]
+          : [{ type: "file", data: url, mimeType: upload.contentType, filename: upload.name }] });
+      }
+      this.completeSend(attachments);
+      void Promise.all(attachments.map(({ id }) => api.deleteUpload(id).catch(() => undefined)));
+      return next;
+    } catch (error) { await this.failSend(created.map(id => ({ id }))); throw error; }
+  }
+  clearTranscripts(attachments: readonly { id: string }[]): void {
+    for (const { id } of attachments) {
+      const recording = this.recordings.get(id);
+      if (recording) delete recording.text;
+    }
+  }
   private reservationTail: Promise<void> = Promise.resolve();
   private generation = 0;
 
   constructor(limits: UploadLimits) {
+    this.limits = limits;
+    this.updateLimits(limits);
+  }
+
+  updateLimits(limits: UploadLimits): void {
     this.limits = limits;
     const allowed = new Set(limits.accept.map((mime) => mime.toLowerCase()));
     const extensions = Object.entries(MIME_BY_EXTENSION)
@@ -119,6 +222,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       this.recoveryFiles.delete(file);
       const upload = this.uploads.get(recoveryId);
       if (upload?.uploaded) {
+        this.activeSizes.set(recoveryId, file.size);
         yield {
           id: recoveryId,
           type: attachmentType(upload.contentType),
@@ -137,8 +241,23 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       type: contentType,
       lastModified: file.lastModified,
     });
-    const reservation = await this.reserveUpload(normalizedFile, generation);
+    const recordingSignal = this.recordingSignals.get(file);
+    let reservation: WebAttachment;
+    try { reservation = await this.reserveUpload(normalizedFile, generation, recordingSignal); }
+    catch (error) {
+      // A cancelled capture/retry must not emit a late error or resurrect a chip
+      // through assistant-ui's adapter-error upsert after its owner has left.
+      if (recordingSignal?.aborted) return;
+      throw error;
+    }
+    if (recordingSignal?.aborted) { await this.failSend([{ id: reservation.id }]); return; }
     this.files.set(reservation.id, normalizedFile);
+    if (this.recorded.has(file)) {
+      this.recorded.add(normalizedFile);
+      noteRecordingDuration(normalizedFile, recordingDuration(file) ?? 0);
+      if (recordingSignal) this.recordingSignals.set(normalizedFile, recordingSignal);
+      this.recordings.set(reservation.id, { file: normalizedFile });
+    }
 
     let progress = 0;
     let settled = false;
@@ -151,6 +270,9 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     };
 
     const controller = new AbortController();
+    const abortRecording = () => controller.abort();
+    recordingSignal?.addEventListener("abort", abortRecording, { once: true });
+    if (recordingSignal?.aborted) controller.abort();
     const transfer = uploadContent(reservation, normalizedFile, (next) => {
       progress = next;
       signal();
@@ -158,11 +280,13 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     this.transfers.set(reservation.id, { controller, done: transfer });
     void transfer.then(
       (result) => {
+        recordingSignal?.removeEventListener("abort", abortRecording);
         uploaded = result;
         settled = true;
         signal();
       },
       (error: unknown) => {
+        recordingSignal?.removeEventListener("abort", abortRecording);
         failure = error;
         settled = true;
         signal();
@@ -187,14 +311,21 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       }
     }
 
+    if (recordingSignal?.aborted && !failure) {
+      this.transfers.delete(reservation.id);
+      await this.failSend([{ id: reservation.id }]);
+      return;
+    }
     if (failure) {
       this.transfers.delete(reservation.id);
       this.activeSizes.delete(reservation.id);
       this.uploads.delete(reservation.id);
       this.files.delete(reservation.id);
+      this.recordings.delete(reservation.id);
       if (!this.removing.has(reservation.id)) {
         void api.deleteUpload(reservation.id).catch(() => undefined);
       }
+      if (recordingSignal?.aborted) return;
       throw failure;
     }
 
@@ -237,12 +368,16 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
   }
 
   async remove(attachment: Attachment): Promise<void> {
+    // A stale editable chip cannot revoke bytes owned by a frozen Send. Only
+    // the pending message’s explicit Remove may release that recovery.
+    if (this.sending.has(attachment.id) || this.recovering.has(attachment.id)) return;
     this.removing.add(attachment.id);
     this.sending.delete(attachment.id);
     this.recovering.delete(attachment.id);
     this.activeSizes.delete(attachment.id);
     const existed = this.uploads.delete(attachment.id);
     this.files.delete(attachment.id);
+    this.recordings.delete(attachment.id);
     const transfer = this.transfers.get(attachment.id);
     transfer?.controller.abort();
     await transfer?.done.catch(() => undefined);
@@ -261,6 +396,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     const ids = attachments.map(({ id }) => {
       this.recovering.delete(id);
       this.sending.add(id);
+      this.activeSizes.delete(id);
       return this.uploads.get(id)?.id ?? id;
     });
     return ids;
@@ -273,6 +409,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       this.activeSizes.delete(id);
       this.uploads.delete(id);
       this.files.delete(id);
+      this.recordings.delete(id);
     }
   }
 
@@ -314,6 +451,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       this.activeSizes.delete(id);
       this.uploads.delete(id);
       this.files.delete(id);
+      this.recordings.delete(id);
     }
     await Promise.all(ids.map((id) => api.deleteUpload(id).catch(() => undefined)));
   }
@@ -328,6 +466,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       this.activeSizes.delete(id);
       this.uploads.delete(id);
       this.files.delete(id);
+      this.recordings.delete(id);
     }
     const transfers = ids.flatMap((id) => {
       const transfer = this.transfers.get(id);
@@ -343,7 +482,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     );
   }
 
-  private async reserveUpload(file: File, generation: number): Promise<WebAttachment> {
+  private async reserveUpload(file: File, generation: number, signal?: AbortSignal): Promise<WebAttachment> {
     const previous = this.reservationTail;
     let release!: () => void;
     this.reservationTail = new Promise<void>((resolve) => {
@@ -351,7 +490,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     });
     await previous;
     try {
-      if (generation !== this.generation) {
+      if (generation !== this.generation || signal?.aborted) {
         throw new DOMException("The attachment context changed.", "AbortError");
       }
       if (file.size > this.limits.maxFileBytes) {
@@ -370,7 +509,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
         );
       }
       const reservation = await api.createUpload(file);
-      if (generation !== this.generation) {
+      if (generation !== this.generation || signal?.aborted) {
         void api.deleteUpload(reservation.id).catch(() => undefined);
         throw new DOMException("The attachment context changed.", "AbortError");
       }

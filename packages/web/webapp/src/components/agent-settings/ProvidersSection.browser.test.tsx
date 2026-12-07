@@ -6,7 +6,7 @@ import { discardSettingsDraft, setSettingsDraft } from "../../settings-drafts";
 import type { AgentSummary } from "../../types";
 import "../../styles.css";
 
-const store = vi.hoisted(() => ({ selectedAgent: null as AgentSummary | null, activeThreads: null, catalogByProvider: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
+const store = vi.hoisted(() => ({ bootstrap: { console: { build: { version: "1.2.3", commit: "a".repeat(40) } } }, selectedAgent: null as AgentSummary | null, activeThreads: null, catalogByProvider: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
 const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn() }));
 vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mocks }));
@@ -76,11 +76,13 @@ describe("settings provider density", () => {
   });
   it("stacks phone Agent fact labels above left-aligned values without changing desktop rows", async () => {
     await page.viewport(touch ? 360 : 1200, 780);
-    store.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true } });
+    store.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true },
+      build: { version: "1.2.3", commit: "b".repeat(40) } });
     render(<AgentSettingsScreen section="agent" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
     await screen.findByText("No recent restart");
     const rows = [...document.querySelectorAll(".settings-agent-fact-row")];
-    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.querySelector(".settings-row-title")?.textContent))
+      .toEqual(["Running now", "Last restart", "Agent build", "Console build", "Source"]);
     for (const row of rows) {
       const label = row.querySelector(".settings-row-title")!.getBoundingClientRect();
       const value = row.querySelector(".settings-row-value")!.getBoundingClientRect();
@@ -89,6 +91,12 @@ describe("settings provider density", () => {
         expect(Math.abs(label.left - value.left)).toBeLessThanOrEqual(1);
       } else expect(Math.abs((label.top + label.bottom) / 2 - (value.top + value.bottom) / 2)).toBeLessThanOrEqual(2);
     }
+    const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
+    const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
+    const buildValue = rows[2]!.querySelector(".settings-row-value")!.getBoundingClientRect();
+    expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
+    expect(Math.abs(agentBuild.left - buildValue.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mismatch.left - buildValue.left)).toBeLessThanOrEqual(1);
   });
 
   const denseStatus = () => ({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: Array.from({ length: 9 }, (_, index) => ({ providerId: `fixture-${index}`, label: `Provider ${index}`, state: "missing", verification: "not_verified", methods: [] })) });

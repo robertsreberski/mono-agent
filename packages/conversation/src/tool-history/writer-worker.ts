@@ -1,3 +1,4 @@
+import { createUpkeepAccountingSchema, prepareUpkeepAccounting, upkeepAccountingDegradation, createUpkeepAccountingExportQueue, pruneFailedUpkeepAccounting, upkeepAccountingDiagnostics } from "../continuity/accounting-outbox.js";
 import { LedgerError } from "../continuity/ledger-error.js";
 import { mutateUpkeep, resetUpkeep, assertUpkeepPublication, type UpkeepMutation, type UpkeepReservation } from "../continuity/admission.js";
 import { publishLedger } from "../continuity/ledger-storage.js";
@@ -46,7 +47,7 @@ import {
   type BoundedToolHistoryPayload,
 } from "./payload.js";
 import { captureFinalizedToolText } from "./continuity-lifecycle.js";
-import { isNestedHistoryTool, NESTED_HISTORY_OMISSION } from "./nested-history.js";
+import { shouldOmitCapturedHistoryResult, NESTED_HISTORY_OMISSION } from "./nested-history.js";
 import { ToolHistoryWriterError } from "./errors.js";
 import { continueToolHistoryOperationTail } from "./worker-queue.js";
 import { TOOL_HISTORY_APPLICATION_ID, TOOL_HISTORY_DATABASE, TOOL_HISTORY_DIRECTORY, TOOL_HISTORY_OWNER_ACQUIRE_CEILING_MS, TOOL_HISTORY_OWNER_DATABASE, TOOL_HISTORY_SCHEMA, TOOL_HISTORY_USER_VERSION, toolHistoryRecordId, type ToolHistoryRetentionOptions, type ToolHistoryRunBinding } from "./contracts.js";
@@ -129,6 +130,7 @@ try {
   owner = await acquireOwner(ownerPath, ownerAcquireCeilingMs);
   assertToolDirectoryEntries();
   database = openContentDatabase(databasePath, retention, artifactRoot);
+  prepareUpkeepAccounting(database, operation => transaction(database!, operation));
   closeDangling(database, undefined, "interrupted", "process_death", "recovered_after_writer_restart", true);
   applyRetention(database, retention);
   const recoveredDatabase = database;
@@ -154,6 +156,10 @@ if (owner === undefined || database === undefined) {
 if (parentPort === null) throw new Error("Tool history writer requires a parent port.");
 
 let closed = false;
+const accountingReplayRequests = new Set<number>();
+const accountingExports = createUpkeepAccountingExportQueue(database, count => {
+  if (count) respond(0, { accountingDegraded: count });
+}, { write: operation => transaction(database, operation) });
 let operationTail = Promise.resolve();
 parentPort.on("message", (request: WorkerRequest) => {
   operationTail = continueToolHistoryOperationTail(operationTail, async () => {
@@ -165,8 +171,18 @@ parentPort.on("message", (request: WorkerRequest) => {
       // Also service intents created after this writer acquired its owner.
       if (continuityEnabled) continuityPurgeBlocked = applyPendingContinuityPurges(database);
       switch (request.operation) {
+        case "upkeep_accounting_replay":
+          accountingReplayRequests.add(request.id);
+          accountingExports.schedule();
+          void accountingExports.flush().then(() => {
+            if (accountingReplayRequests.delete(request.id)) respond(request.id, upkeepAccountingDegradation(database));
+          }).catch(() => {
+            if (accountingReplayRequests.delete(request.id)) respondError(request.id, "history_write_failed", "Upkeep accounting replay failed.");
+          });
+          break;
         case "ready":
-          respond(request.id, { schema: TOOL_HISTORY_SCHEMA, recovered: statValue(database, "recovered_calls") });
+          respond(request.id, { schema: TOOL_HISTORY_SCHEMA, recovered: statValue(database, "recovered_calls"), accountingDegraded: upkeepAccountingDegradation(database), accountingDiagnostics: upkeepAccountingDiagnostics(database) });
+          accountingExports.schedule();
           break;
         case "enable_continuity":
           transaction(database, () => {
@@ -233,12 +249,17 @@ parentPort.on("message", (request: WorkerRequest) => {
                 transaction(database, () => recordIncident(database, "idempotency_conflicts", `continuity:${generationId}`, `${code}: contradictory continuity generation`));
               }
             }
+            if (code === "namespace_invalid") respond(0, { accountingDegraded: 1 }); // one-shot host configuration warning, no per-boundary rows
             if (code === "continuity_quota_exhausted") {
               transaction(database, () => { database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES ('continuity_degraded','quota')").run(); });
             }
             throw error;
           }
           respond(request.id, result ?? null);
+          if (request.operation === "continuity_upkeep") {
+            const input = request.payload as UpkeepMutation;
+            if (input.kind === "dispatch" || input.kind === "outcome") accountingExports.schedule({ operationId: input.reservation.operationId, phase: input.kind === "dispatch" ? "dispatch" : "result" });
+          }
           break;
         }
         case "invocation":
@@ -296,6 +317,13 @@ parentPort.on("message", (request: WorkerRequest) => {
           break;
         case "close":
           {
+            closed = true;
+            for (const id of accountingReplayRequests) {
+              try { respondError(id, "history_writer_closed", "Tool history writer is closing."); } catch { /* cleanup must still release ownership */ }
+            }
+            accountingReplayRequests.clear();
+            const deadline = Number((request.payload as { deadlineMs?: number } | undefined)?.deadlineMs ?? Date.now() + 1_500);
+            const exportsClosing = accountingExports.close(Math.max(0, Math.min(1_000, deadline - Date.now() - 500)));
             const closeErrors: unknown[] = [];
             try {
               lifecycleTransaction(database, () => {
@@ -311,7 +339,7 @@ parentPort.on("message", (request: WorkerRequest) => {
             } catch (error) {
               closeErrors.push(error);
             }
-            closed = true;
+            await exportsClosing;
             try { database.close(); } catch (error) { closeErrors.push(error); }
             try { owner.release(); } catch (error) { closeErrors.push(error); }
             if (closeErrors.length === 1) throw closeErrors[0];
@@ -490,7 +518,7 @@ function recordResult(database: DatabaseSync, payload: LifecyclePayload): Runtim
       );
       return { persistence: "failed", errorCode: "history_idempotency_conflict" };
     }
-    const bounded = binding.continuityEnabled === true && isNestedHistoryTool(String(call.tool_name))
+    const bounded = shouldOmitCapturedHistoryResult(String(call.tool_name), binding.continuityEnabled === true, binding.appOwnedHistory === true)
       ? { ...boundedToolHistoryPayload({ omitted: NESTED_HISTORY_OMISSION }, TOOL_HISTORY_RESULT_MAX_BYTES), originalBytes: original.originalBytes, truncated: true }
       : original;
     const existing = database.prepare(`
@@ -800,7 +828,7 @@ function applyRetention(database: DatabaseSync, limits: Required<ToolHistoryRete
 function applyRetentionInTransaction(database: DatabaseSync, limits: Required<ToolHistoryRetentionOptions>, reservedBytes = 0, reservedRecords = 0): void {
     const now = Date.now();
     const extended = hasContinuitySchema(database);
-    if (extended) retainContinuity(database, limits, now, reservedBytes, reservedRecords);
+    if (extended) { retainContinuity(database, limits, now, reservedBytes, reservedRecords); pruneFailedUpkeepAccounting(database); }
     const continuityBytes = extended ? continuityRetainedBytes(database) : 0;
     const ageCutoff = now - limits.maxAgeMs;
     const old = database.prepare(`
@@ -922,6 +950,10 @@ function openContentDatabase(
   // It must commit before the later artifact-root guard can reject startup.
   if (continuityEnabled) {
     assertContentIntegrity(database, "quick_check");
+    // Snapshot legacy billing evidence before an explicit reset can erase its journal.
+    if (database.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_upkeep_operations'").get()) {
+      transaction(database, () => createUpkeepAccountingSchema(database));
+    }
     continuityPurgeBlocked = applyPendingContinuityPurges(database);
   }
   transaction(database, () => {
@@ -1574,6 +1606,7 @@ function runBinding(database: DatabaseSync, conversationId: string, runId: strin
 
 function bindingOf(value: unknown): ToolHistoryRunBinding {
   const record = recordOf(value);
+  if (Object.hasOwn(record, "unifiedHistory")) throw new TypeError("ToolHistoryRunBinding.unifiedHistory was removed; use appOwnedHistory.");
   return {
     conversationId: normalizeId(record.conversationId, "conversationId"),
     logicalConversationId: normalizeId(record.logicalConversationId, "logicalConversationId"),
@@ -1581,6 +1614,7 @@ function bindingOf(value: unknown): ToolHistoryRunBinding {
     isolated: record.isolated === true,
     ...(record.continuityEnabled === true ? { continuityEnabled: true as const } : {}),
     ...(record.finalizedContinuity === true ? { finalizedContinuity: true as const } : {}),
+    ...(record.appOwnedHistory === true ? { appOwnedHistory: true as const } : {}),
   };
 }
 
@@ -1760,6 +1794,7 @@ function applyPendingContinuityPurges(database: DatabaseSync): boolean {
           assertContinuitySchema(database);
           purgeContinuityRows(database, purge.scope, purge.conversationId);
           if (purge.resetUpkeep === true) resetUpkeep(database, purge.scope, purge.conversationId);
+          pruneFailedUpkeepAccounting(database);
         }
       });
       acknowledgeContinuityPurge(root, claimed);

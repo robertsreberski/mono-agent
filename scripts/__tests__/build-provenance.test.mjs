@@ -751,7 +751,8 @@ describe("provenance build lifecycle", () => {
 
   function fakeGit({
     buildStatus = 0,
-    afterSha = SHA,
+    beforeSha = SHA,
+    afterSha = beforeSha,
     afterDirty = false,
     calls = [],
     onFinalRevParse,
@@ -767,7 +768,7 @@ describe("provenance build lifecycle", () => {
       if (isGit && args.includes("rev-parse")) {
         revParseCalls += 1;
         if (revParseCalls === 3) onFinalRevParse?.();
-        return { status: 0, stdout: `${revParseCalls === 1 ? SHA : afterSha}\n` };
+        return { status: 0, stdout: `${revParseCalls === 1 ? beforeSha : afterSha}\n` };
       }
       if (isGit && args.includes("status")) {
         statusCalls += 1;
@@ -885,14 +886,17 @@ describe("provenance build lifecycle", () => {
 
     expect(result).toEqual({ exitCode: 0 });
     const dependencyDigest = computeRuntimeDependencyDigest(root);
-    expect(computeBuildOutputDigest(root)).toBe(outputDigest);
+    const stampedOutputDigest = computeBuildOutputDigest(root);
+    expect(stampedOutputDigest).not.toBe(outputDigest);
+    expect(JSON.parse(readFileSync(join(root, "packages/app/dist/build-identity.json"), "utf8")))
+      .toEqual({ commit: SHA, sourceState: "clean" });
     expect(lstatSync(join(root, "packages/app/dist/cli.js")).mode & 0o100).toBe(0o100);
     expect(readBuildMarker(root)).toMatchObject({
       status: "ok",
       marker: marker({
         nodeVersion: process.versions.node,
         nodeAbi: process.versions.modules,
-        outputDigest,
+        outputDigest: stampedOutputDigest,
         dependencyDigest,
       }),
     });
@@ -904,6 +908,21 @@ describe("provenance build lifecycle", () => {
       expect(call.options.env).toEqual({ PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" });
       expect(Object.keys(call.options.env).some((key) => key.startsWith("GIT_"))).toBe(false);
     }
+  });
+
+  it("replaces the stamp on a different source build and clears it on failure", () => {
+    const root = tempRoot();
+    createOutputs(root);
+    const stamp = join(root, "packages/app/dist/build-identity.json");
+    const build = (runCommand) => runBuildWithProvenance({ repo: root, runCommand, commands: [["build", []]] });
+    expect(build(fakeGit())).toEqual({ exitCode: 0 });
+    const first = computeBuildOutputDigest(root);
+    const commit = "b".repeat(40);
+    expect(build(fakeGit({ beforeSha: commit }))).toEqual({ exitCode: 0 });
+    expect(JSON.parse(readFileSync(stamp, "utf8"))).toEqual({ commit, sourceState: "clean" });
+    expect(computeBuildOutputDigest(root)).not.toBe(first);
+    expect(build(fakeGit({ buildStatus: 7 })).exitCode).toBe(7);
+    expect(() => lstatSync(stamp)).toThrow(/ENOENT/u);
   });
 
   it.each([
@@ -926,6 +945,7 @@ describe("provenance build lifecycle", () => {
       error: "build deployment state changed during attestation",
     });
     expect(readBuildMarker(root)).toEqual({ status: "missing" });
+    expect(() => lstatSync(join(root, "packages/app/dist/build-identity.json"))).toThrow(/ENOENT/u);
   });
 
   it.each([

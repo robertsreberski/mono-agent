@@ -4,17 +4,11 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { RuntimeRunOptions } from "../../host/runtime-contracts.js";
 import { resolvePiRuntimeModel } from "../../providers/pi/models.js";
 import { estimateCost } from "../../telemetry/cost.js";
+import { prepareDispatchAuth } from "./prepared-dispatch.js";
 import { buildRunModels } from "./run.js";
 
-export interface ContinuityUpkeepReceipt {
-  readonly operationId: string; readonly model: string; readonly api: string; readonly providerInvoked: boolean;
-  readonly capEnforcement: "request" | "stream_abort"; readonly status: "valid" | "invalid" | "skipped";
-  readonly failure?: string; readonly reason: string; readonly elapsedMs: number; readonly inputTokens: number | null; readonly outputTokens: number | null;
-  readonly estimatedInputTokens: number; readonly estimatedInputCostUsd: number | null;
-  readonly providerUsage?: { readonly input: number | null; readonly output: number | null; readonly cacheRead: number | null; readonly cacheWrite: number | null };
-  readonly costUsd: number | null; readonly visibleEstimate: number; readonly outputOverrun: boolean;
-}
-export interface ContinuityUpkeepResult { readonly text?: string; readonly receipt: ContinuityUpkeepReceipt }
+import type { ContinuityUpkeepBinding, ContinuityUpkeepReceipt, ContinuityUpkeepResult } from "../../contracts/continuity-upkeep.js";
+export type { ContinuityUpkeepReceipt, ContinuityUpkeepResult } from "../../contracts/continuity-upkeep.js";
 const REQUEST_CAPS: Record<string, readonly string[]> = {
   "anthropic-messages": ["max_tokens"], "openai-completions": ["max_completion_tokens", "max_tokens"],
   "openai-responses": ["max_output_tokens"], "azure-openai-responses": ["max_output_tokens"],
@@ -22,6 +16,9 @@ const REQUEST_CAPS: Record<string, readonly string[]> = {
   "bedrock-converse-stream": ["inferenceConfig", "maxTokens"], "mistral-conversations": ["maxTokens"], "pi-messages": ["options", "maxTokens"],
 };
 export function upkeepCapEnforcement(api: string): "request" | "stream_abort" {
+  // Pi 1.6 sends a cap where the model allows it, but an emitted field
+  // is not proof of Codex account/backend enforcement. Retain the visible
+  // stream guard and fail closed for request-cap-only admission.
   if (api === "openai-codex-responses") return "stream_abort";
   if (!REQUEST_CAPS[api]) throw new Error("cap_unsupported");
   return "request";
@@ -41,8 +38,50 @@ export function constrainUpkeepPayload(api: string, payload: any): void {
   target[key] = 4096;
 }
 
-/** One SSE completion, no session/tools/router/repair. Codex lacks a wire cap in
- * pi-ai 1.2.0; its visible stream is guarded, not its hidden reasoning/quota. */
+/** Only inference inputs, never tools, session state, or request authority. */
+export function upkeepInferenceOptions(options: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
+  return Object.fromEntries(["resolvePiApiKey", "resolveCustomPricing", "piResolvedModels", "piResolvedModel",
+    "customProvider", "customModel", "modelCapabilities", "isPrivateProvider", "context1MModels", "providerCheckAuthContext"]
+    .filter(key => options[key] !== undefined).map(key => [key, options[key]]));
+}
+
+function resolveUpkeepRuntime(options: RuntimeRunOptions) {
+  const resolved = (options.piResolvedModels as any)?.getModel(options.model.provider, options.model.model);
+  const pinned = options.piResolvedModel as any;
+  const runtime = resolved ? { model: resolved, apiKeys: new Map() }
+    : pinned?.id === options.model.model && pinned?.provider === options.model.provider ? { model: pinned, apiKeys: new Map() }
+    : resolvePiRuntimeModel(options.model, options);
+  const model = runtime.model;
+  const custom = options.customProvider as { id?: string } | undefined;
+  const mappedProvider = !resolved && runtime.apiKeys.has(model.provider) && custom?.id === options.model.provider
+    ? `${(options.toolContext as { runtimeBrand?: { providerModelPrefix?: string } } | undefined)?.runtimeBrand?.providerModelPrefix ?? DEFAULT_RUNTIME_BRAND.providerModelPrefix}-${custom.id}` : options.model.provider;
+  if (model.id !== options.model.model || model.provider !== mappedProvider) throw new Error("model_identity");
+  return runtime;
+}
+
+/** Model/credential presence only; no completion, fallback, or journal mutation. */
+export async function prepareContinuityUpkeep(options: RuntimeRunOptions, requireRequestCap = false): Promise<ContinuityUpkeepBinding | undefined> {
+  try {
+    options = { ...upkeepInferenceOptions(options), model: Object.freeze({ ...options.model }), abortSignal: AbortSignal.any([options.abortSignal, AbortSignal.timeout(60_000)]), messages: [] };
+    const runtime = resolveUpkeepRuntime(options);
+    const cap = upkeepCapEnforcement(runtime.model.api);
+    if (requireRequestCap && cap !== "request") return undefined;
+    const models = buildRunModels(runtime as any, options as any, []);
+    let stopWaiting: (() => void) | undefined;
+    try {
+      const cancelled = new Promise<undefined>(resolve => { stopWaiting = () => resolve(undefined); options.abortSignal.addEventListener("abort", stopWaiting, { once: true }); });
+      if (options.abortSignal.aborted || !await Promise.race([prepareDispatchAuth(models, runtime.model, options.abortSignal), cancelled])) return undefined;
+    } finally { if (stopWaiting) options.abortSignal.removeEventListener("abort", stopWaiting); }
+    // Retain the resolved collection, not credentials or arbitrary session authority.
+    const bound = { ...options, piResolvedModels: models };
+    return Object.freeze({ model: options.model.reference,
+      complete: (prompt: string, signal: AbortSignal, budget?: { readonly operationId: string; readonly inputTokens: 64000 | 128000; maxEntries?: number | undefined }) =>
+        completeContinuityUpkeep(prompt, { ...bound, abortSignal: AbortSignal.any([signal, bound.abortSignal]) }, requireRequestCap, budget) });
+  } catch { return undefined; }
+}
+
+/** One SSE completion, no session/tools/router/repair. Codex's request cap is
+ * best effort; only the visible stream is guarded, not hidden reasoning/quota. */
 export async function completeContinuityUpkeep(prompt: string, options: RuntimeRunOptions, requireRequestCap = false, budget?: { readonly operationId: string; readonly inputTokens: 64000 | 128000; maxEntries?: number | undefined }): Promise<ContinuityUpkeepResult> {
   const started = performance.now(), operationId = budget?.operationId ?? randomUUID();
   const inputBudget = budget?.inputTokens === 128000 ? 128000 : 64000;
@@ -50,9 +89,10 @@ export async function completeContinuityUpkeep(prompt: string, options: RuntimeR
   const outerSignal = AbortSignal.any([options.abortSignal, deadline]);
   const signal = AbortSignal.any([outerSignal, abort.signal]);
   let model: any, api = "unknown", capEnforcement: "request" | "stream_abort" = "request", providerInvoked = false, visibleEstimate = 0;
-  let usage: any, usageReported = false, stopped = false, streamedBytes = 0, capUnsupported = false;
+  let usage: any, usageReported = false, usageTerminal = false, stopped = false, streamedBytes = 0, capUnsupported = false;
   let estimatedInputTokens = 0;
   const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  const tokens = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
   const visibleBytes = (message: any): number => Array.isArray(message?.content) ? message.content.reduce((sum: number, part: any) => {
     const text = part.type === "text" ? part.text : part.type === "thinking" ? part.thinking : undefined;
     return sum + (typeof text === "string" ? Buffer.byteLength(text) : 0);
@@ -61,8 +101,13 @@ export async function completeContinuityUpkeep(prompt: string, options: RuntimeR
   // not provider reports; successful terminal usage or an explicit usage event
   // can establish reported zeros. Positive partial usage is also real evidence.
   const captureUsage = (candidate: any, terminal = false) => {
-    if (candidate && (terminal || [candidate.totalTokens, candidate.input, candidate.output, candidate.cacheRead, candidate.cacheWrite].some(value => Number(value) > 0))) {
-      usage = candidate; usageReported = true;
+    if (candidate && (terminal || [candidate.totalTokens, candidate.input, candidate.output, candidate.cacheRead, candidate.cacheWrite, candidate.cost?.total].some(value => Number(value) > 0))) {
+      // Adapter-initialized zero fields on partial/error messages are not
+      // evidence that a category was reported. Explicit usage/done can prove 0.
+      usage = terminal ? candidate : { ...candidate, ...Object.fromEntries(
+        ["input", "output", "cacheRead", "cacheWrite"].map(key => [key, tokens(candidate[key]) !== null && candidate[key] > 0 ? candidate[key] : undefined])),
+        cost: Number(candidate.cost?.total) > 0 ? candidate.cost : undefined };
+      usageReported = true; usageTerminal = terminal;
     }
   };
   const hasUsage = () => usageReported;
@@ -70,27 +115,29 @@ export async function completeContinuityUpkeep(prompt: string, options: RuntimeR
     try { return estimateCost({ model: options.model.reference, resolveCustomPricing: options.resolveCustomPricing as NonNullable<Parameters<typeof estimateCost>[0]>["resolveCustomPricing"], inputTokens: input, outputTokens: output, cachedTokens: cacheRead, cacheWriteTokens: cacheWrite }); }
     catch { return null; }
   };
+  const reportedCost = (): number | null => {
+    if (!providerInvoked) return 0;
+    if (!hasUsage()) return null;
+    const complete = [usage?.input, usage?.output, usage?.cacheRead, usage?.cacheWrite].every(value => tokens(value) !== null);
+    if (options.resolveCustomPricing) return complete ? price(usage.input, usage.output, usage.cacheRead, usage.cacheWrite) : null;
+    const total = number(usage?.cost?.total);
+    return total !== null && (total > 0 || usageTerminal && complete) ? total : null;
+  };
   const result = (status: ContinuityUpkeepReceipt["status"], reason: string, text?: string): ContinuityUpkeepResult => ({ ...(text === undefined ? {} : { text }), receipt: {
     operationId, model: options.model.reference, api, providerInvoked, capEnforcement, status, reason,
-    elapsedMs: Math.round(performance.now() - started), inputTokens: providerInvoked ? (hasUsage() ? Number(usage.input || 0) + Number(usage.cacheRead || 0) + Number(usage.cacheWrite || 0) : null) : 0, outputTokens: !providerInvoked ? 0 : hasUsage() ? number(usage?.output) : null,
+    elapsedMs: Math.round(performance.now() - started), inputTokens: providerInvoked ? (hasUsage() ? tokens(usage?.input) : null) : 0, outputTokens: !providerInvoked ? 0 : hasUsage() ? tokens(usage?.output) : null,
+    cacheReadTokens: !providerInvoked ? 0 : hasUsage() ? tokens(usage?.cacheRead) : null,
+    cacheWriteTokens: !providerInvoked ? 0 : hasUsage() ? tokens(usage?.cacheWrite) : null,
     estimatedInputTokens: providerInvoked ? estimatedInputTokens : 0, estimatedInputCostUsd: !providerInvoked ? 0 : price(estimatedInputTokens) ?? (number(model?.cost?.input) === null ? null : estimatedInputTokens * model.cost.input / 1_000_000),
-    providerUsage: { input: providerInvoked && usageReported ? number(usage?.input) : null, output: providerInvoked && usageReported ? number(usage?.output) : null, cacheRead: providerInvoked && usageReported ? number(usage?.cacheRead) : null, cacheWrite: providerInvoked && usageReported ? number(usage?.cacheWrite) : null },
-    costUsd: providerInvoked ? (hasUsage() ? (options.resolveCustomPricing ? price(Number(usage?.input || 0), Number(usage?.output || 0), Number(usage?.cacheRead || 0), Number(usage?.cacheWrite || 0)) : number(usage?.cost?.total)) : null) : 0, visibleEstimate, outputOverrun: Number(usage?.output) > 4096,
+    providerUsage: { input: providerInvoked && usageReported ? tokens(usage?.input) : null, output: providerInvoked && usageReported ? tokens(usage?.output) : null, cacheRead: providerInvoked && usageReported ? tokens(usage?.cacheRead) : null, cacheWrite: providerInvoked && usageReported ? tokens(usage?.cacheWrite) : null },
+    costUsd: reportedCost(), visibleEstimate, outputOverrun: Number(usage?.output) > 4096,
   } });
   try {
     if (budget?.maxEntries !== undefined && (!Number.isInteger(budget.maxEntries) || budget.maxEntries < 1 || budget.maxEntries > 24)) return result("skipped", "input_budget");
-    const resolved = (options.piResolvedModels as any)?.getModel(options.model.provider, options.model.model);
-    const pinned = options.piResolvedModel as any;
-    const runtime = resolved ? { model: resolved, apiKeys: new Map() }
-      : pinned?.id === options.model.model && pinned?.provider === options.model.provider ? { model: pinned, apiKeys: new Map() }
-      : resolvePiRuntimeModel(options.model, options);
+    const runtime = resolveUpkeepRuntime(options);
     model = runtime.model;
-    const custom = options.customProvider as { id?: string } | undefined;
-    const mappedProvider = !resolved && runtime.apiKeys.has(model.provider) && custom?.id === options.model.provider
-      ? `${(options.toolContext as { runtimeBrand?: { providerModelPrefix?: string } } | undefined)?.runtimeBrand?.providerModelPrefix ?? DEFAULT_RUNTIME_BRAND.providerModelPrefix}-${custom.id}` : options.model.provider;
-    if (model.id !== options.model.model || model.provider !== mappedProvider) return result("skipped", "model_identity");
     api = model.api; capEnforcement = upkeepCapEnforcement(api);
-    if (capEnforcement === "stream_abort") prompt += `\nOUTPUT LIMIT OVERRIDE: at most ${Math.min(8, budget?.maxEntries ?? 8)} entries, each value at most 96 UTF-8 bytes, total serialized JSON at most 3072 UTF-8 bytes. covered must be the deduplicated array of exactly the span IDs cited in entries, e.g. ["s58","s0"] when those are your citations. Never use a count or numeric prefix. If there are no new facts beyond the prior entries, return {"entries":[],"covered":[]}; this is a valid analysis-only result. Cite only supplied span IDs. Identifier values must be exact bare identifiers copied from a cited span, with no entity name, label or explanatory prefix. The host records preserved coverage only for entry-cited spans; omitted facts remain uncovered. No reasoning summary.\n`;
+    if (capEnforcement === "stream_abort") prompt += `\nOUTPUT LIMIT OVERRIDE: at most ${Math.min(8, budget?.maxEntries ?? 8)} entries, each value at most 96 UTF-8 bytes, total serialized JSON at most 3072 UTF-8 bytes. covered must be the deduplicated array of exactly the span IDs cited in entries, e.g. ["s58","s0"] when those are your citations. Never use a count or numeric prefix. Changed state is a new fact, not restatement: preserve cancellation, rejection, completion and artifact state transitions. Distinguish suggestion, agreement, obligation, report and verified outcome; never promote an unagreed suggestion. Reconcile retained evidence by source order, even across reverse extraction-pass order. Keep prose concise and self-contained. Identifier values stay bare; keep the role in the cited context or a separate entry; never substitute a nearby identifier. If there are no new facts beyond the prior entries, return {"entries":[],"covered":[]}; this is a valid analysis-only result. Cite only supplied span IDs. Identifier values must be exact bare identifiers copied from a cited span, with no entity name, label or explanatory prefix. The host records preserved coverage only for entry-cited spans; omitted facts remain uncovered. No reasoning summary.\n`;
     estimatedInputTokens = Math.ceil(Buffer.byteLength(prompt) / 2 * 1.25 + 1024);
     if (estimatedInputTokens > inputBudget) return result("skipped", "input_budget");
     if (requireRequestCap && capEnforcement !== "request") return result("skipped", "cap_unsupported");
@@ -133,5 +180,5 @@ export async function completeContinuityUpkeep(prompt: string, options: RuntimeR
     const text = response.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("");
     if (!text.trim()) return result("invalid", "empty_output");
     return result("valid", "completed", text);
-  } catch (error) { return result(providerInvoked ? "invalid" : "skipped", error instanceof Error && error.message === "cap_unsupported" ? "cap_unsupported" : stopped ? "output_aborted" : signal.aborted ? "aborted" : "unavailable"); }
+  } catch (error) { return result(providerInvoked ? "invalid" : "skipped", error instanceof Error && ["cap_unsupported", "model_identity"].includes(error.message) ? error.message : stopped ? "output_aborted" : signal.aborted ? "aborted" : "unavailable"); }
 }

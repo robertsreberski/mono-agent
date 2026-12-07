@@ -13,7 +13,21 @@ export interface WebApiDtos {
   readonly ApiAgent: { readonly agent: W.WebAgentSummary };
   readonly ApiPatchAgent: W.PatchWebAgentInput;
   readonly ApiPutRunDefaults: W.PutWebAgentRunSettingsInput;
+  readonly ApiCredentials: W.WebCredentialSnapshot;
+  readonly ApiCredentialSave: W.WebCredentialSaveRequest;
+  readonly ApiCredentialRetry: W.WebCredentialRequest;
+  readonly ApiCredentialSaved: W.WebCredentialSaved;
+  readonly ApiCapabilityActions: W.WebCapabilityActionsSnapshot;
+  readonly ApiCapabilityActionInput: W.WebCapabilityActionInput;
+  readonly ApiCapabilityActionSaveInput: W.WebCapabilityActionSaveInput;
+  readonly ApiCapabilityActionPreview: W.WebCapabilityActionPreview;
+  readonly ApiCapabilityActionSaved: W.WebCapabilityActionSaved;
+  readonly ApiCapabilities: W.WebCapabilitySetupSnapshot;
   readonly ApiProviderUsage: C.ProviderUsageSnapshot;
+  readonly ApiProviderUsageHistory: C.ProviderUsageHistory;
+  readonly ApiProviderUsageHistoryQuery: Omit<C.ProviderUsageHistoryQuery, "timeZone"> & { readonly timeZone?: string };
+  readonly ApiUsageAnalytics: W.WebUsageAnalytics;
+  readonly ApiUsageAnalyticsQuery: W.WebUsageAnalyticsQuery;
   readonly ApiProviderQuery: { readonly provider?: C.ProviderUsageId };
   readonly ApiRestart: W.WebAgentRestartOperation;
   readonly ApiLatestRestart: { readonly operation: W.WebAgentRestartOperation | null };
@@ -78,6 +92,7 @@ export interface WebApiDtos {
   readonly ApiStartTurn: W.StartWebTurnInput;
   readonly ApiStartedTurn: { readonly thread: W.WebThread; readonly turn: W.WebRunState };
   readonly ApiStartSubmission: W.StartWebSubmissionInput;
+  readonly ApiTranscription: { readonly text: string };
   readonly ApiSubmissionReceipt: W.WebSubmissionReceipt;
   readonly ApiLiveInput: W.StartWebLiveInputInput;
   readonly ApiLiveInputReceipt: W.WebLiveInputReceipt;
@@ -95,5 +110,7 @@ export interface WebApiDtos {
   readonly ApiEvent: W.WebTypedEvent;
   readonly ApiEventPayloadMap: W.WebEventPayloadMap;
   readonly ApiDeltaVectors: readonly { readonly name: string; readonly prev: readonly W.WebMessagePart[]; readonly next: readonly W.WebMessagePart[]; readonly ops: readonly W.WebMessageDeltaOp[] }[];
+  readonly ApiHostUpdate: W.WebHostUpdateView;
+  readonly ApiHostUpdateCheck: W.WebHostUpdateCheckResult;
   readonly ApiError: { readonly error: { readonly code: string; readonly message: string } | string };
 }

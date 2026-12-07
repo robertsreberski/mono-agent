@@ -1,4 +1,41 @@
+/** Bounded, display-safe identity for the code loaded by an app process. */
+export interface BuildIdentity {
+  readonly version: string;
+  /** Full Git commit, when recorded by the workspace build. */
+  readonly commit?: string;
+  readonly sourceState?: "clean" | "dirty";
+  /** Short fingerprint of a verified managed runtime closure. */
+  readonly closureId?: string;
+  readonly nodeAbi?: string;
+}
 
+/** Byte budget for the allowlisted projection of `/v1/info.build`. */
+export const MAX_INFO_BUILD_BYTES = 512;
+
+/** Drop invalid identities and project only the public keys, even on newer senders. */
+export function parseBuildIdentity(value: unknown): BuildIdentity | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  try {
+    const { version, commit, sourceState, closureId, nodeAbi } = value as Record<string, unknown>;
+    if (typeof version !== "string" || version.length > 128
+      || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(version)
+      || (commit !== undefined && (typeof commit !== "string" || !/^[0-9a-f]{40}$/u.test(commit)))
+      || (sourceState !== undefined && sourceState !== "clean" && sourceState !== "dirty")
+      || (closureId !== undefined && (typeof closureId !== "string" || !/^[0-9a-f]{16}$/u.test(closureId)))
+      || (nodeAbi !== undefined && (typeof nodeAbi !== "string" || !/^\d{1,8}$/u.test(nodeAbi)))) return undefined;
+    const build: BuildIdentity = {
+      version,
+      ...(commit === undefined ? {} : { commit }),
+      ...(sourceState === undefined ? {} : { sourceState }),
+      ...(closureId === undefined ? {} : { closureId }),
+      ...(nodeAbi === undefined ? {} : { nodeAbi }),
+    };
+    return Buffer.byteLength(JSON.stringify(build), "utf8") <= MAX_INFO_BUILD_BYTES ? build : undefined;
+  } catch {
+    // A malformed host-provided field must not take down the liveness probe.
+    return undefined;
+  }
+}
 
 /**
  * Maximum serialized size of an agent's `/v1/info` body.

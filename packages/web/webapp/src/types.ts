@@ -37,6 +37,10 @@ export type RunSettingSource = Wire.WebRunSettingSource;
 export type AgentRunSettings = Wire.WebAgentRunSettings;
 export type AgentSummary = Wire.WebAgentSummary;
 export type RestartOperation = Wire.WebAgentRestartOperation;
+export type HostUpdateView = Wire.WebHostUpdateView;
+export type HostUpdateCheckResult = Wire.WebHostUpdateCheckResult;
+export type HostUpdateStatus = Wire.WebHostUpdateStatus;
+export type HostUpdateService = Wire.WebHostUpdateService;
 export type RestartProposalPart = Extract<Wire.WebMessagePart, { readonly type: "restart_proposal" }>;
 export type RestartProposalAvailability = Wire.WebRestartProposalAvailability;
 export type SkillAvailability = Wire.WebSkillAvailability;
@@ -165,3 +169,12 @@ export const DEFAULT_UPLOAD_LIMITS: UploadLimits = {
 
 // Provider usage meters read the producer's own subpath (types only; no runtime import).
 export type { ProviderUsage, ProviderUsageSnapshot, ProviderUsageId } from "@mono-agent/contracts/provider-usage";
+
+export type { WebCapabilitySetupSnapshot } from "../../src/contracts.js";
+
+export type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabilityActionSaveInput, WebCapabilityActionPreview, WebCapabilityActionSaved } from "../../src/contracts.js";
+
+export type WebCredentialSnapshot = Wire.WebCredentialSnapshot;
+export type WebCredentialSaveRequest = Wire.WebCredentialSaveRequest;
+export type WebCredentialRequest = Wire.WebCredentialRequest;
+export type WebCredentialSaved = Wire.WebCredentialSaved;

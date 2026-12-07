@@ -219,7 +219,7 @@ describe("web HTTP server", () => {
     let restarts = 0;
     const fallback = operatorFetch();
     const { baseUrl } = await start({
-      discoverImpl: async () => [fakeDiscoveredAgent({ apiKey: "owner" })],
+      discoverImpl: async () => [fakeDiscoveredAgent()],
       fetchImpl: (async (input, init) => {
         const url = String(input);
         if (url.endsWith("/v1/info")) return Response.json({ schema: 1, pid: 123, capabilities: { restart: { supported: true } } });
@@ -264,16 +264,16 @@ describe("web HTTP server", () => {
     expect((message.message as { parts: readonly unknown[] }).parts).toContainEqual({ type: "restart_proposal", id: "proposal-1", reason: "Quick refresh", restartable: { state: "used", reason: "This proposal has already been used.", operationId: firstDto.id } });
   });
 
-  it("requires exact origin and a discovered keyed source for restart, then serves a small source-bound status", async () => {
+  it("requires exact origin and a discovered source for keyless restart, then serves a small source-bound status", async () => {
     let posts = 0;
     const fallback = operatorFetch();
     const { baseUrl } = await start({
-      discoverImpl: async () => [fakeDiscoveredAgent({ apiKey: "owner" })],
+      discoverImpl: async () => [fakeDiscoveredAgent()],
       fetchImpl: (async (input, init) => {
         if (String(input).endsWith("/v1/info")) return Response.json({ schema: 1, pid: 123, capabilities: { restart: { supported: true } } });
         if (String(input).endsWith("/v1/restart")) {
           posts++;
-          expect((init?.headers as Record<string, string>).authorization).toBe("Bearer owner");
+          expect((init?.headers as Record<string, string>).authorization).toBeUndefined();
           return Response.json({ operation: { id: "agent-op" }, process: { pid: 123, startedAt: "2026-09-23T10:00:00.000Z" } }, { status: 202 });
         }
         return fallback(input, init);
@@ -549,6 +549,17 @@ describe("web HTTP server", () => {
     };
     expect(page.threads).toHaveLength(50);
     expect(page.nextCursor).toEqual(expect.any(String));
+  });
+
+  it("allows only same-origin and blob media without changing other shell directives", async () => {
+    const { baseUrl } = await start();
+    const expected = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    // Direct shell, SPA fallback and workers all pass through securityHeaders.
+    for (const path of ["/", "/index.html", "/conversations/example", "/sw.js", "/notification-sw.js"]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-security-policy")).toBe(expected);
+    }
   });
 
   it("caches hashed assets immutably while the shell and service workers revalidate", async () => {

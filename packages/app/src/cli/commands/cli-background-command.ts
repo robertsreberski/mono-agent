@@ -1,10 +1,12 @@
+import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
 import { type PreflightResult } from "../../service/start-preflight.js";
 import { resolveAppSessionsRoot } from "../../composition/app-config.js";
 import { WorkerActivityTracker } from "../../durable-state/worker-activity.js";
 import { publishWorkerActivity } from "../../durable-state/activity-snapshot.js";
 import { readLaunchdMaintenanceActivityStatus } from "../../service/launchd/launchd-maintenance-activity.js";
-import { stat } from "node:fs/promises";
+import { accountHomeDirectory } from "../../host/account-home.js";
+import { inspectMaintenanceSource } from "../../service/update/maintenance-source.js";
 import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -25,6 +27,7 @@ import { startVerifiedManagedMonoAgentApp } from "../../host/app-controller.js";
 import {
   forceRestartBackground,
   maintainLaunchdController,
+  reportCheckoutSourceSkip,
   restartBackground,
   startBackground,
   stopBackground,
@@ -123,6 +126,13 @@ export async function runStart(
     return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker);
   }
   return await runBackgroundCommand(args, "start", env);
+}
+
+/** Select only the actual reloadable CLI source; managed callers supply their verified snapshot. */
+export function foregroundDotenvPath(cwd: string, args: Pick<ParsedCliArgs, "envFile">, snapshot?: BackgroundSnapshot): string {
+  const selected = resolve(cwd, args.envFile ?? ".env");
+  if (snapshot !== undefined && snapshot.dotenvPath !== selected) throw new Error("Reloadable dotenv destination conflicts with the managed startup snapshot.");
+  return snapshot?.dotenvPath ?? selected;
 }
 
 /** Decode the secret-free worker transport and bind it to this exact invocation. */
@@ -329,12 +339,10 @@ async function runForeground(
         managedRoot: dirname(paths.logDir),
       });
       if (args.expectedBackgroundSnapshot === undefined) {
-        process.stderr.write(ui.errorLine("Managed LaunchAgent worker is missing its approved background snapshot."));
-        return 0;
+        throw new Error("Managed LaunchAgent worker is missing its approved background snapshot.");
       }
       if (args.expectedManagedRuntimeLaunch === undefined) {
-        process.stderr.write(ui.errorLine("Managed LaunchAgent worker is missing its finalized runtime proof."));
-        return 0;
+        throw new Error("Managed LaunchAgent worker is missing its finalized runtime proof.");
       }
       managedRuntime = await verifyManagedRuntimeLaunch({
         currentCliPath: fileURLToPath(new URL("../../cli.js", import.meta.url)),
@@ -344,9 +352,10 @@ async function runForeground(
       process.stderr.write(ui.errorLine(
         `Managed worker could not verify its finalized runtime: ${error instanceof Error ? error.message : String(error)}`,
       ));
-      // KeepAlive restarts only unsuccessful exits. A controller must publish a
-      // fresh proven plist before this worker can safely recover.
-      return 0;
+      // No lease, app, trace registration or readiness is published on this path.
+      // A dedicated failure state and cooldown preserve both integrity and a
+      // non-zero exit without turning a stale definition into a restart storm.
+      return await refuseManagedRuntimeLaunch(configPath);
     }
   }
   if (managedBackgroundWorker) {
@@ -468,6 +477,7 @@ async function runForeground(
       activityTracker,
       cwd,
       configPath,
+      dotenvPath: foregroundDotenvPath(cwd, args, backgroundSnapshot),
       ...(runtimeInputs === undefined ? {} : {
         configReadPath: runtimeInputs.configPath,
         privateRuntimePaths: runtimeInputs.privateRuntimePaths,
@@ -698,18 +708,18 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       return 1;
     }
 
-    let sourceAvailable: boolean;
+    let source: Awaited<ReturnType<typeof inspectMaintenanceSource>>;
     try {
-      sourceAvailable = await controllerCliAvailable(controllerCliPathInput);
+      source = await inspectMaintenanceSource(controllerCliPathInput, accountHomeDirectory());
     } catch (error) {
       process.stderr.write(ui.errorLine(
         `Scheduled recovery could not inspect the original controller CLI: ${error instanceof Error ? error.message : String(error)}`,
       ));
       return 1;
     }
-    const controllerCliPath = sourceAvailable
-      ? resolve(controllerCliPathInput)
-      : fileURLToPath(new URL("../../cli.js", import.meta.url));
+    if (source.kind === "unavailable" && source.reason !== undefined) await reportCheckoutSourceSkip(deps, source.reason);
+    const privateCliPath = fileURLToPath(new URL("../../cli.js", import.meta.url));
+    const controllerCliPath = source.kind === "unavailable" ? privateCliPath : source.cliPath;
     let target: InstanceTarget;
     try {
       target = await resolveInstanceTarget({
@@ -758,7 +768,8 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       return 1;
     }
     return await maintainLaunchdController(target, deps, {
-      sourceAvailable,
+      sourceAvailable: source.kind !== "unavailable",
+      ...(source.kind === "checkout" ? { checkoutSource: { ...source, privateCliPath } } : {}),
       recoveryPreflight: async () => {
         const preflight = await ensureStartable(
           args,
@@ -775,19 +786,6 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
       `Scheduled recovery failed inside its owned-lock boundary: ${error instanceof Error ? error.message : String(error)}`,
     ));
     return 1;
-  }
-}
-
-async function controllerCliAvailable(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    const code = typeof error === "object" && error !== null
-      ? (error as { readonly code?: unknown }).code
-      : undefined;
-    if (code === "ENOENT" || code === "ENOTDIR") return false;
-    throw error;
   }
 }
 

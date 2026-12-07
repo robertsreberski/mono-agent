@@ -1,3 +1,6 @@
+import { historyCallScope, historyArguments } from "./continuity-e2-history.mjs";
+// Offline/dry-run must work before a workspace build; Node >=24.15.0 strips this import-free TS source.
+import { deriveUpkeepAccounting, forwardUpkeepAccounting, mergeAgentUpkeepAccounting } from "../../packages/contracts/src/upkeep-accounting.ts";
 // Conversation-continuity benchmark runner.
 //
 // Every turn goes through the production configured host path:
@@ -14,7 +17,10 @@ import { cp, mkdir, readFile, rm, writeFile, realpath, lstat } from "node:fs/pro
 import { dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { armById, checkpointKey, mergePatch, pressureMetrics, verifyBoundary, verifyPressure, verifyStore } from "./continuity-arms.mjs";
+import { lookupPreparedBoundary } from "./continuity-lookup-preparation.mjs";
+import { assertResolvedLookupSafety, controlledLookupRuntime, lookupOfflineBoundary, lookupPilotFailureCode, createLookupPilotRoute } from "./continuity-lookup-pilot-runtime.mjs";
+import { armById, hasPackEvidence, checkpointKey, mergePatch, pressureMetrics, verifyBoundary, verifyPressure, verifyStore } from "./continuity-arms.mjs";
+import { LOOKUP_MODE, assertLookupServers, witnessedRecovery, installSoul, assertSoul, lookupPrompt, lookupMeter, lookupForwarder, lookupWitness, scriptedLookupReader, referenceReader, historyBody, sourceAnnotation, resolveSource } from "./continuity-lookup.mjs";
 import { traceShape } from "./continuity-generator.mjs";
 import { probePrompt, scoreAnswer, judgePrompt, parseJudgeVerdict, emptyUsage, addUsage } from "./continuity-score.mjs";
 import { sourceOnly, traceFamily } from "./continuity-dataset.mjs";
@@ -104,10 +110,11 @@ export function scriptedModels(pi, refs) {
   };
 }
 
-function controlledRuntime(base, route) {
+export function controlledRuntime(base, route, check, routeKind) {
+  if (check) return controlledLookupRuntime(base, route, check, routeKind);
   return new Proxy(base, {
     get(target, key) {
-      if (key === "run") return async (prompt, options) => target.run(prompt, { ...options, ...route(options) });
+      if (key === "run") return async (prompt, options) => target.run(prompt, { ...options, ...await route(options) });
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -129,9 +136,25 @@ export function configJson({ work, authPath, model, effort, tools, configPatch }
   }, configPatch ?? {});
 }
 
-async function openHarness({ modules, work, authPath, model, effort, tools, configPatch, route, clock, onHistoryWarning = () => {}, hostOptions = {} }) {
+export async function openHarness({ modules, work, authPath, model, effort, tools, configPatch, route, clock, onHistoryWarning = () => {}, hostOptions = {}, pilot, e2, historyDescriptionVariant }) {
+  if (pilot && e2) throw new ContinuityError("lookup_pilot_capability_invalid");
+  if (pilot && Object.hasOwn(process.env, "CONTINUITY_DEBUG")) throw new ContinuityError("lookup_debug_forbidden");
+  // Offline A/B selection only; omitted keeps the shipping description default.
+  const variantRefused = () => { throw Object.assign(Error("E2_AB_BINDING_INVALID"), { code: "E2_AB_BINDING_INVALID" }); };
+  if (historyDescriptionVariant !== undefined && (pilot || !["compact", "directive"].includes(historyDescriptionVariant))) variantRefused();
+  if (pilot?.routeKind === "real") {
+    const { realLookupSendBinds } = await import("./continuity-lookup-real-capability.mjs");
+    if (!realLookupSendBinds(pilot.send, { ...pilot, authPath, work })) throw new ContinuityError("lookup_pilot_capability_invalid");
+  } else if (pilot && pilot.authorization?.schema !== "continuity-lookup-faux-authorization-v1") throw new ContinuityError("lookup_pilot_faux_required");
   const json = configJson({ work, authPath, model, effort, tools, configPatch });
+  // A pilot never retains a supplied/patch credential path. Only its branded
+  // serializer may dispatch, using fictional in-memory credentials.
+  if (pilot && pilot.routeKind !== "real") json.providers.piAuthPath = lookupOfflineBoundary({ ...pilot, work }).authPath;
+  if (pilot?.routeKind === "real") json.providers.piAuthPath = authPath;
   const config = modules.config.resolveJsonMonoAgentConfig({ json, cwd: work });
+  if (e2) { (await import("./continuity-e2-runtime.mjs")).assertE2PhaseAdapter(e2); e2.assertConfig(config); }
+  const check = pilot ? (options, forwarded = false) => assertResolvedLookupSafety({ ...pilot, config, options, forwarded }) : null;
+  if (check) { check(); if (Object.keys(hostOptions).length) throw new ContinuityError("lookup_auxiliary_callers_forbidden"); }
   // Existing reentrant ownership seam: establish the isolated physical lease
   // before either configured runtime can lazily acquire its own reference.
   const homeDir = join(dirname(work), "lease-home");
@@ -148,11 +171,29 @@ async function openHarness({ modules, work, authPath, model, effort, tools, conf
     }
   })();
   try {
-    runtime = controlledRuntime(modules.app.createConfiguredAgentRuntime({ config, cwd: work, model: config.runtime.model }), route);
+    const base = modules.app.createConfiguredAgentRuntime({ config, cwd: work, model: config.runtime.model });
+    runtime = e2 ? e2.runtime(base, route, config) : controlledRuntime(base, route, check, pilot?.routeKind);
     // Tool-history/continuity outages are fail-open in production (warnings only);
     // the benchmark counts them so a degraded store invalidates the sample.
-    harness = await modules.app.createConfiguredConversationHarness({ config, cwd: work, runtime, now: () => clock.value, ...hostOptions,
-      onToolHistoryWarning: () => onHistoryWarning() });
+    let historyHostOptions = hostOptions;
+    if (e2 || historyDescriptionVariant !== undefined) {
+      // The standalone harness intentionally owns only said. E2 validates the
+      // shipping controller surface: compose its real all-scope extension last,
+      // using the existing request-extension seam (and its owned disposal).
+      const { createHistoryRuntimeExtension } = await import("../../packages/app/dist/request-tools/history.js");
+      const { composeRuntimeOptionExtensions } = await import("../../packages/app/dist/composition/runtime-option-extensions.js");
+      const rollover = config.runtime.session.rollover ?? "none";
+      historyHostOptions = { ...hostOptions, runtimeOptionsForRequest: composeRuntimeOptionExtensions([
+        createHistoryRuntimeExtension({ historyRoot: join(work, "history"), artifactDir: config.artifacts.dir,
+          scopeRollovers: { said: rollover, tools: rollover, runs: rollover }, policy: config.tools,
+          capabilities: { said: config.runtime.session.continuity?.enabled !== false, tools: true, runs: true },
+          onUnavailable: () => onHistoryWarning("History endpoint could not start; retained evidence is unavailable this run."),
+          ...(historyDescriptionVariant === undefined ? {} : { descriptionVariant: historyDescriptionVariant }),
+        }), hostOptions.runtimeOptionsForRequest,
+      ]) };
+    }
+    harness = await modules.app.createConfiguredConversationHarness({ config, cwd: work, runtime, now: () => clock.value, ...historyHostOptions,
+      onToolHistoryWarning: message => onHistoryWarning(message) });
     return { harness, config, close };
   } catch (error) {
     await close();
@@ -168,8 +209,9 @@ export function continuityStats(modules, work) {
     retainedBytes: continuity.retainedBytes, degraded: continuity.degraded === true, coverageGaps: continuity.coverageGaps };
 }
 
+// Historical observations may retain namespace-qualified split-era names.
 const HISTORY_TOOL = /(?:^|__)ConversationHistory$/u;
-/** Classify one ConversationHistory result from its model-visible text. */
+/** Classify one retained conversation history result from its model-visible text. */
 export function classifyHistoryResult(text, isError) {
   const body = String(text ?? "");
   const unavailable = body.includes('"status":"unavailable"') || body.includes('"available":false');
@@ -188,8 +230,11 @@ export function runUsage(usage) {
     cacheReadTokens: finite(usage?.cache_read_tokens),
     cacheWriteTokens: finite(usage?.cache_write_tokens ?? usage?.cache_creation_tokens),
     estimatedCostUsd: finite(usage?.cost_usd),
+    reportedCost: deriveUpkeepAccounting([], { totalUsd: finite(usage?.cost_usd) }).cost,
   };
 }
+export const liveResponseUsage = response => runUsage(response?.metadata?.runtime?.usage);
+
 /** The compaction slice is already included once in the run totals. */
 export function compactionUsageOf(usage) {
   const requests = Array.isArray(usage?.compaction?.requests) ? usage.compaction.requests : [];
@@ -207,19 +252,20 @@ export function compactionUsageOf(usage) {
     const cost = finite(row?.cost_usd) ?? finite(row?.costUsd);
     if (cost === null) total.unknownCostCalls += 1; else total.estimatedCostUsd += cost;
   }
+  total.reportedCost = deriveUpkeepAccounting([], { totalUsd: total.unknownCostCalls ? null : total.estimatedCostUsd, knownCostUsd: total.estimatedCostUsd }).cost;
   return total;
 }
 
 function observer() {
   const observed = { boundaries: [], compactions: [], warnings: 0, steersAccepted: 0, historyWarnings: 0, toolsOffered: [],
-    conversationHistory: { calls: 0, search: 0, get: 0, success: 0, unavailable: 0, error: 0, hits: 0 }, continuityPacks: [], upkeep: [], offlineProviderPackCounts: [], offlineLedgerCounts: [] };
+    conversationHistory: { calls: 0, search: 0, get: 0, success: 0, unavailable: 0, error: 0, hits: 0 }, continuityPacks: [], upkeep: [], upkeepScans: [], upkeepSelections: [], offlineProviderPackCounts: [], offlineLedgerCounts: [] };
   const historyCalls = new Map();
   let steerWaiter = null;
   return {
     observed,
     noteOffered(options) {
       const offered = new Set(observed.toolsOffered);
-      if (Object.keys(options?.mcpServers ?? {}).includes("mono-agent-conversation-history")) offered.add("ConversationHistory");
+      if (Object.hasOwn(options?.mcpServers ?? {}, "mono-agent-history")) offered.add("History");
       observed.toolsOffered = [...offered];
     },
     noteHistoryWarning() { observed.historyWarnings += 1; },
@@ -229,7 +275,7 @@ function observer() {
     },
     onEvent(event) {
       for (const block of Array.isArray(event?.message?.content) ? event.message.content : []) {
-        if (event.type === "assistant" && block?.type === "tool_use" && HISTORY_TOOL.test(String(block.name ?? ""))) {
+        if (event.type === "assistant" && block?.type === "tool_use" && (HISTORY_TOOL.test(String(block.name ?? "")) || historyCallScope(block.name, block.input) === "said")) {
           const input = block.input && typeof block.input === "object" ? block.input : {};
           const action = input.action ?? (input.recordId === undefined ? "search" : "get");
           historyCalls.set(block.id, action);
@@ -244,6 +290,10 @@ function observer() {
       }
       if (event?.type === "continuity_pack_injected") {
         observed.continuityPacks.push(Object.fromEntries(["reason", "ownerEntries", "toolEntries", "summaryEntries", "evidenceEntries", "omittedCount", "unknownOverlap", "ownerDeduped", "toolReserved", "ledgerEntries", "tokens", "degradedReason"].map(key => [key, event[key]])));
+      } else if (event?.type === "continuity_upkeep_scan") {
+        observed.upkeepScans.push({ ...event });
+      } else if (event?.type === "continuity_upkeep_selection") {
+        observed.upkeepSelections.push({ ...event });
       } else if (event?.type === "continuity_upkeep") {
         observed.upkeep.push({ ...event });
       } else if (event?.type === "session_boundary") {
@@ -279,9 +329,10 @@ function conversationIdFor(traceId, key) {
   return `web:continuity-${traceId}-${createHash("sha256").update(key).digest("hex").slice(0, 10)}`;
 }
 
-async function prepareWorkspace(work) {
+async function prepareWorkspace(work, plan) {
   await mkdir(work, { recursive: true, mode: 0o700 });
   await writeFile(join(work, "IDENTITY.md"), `${IDENTITY}\n`, { mode: 0o600 });
+  if (plan?.probeMode === LOOKUP_MODE) await installSoul(work, plan.lookup.soul);
 }
 
 /** One scripted owner turn through the production harness. */
@@ -303,7 +354,7 @@ async function replayScriptedTurn({ harness, scripted, tools, turn, binding, con
       if (step.call) {
         tools.expect(step.call.tool, step.call.args, step.call.result);
         if (step.steer) {
-          const offer = harness.offerLiveInput?.({ conversationId, id: `${turn.id}-steer`, text: step.steer,
+          const offer = harness.offerLiveInput?.({ conversationId, id: `${turn.id}-steer`, text: step.steer, ownerText: step.steer,
             receivedAt: new Date(Date.parse(turn.at) + 60_000).toISOString() });
           if (offer?.status !== "accepted") throw new ContinuityError("replay_steer_refused", turn.id);
           await watch.waitForSteer();
@@ -334,48 +385,131 @@ async function replayScriptedTurn({ harness, scripted, tools, turn, binding, con
 }
 
 /** One live turn (probe or mid-trace checkpoint) through a tool-free production harness. */
-function liveRoute(modules, mode, refs, watch = null) {
+function liveRoute(modules, mode, refs, watch = null, lookup = null) {
   if (mode !== "offline") return (options) => { watch?.noteOffered(options); return {}; };
   const scripted = scriptedModels(modules.pi, refs);
-  // The offline contract reader calls ConversationHistory once when it is
+  // The offline contract reader calls History once when it is
   // offered, so CI exercises the real tool, store and recording path.
   const dispatcher = (context) => {
     // Summary requests carry Pi's summary focus in the system prompt or a system message.
     const system = [context.systemPrompt, ...(context.messages ?? []).filter((message) => message.role === "system").map((message) => textOfContent(message.content))].join("\n");
     if (system.includes(SUMMARY_MARKER)) return modules.pi.fauxAssistantMessage(OFFLINE_SUMMARY);
     watch?.noteOfflineContext(context);
+    const historyTool = "History", surface = "unified";
+    if (lookup) {
+      lookup.witness.initial(context);
+      const args = lookup.reader.next(context, lookup.lastBody);
+      return args ? modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall(historyTool, historyArguments(surface, args), { id: `call_lookup_${++lookup.round}` })], { stopReason: "toolUse" })
+        : modules.pi.fauxAssistantMessage(OFFLINE_ANSWER);
+    }
     const last = context.messages?.at(-1);
-    if (watch?.observed.toolsOffered.includes("ConversationHistory") && last?.role !== "toolResult") {
-      return modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall("ConversationHistory", { action: "search", query: "order", limit: 3 }, { id: "call_offline_history" })], { stopReason: "toolUse" });
+    if ((watch?.observed.toolsOffered.includes(historyTool)) && last?.role !== "toolResult") {
+      return modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall(historyTool, historyArguments(surface, { action: "search", query: "order", limit: 3 }), { id: "call_offline_history" })], { stopReason: "toolUse" });
     }
     return modules.pi.fauxAssistantMessage(OFFLINE_ANSWER);
   };
-  for (const ref of refs) scripted.respondWith(ref, dispatcher);
-  return (options) => { watch?.noteOffered(options); const { model } = scripted.route(options); return { piResolvedModel: model, piResolvedModels: scripted.models }; };
+  for (const ref of refs) scripted.respondWith(ref, dispatcher, lookup ? lookup.maxTurns + 4 : 64);
+  return async (options) => {
+    if (lookup) assertLookupServers(options);
+    watch?.noteOffered(options);
+    const forwarded = lookup ? await lookup.forwarder.rewrite(options) : null;
+    const { model } = scripted.route(options);
+    return { ...(forwarded ?? {}), piResolvedModel: model, piResolvedModels: scripted.models };
+  };
 }
 
-export async function runLiveTurn({ modules, work, authPath, plan, mode, configPatch, userMessage, clock, conversationId, owner }) {
-  const reader = modules.host.parseMonoRuntimeModelReference(plan.reader.model);
-  const watch = observer();
-  const route = liveRoute(modules, mode, [reader], watch);
-  const { harness, close } = await openHarness({ modules, work, authPath, model: plan.reader.model, effort: plan.reader.effort, tools: false, configPatch, route, clock,
-    onHistoryWarning: () => watch.noteHistoryWarning() });
+export const pilotDispatchConfig = patch => mergePatch(patch, {
+  runtime: { compaction: { enabled: false }, retry: { primaryAttempts: 1 }, fallbacks: [], session: { modelSwitch: { enabled: false } } },
+  providers: { piNative: { transport: "sse", piMaxRetries: 0 } },
+});
+export function lookupConfig(work, plan, configPatch, probe = false) {
+  return plan.probeMode === LOOKUP_MODE ? mergePatch(configPatch, {
+    context: { soulPath: join(work, "BENCHMARK-SOUL.md") },
+    runtime: { ...(probe ? { maxTurns: plan.lookup.maxTurns } : {}), compaction: { enabled: false }, session: { continuity: { ledgerEnabled: false, upkeep: { enabled: false } } } },
+  }) : configPatch;
+}
+
+function snapshotLookup(lookup, reference) {
+  return { ...lookup.witness.snapshot(), ...lookup.meter.state, rounds: lookup.round,
+    ...(reference ? { reference: lookup.reference ?? { discovered: false } } : {}) };
+}
+
+export async function runLiveTurn({ modules, work, authPath, plan, mode, configPatch, userMessage, clock, conversationId, owner, lookupSource, lookupAnnotation, lookupReference = false, pilot }) {
+  const isLookup = plan.probeMode === LOOKUP_MODE;
+  const watch = observer(), controller = new AbortController();
+  let lookup = null, deadlineTimer = null, open = null;
   const started = performance.now();
   let response;
   try {
-    response = await harness.run({
-      conversationId, userMessage, abortSignal: AbortSignal.timeout(plan.limits.perLiveTurnTimeoutMs),
-      captureSpeakerKind: "human-turn", metadata: { source: "web" }, sender: { displayName: owner }, onEvent: watch.onEvent,
-    });
-  } finally { await close(); }
+    if (isLookup) {
+      const witness = lookupWitness(lookupSource, lookupAnnotation);
+      const meter = lookupMeter({ ...plan.lookup.budget, deadlineMs: plan.lookup.deadlineMs, onExhaustion: () => controller.abort() });
+      lookup = { witness, meter, round: 0, maxTurns: plan.lookup.maxTurns, lastBody: null };
+    }
+    try {
+      if (isLookup && mode !== "offline") {
+        const { isRealLookupSend } = await import("./continuity-lookup-real-capability.mjs");
+        const faux = pilot?.routeKind === "faux" && (await import("./continuity-lookup-faux-capability.mjs")).fauxLookupSendBinds(pilot.send, {...pilot, work});
+        if (!isRealLookupSend(pilot?.send) && !faux) throw new ContinuityError("lookup_real_not_authorized");
+      }
+      if (lookup && pilot) {
+        // The guard reports each request handed to its send; only the first
+        // forwarded context feeds the same content-free witness as offline.
+        if (typeof pilot.send?.observeForwarded !== "function") throw new ContinuityError("lookup_pilot_capability_invalid");
+        pilot.send.observeForwarded((context, round) => {
+          lookup.round = Math.max(lookup.round, round);
+          if (round === 1) lookup.witness.initial(context);
+        });
+      }
+      if (isLookup) assertSoul(await readFile(join(work, "BENCHMARK-SOUL.md")), plan.lookup.soul);
+      if (pilot) configPatch = pilotDispatchConfig(configPatch);
+      const reader = modules.host.parseMonoRuntimeModelReference(plan.reader.model);
+      if (lookup) {
+        lookup.reader = lookupReference ? referenceReader({ source: lookupSource, query: lookupAnnotation.query, witness: lookup.witness, onFinish: result => { lookup.reference = result; } })
+          : scriptedLookupReader({ callBudget: plan.lookup.budget.callBudget });
+        try {
+          lookup.forwarder = await lookupForwarder({ pinEndpoint: Boolean(pilot), meter: lookup.meter, witness: { delivered(result) { lookup.witness.delivered(result); lookup.lastBody = historyBody(result); } } });
+        } catch { throw new ContinuityError("lookup_forwarder_setup"); }
+        deadlineTimer = setTimeout(() => lookup.meter.expire(), plan.lookup.deadlineMs); deadlineTimer.unref();
+      }
+      const route = pilot ? createLookupPilotRoute({ pilot, forwarder: lookup?.forwarder, noteOffered: watch.noteOffered })
+        : liveRoute(modules, mode, [reader], watch, lookup);
+      open = await openHarness({ modules, work, authPath, model: plan.reader.model, effort: plan.reader.effort, tools: false,
+        configPatch: lookupConfig(work, plan, configPatch, true), route, clock, onHistoryWarning: () => watch.noteHistoryWarning(), pilot });
+      response = await open.harness.run({
+        conversationId, userMessage, abortSignal: AbortSignal.any([controller.signal, AbortSignal.timeout(plan.limits.perLiveTurnTimeoutMs)]),
+        captureSpeakerKind: "human-turn", metadata: { source: "web" }, sender: { displayName: owner }, onEvent: watch.onEvent,
+      });
+      if (pilot && response.failure) {
+        const code = await lookupPilotFailureCode(response.failure);
+        if (code) throw new ContinuityError(code);
+      }
+    } finally {
+      clearTimeout(deadlineTimer);
+      const cleanup = async () => { try { await open?.close(); } finally { await lookup?.forwarder?.close(); } };
+      if (!isLookup) await cleanup();
+      else {
+        let timer;
+        try { await Promise.race([cleanup(), new Promise((_, reject) => { timer = setTimeout(() => reject(new ContinuityError("lookup_cleanup_timeout")), plan.lookup.cleanupAllowanceMs); timer.unref(); })]); }
+        finally { clearTimeout(timer); }
+      }
+    }
+  } catch (error) {
+    if (!isLookup) throw error;
+    // Only stable codes leave the child; raw runtime/transport messages can carry content.
+    const failure = new ContinuityError(error instanceof ContinuityError ? error.code : /^lookup_[a-z_]+$/u.test(error?.code ?? "") ? error.code : "lookup_turn_failed");
+    failure.lookup = lookup ? snapshotLookup(lookup, lookupReference) : null;
+    throw failure;
+  }
   const usage = response.metadata?.runtime?.usage;
   return {
     text: typeof response.text === "string" ? response.text : null,
     failureKind: response.failure ? String(response.failure.kind ?? "unknown") : null,
     observed: watch.observed,
-    usage: runUsage(usage),
+    usage: liveResponseUsage(response),
     compactionUsage: compactionUsageOf(usage),
     durationMs: Math.round(performance.now() - started),
+    ...(lookup ? { lookup: snapshotLookup(lookup, lookupReference) } : {}),
   };
 }
 
@@ -383,10 +517,11 @@ export async function runLiveTurn({ modules, work, authPath, plan, mode, configP
  * Replay a trace into a fresh workspace up to its checkpoint. Arms without a
  * live mid-trace turn produce identical scripted state and share one checkpoint.
  */
-export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, mode, authPath, captureUpkeepOutput }) {
+export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, mode, authPath, captureUpkeepOutput, upkeepPrice, onPhase = () => {}, pilot }) {
+  if (pilot) ({ mode, authPath } = lookupOfflineBoundary({ plan, arm, work: join(dir, "work"), captureUpkeepOutput }));
   const source = sourceOnly(trace);
   const work = join(dir, "work");
-  await prepareWorkspace(work);
+  await prepareWorkspace(work, plan);
   const reader = modules.host.parseMonoRuntimeModelReference(plan.reader.model);
   const alternate = modules.host.parseMonoRuntimeModelReference(plan.alternateBinding.model);
   const binding = arm.replayBinding === "alternate" ? alternate : reader;
@@ -399,7 +534,7 @@ export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, 
   const tools = await startFixtureTools();
   await writeFile(join(work, "fixture-mcp.json"), JSON.stringify({ mcpServers: { [FIXTURE_SERVER_NAME]: { type: "http", url: tools.url } } }), { mode: 0o600 });
   const clock = { value: new Date(source.turns[0].at) };
-  const key = checkpointKey(arm, repeat);
+  const key = checkpointKey(arm, repeat, plan.probeMode);
   const conversationId = conversationIdFor(source.id, key);
   const record = { key, conversationId, traceId: source.id, arm: arm.midCheckpoint === null && !arm.ledgerUpkeep ? null : arm.id, repeat: arm.midCheckpoint === null && !arm.ledgerUpkeep ? null : repeat,
     binding: binding.reference, turns: 0, toolCalls: 0, steers: 0, mid: null, durationMs: 0 };
@@ -414,12 +549,14 @@ export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, 
           // Promptless manual compaction before the mid-trace turn: the same
           // guarded production summary driver, with no live reply in history.
           if (open) { await open.close(); open = null; }
-          record.mid = await manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.midCheckpoint.config), clock, conversationId, turnId: turn.id });
+          record.mid = await manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.midCheckpoint.config), clock, conversationId, turnId: turn.id, pilot });
           if (!record.mid.boundary.verified) throw new ContinuityError("mid_checkpoint_boundary_unverified", record.mid.boundary.reasons.join(","));
         }
-        open ??= await openHarness({ modules, work, authPath, model: binding.reference, effort: undefined, tools: true, configPatch: arm.sessionConfig ?? {}, route, clock,
+        open ??= await openHarness({ modules, work, authPath, model: binding.reference, effort: undefined, tools: true, configPatch: lookupConfig(work, plan, arm.sessionConfig ?? {}), route, clock,
           onHistoryWarning: () => { replayHistoryWarnings += 1; } });
+        onPhase({ phase: "replay-turn-start", traceId: trace.id, arm: arm.id, turnId: turn.id });
         const result = await replayScriptedTurn({ harness: open.harness, scripted, tools, turn, binding, conversationId, owner: source.owner.displayName, pi: modules.pi });
+        onPhase({ phase: "replay-turn-completion", traceId: trace.id, arm: arm.id, turnId: turn.id });
         record.turns += 1; record.toolCalls += result.toolCalls; record.steers += result.steers;
       }
       if (arm.ledgerUpkeep) {
@@ -430,24 +567,21 @@ export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, 
           const capture = captureUpkeepOutput?.replace(/\.json$/u, `-p${index + 1}.json`);
           let result;
           try { result = await runBoundaryChild({ type: "preparation", root: fileURLToPath(new URL("../../", import.meta.url)), work, authPath, plan, mode,
-            clockIso: clock.value.toISOString(), conversationId, step, preparation: index + 1, captureUpkeepOutput: capture }, { timeoutMs: plan.limits.perLiveTurnTimeoutMs }); }
+            clockIso: clock.value.toISOString(), conversationId, step, preparation: index + 1, upkeepPrice, captureUpkeepOutput: capture, pilot }, { timeoutMs: plan.limits.perLiveTurnTimeoutMs }); }
           catch (error) {
             // A lost child acknowledgement cannot prove non-invocation. Keep
             // its whole input allowance; the controller retains its reservation.
             result = { valid: false, boundary: { verified: false }, failure: codeOf(error), receipt: null,
-              usage: { calls: 1, inputTokens: null, outputTokens: null, estimatedInputTokens: step.maxInputTokens, estimatedCostUsd: null } };
+              usage: preparationUsage({ providerInvoked: true }, preparationInputReserve(preparations), upkeepPrice, plan.upkeep.maxOutputTokens) };
           }
           preparations.push(result);
           record.upkeep.usage = sumPreparationUsage(preparations);
-          if (!result.valid || !result.boundary.verified) break;
+          if (!preparationIntegrity(preparations)) break;
         }
-        const seen = new Set();
-        record.upkeep.valid = preparations.length === 3 && preparations.every((step, index) => {
-          const selection = step.journal?.selection ?? [];
-          const fresh = selection.some(key => !seen.has(key)); selection.forEach(key => seen.add(key));
-          return step.valid && step.boundary.verified && fresh && step.journal.operations === index + 1
-            && step.journal.bootstrap === 1 && step.journal.budget === plan.upkeep.preparations[index].budget;
-        }) && new Set(preparations.map(step => step.pid)).size === 3 && preparations.at(-1).entriesAfter > 0;
+        record.upkeep.valid = preparations.length === plan.upkeep.preparations.length && preparationIntegrity(preparations);
+        record.upkeep.expectedEntries = preparations.at(-1)?.entriesAfter ?? null;
+        record.upkeep.degradedStages = preparations.filter(step => step.degraded).length;
+        record.upkeep.degradedReasons = preparations.filter(step => step.degraded).map(step => step.degradedReason);
         record.upkeep.receipt = preparations.at(-1)?.receipt ?? null;
       }
     } finally {
@@ -501,15 +635,146 @@ export function captureUpkeepModels(models, capture) {
   } });
 }
 
-/** Sum each extraction once; reported totals and estimated unknown-call input remain separate. */
-function sumPreparationUsage(steps) {
-  const total = emptyUsage();
-  for (const step of steps) addUsage(total, step.usage);
-  return { ...total, components: steps.map(step => step.usage) };
+/** A valid uncited second offer need not contain an unseen key. The three-child
+ * protocol still rejects a third/duplicate/empty offer. */
+export function boundedOfferHistory(selections) {
+  const counts = new Map();
+  return selections.every(selection => Array.isArray(selection) && selection.length > 0 && new Set(selection).size === selection.length && selection.every(key => {
+    const count = (counts.get(key) ?? 0) + 1; counts.set(key, count); return count <= 2;
+  }));
+}
+
+/** Only product degradation is tolerated; ineligible/config-skipped treatment is invalid. */
+export function preparationDisposition(receipt) {
+  const reason = receipt?.reason;
+  if (receipt?.status === "valid" && receipt.providerInvoked === true && ["completed", "analyzed"].includes(reason)) return "applied";
+  if (!["invalid", "skipped", "aborted", "timeout", "uncertain"].includes(receipt?.status)) return "integrity";
+  const capacity = ["input_budget", "model_headroom", "ledger_scan_capacity", "ledger_render_budget", "ledger_payload_budget", "ledger_lineage_budget", "ledger_aggregate_capacity", "source_oversized", "upkeep_dispatch_rejected", "ledger_quota_budget", "upkeep_repeat_suppressed", "already_covered", "unchanged", "no_source"];
+  const provider = ["output_aborted", "aborted", "provider_output", "empty_output", "validation_or_publication", "input_overrun", "output_overrun"];
+  return capacity.includes(reason) || provider.includes(reason)
+    || reason === "unavailable" && receipt.providerInvoked === true
+    || receipt.status === "uncertain" && ["uncertain", "dispatch_or_outcome_unacknowledged"].includes(reason)
+    ? "degraded" : "integrity";
+}
+
+const consumingOperation = row => ["dispatch_started", "uncertain", "terminal"].includes(row.state);
+/** Only a dispatched, non-released bootstrap consumes the larger allowance. */
+export function preparationInputReserve(steps) {
+  const rows = steps.findLast(step => Array.isArray(step.journal?.rows))?.journal.rows ?? [];
+  return rows.some(row => consumingOperation(row) && row.budget === "bootstrap") ? 64000 : 128000;
+}
+
+/** Reconcile identities, not count deltas: a later claim can release an older
+ * pre-dispatch reservation while admitting one new operation in the same stage. */
+export function preparationIntegrity(steps) {
+  let previous = new Map();
+  if (!steps.length || new Set(steps.map(step => step.pid)).size !== steps.length) return false;
+  for (const step of steps) {
+    const j = step.journal, rows = j?.rows;
+    if (!step.valid || preparationDisposition(step.receipt) === "integrity" || !step.boundary?.verified || !step.preserved || !Array.isArray(rows)) return false;
+    const current = new Map(rows.map(row => [row.operationId, row]));
+    if (current.size !== rows.length || rows.some(row => typeof row.operationId !== "string" || !row.operationId || !["bootstrap", "incremental"].includes(row.budget)
+      || !["reserved", "released", "dispatch_started", "uncertain", "terminal"].includes(row.state) || !Array.isArray(row.selection))) return false;
+    for (const [id, old] of previous) {
+      const row = current.get(id);
+      if (!row || row.budget !== old.budget || JSON.stringify(row.selection) !== JSON.stringify(old.selection)
+        || row.state !== old.state && !(old.state === "reserved" && row.state === "released")) return false;
+    }
+    const added = rows.filter(row => !previous.has(row.operationId)), consumed = rows.filter(consumingOperation);
+    if (added.length > 1 || j.operations !== consumed.length || (j.released ?? 0) !== rows.filter(row => row.state === "released").length
+      || (j.reserved ?? 0) !== rows.filter(row => row.state === "reserved").length
+      || j.bootstrap !== consumed.filter(row => row.budget === "bootstrap").length || j.bootstrap !== Number(consumed.length > 0)) return false;
+    const latest = current.get(j.operationId);
+    if (j.operationId && (!latest || j.state !== latest.state || j.budget !== latest.budget)) return false;
+    const row = added[0], receipt = step.receipt;
+    if (row && row.budget !== ([...previous.values()].some(consumingOperation) ? "incremental" : "bootstrap")) return false;
+    if (receipt.operationId && receipt.operationId !== row?.operationId) return false;
+    if (receipt.providerInvoked || receipt.status === "uncertain") {
+      if (!row || !consumingOperation(row) || receipt.operationId !== row.operationId) return false;
+    } else if (row && (consumingOperation(row)
+      // A dispatched operation without proven invocation can remain uncertain;
+      // only reserved/released rows are affirmative non-consuming evidence.
+      ? row.state !== "uncertain" || receipt.operationId !== row.operationId
+      : row.state === "released" && receipt.operationId !== row.operationId)) return false;
+    previous = current;
+  }
+  return boundedOfferHistory([...previous.values()].filter(consumingOperation).map(row => row.selection));
+}
+
+/** Exact expected injection; no-ledger stages must still inject deterministic evidence. */
+export function verifyLedgerTreatment(upkeep, observed) {
+  const packs = observed.continuityPacks ?? [];
+  return !!upkeep?.valid && Number.isInteger(upkeep.expectedEntries) && packs.length > 0
+    && packs.every(pack => pack.ledgerEntries === upkeep.expectedEntries && (upkeep.expectedEntries > 0 || hasPackEvidence(pack)))
+    && !(observed.upkeep ?? []).some(row => row.providerInvoked || row.operationId);
+}
+
+/** Unknown usage is charged the full input reservation plus output allowance.
+ * This is catalog accounting, NOT a remote output/billing maximum (D6). */
+export function preparationUsage(receipt, inputReserve, price, outputReserve = 4096) {
+  if (receipt?.accounting) { const a = forwardUpkeepAccounting(receipt.accounting); receipt = { ...receipt, inputTokens: a.inputTokens, cacheReadTokens: a.cacheReadTokens, cacheWriteTokens: a.cacheWriteTokens, outputTokens: a.outputTokens, costUsd: a.costUsd }; }
+  const calls = receipt?.providerInvoked || receipt?.status === "uncertain" ? 1 : 0;
+  const finite = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const unknown = !!calls && ![receipt?.inputTokens, receipt?.cacheReadTokens, receipt?.cacheWriteTokens, receipt?.outputTokens, receipt?.costUsd].every(finite);
+  const conservative = unknown && finite(price?.input) && finite(price?.output)
+    ? (inputReserve * price.input + outputReserve * price.output) / 1_000_000 : unknown ? null : 0;
+  return { reportedCost: deriveUpkeepAccounting([], { totalUsd: calls ? finite(receipt?.costUsd) ? receipt.costUsd : null : 0 }).cost,
+    calls, inputTokens: calls ? receipt?.inputTokens ?? null : 0, outputTokens: calls ? receipt?.outputTokens ?? null : 0,
+    estimatedInputTokens: calls ? unknown ? inputReserve : receipt?.estimatedInputTokens ?? null : 0,
+    cacheReadTokens: calls ? receipt?.cacheReadTokens ?? null : 0, cacheWriteTokens: calls ? receipt?.cacheWriteTokens ?? null : 0, estimatedCostUsd: calls ? unknown ? null : receipt.costUsd : 0,
+    conservativeInputTokens: unknown ? inputReserve : 0,
+    conservativeCostUsd: conservative, conservativeCalls: unknown ? 1 : 0,
+    unpricedConservativeCalls: unknown && conservative === null ? 1 : 0 };
+}
+
+/** Sum each extraction once; known catalog cost and unknown-call reserves stay separate. */
+export function sumPreparationUsage(steps) {
+  try {
+    mergeAgentUpkeepAccounting(steps.flatMap(step => step.receipt?.accounting ? [step.receipt.accounting] : []));
+  } catch (error) {
+    if (!(error instanceof TypeError) || !["Conflicting upkeep identity", "Conflicting upkeep evidence"].includes(error.message)) throw error;
+    // Count every observation for stop budgets, but retain only the minimum
+    // known price per operation as a trusted billed subtotal.
+    const total = emptyUsage(), minimums = new Map();
+    const observations = steps.map((step, index) => {
+      const accounting = step.receipt?.accounting ? forwardUpkeepAccounting(step.receipt.accounting) : undefined;
+      const id = accounting?.operationId ?? step.receipt?.operationId ?? `anonymous:${index}`;
+      const cost = accounting ? accounting.costUsd : step.usage?.reportedCost?.knownCostUsd;
+      if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) minimums.set(id, Math.min(minimums.get(id) ?? Infinity, cost));
+      addUsage(total, step.usage);
+      return { id, usage: step.usage };
+    });
+    const reportedCost = deriveUpkeepAccounting([], { totalUsd: null, knownCostUsd: [...minimums.values()].reduce((sum, cost) => sum + cost, 0) }).cost;
+    // Attribute each operation lower bound once for downstream addUsage sums.
+    const assigned = new Set();
+    const components = observations.map(({ id, usage }) => {
+      const knownCostUsd = assigned.has(id) ? 0 : minimums.get(id) ?? 0;
+      assigned.add(id);
+      return { ...usage, reportedCost: { totalUsd: null, knownCostUsd, partial: true } };
+    });
+    return { ...total, reportedCost, components };
+  }
+  const unique = new Map();
+  for (const [index, step] of steps.entries()) {
+    const id = step.receipt?.operationId ?? `anonymous:${index}`, previous = unique.get(id);
+    if (previous?.receipt?.accounting?.phase === "result" && step.receipt?.accounting?.phase === "dispatch") continue;
+    if (previous?.receipt?.providerInvoked && step.receipt?.status === "uncertain") continue;
+    unique.set(id, step);
+  }
+  const rows = [...unique.values()], total = emptyUsage(), accounting = [];
+  let known = 0, partial = false;
+  for (const step of rows) {
+    addUsage(total, step.usage);
+    if (step.receipt?.accounting) accounting.push(forwardUpkeepAccounting(step.receipt.accounting));
+    else { const cost = step.usage?.reportedCost; known += cost?.knownCostUsd ?? 0; partial ||= cost?.partial ?? !!step.usage?.calls; }
+  }
+  return { ...total, reportedCost: deriveUpkeepAccounting(accounting, { totalUsd: partial ? null : known, knownCostUsd: known }).cost,
+    components: rows.map(step => step.usage) };
 }
 
 /** One upkeep, no real answer call, before read-only probe forks. No probe/answer data enter extraction. */
-export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, mode, reader, alternate, scripted, route, clock, conversationId, captureUpkeepOutput, step = plan.upkeep.preparations?.[0], preparation = 1 }) {
+export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, mode, reader, alternate, scripted, route, clock, conversationId, captureUpkeepOutput, step = plan.upkeep?.preparations?.[0], preparation = 1, upkeepPrice, pilot }) {
+  if (pilot) throw new ContinuityError("lookup_preparation_forbidden");
   // Reject stale single-preparation plans before opening a harness or resolving auth.
   if (plan.upkeep.maxInputTokens !== 128000 || plan.upkeep.incrementalMaxInputTokens !== 64000
     || plan.upkeep.maxOutputTokens !== 4096 || plan.upkeep.callsPerTraceRepeat !== 3
@@ -529,6 +794,7 @@ export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, m
       const prompt = textOfContent(context.messages.at(-1)?.content);
       const spans = prompt.split("\n").flatMap(line => { try { const row = JSON.parse(line); return typeof row.id === "string" && typeof row.text === "string" ? [row] : []; } catch { return []; } });
       if (!spans.length) throw new ContinuityError("offline_upkeep_source_missing");
+      if (step.offlineAbort) return modules.pi.fauxAssistantMessage("x".repeat(5000));
       if (preparation === 2) return modules.pi.fauxAssistantMessage('{"entries":[],"covered":[]}');
       return modules.pi.fauxAssistantMessage(JSON.stringify({ entries: [{ kind: "open_work", value: "Offline scripted ledger; not model quality.", status: "unknown", sources: [spans[0].id] }], covered: spans.map(span => span.id) }));
     }]);
@@ -542,7 +808,7 @@ export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, m
     }
     hostOptions.runtimeOptions = { ...(hostOptions.runtimeOptions ?? {}), piResolvedModels: captureUpkeepModels(models, text => { capturedText = text; }) };
   }
-  // Configured runtime.model remains reader (or explicit extractionModel).
+  // Benchmark preparation pins extractionModel independently of the scripted answer switch.
   // Only the scripted answer switches binding, leaving probes a real cold boundary.
   hostOptions.runtimeOptionsForRequest = () => ({ runtimeOptions: { model: binding, piResolvedModel: scripted.route({ model: binding }).model, piResolvedModels: scripted.models } });
   scripted.respondWith(binding, () => modules.pi.fauxAssistantMessage("Continuity preparation complete."));
@@ -564,33 +830,44 @@ export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, m
       await writeFile(captureUpkeepOutput, JSON.stringify({ text: capturedText ?? null, failure: receipt?.failure ?? null, status: receipt?.status ?? null, ledger: generation?.generation ?? null }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     } catch { failure ??= "upkeep_capture_failed"; }
   }
-  const calls = receipt?.providerInvoked ? 1 : 0;
-  const estimatedPaid = calls > 0 && receipt.costUsd == null && typeof receipt.estimatedInputCostUsd === "number";
   let journal = null;
   if (typeof history.databasePath === "string") {
     const db = new DatabaseSync(history.databasePath, { readOnly: true });
     try {
       const rows = db.prepare("SELECT operation_id,reservation,state FROM continuity_upkeep_operations ORDER BY rowid").all();
-      const latest = rows.find(row => row.operation_id === receipt?.operationId);
+      const latest = rows.find(row => row.operation_id === receipt?.operationId) ?? rows.at(-1);
       const reservation = latest ? JSON.parse(latest.reservation) : null;
-      journal = { operations: rows.length, bootstrap: rows.filter(row => JSON.parse(row.reservation).budget === "bootstrap").length,
+      const identities = rows.map(row => { const r = JSON.parse(row.reservation); return { operationId: row.operation_id, state: row.state, budget: r.budget, selection: r.progress?.spans.map(span => span.key) ?? [] }; });
+      const active = identities.filter(consumingOperation);
+      journal = { rows: identities, operations: active.length, released: identities.filter(row => row.state === "released").length, reserved: identities.filter(row => row.state === "reserved").length, states: Object.fromEntries([...new Set(rows.map(row => row.state))].map(state => [state, rows.filter(row => row.state === state).length])),
+        bootstrap: active.filter(row => row.budget === "bootstrap").length, state: latest?.state ?? null,
+        operationId: latest?.operation_id ?? null, databaseId: reservation?.databaseId ?? null, incarnation: reservation?.incarnation ?? null, fence: reservation?.fence ?? null,
+        frontier: db.prepare("SELECT cursor FROM continuity_upkeep_progress WHERE logical_id=? AND conversation_id=?").get(conversationId, conversationId)?.cursor ?? null,
+        offered: reservation?.progress?.spans ?? [],
+        offerCounts: db.prepare("SELECT offer_count,state,count(*) count FROM continuity_upkeep_offers GROUP BY offer_count,state").all(),
+        compact: db.prepare("SELECT coalesce(sum(length(data)),0) bytes,coalesce(sum(length(data)/17),0) identities FROM continuity_upkeep_retired").get(),
         budget: reservation?.budget ?? null, selection: reservation?.progress?.spans.map(span => span.key) ?? [],
         spans: db.prepare("SELECT state,count(*) count FROM continuity_upkeep_offers GROUP BY state").all() };
     } finally { db.close(); }
   }
   const entries = generation?.generation.entries ?? [];
   const preserved = previous.every(old => entries.some(entry => entry.id === old.id && entry.value === old.value && entry.status === old.status));
-  return { valid: !failure && preserved && receipt?.status === "valid"
-      && (receipt.reason === "analyzed" && !receipt.generationId || !!entries.length && generation.generation.id === receipt.generationId),
+  const disposition = preparationDisposition(receipt), degraded = disposition === "degraded";
+  return { valid: !failure && preserved && disposition !== "integrity" && (degraded
+      ? true
+      : receipt.reason === "analyzed" && !receipt.generationId || !!entries.length && generation.generation.id === receipt.generationId),
+    degraded, degradedReason: degraded ? receipt.status === "uncertain" ? "uncertain" : receipt.reason : null,
+    d6InputOverrun: receipt?.reason === "input_overrun",
+    d6OutputOverrun: receipt?.reason === "output_overrun" || receipt?.outputOverrun === true,
     boundary: verifyBoundary({ boundary: "model_change", compactions: 0 }, watch.observed), observed: watch.observed,
     entriesBefore: previous.length, entriesAfter: entries.length, preserved, journal,
-    failure, receipt, usage: { calls, estimatedInputTokens: calls ? receipt?.estimatedInputTokens ?? null : 0, inputTokens: calls ? receipt?.inputTokens ?? null : 0, outputTokens: calls ? receipt?.outputTokens ?? null : 0,
-      cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: calls ? receipt?.costUsd ?? receipt?.estimatedInputCostUsd ?? null : 0,
-      estimatedPaidCalls: estimatedPaid ? 1 : 0, estimatedPaidInputCostUsd: estimatedPaid ? receipt.estimatedInputCostUsd : 0 } };
+    failure, receipt, usage: preparationUsage(receipt, journal?.budget === "bootstrap" ? 128000 : step.maxInputTokens, upkeepPrice, plan.upkeep.maxOutputTokens) };
+
 }
 
 /** `harness.compactConversation()` through a tool-free configured harness on the bound model. */
-async function manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch, clock, conversationId, turnId }) {
+async function manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch, clock, conversationId, turnId, pilot }) {
+  if (pilot) throw new ContinuityError("lookup_preparation_forbidden");
   const route = liveRoute(modules, mode, [binding]);
   const { harness, close } = await openHarness({ modules, work, authPath, model: binding.reference, effort: plan.reader.effort, tools: false, configPatch, route, clock });
   const started = performance.now();
@@ -606,7 +883,8 @@ async function manualCompaction({ modules, work, authPath, plan, mode, binding, 
     tokensBefore: finite(result?.tokensBefore), tokensAfter: finite(result?.tokensAfter),
     boundary: { ...verifyBoundary({ boundary: null, compactions: 1 }, observed), observed },
     usage: { calls: usage.calls, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens,
-      estimatedCostUsd: usage.unknownCostCalls > 0 ? null : usage.estimatedCostUsd },
+      estimatedCostUsd: usage.unknownCostCalls > 0 ? null : usage.estimatedCostUsd,
+      knownCatalogCostUsd: usage.estimatedCostUsd, unknownCostCalls: usage.unknownCostCalls, unknownTokenCalls: usage.unknownTokenCalls, reportedCost: usage.reportedCost },
     compactionUsage: usage, durationMs: Math.round(performance.now() - started),
   };
 }
@@ -623,26 +901,48 @@ async function runBoundaryChild(input, { timeoutMs }) {
   child.stderr.on("data", (chunk) => { if (process.env.CONTINUITY_DEBUG === "1") process.stderr.write(chunk); });
   child.stdin.end(JSON.stringify(input));
   const code = await new Promise((resolve) => {
-    const timer = setTimeout(() => { child.kill("SIGKILL"); resolve("timeout"); }, timeoutMs + 30_000);
-    child.on("exit", (exit) => { clearTimeout(timer); resolve(exit); });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); resolve("timeout"); }, input.plan?.probeMode === LOOKUP_MODE ? input.plan.lookup.childWatchdogMs : timeoutMs + 30_000);
+    child.on("close", (exit) => { clearTimeout(timer); resolve(exit); });
+    child.on("error", () => { clearTimeout(timer); resolve("spawn_failed"); });
   });
-  if (code !== 0) throw new ContinuityError(code === "timeout" ? "restart_child_timeout" : "restart_child_failed");
-  const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const parsed = decodeBoundaryChildResult(code, Buffer.concat(chunks).toString("utf8"), input.plan?.probeMode);
   return { ...parsed, observed: { ...parsed.observed, restart: { processRestart: parsed.pid !== process.pid, pid: parsed.pid } } };
 }
 
+/** Parse code-only failure receipts even on nonzero exit; hard watchdogs have no receipt. */
+export function decodeBoundaryChildResult(code, raw, probeMode) {
+  if (code === "timeout") throw new ContinuityError("restart_child_timeout");
+  if (code !== 0) {
+    if (probeMode === LOOKUP_MODE) {
+      let receipt;
+      try { receipt = JSON.parse(raw); } catch { /* No trustworthy failure acknowledgement. */ }
+      if (/^(?:lookup_[a-z_]+|invalid_lookup_child_contract)$/u.test(receipt?.failure ?? "")) {
+        const failure = new ContinuityError(receipt.failure);
+        failure.lookup = receipt.lookup ?? null;
+        throw failure;
+      }
+    }
+    throw new ContinuityError("restart_child_failed");
+  }
+  return JSON.parse(raw);
+}
+
 /** Fork the checkpoint into a new workspace and ask one probe in a fresh continuation turn. */
-export async function runProbe({ modules, trace, arm, repeat, probe, checkpointWork, checkpointSnapshot = null, checkpointContinuity = null, checkpointUpkeep = null, checkpointConversationId, forkDir, plan, mode, authPath, keepWork = false, mid = null, root }) {
+export async function runProbe({ modules, trace, arm, repeat, probe, checkpointWork, checkpointSnapshot = null, checkpointContinuity = null, checkpointUpkeep = null, checkpointConversationId, forkDir, plan, mode, authPath, keepWork = false, mid = null, root, lookupReference = false, pilot }) {
   const inPlace = arm.fork === "in-place";
-  if (inPlace && checkpointSnapshot === null) throw new ContinuityError("in_place_fork_requires_snapshot");
+  // A capability is assigned to this PID, not transferable to a nested child.
+  // Only the one-use prepared-boundary proof can replace a nested child.
+  const prepared = pilot && lookupPreparedBoundary(pilot, arm, checkpointWork, checkpointConversationId);
+  if (pilot && !prepared) throw new ContinuityError("lookup_pilot_boundary_required");
+  if (inPlace && !prepared && checkpointSnapshot === null) throw new ContinuityError("in_place_fork_requires_snapshot");
   // In-place: restore the pristine snapshot at the checkpoint's own absolute
   // root (callers never overlap forks of one checkpoint) and probe in a fresh
   // process, so the sidecar's pinned artifact root matches. Copy: a new root.
   const work = inPlace ? checkpointWork : join(forkDir, "work");
-  if (inPlace) {
+  if (inPlace && !prepared) {
     await rm(work, { recursive: true, force: true });
     await cp(checkpointSnapshot, work, { recursive: true, verbatimSymlinks: true });
-  } else {
+  } else if (!prepared) {
     await mkdir(forkDir, { recursive: true, mode: 0o700 });
     await cp(checkpointWork, work, { recursive: true, verbatimSymlinks: true });
   }
@@ -650,31 +950,47 @@ export async function runProbe({ modules, trace, arm, repeat, probe, checkpointW
   const trial = { traceId: trace.id, arm: arm.id, repeat, probeId: probe.id, category: probe.category, status: "started",
     answer: null, score: null, judge: null, boundary: null, usage: null, compactionUsage: null, durationMs: null, failure: null };
   try {
-    const turn = { work, authPath, plan, mode, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.probeConfig), userMessage: probePrompt(probe),
-      conversationId: checkpointConversationId, owner: trace.owner.displayName };
-    const live = arm.restart || inPlace
+    const lookupAnnotation = plan.probeMode === LOOKUP_MODE ? sourceAnnotation(trace, probe) : null;
+    const lookupSource = lookupAnnotation ? resolveSource(modules, work, checkpointConversationId, lookupAnnotation) : null;
+    const turn = { work, authPath, plan, mode, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.probeConfig), userMessage: plan.probeMode === LOOKUP_MODE ? lookupPrompt(probe) : probePrompt(probe),
+      ...(lookupAnnotation ? { lookupSource, lookupAnnotation, lookupReference } : {}),
+      conversationId: checkpointConversationId, owner: trace.owner.displayName, pilot };
+    const live = !prepared && (arm.restart || inPlace)
       ? await runBoundaryChild({ type: "probe", ...turn, root, clockIso: clock.value.toISOString() }, { timeoutMs: plan.limits.perLiveTurnTimeoutMs })
       : await runLiveTurn({ modules, ...turn, clock });
+    if (live.lookup) {
+      const path = plan.lookup.budget.paths?.find(row => row.traceId === trace.id && row.probeId === probe.id && row.arm === arm.id);
+      if (path && path.sourceSha256 !== lookupAnnotation.sourceSha256) throw new ContinuityError("lookup_source_binding_mismatch");
+      trial.lookup = { ...live.lookup, budgetFeasibility: path?.feasibility ?? { classification: "unknown", reasons: [] }, exactAccuracy: null, witnessedRecovery: false };
+    }
     trial.usage = live.usage; trial.compactionUsage = live.compactionUsage; trial.durationMs = live.durationMs;
     const boundary = verifyBoundary({ boundary: arm.expect.probeBoundary, compactions: arm.expect.probeCompactions, restart: arm.restart }, live.observed);
-    if (arm.ledgerUpkeep && (!checkpointUpkeep?.valid || !live.observed.continuityPacks.some(pack => pack.ledgerEntries > 0) || live.observed.upkeep.some(row => row.providerInvoked))) { boundary.reasons.push("ledger_treatment_unverified"); boundary.verified = false; }
+    if (arm.ledgerUpkeep && !verifyLedgerTreatment(checkpointUpkeep, live.observed)) { boundary.reasons.push("ledger_treatment_unverified"); boundary.verified = false; }
     const metrics = pressureMetrics(live.observed, { usage: live.usage, traceToolRecords: traceShape(trace).toolCalls, mid });
     const pressure = verifyPressure(arm, traceFamily(trace), metrics);
     trial.boundary = { ...boundary, observed: live.observed };
     trial.pressure = { ...pressure, metrics };
-    trial.store = verifyStore(arm, { checkpointContinuity, observed: live.observed });
+    trial.store = verifyStore(arm, { checkpointContinuity, observed: live.observed, expectedLedgerEntries: checkpointUpkeep?.valid ? checkpointUpkeep.expectedEntries : undefined });
     if (live.failureKind !== null || live.text === null) {
-      trial.status = "failed"; trial.failure = live.failureKind ?? "empty_answer";
+      trial.status = "failed"; trial.failure = live.lookup?.exhausted ? `lookup_budget_${live.lookup.exhausted}` : live.failureKind ?? "empty_answer";
       return trial;
     }
     trial.answer = live.text;
     trial.score = scoreAnswer(probe, live.text);
+    if (trial.lookup) {
+      trial.lookup.exactAccuracy = probe.score.kind === "identifier" || probe.score.kind === "value" ? trial.score.pass : null;
+      trial.lookup.witnessedRecovery = witnessedRecovery(trial.lookup, trial.score.pass);
+    }
     // A degraded store is an invalid trial, never a scored miss.
     trial.status = !trial.store.healthy ? "store_degraded" : !trial.boundary.verified ? "boundary_unverified"
       : !trial.pressure.verified ? "pressure_unverified" : "completed";
     return trial;
   } catch (error) {
     trial.status = "failed"; trial.failure = codeOf(error);
+    if (plan.probeMode === LOOKUP_MODE && error.lookup) {
+      const path = plan.lookup.budget.paths?.find(row => row.traceId === trace.id && row.probeId === probe.id && row.arm === arm.id);
+      trial.lookup = { ...error.lookup, budgetFeasibility: path?.feasibility ?? { classification: "unknown", reasons: [] }, exactAccuracy: null, witnessedRecovery: false };
+    }
     return trial;
   } finally {
     if (!keepWork && !inPlace) await rm(forkDir, { recursive: true, force: true });
@@ -682,7 +998,8 @@ export async function runProbe({ modules, trace, arm, repeat, probe, checkpointW
 }
 
 /** Optional next-action judge through the production Pi host runtime. */
-export function createJudge({ modules, plan, mode, workspace, authPath }) {
+export function createJudge({ modules, plan, mode, workspace, authPath, pilot }) {
+  if (pilot && plan.judge !== null) throw new ContinuityError("lookup_auxiliary_callers_forbidden");
   if (plan.judge === null) return null;
   const ref = modules.host.parseMonoRuntimeModelReference(plan.judge.model);
   const hostOptions = mode === "offline" || authPath === undefined

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -6,13 +7,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { prepareContinuityUpkeep } from "@mono-agent/turn/host";
+import { createModels, fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ContinuityUpkeepReceipt } from "@mono-agent/turn/host";
 import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
 import { mutateUpkeep, resetUpkeep, assertUpkeepPublication, type UpkeepAdmission, type UpkeepReservation, type UpkeepMutation } from "../continuity/admission.js";
 import { createDurableHistoryStore } from "../history/canonical/store.js";
-import { createLedgerSupplier } from "../continuity/upkeep.js";
-import { selectLedgerSources, ledgerHash } from "../continuity/ledger.js";
+import { createLedgerSupplier, type UpkeepEligibility } from "../continuity/upkeep.js";
+import { selectLedgerSources, fitLedgerSelection, ledgerHash } from "../continuity/ledger.js";
 import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
 import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
@@ -26,7 +29,7 @@ function receipt(r: UpkeepReservation, extra: Partial<ContinuityUpkeepReceipt> =
 }
 function reservation(fence: UpkeepAdmission, operationId = "operation"): UpkeepReservation {
   const { bootstrap, ...fields } = fence;
-  return { ...fields, operationId, runId: "origin-run", recorderNamespace: "fictional-recorder", model: "fictional:base", manifest: "a".repeat(64), parent: null, budget: bootstrap ? "bootstrap" : "incremental" };
+  return { ...fields, operationId, runId: "origin-run", recorderNamespace: resolve("/fictional-recorder"), model: "fictional:base", manifest: "a".repeat(64), parent: null, budget: bootstrap ? "bootstrap" : "incremental" };
 }
 function memory() {
   const db = new DatabaseSync(":memory:"); cleanups.push(() => db.close());
@@ -106,13 +109,13 @@ async function fixture(maxBytes?: number) {
     records: [{ recordId: continuityRecordId("fictional", generationId), runId: "historical-run", inputId: "owner-input", kind: "owner", provenance: "host-owner", sequence: 0,
       text: "Never send without confirmation.", source: { attestation: { inputId: "owner-input", requestDigest: digest } } }] });
   await writer.commitContinuity({ generationId, conversationId: "fictional", canonicalDigest: digest });
-  const db = new DatabaseSync(reader.databasePath); cleanups.push(() => db.close());
+  const db = new DatabaseSync(reader.databasePath); db.exec("PRAGMA busy_timeout=5000"); cleanups.push(() => db.close());
   const mutate = writer.mutateUpkeep.bind(writer);
   const inspect = async () => (await mutate({ kind: "inspect", scope: scopes }))!;
   const claim = async (ownerToken: string) => (await mutate({ kind: "claim", expected: await inspect(), ownerToken }))!;
   return { root, writer, reader, db, mutate, inspect, claim };
 }
-function harness(f: Awaited<ReturnType<typeof fixture>>, mutation = f.mutate, owner = async <T>(op: (token: string) => Promise<T>) => await op("owner")) {
+function harness(f: Awaited<ReturnType<typeof fixture>>, mutation = f.mutate, owner = async <T>(op: (token: string) => Promise<T>) => await op("owner"), namespace: { recorderNamespace?: string } = { recorderNamespace: resolve("/origin-recorder") }) {
   let fetches = 0;
   const complete = vi.fn(async (prompt, _signal, budget) => {
     fetches++;
@@ -122,13 +125,175 @@ function harness(f: Awaited<ReturnType<typeof fixture>>, mutation = f.mutate, ow
     return { text: JSON.stringify({ entries: [{ kind: "constraint", value: "Require confirmation.", status: "active", sources: [span.id] }], covered: [span.id] }), receipt: receipt(r) };
   });
   const options = { toolHistory: { continuityEnabled: true, reader: f.reader, writer: f.writer, logicalConversationId: (id: string) => id,
-    upkeep: { enabled: true, model: "fictional:base", recorderNamespace: "origin-recorder", complete }, mutateUpkeep: mutation,
+    upkeep: { enabled: true, model: "fictional:base", ...namespace, complete }, mutateUpkeep: mutation,
     publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const events: any[] = [];
-  return { complete, events, get fetches() { return fetches; }, prepare: async () => await createLedgerSupplier(options,
+  return { options, complete, events, get fetches() { return fetches; }, prepare: async (extra: Partial<UpkeepEligibility> = {}, reason = "cold_rebuild") => await createLedgerSupplier(options,
     { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "origin-run").prepare(
-    { sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000, withOwner: owner }, "cold_rebuild", e => events.push(e)) };
+    { sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000, withOwner: owner, ...extra }, reason, e => events.push(e)) };
 }
+
+it.each(["missing", "throws"])("preflights %s bindings without admission poisoning, then permits a later authorized turn", async failure => {
+  const f = await fixture(), mutation = vi.fn(f.mutate);
+  let authorized = false;
+  const selected = { provider: "fictional", model: "incoming", reference: "fictional:incoming" };
+  const complete = vi.fn(async (prompt: string, _signal: AbortSignal, budget: any) => {
+    const span = prompt.split("\n").map(line => { try { return JSON.parse(line); } catch { return {}; } }).find(row => row.id);
+    return { text: JSON.stringify({ entries: [{ kind: "constraint", value: "Require confirmation.", status: "active", sources: [span.id] }], covered: [span.id] }),
+      receipt: receipt({ operationId: budget.operationId, model: selected.reference } as UpkeepReservation) };
+  });
+  const bind = vi.fn(async () => { if (!authorized) { if (failure === "throws") throw new Error("fictional credential denial"); return undefined; } return { model: selected.reference, complete }; });
+  const options = { toolHistory: { continuityEnabled: true, reader: f.reader, writer: f.writer, logicalConversationId: (id: string) => id,
+    upkeep: { enabled: true, recorderNamespace: resolve("/origin-recorder"), bind }, mutateUpkeep: mutation,
+    publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const events: any[] = [], eligibility: UpkeepEligibility = { effectiveModel: selected, sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000,
+    withOwner: async op => await op("owner") };
+  const supplier = (runId: string) => createLedgerSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, runId);
+  const first = supplier("denied"); await first.prepare(eligibility, "model_change", e => events.push(e));
+  expect(first.gap).toBe(true); expect(bind).toHaveBeenCalledOnce(); expect(mutation).not.toHaveBeenCalled(); expect(complete).not.toHaveBeenCalled();
+  expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'continuity_upkeep_%'").all()).toEqual([]);
+  expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: "model_unavailable", providerInvoked: false }));
+  expect(events).toContainEqual(expect.objectContaining({ type: "runtime_warning", warning_kind: "continuity_upkeep_degraded", error_code: "model_unavailable" }));
+  authorized = true;
+  const later = supplier("authorized");
+  await Promise.all([later.prepare(eligibility, "model_change", e => events.push(e)), later.prepare(eligibility, "model_change", e => events.push(e))]);
+  expect(bind).toHaveBeenCalledTimes(2); expect(complete).toHaveBeenCalledOnce();
+  const row = f.db.prepare("SELECT reservation,outcome,state FROM continuity_upkeep_operations").get() as any;
+  expect(JSON.parse(row.reservation)).toMatchObject({ model: selected.reference, budget: "bootstrap" });
+  expect(JSON.parse(row.outcome)).toMatchObject({ model: selected.reference, status: "valid" });
+  expect(row.state).toBe("terminal");
+  expect(f.db.prepare("SELECT id FROM continuity_ledger").all()).toHaveLength(1);
+});
+
+it.each(["owner", "visibility"])("skips below the 30-second remaining floor after slow %s work, then extracts in the same scope", async phase => {
+  const f = await fixture(), mutation = vi.fn(f.mutate);
+  const started = performance.now(); let elapsed = 0, owners = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => started + elapsed);
+  const visible = f.reader.continuitySnapshotVisible.bind(f.reader);
+  const visibility = vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementation((...args) => {
+    const result = visible(...args);
+    if (phase === "visibility") elapsed = 31_000;
+    return result;
+  });
+  const h = harness(f, mutation, async op => {
+    if (phase === "owner" && owners === 0) elapsed = 31_000;
+    return await op(`owner-${++owners}`);
+  });
+  try {
+    await h.prepare();
+    expect(h.complete).not.toHaveBeenCalled();
+    expect(h.events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: "unavailable", providerInvoked: false }));
+    expect(h.events.some(e => e.type === "continuity_upkeep_dispatch" || e.status === "uncertain")).toBe(false);
+    expect(mutation.mock.calls.map(([input]) => input.kind)).toEqual(phase === "owner" ? [] : ["inspect", "claim"]);
+    if (phase === "owner") expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'continuity_upkeep_%'").all()).toEqual([]);
+    else {
+      expect(f.db.prepare("SELECT * FROM continuity_upkeep_operations").all()).toEqual([]);
+      expect(f.db.prepare("SELECT bootstrap_operation FROM continuity_upkeep_admissions").all()).toEqual([{ bootstrap_operation: null }]);
+    }
+  } finally { clock.mockRestore(); visibility.mockRestore(); }
+  // The retained scope/fence from the visibility case must not suppress or
+  // reject a fresh owner on a later eligible turn in this SAME conversation.
+  mutation.mockClear();
+  const nextOwner = owners + 1;
+  await h.prepare();
+  expect(h.complete).toHaveBeenCalledOnce();
+  expect(mutation.mock.calls.map(([input]) => input.kind)).toEqual(["inspect", "claim", "reserve", "dispatch", "outcome", "settle"]);
+  const row = f.db.prepare("SELECT reservation,state FROM continuity_upkeep_operations").get() as any;
+  expect(JSON.parse(row.reservation)).toMatchObject({ budget: "bootstrap", ownerToken: `owner-${nextOwner}` });
+  expect(row.state).toBe("terminal");
+  expect(f.db.prepare("SELECT id FROM continuity_ledger").all()).toHaveLength(1);
+});
+
+it("keeps interleaved runs on different models isolated in ONE shared journal", async () => {
+  const f = await fixture();
+  const generationId = continuityGenerationId(), digest = ledgerHash(generationId);
+  await f.writer.prepareContinuity({ generationId, conversationId: "fictional-other", logicalConversationId: "fictional-other", beforeDigest: null, afterDigest: digest,
+    records: [{ recordId: continuityRecordId("fictional-other", generationId), runId: "historical-other", inputId: "owner-other", kind: "owner", provenance: "host-owner", sequence: 0,
+      text: "Keep the confirmation requirement.", source: { attestation: { inputId: "owner-other", requestDigest: digest } } }] });
+  await f.writer.commitContinuity({ generationId, conversationId: "fictional-other", canonicalDigest: digest });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const bind = vi.fn(async (model: { reference: string }) => {
+    if (model.reference === "fictional:first") await pending; else release();
+    return { model: model.reference, complete: async (prompt: string, _signal: AbortSignal, budget: any) => {
+      const span = prompt.split("\n").map(line => { try { return JSON.parse(line); } catch { return {}; } }).find(row => row.id);
+      return { text: JSON.stringify({ entries: [{ kind: "constraint", value: "Require confirmation.", status: "active", sources: [span.id] }], covered: [span.id] }),
+        receipt: receipt({ operationId: budget.operationId, model: model.reference } as UpkeepReservation) };
+    } };
+  });
+  const options = { toolHistory: { continuityEnabled: true, reader: f.reader, writer: f.writer, logicalConversationId: (id: string) => id,
+    upkeep: { enabled: true, recorderNamespace: resolve("/origin-recorder"), bind }, mutateUpkeep: f.mutate,
+    publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  await Promise.all(["fictional", "fictional-other"].map(async (conversationId, index) => {
+    const model = { provider: "fictional", model: index ? "second" : "first", reference: index ? "fictional:second" : "fictional:first" };
+    const events: any[] = [];
+    await createLedgerSupplier(options, { conversationId, userMessage: "Current.", abortSignal: new AbortController().signal }, `origin-${index}`).prepare(
+      { effectiveModel: model, sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000, withOwner: async op => await op(`owner-${index}`) }, "model_change", e => events.push(e));
+    const row = f.db.prepare("SELECT reservation,outcome FROM continuity_upkeep_operations WHERE conversation_id=?").get(conversationId) as any;
+    expect(JSON.parse(row.reservation).model).toBe(model.reference); expect(JSON.parse(row.outcome).model).toBe(model.reference);
+    expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", model: model.reference, status: "valid", generationId: expect.any(String) }));
+  }));
+  expect(bind).toHaveBeenCalledTimes(2);
+  expect(f.db.prepare("SELECT * FROM continuity_upkeep_operations").all()).toHaveLength(2);
+});
+
+it.each(["model", "operationId"])("rejects receipt %s mismatches without publishing or rewriting dispatch identity", async field => {
+  const f = await fixture(), h = harness(f);
+  h.complete.mockImplementation(async (_prompt, _signal, budget) => ({ text: '{"entries":[],"covered":[]}', receipt: receipt({ model: "fictional:base", operationId: budget.operationId } as UpkeepReservation,
+    { [field]: "fictional-mismatch" }) }));
+  await h.prepare();
+  const row = f.db.prepare("SELECT reservation,outcome,state FROM continuity_upkeep_operations").get() as any;
+  const reservation = JSON.parse(row.reservation);
+  expect(reservation.model).toBe("fictional:base"); expect(row.outcome).toBeNull(); expect(row.state).toBe("dispatch_started");
+  expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name='continuity_ledger'").all()).toHaveLength(0);
+  expect(h.events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "uncertain", model: reservation.model, operationId: reservation.operationId }));
+  expect((await f.claim("later-owner")).uncertain).toBe(true);
+});
+
+it("binds a pinned extractor even when a custom caller has no effective model", async () => {
+  const f = await fixture(), h = harness(f);
+  const bind = vi.fn(async model => { expect(model).toBeUndefined(); return { model: "fictional:base", complete: h.complete }; });
+  const options = { ...h.options, toolHistory: { ...h.options.toolHistory!, upkeep: { enabled: true as const, recorderNamespace: resolve("/origin-recorder"), bind } } };
+  await createLedgerSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "pinned-run").prepare(
+    { sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000, withOwner: async op => await op("owner") }, "cold_rebuild", () => {});
+  expect(bind).toHaveBeenCalledOnce(); expect(h.complete).toHaveBeenCalledOnce();
+});
+
+it.each(["timeout", "cancel"])("bounds uncooperative preflight (%s) without admission or a model-unavailable misdiagnosis", async kind => {
+  const f = await fixture(), h = harness(f), deadline = new AbortController(), requestAbort = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  let started!: () => void; const ready = new Promise<void>(resolve => { started = resolve; });
+  const bind = vi.fn(async () => { started(); return await new Promise<never>(() => {}); });
+  const options = { ...h.options, toolHistory: { ...h.options.toolHistory!, upkeep: { enabled: true as const, recorderNamespace: resolve("/origin-recorder"), bind } } };
+  const events: any[] = [];
+  const pending = createLedgerSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: requestAbort.signal }, "slow-run").prepare(
+    { sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000, withOwner: async op => await op("owner") }, "cold_rebuild", e => events.push(e));
+  await ready; (kind === "timeout" ? deadline : requestAbort).abort(); await pending;
+  expect(AbortSignal.timeout).toHaveBeenCalledWith(60_000);
+  expect(h.complete).not.toHaveBeenCalled();
+  expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'continuity_upkeep_%'").all()).toEqual([]);
+  expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: kind === "timeout" ? "unavailable" : "aborted" }));
+  expect(events.some(e => e.reason === "model_unavailable")).toBe(false);
+});
+
+it("rejects strict Codex before reservation, then permits another model in the same conversation", async () => {
+  const f = await fixture(), h = harness(f), mutation = vi.fn(f.mutate);
+  const codex = fauxProvider({ provider: "openai-codex", api: "openai-codex-responses", models: [{ id: "fictional" }] });
+  const supported = fauxProvider({ provider: "fictional", api: "openai-responses", models: [{ id: "base" }], tokensPerSecond: 1000000 });
+  const models = createModels(); models.setProvider(codex.provider); models.setProvider(supported.provider);
+  supported.setResponses([fauxAssistantMessage(JSON.stringify({ entries: [{ kind: "constraint", value: "Require confirmation.", status: "active", sources: ["s0"] }], covered: ["s0"] }))]);
+  const bind = async (model: any, signal: AbortSignal) => await prepareContinuityUpkeep({ model, messages: [], abortSignal: signal, piResolvedModels: models }, true);
+  const options = { ...h.options, toolHistory: { ...h.options.toolHistory!, mutateUpkeep: mutation, upkeep: { enabled: true as const, recorderNamespace: resolve("/origin-recorder"), bind } } };
+  const run = async (model: any) => await createLedgerSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, `run-${model.model}`).prepare(
+    { effectiveModel: model, sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000, withOwner: async op => await op("owner") }, "model_change", () => {});
+  await run({ provider: "openai-codex", model: "fictional", reference: "openai-codex:fictional" });
+  expect(mutation).not.toHaveBeenCalled(); expect(codex.state.callCount).toBe(0);
+  await run({ provider: "fictional", model: "base", reference: "fictional:base" });
+  expect(supported.state.callCount).toBe(1);
+  const row = f.db.prepare("SELECT reservation,outcome FROM continuity_upkeep_operations").get() as any;
+  expect(JSON.parse(row.reservation)).toMatchObject({ budget: "bootstrap", model: "fictional:base" });
+  expect(JSON.parse(row.outcome).status).toBe("valid");
+});
 
 it("keeps disabled upkeep entirely outside durable admission", async () => {
   const f = await fixture(), complete = vi.fn(), mutation = vi.fn(f.mutate);
@@ -147,13 +312,18 @@ it("records outcome and origin identity before publication and before the receip
   // Production host publishes through the bound method, so inspect durable rows on read.
   vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => undefined).mockImplementation(() => {
     const row = f.db.prepare("SELECT reservation,outcome,state FROM continuity_upkeep_operations").get() as any;
-    if (row) { expect(row.state).toBe("terminal"); expect(JSON.parse(row.reservation)).toMatchObject({ runId: "origin-run", recorderNamespace: "origin-recorder", budget: "bootstrap" }); expect(JSON.parse(row.outcome).inputTokens).toBe(25); }
+    if (row) { expect(row.state).toBe("terminal"); expect(JSON.parse(row.reservation)).toMatchObject({ runId: "origin-run", recorderNamespace: resolve("/origin-recorder"), budget: "bootstrap" }); expect(JSON.parse(row.outcome).inputTokens).toBe(25); }
     return undefined;
   });
   await h.prepare(); expect(h.fetches).toBe(1); expect(h.complete.mock.calls[0]![2]).toMatchObject({ inputTokens: 128000 });
   expect(calls).toEqual(["inspect", "claim", "reserve", "dispatch", "outcome", "settle", "reject"]);
   expect(f.db.prepare("SELECT id FROM continuity_ledger").all()).toHaveLength(1);
-  expect(h.events).toContainEqual(expect.objectContaining({ providerInvoked: true })); publish.mockRestore();
+  expect(h.events).toContainEqual(expect.objectContaining({ providerInvoked: true }));
+  const final = h.events.find(e => e.type === "continuity_upkeep" && e.accounting);
+  const durable = f.db.prepare("SELECT payload FROM continuity_upkeep_accounting WHERE phase='result'").get() as { payload: string };
+  expect(final.accounting).toEqual(JSON.parse(durable.payload)); // publication rejection must not rewrite immutable provider evidence
+  expect(h.events.find(e => e.type === "continuity_upkeep_dispatch").accounting.phase).toBe("dispatch");
+  publish.mockRestore();
 });
 
 it("does not invoke after a committed barrier fails the canonical owner post-check", async () => {
@@ -178,10 +348,29 @@ it.each(["delay_execution", "delay_ack"])("a timed-out %s cannot invoke or defea
   const post = internal.worker.postMessage.bind(internal.worker), response = internal.handleResponse.bind(internal);
   const h = harness(f, async input => {
     if (input.kind !== "dispatch") return await f.mutate(input);
-    if (mode === "delay_execution") internal.worker.postMessage = (request: any) => { delayed = request; };
-    else internal.handleResponse = (message: any) => { delayed = message; };
-    try { return await internal.request("continuity_upkeep", input, 30); }
-    finally { internal.worker.postMessage = post; internal.handleResponse = response; }
+    // Expire only after the exact request/ack is parked. A real 30 ms race can
+    // expire before the worker executes under load, testing the wrong boundary.
+    const target = internal.requestId + 1;
+    let captured!: () => void;
+    const parked = new Promise<void>(resolve => { captured = resolve; });
+    if (mode === "delay_execution") internal.worker.postMessage = (request: any) => {
+      if (request.id !== target) { post(request); return; }
+      delayed = request; captured();
+    };
+    else internal.handleResponse = (message: any) => {
+      if (message.id !== target) { response(message); return; }
+      delayed = message; captured();
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = internal.request("continuity_upkeep", input, 30);
+      void pending.catch(() => {}); // The intentional timeout is awaited below.
+      await parked;
+      await vi.advanceTimersByTimeAsync(30);
+      return await pending;
+    } finally {
+      vi.useRealTimers(); internal.worker.postMessage = post; internal.handleResponse = response;
+    }
   });
   await h.prepare(); expect(h.fetches).toBe(0); expect(delayed).toBeDefined();
   const next = await f.claim("recovery"); expect(next.bootstrap).toBe(mode === "delay_execution");
@@ -235,17 +424,17 @@ it.each(["reserved", "dispatch_started", "provider_return", "outcome"])("recover
   expect(recovered.message.bootstrapRejected).toBe(phase !== "reserved");
   expect(recovered.message.incrementalRejected).toBe(["dispatch_started", "provider_return"].includes(phase));
   const [row] = recovered.message.rows; expect(row.state).toBe(phase === "reserved" ? "released" : phase === "outcome" ? "terminal" : "dispatch_started");
-  expect(JSON.parse(row.reservation)).toMatchObject({ runId: "origin-run", recorderNamespace: "fictional-recorder", model: "fictional:base", budget: "bootstrap" });
+  expect(JSON.parse(row.reservation)).toMatchObject({ runId: "origin-run", recorderNamespace: resolve("/fictional-recorder"), model: "fictional:base", budget: "bootstrap" });
   if (phase === "outcome") expect(JSON.parse(row.outcome)).toMatchObject({ costUsd: 0.0002, providerUsage: { input: 20, cacheRead: 5, cacheWrite: 0, output: 2 } });
   else expect(row.outcome).toBeNull(); // Unknown is not a zero-cost outcome.
 }, 15000);
 
-it("threads the bootstrap budget through selection, including prior and prompt overhead", async () => {
+it("threads the bootstrap budget through greedy fitting, including prompt overhead", async () => {
   const f = await fixture(), scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "current" };
   const record = f.reader.snapshotContinuity(scope).records[0]!;
-  const records = Array.from({ length: 30 }, (_, i) => { const text = `Fictional rule ${i}. ` + "neutral ".repeat(1500); return { ...record, recordId: `record-${i}`, ordinal: i, text, sha256: ledgerHash(text) }; });
+  const records = Array.from({ length: 30 }, (_, i) => { const word = String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26); const text = `Fictional rule ${word}. ` + `${word} neutral `.repeat(1500); return { ...record, recordId: `record-${i}`, ordinal: i + 1, kind: "tool" as const, text, sha256: ledgerHash(text), tool: { name: "read_notes", state: "success", invocationId: `invocation-${i}`, arguments: "{}" } }; });
   const source = { ...f.reader.snapshotContinuity(scope), records };
-  const small = selectLedgerSources(source, undefined, 64000), large = selectLedgerSources(source, undefined, 128000);
+  const small = fitLedgerSelection(selectLedgerSources(source, undefined, 64000), scope).selection, large = fitLedgerSelection(selectLedgerSources(source, undefined, 128000), scope).selection;
   expect(large.spans.length).toBeGreaterThan(small.spans.length);
   expect(Buffer.byteLength(small.prompt) * 0.625 + 1024).toBeLessThan(64000);
   expect(Buffer.byteLength(large.prompt) * 0.625 + 1024).toBeLessThan(128000);
@@ -257,7 +446,7 @@ it.each(["dispatch_started", "provider_return"])("production supplier does not r
   const root = join(directory, "history"), counter = join(directory, "provider-calls");
   const first = await child(root, phase, SUPPLIER_CRASH_CHILD, [counter]);
   expect(first.message).toMatchObject({ phase, calls: 1 });
-  const db = new DatabaseSync(join(root, "tool-history", "tool-lifecycles.sqlite"), { readOnly: true });
+  const db = new DatabaseSync(join(root, "tool-history", "tool-lifecycles.sqlite"), { readOnly: true }); db.exec("PRAGMA busy_timeout=5000");
   expect(db.prepare("SELECT state,outcome FROM continuity_upkeep_operations").get()).toMatchObject({ state: "dispatch_started", outcome: null }); db.close();
   first.process.kill("SIGKILL"); await first.exit;
   for (let i = 0; i < 2; i++) {
@@ -288,7 +477,7 @@ it("resets a legacy admission scope before any progress tables exist, without en
 });
 
 it("allows a bounded reservation and terminal receipt through the same worker transport envelope", async () => {
-  const f = await fixture(), r = { ...reservation(await f.claim("owner")), recorderNamespace: "n".repeat(80000) };
+  const f = await fixture(), r = { ...reservation(await f.claim("owner")), transportPadding: "n".repeat(80000) };
   await f.mutate({ kind: "reserve", reservation: r }); await f.mutate({ kind: "dispatch", reservation: r });
   await f.mutate({ kind: "outcome", reservation: r, receipt: receipt(r) });
   expect(f.db.prepare("SELECT state FROM continuity_upkeep_operations").get()).toEqual({ state: "terminal" });
@@ -305,4 +494,39 @@ it("records paid outcomes and terminal transitions even above a protected quota"
   await expect(f.mutate({ kind: "reject", reservation: r })).resolves.toBeNull();
   const row = f.db.prepare("SELECT state,outcome FROM continuity_upkeep_operations WHERE operation_id=?").get(r.operationId) as any;
   expect(row.state).toBe("terminal"); expect(JSON.parse(row.outcome)).toEqual(paid);
+});
+
+it("rejects oversized namespaces and invalid accounting identities at reserve, not after admission", async () => {
+  const f = await fixture(), r = reservation(await f.claim("owner"));
+  for (const extra of [{ recorderNamespace: resolve("/" + "n".repeat(80000)) }, { model: " " }, { runId: "bad\nidentity" }]) {
+    await expect(f.mutate({ kind: "reserve", reservation: { ...r, ...extra } })).rejects.toThrow();
+  }
+  expect(f.db.prepare("SELECT state FROM continuity_upkeep_operations").all()).toEqual([]);
+});
+it.each(["relative", "/fictional/../other", ""])("rejects %s namespace as one-shot configuration degradation without a purchase", async namespace => {
+  const f = await fixture(), r = { ...reservation(await f.claim("owner")), recorderNamespace: namespace };
+  await expect(f.mutate({ kind: "reserve", reservation: r })).rejects.toMatchObject({ code: "namespace_invalid" });
+  expect(f.db.prepare("SELECT state FROM continuity_upkeep_operations").all()).toEqual([]);
+  expect(f.db.prepare("SELECT exported,error FROM continuity_upkeep_accounting").get()).toBeUndefined();
+  expect(f.reader.hasPendingUpkeepAccounting()).toBe(false);
+});
+
+it.each([
+  [{ sessionsEnabled: false }, "cold_rebuild", "per_message"],
+  [{ isolated: true }, "cold_rebuild", "isolated"],
+  [{ primaryAttempt: false }, "cold_rebuild", "detached_attempt"],
+  [{}, "detached_context", "detached_attempt"],
+] as const)("never buys upkeep on excluded paths (%j, %s)", async (extra, reason, skipped) => {
+  const f = await fixture(), mutation = vi.fn(f.mutate), h = harness(f, mutation);
+  await h.prepare(extra, reason); expect(h.fetches).toBe(0); expect(mutation).not.toHaveBeenCalled();
+  expect(h.events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: skipped }));
+  expect(h.events.some(e => e.accounting)).toBe(false);
+});
+
+it.each([undefined, ""])("buys nothing and emits no receipt for missing/empty namespace %j", async namespace => {
+  const f = await fixture(), h = harness(f, f.mutate, undefined, namespace === undefined ? {} : { recorderNamespace: namespace });
+  await h.prepare();
+  expect(h.fetches).toBe(0); expect(h.complete).not.toHaveBeenCalled();
+  expect(h.events.filter(e => ["continuity_upkeep", "continuity_upkeep_dispatch"].includes(e.type))).toEqual([]);
+  expect(h.events).toContainEqual(expect.objectContaining({ type: "runtime_warning", warning_kind: "continuity_upkeep_degraded", error_code: "namespace_invalid" }));
 });

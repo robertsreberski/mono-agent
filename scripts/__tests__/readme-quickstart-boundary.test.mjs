@@ -28,7 +28,7 @@ describe("root README Quickstart boundary", () => {
 
   it("keeps the complete web-first runnable command flow in order", () => {
     const commands = [
-      "npm i -g create-mono-agent",
+      "curl -fsSL https://mono-agent.dev/install.sh | sh",
       "mkdir my-agent",
       "cd my-agent",
       "mono-agent init",
@@ -53,7 +53,10 @@ describe("root README Quickstart boundary", () => {
   it("keeps the first browser conversation the documented path", () => {
     // The beginner path must not require a terminal-only smoke channel or the
     // terminal console: the browser console is the documented first surface.
-    expect(quickstart).not.toMatch(/\bcurl\b/u);
+    // curl bootstraps the CLI only; conversations must still use the browser.
+    const installer = "curl -fsSL https://mono-agent.dev/install.sh | sh";
+    expect(quickstart.split(installer)).toHaveLength(2);
+    expect(quickstart.replace(installer, "")).not.toMatch(/\bcurl\b/u);
     expect(quickstart).not.toMatch(/mono-agent tui\b/u);
     expect(quickstart).not.toMatch(/mono-agent-tui\b/u);
     expect(readme).toContain("./docs/reference/release-status.md");
@@ -181,8 +184,8 @@ describe("root README Quickstart boundary", () => {
       expect(page, label).not.toMatch(/managed startup also publishes/i);
       expect(page, label).not.toMatch(/claims its own Tailscale Serve/i);
     }
-    expect(readme).toContain("published 0.26.0 release and current source bind a fresh console");
-    expect(home).toContain("latest published npm release is `create-mono-agent@0.26.0`");
+    expect(readme).toContain("published 0.27.1 release and current source bind a fresh console");
+    expect(home).toContain("latest published npm release is `create-mono-agent@0.27.1`");
   });
 
   it("distinguishes exact owned-route removal from unowned proxies", () => {
@@ -201,16 +204,19 @@ describe("root README Quickstart boundary", () => {
     expect(releaseStatus).toContain("fresh foreground and managed consoles default to `127.0.0.1:5050`");
     expect(releaseStatus).toContain("creates a mono-agent-owned route only with `--share-tailnet`");
     expect(releaseStatus).toContain("`mono-agent web status --json` reports the listener and owned route separately");
-    expect(releaseStatus).toContain("Neither the 0.26.0 console nor the current source console has application login");
+    expect(releaseStatus).toContain("Neither the 0.27.1 console nor the current source console has application login");
     expect(releaseStatus).not.toContain("claims a Tailscale Serve HTTPS route automatically");
     expect(releaseStatus).not.toContain("A source build is required for the new flags.");
   });
 
   it("keeps release and retirement guidance aligned with the published baseline", () => {
     const releaseStatus = readRepoFile("docs/reference/release-status.md");
-    expect(releaseStatus).toContain("registry rechecked 2026-10-20");
+    expect(releaseStatus).toContain("registry rechecked 2026-11-16");
     expect(releaseStatus).toContain("All 20 packages in the current release catalog");
-    expect(releaseStatus).toContain("no package-behavior delta after `v0.26.0`");
+    const sourceDelta = "Current `main` carries unreleased changes after `v0.27.1`: console usage analytics with on-demand subscription quota history";
+    expect(releaseStatus).toContain(sourceDelta);
+    expect(releaseStatus).not.toContain("no package-behavior delta");
+    expect(releaseStatus).toContain("The shell installer is served from the site, not npm, and installs the published CLI");
     expect(releaseStatus).toContain("no compatibility aliases");
     expect(releaseStatus).toContain("No published tarballs were inspected for this update.");
     expect(releaseStatus).not.toContain("Published 0.22.0");
@@ -219,9 +225,10 @@ describe("root README Quickstart boundary", () => {
       "docs/getting-started/install.md",
     ]) {
       const page = readRepoFile(path);
-      expect(page, path).toContain("0.26.0");
-      expect(page, path).toContain("registry checked 2026-10-20");
-      expect(page, path).toContain("no package-behavior delta");
+      expect(page, path).toContain("0.27.1");
+      expect(page, path).toContain("registry checked 2026-11-16");
+      expect(page, path).toContain(sourceDelta);
+      expect(page, path).not.toContain("no package-behavior delta");
     }
     for (const path of [
       "docs/reference/deprecations.md",

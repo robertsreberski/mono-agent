@@ -1,4 +1,6 @@
-import { completeContinuityUpkeep } from "@mono-agent/turn/host";
+import { historyToolAvailabilityForRuntime } from "../request-tools/history-policy.js";
+import { assertCurrentHistorySoul } from "../context/history-soul.js";
+import { prepareContinuityUpkeep } from "@mono-agent/turn/host";
 import { assertSupportedSessionsRoot } from "../conversation-admin/sessions-root.js";
 import type { ConversationHistoryTurnInspection } from "@mono-agent/conversation";
 import { persistedWebDeliveryId, serializeNativeSwitchHarness } from "./configured-native-switch.js";
@@ -33,7 +35,7 @@ import type {
 } from "@mono-agent/turn/host/types";
 
 import { agentArtifactDerivedRoots } from "../artifacts/agent-artifact-paths.js";
-import { createConversationHistoryRuntimeExtension, isConversationHistoryToolAllowed } from "../request-tools/conversation-history.js";
+import { createHistoryRuntimeExtension } from "../request-tools/history.js";
 import { createToolOutputArtifactsRuntimeExtension } from "../artifacts/tool-output-artifacts.js";
 import {
   acquireAgentRootOwnership,
@@ -112,6 +114,7 @@ async function createConfiguredConversationHarnessInternal(
 ): Promise<ConversationHarness> {
   const config = options.config;
   assertNoRetiredMonoAgentConfig(config);
+  await assertCurrentHistorySoul(config.context.soulPath);
   await assertSupportedSessionsRoot(config.runtime.session.root);
   const switchConfig = config.runtime.session.modelSwitch;
   if (switchConfig?.enabled === true) {
@@ -269,11 +272,13 @@ async function createConfiguredConversationHarnessInternal(
     channelId: internalHooks.processJobs?.channelId,
     conversationScheme: internalHooks.processJobs?.conversationScheme,
   });
-  const conversationHistory = internalHooks.conversationHistoryExtension === null || config.runtime.session.continuity?.enabled === false || !isConversationHistoryToolAllowed(config.tools)
-    ? undefined : internalHooks.conversationHistoryExtension ?? createConversationHistoryRuntimeExtension({
-      historyRoot: artifactDerivedRoots.history,
-      rollover: internalHooks.sessionRollover ?? config.runtime.session.rollover ?? "none",
-      onUnavailable: () => options.onToolHistoryWarning?.("ConversationHistory endpoint could not start; retained evidence is unavailable this run."),
+  const historyTool = internalHooks.historyExtension === null ? undefined
+    : internalHooks.historyExtension ?? createHistoryRuntimeExtension({ historyRoot: artifactDerivedRoots.history, artifactDir: config.artifacts.dir,
+      scopeRollovers: { said: internalHooks.sessionRollover ?? config.runtime.session.rollover ?? "none" }, policy: config.tools,
+      // Standalone composition supports only the said scope. The app
+      // controller owns lifecycle/artifact reader exposure in either mode.
+      capabilities: { said: config.runtime.session.continuity?.enabled !== false, tools: false, runs: false },
+      onUnavailable: () => options.onToolHistoryWarning?.("History endpoint could not start; retained evidence is unavailable this run."),
     });
   const composedRuntimeOptionsForRequest = composeRuntimeOptionExtensions([
     ({ request }) => {
@@ -291,7 +296,7 @@ async function createConfiguredConversationHarnessInternal(
         : {};
     },
     peerAgent,
-    conversationHistory,
+    historyTool,
     memoryRecall,
     memoryJournal,
     memoryRemember,
@@ -363,14 +368,22 @@ async function createConfiguredConversationHarnessInternal(
     packEnabled: config.runtime.session.continuity?.packEnabled !== false,
     ledgerEnabled: config.runtime.session.continuity?.ledgerEnabled === true,
     ...(config.runtime.session.continuity?.upkeep?.enabled ? { upkeep: { enabled: true,
-      get model() { return (config.runtime.session.continuity?.upkeep?.extractionModel ?? config.runtime.model).reference; },
       recorderNamespace: recording.artifactDir,
-      complete: async (prompt: string, signal: AbortSignal, budget?: { operationId: string; inputTokens: 64000 | 128000; maxEntries?: number | undefined }) => {
-        const selected = config.runtime.session.continuity?.upkeep?.extractionModel ?? config.runtime.model;
-        return await completeContinuityUpkeep(prompt, { ...runtimeHostOptionsForConfig(config), ...mergeStaticRuntimeOptions(runtimeOptionsForLocalProvider(selected, config.providers?.local), configRuntimeFlags(config), options.runtimeOptions),
-          model: selected, abortSignal: signal, messages: [] }, config.runtime.session.continuity?.upkeep?.requireRequestCap === true, budget);
+      bind: async (effectiveModel: RuntimeModelReference | undefined, signal: AbortSignal, requestInference?: Pick<import("@mono-agent/turn/host/types").MonoRuntimeHostOptions, "resolvePiApiKey" | "resolveCustomPricing">) => {
+        const selected = config.runtime.session.continuity?.upkeep?.extractionModel ?? effectiveModel;
+        if (!selected) return undefined;
+        const owner = runtimeForSession(modelReferenceKey(selected));
+        const { customProvider: _provider, customModel: _model, modelCapabilities: _capabilities, isPrivateProvider: _private, ...sharedInference } = options.runtimeOptions ?? {};
+        const inference = { ...mergeStaticRuntimeOptions(configRuntimeFlags(config), runtimeOptionsForLocalProvider(selected, config.providers?.local),
+          modelReferenceKey(selected) === modelReferenceKey(model) ? options.runtimeOptions : sharedInference, requestInference),
+          model: selected, abortSignal: signal, messages: [] };
+        const requireRequestCap = config.runtime.session.continuity?.upkeep?.requireRequestCap === true;
+        // A custom host without the optional seam keeps config/static inference
+        // defaults. Built-in and routed model runtimes supply their own defaults.
+        return owner.prepareContinuityUpkeep ? await owner.prepareContinuityUpkeep(inference, { defaults: runtimeHostOptionsForConfig(config), requireRequestCap, pinned: config.runtime.session.continuity?.upkeep?.extractionModel !== undefined })
+          : await prepareContinuityUpkeep({ ...runtimeHostOptionsForConfig(config), ...inference }, requireRequestCap);
       } } } : {}),
-    conversationHistoryAvailable: conversationHistory !== undefined,
+    appOwnedHistory: true, historyToolAvailabilityForRuntime,
     artifactRoot: toolOutputArtifactRoot,
     rollover,
     ...(options.onToolHistoryWarning === undefined
@@ -413,7 +426,7 @@ async function createConfiguredConversationHarnessInternal(
   // Conversation history and managed-tool history are distinct contracts. A
   // caller-supplied message store remains the sole message-history owner, while
   // the configured app keeps its independent lifecycle sidecar and
-  // SessionHistory capability. Continuity borrows the default store owner;
+  // History tools-scope capability. Continuity borrows the default store owner;
   // acquisition stays lazy until a canonical mutation or managed-tool event.
 
 

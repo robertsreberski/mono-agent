@@ -1,5 +1,16 @@
+import type { WebUsageAnalyticsQuery } from "./contracts.js";
+import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
+import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
+import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
+import { constants as pdfFsConstants } from "node:fs";
+import { open as openPdfAttachment } from "node:fs/promises";
+import { PDF_LIMITS, pdfConversation, pdfFilename, pdfImagePixels, type PdfImage, type PdfAttachment } from "./pdf-model.js";
+import { renderPdfWorker } from "./pdf-worker-client.js";
+import { loadVoiceConfig, type WebVoiceConfig } from "./voice-config.js";
+import { WebTranscriptions, WEB_VOICE_LIMITS, type VoiceOperation } from "./transcription.js";
+import { dataLayers, isUpkeepTelemetry, upkeepTelemetryData } from "./message-cost.js";
 import { type ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
-import type { ProviderUsageId, ProviderUsageSnapshot } from "@mono-agent/contracts";
+import type { ProviderUsageId, ProviderUsageSnapshot, ProviderUsageHistoryQuery } from "@mono-agent/contracts";
 import type { WebCancelOrigin, WebExternalConversationChannel } from "./contracts.js";
 import type { ConsoleToolScope, ConsoleToolOperation, ExternalConsoleToolScope } from "./console-tools.js";
 import type { ExternalConversationObservation } from "./external-conversations.js";
@@ -119,6 +130,7 @@ import {
   type EffortAdvertisement,
 } from "./effort-ladder.js";
 import { errorCode, errorMessage, WebConsoleError } from "./errors.js";
+import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebSecretText } from "./log-redaction.js";
 import { OperatorClient, OperatorTurnFrameError, type OperatorInfo } from "./operator-client.js";
 import { isAskUserToolName } from "./run-activity.js";
 import {
@@ -289,6 +301,10 @@ function keepsTelemetryData(part: WebTelemetryPart): boolean {
  * payload was dropped".
  */
 function shapeTelemetryPart(part: WebTelemetryPart): WebTelemetryPart {
+  if (part.kind === "continuity_upkeep" || isUpkeepTelemetry(part.event, dataLayers(part.data))) {
+    const data = upkeepTelemetryData(part.data);
+    return { type: "telemetry", event: part.event, kind: "continuity_upkeep", ...(data === undefined ? {} : { data }) };
+  }
   const kind = telemetryKind(part.data);
   const keepsData = part.data === undefined || keepsTelemetryData(part);
   if (keepsData && (kind === undefined || part.kind === kind)) return part;
@@ -501,7 +517,11 @@ export interface WebServiceLogger {
 
 export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOperatorAgentsOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly logger?: WebServiceLogger;
+  /** Server-only voice configuration; false disables the optional owner-private voice.json. */
+  readonly voice?: WebVoiceConfig | false;
+  readonly transcriptionFetchImpl?: typeof fetch;
+  /** A rejected (e.g. Proxy) logger is dropped, never restored unwrapped. */
+  readonly logger?: WebServiceLogger | undefined;
   readonly clock?: () => Date;
   readonly discoveryIntervalMs?: number;
   /**
@@ -550,6 +570,7 @@ interface AgentConnection {
   readonly pid: number | undefined;
   /** Process-only identity, never the endpoint-plus-process connection digest. */
   readonly processGeneration: string;
+  readonly startedAt: string;
   /** Process plus endpoint identity; unlike a summary generation, an endpoint move retires this client. */
   readonly generation: string;
 }
@@ -640,6 +661,9 @@ export class WebService {
   readonly store: WebStore;
   private readonly options: CreateWebServiceOptions;
   private readonly lease: WebStateLease;
+  /** Snapshot of the effective env's credential values for message redaction. */
+  private readonly knownSecrets: readonly string[];
+  private readonly transcriptions: WebTranscriptions;
   private readonly subscribers = new Set<(event: WebEvent) => boolean | void>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Threads with an in-flight manual compaction; wakes wait on the promise. */
@@ -734,11 +758,15 @@ export class WebService {
     pushIdentity: WebPushIdentity,
     pushSubject: string,
     replyAccessKey: Buffer,
+    voice: WebVoiceConfig | undefined,
+    knownSecrets: readonly string[] = [],
   ) {
+    this.transcriptions = new WebTranscriptions(voice, options.transcriptionFetchImpl);
     this.store = store;
     store.onConversationMarker = ({ threadId, messageId, updatedAt }) => this.emit("message.changed", threadId, { messageId, updatedAt });
     this.lease = lease;
     this.options = options;
+    this.knownSecrets = knownSecrets;
     this.pushIdentity = pushIdentity;
     this.replyAccessKey = replyAccessKey;
     this.attachmentTurnBudget = new WeightedTurnBudget(
@@ -757,7 +785,17 @@ export class WebService {
   }
 
   static async create(options: CreateWebServiceOptions = {}): Promise<WebService> {
-    const paths = await prepareWebStatePaths(options);
+    // Route every service diagnostic sink through the redacting logger, including
+    // direct `WebService.create` embedding and forwarded logger options. Known
+    // environment credential values are supplied where available. Web never
+    // imports from app; the redactor is the public contracts helper.
+    const knownSecrets = collectKnownWebSecrets(options.env ?? process.env);
+    const safeLogger = createSecretSafeWebLogger(options.logger, knownSecrets);
+    const safeOptions: CreateWebServiceOptions = options.logger === undefined
+      ? options
+      : { ...options, logger: safeLogger };
+    const paths = await prepareWebStatePaths(safeOptions);
+    const voice = await loadVoiceConfig(paths.root, safeOptions.voice);
     let lease: WebStateLease;
     try {
       lease = await acquireWebStateLease(paths);
@@ -766,7 +804,7 @@ export class WebService {
     try {
       // Recovery mutates active rows, so it must happen only after singleton
       // ownership is established. A losing second process never opens the DB.
-      store = await WebStore.openPrepared(paths, options);
+      store = await WebStore.openPrepared(paths, safeOptions);
     } catch (error) {
       await lease.release();
       throw error;
@@ -778,8 +816,8 @@ export class WebService {
         store.ensureReplyAccessKey(() => randomBytes(32).toString("base64url")),
         "base64url",
       );
-      const pushSubject = resolveWebPushSubject(options.env?.MONO_AGENT_WEB_PUSH_SUBJECT);
-      service = new WebService(store, lease, options, pushIdentity, pushSubject, replyAccessKey);
+      const pushSubject = resolveWebPushSubject(safeOptions.env?.MONO_AGENT_WEB_PUSH_SUBJECT);
+      service = new WebService(store, lease, safeOptions, pushIdentity, pushSubject, replyAccessKey, voice, knownSecrets);
       await store.purgePartialUploadFiles();
       await service.purgeOrphans();
       await service.refreshAgents();
@@ -829,6 +867,7 @@ export class WebService {
     const projects = projectsSourceId === null ? [] : this.store.listProjects(projectsSourceId);
     return {
       version: WEB_API_VERSION,
+      voice: { enabled: this.transcriptions.enabled, ...WEB_VOICE_LIMITS },
       push: {
         applicationServerKey: this.pushIdentity.publicKey,
         keyFingerprint: this.pushIdentity.fingerprint,
@@ -894,8 +933,19 @@ export class WebService {
    */
   private decorateProjectedCapabilities(agent: WebAgentSummary): WebAgentSummary {
     const connection = this.connections.get(agent.sourceId);
+    // Registry and endpoint can briefly name different generations, including
+    // a PID reused after restart. Never attach that endpoint's build to this row.
+    const build = agent.status !== "offline"
+      && connection !== undefined
+      && agent.generation === connection.processGeneration
+      && connection.pid !== undefined
+      && connection.info.pid === connection.pid
+      && connection.info.startedAt === connection.startedAt
+      ? connection.info.build
+      : undefined;
     const providerAuth = connection?.info.supportsProviderAuth === true;
     const providerAuthChecks = connection?.info.supportsProviderAuthChecks === true;
+    const capabilitySetup = connection?.info.supportsCapabilitySetup === true;
     const providerUsage = connection?.info.supportsProviderUsage === true;
     const restart = connection === undefined || agent.status === "offline"
       ? { supported: false, reason: "Agent is offline." } as const
@@ -904,11 +954,17 @@ export class WebService {
         : connection.info.restart;
     return {
       ...agent,
+      ...(build === undefined ? {} : { build }),
       restart,
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
+      ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
+      ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
+      ...(connection?.info.supportsCapabilityActions === true ? { supportsCapabilityActions: true as const } : {}),
       ...(providerUsage ? { supportsProviderUsage: true as const } : {}),
       ...(providerUsage && connection?.info.supportsProviderUsageRefresh === true ? { supportsProviderUsageRefresh: true as const } : {}),
+      ...(providerUsage && connection?.info.supportsProviderUsageHistory === true ? { supportsProviderUsageHistory: true as const } : {}),
+      ...(providerUsage && connection?.info.supportsProviderUsageHistoryClear === true ? { supportsProviderUsageHistoryClear: true as const } : {}),
       ...(providerAuthChecks ? { supportsProviderAuthChecks: true as const } : {}),
     };
   }
@@ -921,8 +977,14 @@ export class WebService {
     const projected = this.decorateProjectedCapabilities(agent);
     return [
       JSON.stringify(projected.restart),
+      JSON.stringify(projected.build),
+      projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
+      projected.supportsCredentialSetup === true ? "credentialSetup" : "",
+      projected.supportsCapabilityActions === true ? "capabilityActions" : "",
       projected.supportsProviderUsage === true ? "providerUsage" : "",
       projected.supportsProviderUsageRefresh === true ? "providerUsageRefresh" : "",
+      projected.supportsProviderUsageHistory === true ? "providerUsageHistory" : "",
+      projected.supportsProviderUsageHistoryClear === true ? "providerUsageHistoryClear" : "",
       projected.supportsProviderAuth === true ? "providerAuth" : "",
       projected.supportsManualCompaction === true ? "manualCompaction" : "",
       projected.supportsProviderAuthChecks === true ? "providerAuthChecks" : "",
@@ -968,8 +1030,8 @@ export class WebService {
     if (this.stopped || !this.consoleToolTurns.has(scope.turnId) || active?.turnId !== scope.turnId
       || active.controller.signal.aborted || thread?.sourceId !== scope.sourceId || thread.archivedAt !== null
       || thread.trigger !== undefined || this.store.activeTurn(scope.threadId)?.id !== scope.turnId
-      || (scope.datedSnippets === true && !this.store.isOwnerConsoleTurn(scope.threadId, scope.turnId))) {
-      throw new WebConsoleError("console_tool_revoked", scope.datedSnippets === true ? "console_tool_revoked" : "The originating turn is no longer writable.", 403);
+      || ((scope.datedSnippets === true || scope.readConversation === true) && !this.store.isOwnerConsoleTurn(scope.threadId, scope.turnId))) {
+      throw new WebConsoleError("console_tool_revoked", scope.datedSnippets === true || scope.readConversation === true ? "console_tool_revoked" : "The originating turn is no longer writable.", 403);
     }
   }
 
@@ -1144,6 +1206,98 @@ export class WebService {
   searchThreads(input: SearchWebThreadsInput): WebThreadSearchPage {
     const page = this.store.searchThreads(input);
     return { ...page, hits: page.hits.map((hit) => ({ ...hit, thread: this.projectThread(hit.thread) })) };
+  }
+
+  private pdfExportController: AbortController | undefined;
+
+  async exportPdf(id: string, signal?: AbortSignal): Promise<{ bytes: Buffer; filename: string }> {
+    if (this.stopped) throw new WebConsoleError("service_stopping", "The web service is stopping.", 503);
+    if (this.pdfExportController !== undefined) throw new WebConsoleError("pdf_busy", "Another PDF is being generated. Try again shortly.", 429);
+    const controller = new AbortController();
+    this.pdfExportController = controller;
+    const timeout = setTimeout(() => controller.abort(new WebConsoleError("pdf_timeout", "PDF export took too long. Try a shorter conversation.", 504)), PDF_LIMITS.timeoutMs);
+    const abort = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    try {
+      abort.throwIfAborted();
+      const { thread, messages } = this.store.pdfMessages(id);
+      const conversation = pdfConversation(thread.title, this.currentDate().toISOString(), messages);
+      const images: PdfImage[] = [];
+      let bytes = 0; let pixels = 0; let attempts = 0;
+      for (const message of conversation.messages) for (const attachment of message.attachments) {
+        abort.throwIfAborted();
+        if (!["image/png", "image/jpeg"].includes(attachment.mediaType)
+          || attachment.sizeBytes > PDF_LIMITS.imageBytes || attachment.sizeBytes <= 0
+          || attempts >= PDF_LIMITS.images || bytes + attachment.sizeBytes > PDF_LIMITS.totalImageBytes) continue;
+        attempts++;
+        // Reserve the declared size even when an unavailable source fails, so
+        // adversarial metadata cannot cause unlimited best-effort transfers.
+        bytes += attachment.sizeBytes;
+        try {
+          const data = await this.pdfAttachmentBytes(thread.id, attachment, abort);
+          const count = pdfImagePixels(data, attachment.mediaType);
+          if (count === undefined || pixels + count > PDF_LIMITS.totalImagePixels) continue;
+          pixels += count;
+          images.push({ key: attachment.key, bytes: data });
+        } catch { abort.throwIfAborted(); /* Named placeholder; do not expose internal diagnostics. */ }
+      }
+      return { bytes: await renderPdfWorker(conversation, images, abort, this.options.logger), filename: pdfFilename(thread.title) };
+    } finally { clearTimeout(timeout); this.pdfExportController = undefined; }
+  }
+
+  private async pdfAttachmentBytes(threadId: string, attachment: PdfAttachment, signal: AbortSignal): Promise<Buffer> {
+    // Authoritative message/attachment membership, not a Markdown-supplied path.
+    const message = this.store.getMessage(attachment.messageId);
+    if (message?.threadId !== threadId) throw new Error("PDF attachment unavailable.");
+    const stored = attachment.origin === "upload" ? this.store.getStoredAttachment(attachment.id)
+      : this.store.storedReplyAttachment(message.id, attachment.id);
+    if (stored !== undefined) {
+      if (stored.threadId !== threadId || stored.messageId !== message.id || stored.status !== "committed"
+        || !stored.uploaded || stored.sizeBytes !== attachment.sizeBytes) throw new Error("PDF attachment unavailable.");
+      const handle = await openPdfAttachment(this.store.attachmentPath(stored), pdfFsConstants.O_RDONLY | pdfFsConstants.O_NOFOLLOW);
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size !== attachment.sizeBytes || info.size > PDF_LIMITS.imageBytes) throw new Error("PDF attachment unavailable.");
+        signal.throwIfAborted();
+        const data = Buffer.alloc(attachment.sizeBytes);
+        let offset = 0;
+        while (offset < data.length) {
+          signal.throwIfAborted();
+          const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+          if (bytesRead === 0) throw new Error("PDF attachment unavailable.");
+          offset += bytesRead;
+        }
+        const extra = await handle.read(Buffer.alloc(1), 0, 1, offset);
+        if (extra.bytesRead !== 0) throw new Error("PDF attachment unavailable.");
+        return data;
+      } finally { await handle.close(); }
+    }
+    if (attachment.origin !== "reply") throw new Error("PDF attachment unavailable.");
+    const part = this.replyPartAccess(threadId, message.id, attachment.id, "attachment");
+    if (part.type !== "attachment" || part.contentUrl === undefined) throw new Error("PDF attachment unavailable.");
+    const access = new URL(part.contentUrl, "http://localhost").searchParams;
+    const { response } = await this.replyAttachment(threadId, message.id, attachment.id,
+      access.get("expires")!, access.get("token")!, signal);
+    if (!response.ok || response.body === null) throw new Error("PDF attachment unavailable.");
+    const declared = response.headers.get("content-length");
+    if (declared !== null && Number(declared) !== attachment.sizeBytes) { await response.body.cancel(); throw new Error("PDF attachment unavailable."); }
+    const chunks: Buffer[] = []; let length = 0;
+    const reader = response.body.getReader();
+    const cancelRead = (): void => { void reader.cancel().catch(() => undefined); };
+    signal.addEventListener("abort", cancelRead, { once: true });
+    try {
+      while (true) {
+        signal.throwIfAborted();
+        const next = await reader.read();
+        if (next.done) break;
+        length += next.value.length;
+        if (length > attachment.sizeBytes || length > PDF_LIMITS.imageBytes) throw new Error("PDF attachment too large.");
+        chunks.push(Buffer.from(next.value));
+      }
+    } finally { signal.removeEventListener("abort", cancelRead); await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    signal.throwIfAborted();
+    const data = Buffer.concat(chunks);
+    if (data.length !== attachment.sizeBytes || `sha256:${createHash("sha256").update(data).digest("hex")}` !== part.integrityId.toLowerCase()) throw new Error("PDF attachment unavailable.");
+    return data;
   }
 
   messagePage(
@@ -2014,6 +2168,50 @@ export class WebService {
     return page;
   }
 
+  async credentials(sourceId: string, operation: "read" | "save" | "retry", raw?: CredentialSaveRequest | CredentialRequest) {
+    if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    const connection = this.connections.get(sourceId);
+    if (connection === undefined || connection.info.supportsCredentialSetup !== true) throw new WebConsoleError("credential_unavailable", "Credential entry is unavailable.", 409);
+    const input = operation === "read" ? undefined : operation === "save" ? parseCredentialSaveRequest(raw) : parseCredentialRequest(raw);
+    if (connection.pid === undefined || connection.info.pid !== connection.pid || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) throw new WebConsoleError("credential_conflict", "Agent process changed; reopen settings.", 409);
+    const result = await connection.client.credentials(operation, input);
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || (input !== undefined && (!("card" in result) || result.card !== input.card)) || this.connections.get(sourceId)?.generation !== connection.generation || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("credential_outcome_unknown", "Agent process changed; the save outcome is unknown. Do not automatically replay it.", 502);
+    return result;
+  }
+
+  async capabilityActions(sourceId: string, operation: "read" | "preview" | "save", raw?: CapabilityActionInput | CapabilityActionSaveInput) {
+    if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    const connection = this.connections.get(sourceId);
+    if (connection === undefined) throw new WebConsoleError("agent_offline", "This agent is offline.", 409);
+    if (connection.info.supportsCapabilityActions !== true) throw new WebConsoleError("capability_actions_unsupported", "Update the agent to enable features from the console.", 409);
+    if (connection.pid === undefined || connection.info.pid !== connection.pid) throw new WebConsoleError("agent_generation_changed", "Reopen settings to verify the agent process.", 409);
+    const input = operation === "read" ? undefined : operation === "preview" ? parseCapabilityActionInput(raw) : parseCapabilityActionSaveInput(raw);
+    if (input !== undefined && input.process.pid !== connection.pid) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings.", 409);
+    const result = operation === "read" ? await connection.client.capabilityActions("read")
+      : operation === "preview" ? await connection.client.capabilityActions("preview", parseCapabilityActionInput(raw))
+      : await connection.client.capabilityActions("save", parseCapabilityActionSaveInput(raw));
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || (input !== undefined && (result.process.startedAt !== input.process.startedAt || !("action" in result) || result.action !== input.action)) || this.connections.get(sourceId)?.generation !== connection.generation
+      || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings. A submitted save may have completed.", 409);
+    return result;
+  }
+
+  async capabilitySetup(sourceId: string): Promise<CapabilitySetupSnapshot> {
+    if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    const connection = this.connections.get(sourceId);
+    if (connection === undefined) throw new WebConsoleError("agent_offline", "This agent is offline.", 409);
+    if (connection.info.supportsCapabilitySetup !== true) throw new WebConsoleError("capabilities_unsupported", "This agent version doesn't report capabilities.", 409);
+    if (connection.pid === undefined || connection.info.pid !== connection.pid) {
+      throw new WebConsoleError("agent_generation_changed", "Agent process identity could not be verified; reopen settings.", 409);
+    }
+    const snapshot = await connection.client.capabilitySetup(AbortSignal.timeout(35_000));
+    if (snapshot.process.pid !== connection.pid) {
+      throw new WebConsoleError("agent_generation_changed", "The capability report belongs to another process; reopen settings.", 409);
+    }
+    if (this.connections.get(sourceId)?.generation !== connection.generation
+      || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings.", 409);
+    return snapshot;
+  }
+
   async providerUsage(sourceId: string, provider?: ProviderUsageId, refresh = false): Promise<ProviderUsageSnapshot> {
     if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
     const connection = this.connections.get(sourceId);
@@ -2021,8 +2219,33 @@ export class WebService {
     if (connection.info.supportsProviderUsage !== true) throw new WebConsoleError("provider_usage_unavailable", "This agent does not expose provider usage.", 409);
     if (refresh && connection.info.supportsProviderUsageRefresh !== true) throw new WebConsoleError("provider_usage_refresh_unavailable", "This agent does not support manual usage refresh.", 409);
     const snapshot = await (refresh ? connection.client.refreshProviderUsage(provider, AbortSignal.timeout(15_000)) : connection.client.providerUsage(provider, AbortSignal.timeout(15_000)));
-    if (this.connections.get(sourceId)?.generation !== connection.generation) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings.", 409);
+    if (this.connections.get(sourceId)?.generation !== connection.generation
+      || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings.", 409);
     return snapshot;
+  }
+
+  async usageAnalytics(sourceId: string, query: WebUsageAnalyticsQuery, signal?: AbortSignal) {
+    if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    return this.store.usageAnalytics(sourceId, query, signal);
+  }
+
+  async providerUsageHistory(sourceId: string, query: ProviderUsageHistoryQuery, signal?: AbortSignal) {
+    if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    const connection = this.connections.get(sourceId);
+    if (!connection) throw new WebConsoleError("agent_offline", "This agent is offline.", 409);
+    if (!connection.info.supportsProviderUsageHistory) throw new WebConsoleError("provider_usage_history_unavailable", "This agent version does not expose quota history.", 409);
+    const history = await connection.client.providerUsageHistory(query, signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000));
+    if (this.connections.get(sourceId)?.generation !== connection.generation || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings.", 409);
+    return history;
+  }
+
+  async clearProviderUsageHistory(sourceId: string, provider?: ProviderUsageId) {
+    if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    const connection = this.connections.get(sourceId);
+    if (!connection) throw new WebConsoleError("agent_offline", "This agent is offline.", 409);
+    if (!connection.info.supportsProviderUsageHistoryClear) throw new WebConsoleError("provider_usage_history_clear_unavailable", "This agent version cannot clear quota history.", 409);
+    await connection.client.clearProviderUsageHistory(provider, AbortSignal.timeout(15_000));
+    if (this.connections.get(sourceId)?.generation !== connection.generation || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("agent_generation_changed", "The agent restarted; refresh history to check the result.", 409);
   }
 
   async providerAuthStatus(sourceId: string): Promise<ProviderAuthStatusSnapshot> {
@@ -2242,8 +2465,9 @@ export class WebService {
       // malformed response can race an already committed provider revision.
       if (this.store.getThread(threadId) !== undefined) {
         this.store.recordManualCompactionFailure(threadId,
-          error instanceof WebConsoleError && ["compaction_failed", "compaction_busy", "compaction_unsupported"].includes(error.code)
-            ? undefined : "outcome_unknown");
+          error instanceof WebConsoleError && error.code === "compaction_busy" ? "busy"
+            : error instanceof WebConsoleError && error.code === "compaction_unsupported" ? "unsupported"
+              : error instanceof WebConsoleError && error.code === "compaction_failed" ? "provider_error" : "outcome_unknown");
       }
       throw error;
     });
@@ -2276,7 +2500,7 @@ export class WebService {
     const operatorText = this.withProjectPrefix(threadId, quotedText);
     assertTurnTextWithinLimit(operatorText);
     const attachmentIds = input.attachmentIds ?? [];
-    const selection = this.resolveTurnSelection(threadId, input.model, input.effort, input.context1M);
+    const selection = this.resolveTurnSelection(threadId, input.model, input.effort, input.context1M, input.inheritRunSettings);
     const { thread, model, effort, context1M, requestedModel, requestedEffort } = selection;
     threadId = thread.id;
     const connection = this.connections.get(thread.sourceId);
@@ -2311,6 +2535,16 @@ export class WebService {
     return { thread: this.projectThread(started.thread), turn: started.thread.runState };
   }
 
+  reserveTranscription(threadId: string): VoiceOperation {
+    const thread = this.store.getThread(threadId);
+    if (!thread) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
+    if (thread.archivedAt || thread.trigger?.kind === "cron" || !thread.canSend
+      || !this.connections.has(thread.sourceId) || this.activeCompactions.has(thread.id)) {
+      throw new WebConsoleError("voice_thread_unavailable", "Select a connected, writable conversation and wait for compaction to finish.", 409);
+    }
+    return this.transcriptions.reserve(thread.id);
+  }
+
   submit(threadId: string, input: StartWebSubmissionInput): WebSubmissionReceipt {
     if (this.stopped) throw new WebConsoleError("web_service_stopping", "The web service is stopping.", 409);
     const thread = this.store.getThread(threadId);
@@ -2329,6 +2563,7 @@ export class WebService {
       attachmentIds,
       model: input.model ?? null,
       effort: input.effort ?? null,
+      ...(input.inheritRunSettings === false ? { inheritRunSettings: false } : {}),
       ...(input.context1M == null ? {} : { context1M: input.context1M }),
     })).digest("hex");
     const existing = this.store.webSubmission(threadId, input.submissionId);
@@ -2384,6 +2619,7 @@ export class WebService {
           input.model,
           input.effort,
           input.context1M,
+          input.inheritRunSettings,
         );
         started = this.store.beginTurn({
           threadId,
@@ -2617,6 +2853,8 @@ export class WebService {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.transcriptions.stop();
+    this.pdfExportController?.abort(new WebConsoleError("service_stopping", "The web service is stopping.", 503));
     if (this.discoveryTimer !== undefined) clearInterval(this.discoveryTimer);
     if (this.purgeTimer !== undefined) clearInterval(this.purgeTimer);
     if (this.wakeTimer !== undefined) clearInterval(this.wakeTimer);
@@ -2821,7 +3059,7 @@ export class WebService {
       const detail = restartSevered
         ? this.store.interruptTurnForRestart(started.turnId)
         : this.store.failTurn(started.turnId, {
-            message: cancelled ? "Turn cancelled." : errorMessage(failure),
+            message: cancelled ? "Turn cancelled." : this.safeTurnFailureMessage(failure),
             ...(connectionLost ? { code: "agent_connection_lost" } : code === undefined ? {} : { code }),
             cancelled,
           });
@@ -2837,6 +3075,20 @@ export class WebService {
       releaseAttachmentBudget?.();
       coalescer.close();
     }
+  }
+
+  /**
+   * Keep turn failures informative without leaking credentials. Reviewed
+   * web-originated `WebConsoleError` text is preserved; an
+   * `OperatorTurnFrameError` carries agent-frame text and is untrusted input,
+   * so it runs through the same known-secret redactor as the diagnostic logs,
+   * bounded for storage — as does anything else.
+   */
+  private safeTurnFailureMessage(failure: unknown): string {
+    if (failure instanceof WebConsoleError && !(failure instanceof OperatorTurnFrameError)) {
+      return failure.message;
+    }
+    return redactWebSecretText(errorMessage(failure), this.knownSecrets).slice(0, 1_000);
   }
 
   private launchTurn(
@@ -3779,7 +4031,7 @@ export class WebService {
         // so the next failure starts a fresh count rather than resuming one
         // from a stall that this pass has just disproved.
         this.probeFailures.delete(agent.source.sourceId);
-        nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, generation: connectionGeneration, processGeneration: generation });
+        nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, startedAt: agent.source.startedAt, generation: connectionGeneration, processGeneration: generation });
         this.clientProcessGeneration.set(client, generation);
         this.clientConnectionGeneration.set(client, connectionGeneration);
         this.seedModelCatalogFromOptions(agent.source.sourceId, generation, info.modelOptions);
@@ -4677,6 +4929,7 @@ export class WebService {
     explicitModel?: string,
     explicitEffort?: string,
     explicitContext1M?: boolean | null,
+    inheritRunSettings = true,
   ): {
     readonly thread: WebThread;
     readonly agent: WebAgentSummary;
@@ -4692,12 +4945,12 @@ export class WebService {
     if (agent === undefined) {
       throw new WebConsoleError("agent_offline", "This agent is offline. The conversation remains available read-only.", 409);
     }
-    const model = explicitModel ?? thread.runModel ?? undefined;
-    const effort = explicitEffort ?? thread.runEffort ?? undefined;
+    const model = explicitModel ?? (inheritRunSettings ? thread.runModel : undefined) ?? undefined;
+    const effort = explicitEffort ?? (inheritRunSettings ? thread.runEffort : undefined) ?? undefined;
     this.validateModelAndEffort(thread.sourceId, agent, model, effort);
     this.validateContext1M(thread.sourceId, agent, model, explicitContext1M);
     const context1M = this.supportsContext1M(thread.sourceId, agent, model)
-      ? (explicitContext1M === undefined ? thread.runContext1M ?? undefined : explicitContext1M ?? undefined)
+      ? (explicitContext1M === undefined ? (inheritRunSettings ? thread.runContext1M ?? undefined : undefined) : explicitContext1M ?? undefined)
       : undefined;
     const requestedModel = effectiveModelForAgent(agent, model);
     const cached = requestedModel === undefined
@@ -4914,6 +5167,7 @@ export class WebService {
       return { type: "restart_proposal", id: part.id,
         ...(part.reason === undefined ? {} : { reason: part.reason }), restartable };
     }
+    if (part.type === "telemetry" && (part.kind === "continuity_upkeep" || isUpkeepTelemetry(part.event, dataLayers(part.data)))) return shapeTelemetryPart(part);
     if (options.full === true) return part;
     if (message.role === "assistant"
       && message.turnId === undefined

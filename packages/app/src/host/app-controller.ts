@@ -1,5 +1,8 @@
+import type { BuildIdentity } from "@mono-agent/contracts";
+import { processBuildIdentity } from "../provenance/build-identity.js";
 import { WorkerActivityTracker } from "../durable-state/worker-activity.js";
 import { createAgentProviderUsage } from "../providers/provider-usage-scope.js";
+import { createProviderUsageHistoryStore } from "../providers/provider-usage-history.js";
 import { createProviderUsageService } from "../providers/provider-usage.js";
 // Internal host implementation; `app.ts` remains the stable public facade.
 import { resolve } from "node:path";
@@ -90,6 +93,8 @@ export interface MonoAgentAppOptions {
   readonly cwd?: string;
   /** Path to mono-agent.config.json; defaults to <cwd>/mono-agent.config.json. */
   readonly configPath?: string;
+  /** Trusted reloadable dotenv destination. Omit when the embedding host cannot reload it. */
+  readonly dotenvPath?: string;
   /**
    * Optional immutable read source for managed workers. The public app and
    * trace metadata continue to identify `configPath`; every runtime/channel
@@ -149,7 +154,7 @@ export interface MonoAgentApp {
  * config changes take effect on the next restart.
  */
 export async function startMonoAgentApp(options: MonoAgentAppOptions = {}): Promise<MonoAgentApp> {
-  return await startMonoAgentAppInternal(options, []);
+  return await startMonoAgentAppInternal(options);
 }
 
 /** Internal managed-worker entrypoint; deliberately not re-exported by app.ts. */
@@ -157,12 +162,12 @@ export async function startVerifiedManagedMonoAgentApp(
   options: MonoAgentAppOptions,
   verification: ManagedRuntimeLaunchVerification,
 ): Promise<MonoAgentApp> {
-  return await startMonoAgentAppInternal(options, [verification.installRoot]);
+  return await startMonoAgentAppInternal(options, verification);
 }
 
 async function startMonoAgentAppInternal(
   options: MonoAgentAppOptions,
-  trustedRuntimeReadRoots: readonly string[],
+  verification?: ManagedRuntimeLaunchVerification,
 ): Promise<MonoAgentApp> {
   const startupStartedAt = performance.now();
   const startupPhases: Record<string, number> = {};
@@ -192,6 +197,7 @@ async function startMonoAgentAppInternal(
 
     controller = new MonoAgentAppController({
       cwd,
+      buildIdentity: await processBuildIdentity(verification),
       agentRootOwnership,
       configPath,
       configReadPath,
@@ -203,11 +209,13 @@ async function startMonoAgentAppInternal(
       ...(options.sandboxEngine === undefined ? {} : { sandboxEngine: options.sandboxEngine }),
       ...(options.traceDefaults === undefined ? {} : { traceDefaults: options.traceDefaults }),
       ...(options.backgroundSnapshot === undefined ? {} : { backgroundSnapshot: options.backgroundSnapshot }),
+      ...(options.dotenvPath === undefined ? {} : { dotenvPath: resolve(cwd, options.dotenvPath) }),
       ...(options.memoryHealthWorkerUrl === undefined ? {} : { memoryHealthWorkerUrl: options.memoryHealthWorkerUrl }),
       ...(options.memoryHealthWorkerTimeoutMs === undefined ? {} : { memoryHealthWorkerTimeoutMs: options.memoryHealthWorkerTimeoutMs }),
       ...(options.activityTracker === undefined ? {} : { activityTracker: options.activityTracker }),
       ...(options.restartAuthority === undefined ? {} : { restartAuthority: options.restartAuthority }),
-      trustedRuntimeReadRoots,
+      trustedRuntimeReadRoots: verification === undefined ? [] : [verification.installRoot],
+      ...(verification === undefined ? {} : { verifiedRuntimeProvenanceDetail: verification.provenanceDetail }),
     });
     const startedController = controller;
 
@@ -264,8 +272,10 @@ function roundedMilliseconds(value: number): number {
 
 interface MonoAgentAppControllerInput {
   readonly cwd: string;
+  readonly buildIdentity?: BuildIdentity | undefined;
   readonly agentRootOwnership: AgentRootOwnership;
   readonly configPath: string;
+  readonly dotenvPath?: string;
   readonly configReadPath: string;
   readonly privateRuntimePaths?: PrivateBackgroundRuntimePaths;
   readonly env: Record<string, string | undefined>;
@@ -280,6 +290,8 @@ interface MonoAgentAppControllerInput {
   readonly activityTracker?: WorkerActivityTracker;
   readonly restartAuthority?: TuiRestartAuthority;
   readonly trustedRuntimeReadRoots: readonly string[];
+  /** Launch-verified runtime provenance of a managed worker; console validations reuse it. */
+  readonly verifiedRuntimeProvenanceDetail?: string;
 }
 
 const DEFAULT_SANDBOX_STATUS: SandboxStatus = sandboxStatusFromState({
@@ -298,6 +310,7 @@ const MIN_MEMORY_HEALTH_REFRESH_INTERVAL_MS = 30_000;
 
 export class MonoAgentAppController implements MonoAgentApp {
   readonly configPath: string;
+  readonly dotenvPath: string | undefined;
   readonly cwd: string;
   readonly configReadPath: string;
   readonly privateRuntimePaths?: PrivateBackgroundRuntimePaths | undefined;
@@ -311,9 +324,9 @@ export class MonoAgentAppController implements MonoAgentApp {
   readonly backgroundSnapshot: BackgroundSnapshot | undefined;
   readonly activityTracker: WorkerActivityTracker;
   readonly restartAuthority: TuiRestartAuthority | undefined;
-  /** Live keyed app-owned TUI state, never inferred from a config file alone. */
-  restartToolKeyed = false;
   readonly trustedRuntimeReadRoots: readonly string[];
+  readonly verifiedRuntimeProvenanceDetail: string | undefined;
+  readonly buildIdentity: BuildIdentity | undefined;
   readonly agentRootOwnership: AgentRootOwnership;
   private agentRootOwnershipReleased = false;
   private trustedSrtSandboxEngine: SandboxEngine | undefined;
@@ -402,11 +415,13 @@ export class MonoAgentAppController implements MonoAgentApp {
   readonly seenNotifyDestinations = createSeenNotifyDestinationCache();
   /** Shared by operator reads and every channel; no request-scoped vendor caches. */
   private readonly providerUsageServices = new Map<string, ReturnType<typeof createProviderUsageService>>();
+  private providerUsageHistory: ReturnType<typeof createProviderUsageHistoryStore> | undefined;
   providerUsageFor(config: MonoAgentConfig) {
     const path = config.providers?.piAuthPath ?? "";
     let service = this.providerUsageServices.get(path);
     if (service === undefined) {
-      service = createProviderUsageService({ ...(path ? { path } : {}), outcomes: this.providerAuthObservations });
+      const history = this.providerUsageHistory ??= createProviderUsageHistoryStore({ cwd: this.cwd });
+      service = createProviderUsageService({ ...(path ? { path } : {}), outcomes: this.providerAuthObservations, history: history.forScope(path || "default-pi") });
       this.providerUsageServices.set(path, service);
     }
     return createAgentProviderUsage({
@@ -424,6 +439,10 @@ export class MonoAgentAppController implements MonoAgentApp {
     this.cwd = input.cwd;
     this.agentRootOwnership = input.agentRootOwnership;
     this.configPath = input.configPath;
+    this.dotenvPath = input.dotenvPath === undefined ? undefined : resolve(input.cwd, input.dotenvPath);
+    if (this.dotenvPath !== undefined && input.backgroundSnapshot !== undefined && this.dotenvPath !== input.backgroundSnapshot.dotenvPath) {
+      throw new Error("Reloadable dotenv destination conflicts with the managed startup snapshot.");
+    }
     this.configReadPath = input.configReadPath;
     this.privateRuntimePaths = input.privateRuntimePaths;
     this.env = input.env;
@@ -440,6 +459,8 @@ export class MonoAgentAppController implements MonoAgentApp {
       ...(input.memoryHealthWorkerTimeoutMs === undefined ? {} : { timeoutMs: input.memoryHealthWorkerTimeoutMs }),
     });
     this.trustedRuntimeReadRoots = [...input.trustedRuntimeReadRoots];
+    this.verifiedRuntimeProvenanceDetail = input.verifiedRuntimeProvenanceDetail;
+    this.buildIdentity = input.buildIdentity;
     for (const driver of input.drivers) {
       this.statuses.set(driver.id, {
         kind: "waiting_for_config",
@@ -641,10 +662,16 @@ export class MonoAgentAppController implements MonoAgentApp {
   ): Promise<ContinuationHistoryRecordResult> { return continuationOperations.recordContinuationHistory(this, conversationId, text, deliveryKey); }
 
   async stop(shutdownDeadline?: number): Promise<void> {
-    for (const service of this.providerUsageServices.values()) service.stop();
+    // Each service aborts and clears synchronously; only its bounded history
+    // drain is awaited, after lifecycle stop entry has cleared host timers.
+    const usageStops = [...this.providerUsageServices.values()].map(service => service.stop());
     this.providerUsageServices.clear();
     try {
-      await lifecycleOperations.stop(this, shutdownDeadline);
+      try { await lifecycleOperations.stop(this, shutdownDeadline); }
+      finally {
+        await Promise.allSettled(usageStops);
+        await this.providerUsageHistory?.close();
+      }
     } finally {
       // A teardown failure must not strand this logical host reference. Active
       // request-generation leases still defer the physical owner-lock release.

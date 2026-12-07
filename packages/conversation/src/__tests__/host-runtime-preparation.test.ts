@@ -43,7 +43,7 @@ async function fixture() {
 const producer = { prepared: { status: "prepared", checkpoints: [], recent: [], older: [], ledger: [], prior: null, coverage: [] } as RuntimePreparedHandoff, outputReserve: 256 };
 const summary = JSON.stringify({ intent: ["Fictional goal"], constraints: [], decisions: [], completedWork: [], failures: [], openWork: [], nextActions: [], references: [] });
 
-it("prepares context/extensions once under the permit and claim, without incoming P2; then transfers and runs the frozen input once", async () => {
+it.each([false, true])("prepares context/extensions once under the permit and claim, produces then transfers the frozen input (epoch in run binding=%s)", async includeEpochInRunBinding => {
   const f = await fixture(), native = vi.spyOn(f.runtime, "run");
   f.context.mockImplementationOnce(async (request) => { expect(f.limiter.inUse()).toBe(1); await f.owner.assertOwned();
     return { context: buildAgentContext({ identity: "Fictional stable rules", userMessage: request.userMessage }), memory: "Fictional memory",
@@ -61,7 +61,9 @@ it("prepares context/extensions once under the permit and claim, without incomin
   const turn = await f.owner.admit({ modelKey: "faux:fixture", reconciliation: { purpose: "execution", ownerKey: "fictional",
     initial: { persistText: "Original fictional input", timestamp: new Date().toISOString() } } });
   const result = await lease.run({ reconciliation: turn.reconciliation!, assertOwned: () => turn.assertOwned(), turnRevision: turn.providerSessionRevision,
-    sessionId: turn.providerSessionId, providerSessionId: turn.providerSessionId, sessionKeepAlive: true });
+    sessionId: turn.providerSessionId, providerSessionId: turn.providerSessionId, sessionKeepAlive: true,
+    ...(includeEpochInRunBinding ? { providerSessionEpoch: turn.providerSessionEpoch } : {}) });
+  expect(turn.providerSessionEpoch).toEqual(expect.any(String));
   expect(result.text).toBe("Incoming result"); expect(native).not.toHaveBeenCalled();
   await (await turn.prepareCommit([], { providerSessionSynced: true })).commit();
   await lease.close(); expect(f.limiter.inUse()).toBe(0); expect(f.extensionClose).toHaveBeenCalledOnce(); expect(f.settleClose).toHaveBeenCalledOnce();
@@ -170,4 +172,31 @@ it.each(["admission", "normalization"])("allows slow %s while the signal and tra
   expect((await running).text).toBe("Slow admission accepted"); expect(transport).toHaveBeenCalledOnce(); await turn!.assertOwned();
   expect((await readdir(join(f.root, "history", ".locks"))).filter((name) => name.endsWith(".dirty.json"))).toHaveLength(1);
   await lease.close(); expect(f.limiter.inUse()).toBe(0); await turn!.abort();
+});
+
+it.each([true, false])("native preparation freezes the late resolved projection (available=%s)", async (available) => {
+  const f = await fixture();
+  const base = await f.input.prepareContext(f.input.request, f.input.options);
+  const projection = { blocks: [{ callId: "sth1_fictional", lines: ["<tool_record>Fictional cobalt evidence.</tool_record>"] }],
+    recordCount: 1, truncated: false };
+  f.context.mockResolvedValueOnce({ ...base, toolProjection: projection } as never);
+  const resolver = vi.fn(() => ({ said: available, tools: false, runs: false }));
+  const { ToolHistoryReader } = await import("../tool-history/reader.js");
+  const options = { ...f.input.options, toolHistory: {
+    reader: new ToolHistoryReader(join(f.root, "empty")), logicalConversationId: (id: string) => id,
+    writer: { createSink: () => async () => ({ persistence: "persisted" as const }), async finishRun() {}, async resetConversation() {} },
+    historyToolAvailabilityForRuntime: resolver,
+  } };
+  const lease = await prepareHarnessRuntime({ ...f.input, options }); cleanup.push(() => lease.close());
+  expect(resolver).toHaveBeenCalledOnce();
+  const replay = lease.snapshot.messages.map(message => message.content).join("\n");
+  expect(replay).toContain("Fictional cobalt evidence.");
+  expect(replay.includes('Use History (scope "said")')).toBe(available);
+  expect(replay).not.toContain('Use History (scope "tools")');
+  expect(lease.context.toolHistoryProjection).toContain("Fictional cobalt evidence.");
+  expect(Object.isFrozen(lease.context.context)).toBe(true);
+  expect(Object.isFrozen(lease.context.toolProjection?.blocks)).toBe(true);
+  // The frozen prepared projection keeps only serializable blocks; routing is rendered late.
+  expect(JSON.stringify(lease.context.toolProjection)).toContain("Fictional cobalt evidence.");
+  expect(JSON.stringify(lease.context.toolProjection)).not.toMatch(/Use (?:ConversationHistory|SessionHistory)/u);
 });

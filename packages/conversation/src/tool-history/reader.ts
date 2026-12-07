@@ -1,3 +1,4 @@
+import { scanLedgerHistory } from "./ranked-scan.js";
 import { readLedger } from "../continuity/ledger-storage.js";
 import { inspectContinuityPurges, pendingContinuityPurges } from "./continuity-purge.js";
 import { redactJsonValue } from "@mono-agent/observability";
@@ -12,11 +13,11 @@ import { ToolHistoryWriterError } from "./errors.js";
 import { assertSecureReadableDirectory, assertSecureReadableFile, normalizeId } from "./paths.js";
 import { reasonOf } from "./writer.js";
 
-import { CONTINUITY_USER_VERSION, type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuityCoverageGap, type ContinuityGapReason, type ContinuityGetInput, type ContinuityGetResult, type ContinuityRecordMetadata, type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage } from "./continuity-contracts.js";
-import { snapshotContinuity, continuitySnapshotVisible, getContinuity, latestContinuitySummary, searchContinuity } from "./continuity-reader.js";
+import { CONTINUITY_USER_VERSION, type RetainedSummaryBinding, type RetainedSummaryProof, type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuityCoverageGap, type ContinuityGapReason, type ContinuityGetInput, type ContinuityGetResult, type ContinuityRecordMetadata, type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage } from "./continuity-contracts.js";
+import { eligibleRetainedSummary, resolveRetainedSummary, snapshotContinuity, continuitySnapshotVisible, getContinuity, latestContinuitySummary, searchContinuity } from "./continuity-reader.js";
 import { assertContinuitySchema, hasContinuitySchema, readContinuityStats } from "./continuity-storage.js";
 
-/** Read-only bounded query surface used by projection, SessionHistory, purge, and doctor. */
+/** Read-only bounded query surface used by projection, scoped History, purge, and doctor. */
 export class ToolHistoryReader {
   readonly root: string;
   readonly databasePath: string;
@@ -25,6 +26,20 @@ export class ToolHistoryReader {
     if (!isAbsolute(root)) throw new TypeError("tool history root must be absolute.");
     this.root = resolve(root);
     this.databasePath = join(this.root, TOOL_HISTORY_DIRECTORY, TOOL_HISTORY_DATABASE);
+  }
+
+  /** Startup discovery only: never creates a database, schema, or paid work. */
+  hasPendingUpkeepAccounting(): boolean {
+    const db = this.openReadOnly({ zeroLengthAsAbsent: true, upgradePendingAsAbsent: true });
+    if (!db) return false;
+    try {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_upkeep_accounting'").get()) {
+        const migrated = (db.prepare("PRAGMA table_info(continuity_upkeep_accounting)").all() as { name: string }[]).some(c => c.name === "next_attempt_ms");
+        return !!db.prepare(`SELECT 1 FROM continuity_upkeep_accounting WHERE exported IS NULL${migrated ? " AND (attempts>=3 OR next_attempt_ms<=?)" : ""} LIMIT 1`).get(...(migrated ? [Date.now()] : []));
+      }
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_upkeep_operations'").get()) return false;
+      return !!db.prepare("SELECT 1 FROM continuity_upkeep_operations WHERE state IN ('dispatch_started','uncertain','terminal') OR outcome IS NOT NULL LIMIT 1").get();
+    } finally { db.close(); }
   }
 
   /** Read-only, content-free doctor surface, independent of runtime enablement. */
@@ -83,18 +98,21 @@ export class ToolHistoryReader {
     const database = this.openReadOnly();
     if (!database) return { records: [], omitted: 0, gaps: 1, degradedReason: "unavailable" };
     try {
-      database.exec("BEGIN");
-      const snapshot = snapshotContinuity(database, input);
-      database.exec("COMMIT");
+      let snapshot: ContinuitySnapshot;
+      if (input.selection === "upkeep") snapshot = scanLedgerHistory(database, input);
+      else { database.exec("BEGIN"); snapshot = snapshotContinuity(database, input); database.exec("COMMIT"); }
       return this.continuityPurgePending(input) ? { records: [], omitted: 0, gaps: 1, degradedReason: "purge_pending" } : snapshot;
     } finally { database.close(); }
   }
 
   searchContinuity(input: ContinuitySearchInput): ContinuitySearchPage {
-    if (this.continuityPurgePending(input)) return { available: false, items: [] };
+    if (this.continuityPurgePending(input)) return { available: false, items: [], degradedReason: "purge_pending" };
     const database = this.openReadOnly();
     if (database === undefined) return { available: false, items: [] };
-    try { return searchContinuity(database, input); } finally { database.close(); }
+    try {
+      const result = searchContinuity(database, input);
+      return this.continuityPurgePending(input) ? { available: false, items: [], degradedReason: "purge_pending" } : result;
+    } finally { database.close(); }
   }
 
   getContinuity(input: ContinuityGetInput): ContinuityGetResult {
@@ -109,6 +127,28 @@ export class ToolHistoryReader {
     const database = this.openReadOnly();
     if (database === undefined) return undefined;
     try { return latestContinuitySummary(database, scope); } finally { database.close(); }
+  }
+
+  /** Dormant host-only publication lookup; does not admit context or write state. */
+  eligibleRetainedSummary(input: ContinuitySnapshotInput): RetainedSummaryProof | undefined {
+    return this.readRetainedSummary(input, database => eligibleRetainedSummary(database, input));
+  }
+
+  /** Bound-record restart validation must not depend on today's summary pin. */
+  resolveRetainedSummary(input: ContinuitySnapshotInput, binding: RetainedSummaryBinding): RetainedSummaryProof | undefined {
+    return this.readRetainedSummary(input, database => resolveRetainedSummary(database, input, binding));
+  }
+
+  private readRetainedSummary(input: ContinuitySnapshotInput, read: (database: DatabaseSync) => RetainedSummaryProof | undefined): RetainedSummaryProof | undefined {
+    if (this.continuityPurgePending(input)) return undefined;
+    const database = this.openReadOnly();
+    if (!database) return undefined;
+    try {
+      database.exec("BEGIN");
+      const proof = read(database);
+      database.exec("COMMIT");
+      return this.continuityPurgePending(input) ? undefined : proof;
+    } finally { database.close(); }
   }
 
   private continuityPurgePending(scope: ContinuityScope): boolean {
@@ -379,7 +419,7 @@ export class ToolHistoryReader {
     };
   }
 
-  private openReadOnly(options: { readonly zeroLengthAsAbsent?: boolean } = {}): DatabaseSync | undefined {
+  private openReadOnly(options: { readonly zeroLengthAsAbsent?: boolean; readonly upgradePendingAsAbsent?: boolean } = {}): DatabaseSync | undefined {
     let database: DatabaseSync | undefined;
     try {
       assertSecureReadableDirectory(join(this.root, TOOL_HISTORY_DIRECTORY));
@@ -391,6 +431,7 @@ export class ToolHistoryReader {
       return database;
     } catch (error) {
       database?.close();
+      if (options.upgradePendingAsAbsent && error instanceof ToolHistoryWriterError && error.code === "history_schema_unsupported" && error.message.includes("upgrade-pending")) return undefined;
       if ((error as NodeJS.ErrnoException).code === "ENOENT" || reasonOf(error).includes("unable to open database")) return undefined;
       throw error;
     }
@@ -581,7 +622,7 @@ function appendListFilter(clauses: string[], values: (string | number)[], column
 
 function normalizeQueryTerms(query: string | undefined): string[] {
   if (query === undefined) return [];
-  if (Buffer.byteLength(query, "utf8") > 512) throw new TypeError("SessionHistory query exceeds 512 bytes.");
+  if (Buffer.byteLength(query, "utf8") > 512) throw new TypeError("History tools-scope query exceeds 512 bytes.");
   return [...new Set(query.toLowerCase().trim().split(/\s+/u).filter(Boolean))].slice(0, 16);
 }
 

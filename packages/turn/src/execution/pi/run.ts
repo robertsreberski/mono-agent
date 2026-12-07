@@ -1,3 +1,4 @@
+import { manualCompactionDiagnostic } from "@mono-agent/contracts";
 type CredentialInputs = { apiKeys: Map<string, string> | undefined; resolvePiApiKey: PiApiKeyResolver | undefined; runtimeWarnings: PiWarning[] };
 import type { Models, Model, Api } from "@earendil-works/pi-ai";
 import type { PiOptions, PiRunState, PiRuntime, PiPreparedControl, PiWarning, PiEventSink, PiMcpClient, PiTranscript } from "./types.js";
@@ -49,6 +50,7 @@ import { createApprovalManager } from "../../agent/approval.js";
 import { buildCapabilitiesUsed, toolCompactionAppliedFromWarnings } from "../../telemetry/capabilities-used.js";
 import { withContext1M, withContext1MModels } from "../../providers/pi/context-1m.js";
 import { reasoningLevelsForPiModel, resolvePiRuntimeModel } from "../../providers/pi/models.js";
+import { withGoogleAdapterThinkingLevels } from "../../providers/pi/builtin-models.js";
 import {
   thinkingFromContent,
   toAgentMessages,
@@ -92,7 +94,7 @@ import {
   thinkingLevelForEffort,
 } from "./turn-runner.js";
 import { runEmptyReplyRetry, shouldRetryEmptyReply } from "./empty-reply.js";
-import { finalReplyText } from "./reply-text.js";
+import { finalReplyText, hasTerminalReplyPresentationBatch } from "./reply-text.js";
 import { resolvePiTransport } from "./transport.js";
 import { withOpenCodeSessionHeaders } from "./provider-attribution.js";
 import { appendStructuredOutputInstruction } from "./structured-output.js";
@@ -207,6 +209,9 @@ export function createDynamicCredentialStore(apiKeys: Map<string, string> | unde
 // `piResolvedModel`: when supplied it is used verbatim (the model dispatched via
 // `piResolvedModel` may live outside pi's builtin catalog, e.g. a faux model).
 export function buildRunModels(runtime: PiRuntime, options: PiOptions, runtimeWarnings: PiWarning[]) {
+  if (options.piResolvedModels && options.piModelsDecorator) {
+    throw new Error("pi_models_seams_mutually_exclusive");
+  }
   let models;
   if (options.piResolvedModels) {
     models = options.piResolvedModels;
@@ -230,10 +235,25 @@ export function buildRunModels(runtime: PiRuntime, options: PiOptions, runtimeWa
           ? {}
           : { authContext: options.providerCheckAuthContext }),
       });
+      const google = models.getProvider("google");
+      if (google !== undefined) {
+        models.setProvider({
+          ...google,
+          getModels: () => google.getModels().map(withGoogleAdapterThinkingLevels),
+        });
+      }
     }
   }
+  // Decorate only after ordinary credential construction; OAuth stays Models-owned.
+  models = options.piModelsDecorator ? options.piModelsDecorator(models) : models;
   return withContext1MModels(models, options.customProvider ? undefined : options.context1MModels);
 }
+
+/** Fixed cold continuity-pack (handover) ceiling in estimated tokens, always
+ * lowered by the destination's real headroom below. The conversation renderer
+ * clamps to the same package-local value (continuity/render-fit.ts); its
+ * provider integration test fails if the two drift apart. */
+const CONTINUITY_PACK_MAX_TOKENS = 16_000;
 
 const PROVIDER_CHECK_REQUEST_METHODS = new Set([
   "stream",
@@ -367,6 +387,10 @@ async function executePiNativeResponse(systemPrompt: string, options: PiOptions 
       const event = compactionCostEvent(result);
       options.onEvent?.(event);
       result.events = [...(result.events || []), event];
+    }
+    if (options.manualCompaction && !result.manualCompaction) {
+      result.manualCompaction = { status: "failed", trigger: "manual", operationId: randomUUID(),
+        reason: result.cancelled || options.abortSignal?.aborted ? "cancelled" : "provider_error" };
     }
     return { ...result, dispatchProgress: Object.freeze({ ...dispatchProgress }) };
   } catch (error) {
@@ -721,6 +745,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // this fast-fail. The explicit prepared path has already resolved its tools.
     try {
       const resolvedSession = await resolveSession(runState, {
+        onEvent,
         requestedSessionId,
         providerSessionId,
         durableRepo,
@@ -763,6 +788,11 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       maxRetries,
       maxRetryDelayMs,
       steeringMode: toolSteeringMode,
+      onRetainedSummaryWarning: (event: any) => {
+        if (runtimeWarnings.some(warning => warning.warning_kind === event.code)) return;
+        const warning = { warning_kind: event.code, message: event.message };
+        runtimeWarnings.push(warning); onEvent({ type: "runtime_warning", ...warning });
+      },
       options: { ...options, onEffectiveEffort: (effectiveEffort: string | undefined) => onEvent({ type: "provider_execution_config", sdk: "pi", model: reference,
         ...(options.effort ? { effort: options.effort } : {}), ...(effectiveEffort ? { effectiveEffort } : {}), timestamp: Date.now() }) },
     });
@@ -776,12 +806,22 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // transcript, so prior messages are skipped; a fresh run AND a create-on-miss
     // (requestedSessionId set but the durable session was just created empty)
     // both seed, since their on-disk transcript is empty.
+    let retainedSeed: { candidate: import("../../contracts/retained-summary.js").RuntimeRetainedSummaryCandidate | { binding: import("../../contracts/retained-summary.js").RuntimeRetainedSummaryBinding }; message: any; entryId?: string } | undefined;
+    let reseedAnchor: string | undefined;
+    let reseedBinding: import("../../contracts/retained-summary.js").RuntimeRetainedSummaryBinding | undefined;
     let { priorMessages, promptText, promptImages } = options.manualCompaction === true
       ? { priorMessages: toAgentMessages(options.messages || [], runtime.model), promptText: "", promptImages: [] }
       : splitPromptMessages(options.messages, runtime.model);
     runState.sessionBaselineCount = (await runState.session!.buildContext()).messages.length;
     if (!options.nativeSessionProjection && (!requestedSessionId || runState.createdOnMiss
-      || control && options.nativeSessionAuthority && runState.sessionBaselineCount === 0)) {
+      || control && options.nativeSessionAuthority && runState.initializedEpoch)) {
+      // Late, owner-held lookup after actual fresh/create-on-miss resolution,
+      // independent of pack configuration and prepared-message projection.
+      try { reseedBinding = await options.retainedSummaryAccess?.eligibleForReseed?.(); }
+      catch {
+        onEvent({ type: "runtime_warning", warning_kind: "retained_summary_admission_skipped",
+          message: "Optional retained summary admission skipped; continuing with legacy context." });
+      }
       // Resolve optional continuity only after the real creation decision. The
       // resulting messages are persisted with the seed and included in ordinary
       // provider usage/context accounting, never appended on a true resume.
@@ -795,7 +835,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
           const input = messages.reduce((sum, message) => sum + Number(estimateTokens(message)), 0);
           const window = Math.min(policy.contextWindow, Number(options.compaction?.contextWindowOverride) || runtime.model.contextWindow);
           const reserve = Math.max(4096, Number(runtime.model.maxTokens) || 0) + 4096;
-          const maxTokens = Math.max(0, Math.min(8000, Math.floor(Math.min(window, policy.triggerTokens) - fixed - input - reserve)));
+          const maxTokens = Math.max(0, Math.min(CONTINUITY_PACK_MAX_TOKENS, Math.floor(Math.min(window, policy.triggerTokens) - fixed - input - reserve)));
           const cold = await options.coldContext({ maxTokens: maxTokens < 500 ? 0 : maxTokens, reason: runState.createdOnMiss ? "created_on_miss" : "cold_rebuild", primaryAttempt: true });
           // The general converter invents a blank user placeholder for [].
           // Optional cold evidence has no prompt to fill: empty/non-text entries
@@ -810,17 +850,24 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
           if (evidence.reduce((sum, message) => sum + Number(estimateTokens(message)), 0) > maxTokens) {
             evidence = [];
             onEvent({ type: "runtime_warning", warning_kind: "continuity_pack_degraded", error_code: "headroom", message: "Continuity evidence omitted: target headroom." });
-          } else if (cold.replayMessages && priorMessages.length > 0) {
+          } else {
+            if (cold.retainedSummary && options.retainedSummaryAccess && evidence.length === 1) {
+              retainedSeed = { candidate: structuredClone(cold.retainedSummary), message: evidence[0] };
+            }
+            if (cold.replayMessages && priorMessages.length > 0) {
             // Only replace replay already included in the input budget. Warm
             // clean-break and empty-baseline seeds must not acquire history here.
             priorMessages = cold.replayMessages.length > 0 ? toAgentMessages(cold.replayMessages, runtime.model) : [];
+            }
           }
         } catch {
           onEvent({ type: "runtime_warning", warning_kind: "continuity_pack_degraded", error_code: "unavailable", message: "Continuity evidence unavailable; canonical replay continues." });
         }
       }
       for (const message of [...evidence, ...priorMessages]) {
-        await harness.appendMessage(message);
+        const entryId = await harness.appendMessage(message);
+        reseedAnchor ??= entryId;
+        if (retainedSeed && retainedSeed.message === message) retainedSeed.entryId = entryId;
         runState.sessionBaselineCount += 1;
       }
     }
@@ -843,6 +890,12 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     const descriptor = options.sessionTurn;
     await harness.beginTurn(descriptor?.turnId ?? (options.manualCompaction ? undefined : hasHostIdentity ? recoveryIdentity.runId : undefined),
       options.manualCompaction ? "synthetic" : descriptor?.kind ?? (hasHostIdentity ? "host" : "synthetic"), descriptor);
+    if (!retainedSeed && reseedBinding && reseedAnchor) {
+      retainedSeed = { candidate: { binding: reseedBinding }, message: undefined, entryId: reseedAnchor };
+    }
+    if (retainedSeed?.entryId && descriptor?.kind === "host") {
+      await harness.admitRetainedSummary(retainedSeed.candidate, retainedSeed.entryId);
+    }
 
     if (options.manualCompaction === true) {
       // The same resolve/reopen/seed path as a turn, but without a user prompt,
@@ -864,7 +917,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
         runState.removeAbortHandler = () => options.abortSignal!.removeEventListener?.("abort", abortManual);
         if (options.abortSignal.aborted) throw new Error("Manual compaction was cancelled.");
       }
-      let terminal: { status: string; operationId: string; reason?: string; tokensBefore?: number; tokensAfter?: number; tokenCountsExact?: boolean } | undefined = tooSmall
+      let terminal: { status: string; operationId: string; reason?: string; httpStatus?: number; tokensBefore?: number; tokensAfter?: number; tokenCountsExact?: boolean } | undefined = tooSmall
         ? { status: "skipped", operationId: randomUUID(), reason: "nothing_to_compact" }
         : undefined;
       const attempt = tooSmall ? undefined : await tryCompact(harness, {
@@ -883,9 +936,20 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
         session: runState.session,
         policy,
       });
-      if (!terminal || !["succeeded", "skipped"].includes(terminal.status) || options.abortSignal?.aborted
-        || (terminal.status === "succeeded" && attempt?.applied !== true)) {
-        throw new Error("Manual compaction failed or was cancelled.");
+      const cancelled = options.abortSignal?.aborted === true || terminal?.reason === "cancelled";
+      const failed = !terminal || !["succeeded", "skipped"].includes(terminal.status) || cancelled
+        || (terminal.status === "succeeded" && attempt?.applied !== true);
+      if (failed) {
+        const diagnostic = manualCompactionDiagnostic(cancelled ? { reason: "cancelled" } : terminal);
+        const failureKind = diagnostic.reason === "provider_error" ? "provider_error" : `compaction_${diagnostic.reason}`;
+        await harness.endTurn(cancelled ? "aborted" : "failed", {
+          text: "", error: `Manual compaction: ${diagnostic.reason}`, failureKind,
+          cancelled, stopReason: "compaction",
+        });
+        await commitSession(runState, { options, requestedSessionId, providerSessionId, durableRepo, sessionTtlMs,
+          externalAbort: cancelled, errorMessage: `Manual compaction: ${diagnostic.reason}`, onEvent });
+        return { providerSessionId, failureKind, cancelled, error: `Manual compaction: ${diagnostic.reason}`,
+          manualCompaction: { status: "failed", trigger: "manual", operationId: terminal?.operationId ?? randomUUID(), ...diagnostic } };
       }
       // compact() closes a declined operation as failed, even for a benign
       // no-op. Preserve the public skipped result, but seal native evidence
@@ -904,12 +968,12 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       });
       return {
         manualCompaction: {
-          status: terminal.status,
-          operationId: terminal.operationId,
-          ...(terminal.reason ? { reason: terminal.reason } : {}),
-          ...(terminal.tokensBefore === undefined ? {} : { tokensBefore: terminal.tokensBefore }),
-          ...(terminal.tokensAfter === undefined ? {} : { tokensAfter: terminal.tokensAfter }),
-          tokenCountsExact: terminal.tokenCountsExact === true,
+          status: terminal!.status,
+          operationId: terminal!.operationId,
+          ...(terminal!.reason ? manualCompactionDiagnostic(terminal) : {}),
+          ...(terminal!.tokensBefore === undefined ? {} : { tokensBefore: terminal!.tokensBefore }),
+          ...(terminal!.tokensAfter === undefined ? {} : { tokensAfter: terminal!.tokensAfter }),
+          tokenCountsExact: terminal!.tokenCountsExact === true,
         },
         providerSessionId,
       };
@@ -1109,8 +1173,8 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     }));
 
     // Plain-text finalization is separate from structured-output and continuity
-    // recovery. Never turn an error/abort, terminal tool, or pending question
-    // into another model request. This block executes at most once per run.
+    // recovery. Only reply presentation and invalidated silence need text
+    // after a terminal tool batch. This block executes at most once per run.
     if (!initialRunFailed && shouldRetryEmptyReply({
       finalText: state.finalText, stopReason: state.stopReason,
       outputSchema: options.outputSchema, runError,
@@ -1121,6 +1185,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
         aborted: runState.externalAbort || !!options.abortSignal?.aborted,
       }),
       invalidatedSilentCompletion: runState.silentTurn.completed,
+      terminalReplyPresentation: hasTerminalReplyPresentationBatch(state.runTranscript, harness.getActiveTools()),
       pendingQuestion: runState.silentTurn.pendingQuestion,
     })) {
       const retry = await runEmptyReplyRetry({ harness, runtimeWarnings, abortSignal: options.abortSignal, prompts: options.prompts } as Parameters<typeof runEmptyReplyRetry>[0]);
@@ -1410,6 +1475,12 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       piTransport,
       effectiveEffort: harness?.getEffectiveEffort?.(),
     });
+    // Shared storage contention is retryable, not a provider failure or a
+    // session miss: the host must not discard this session and replay cold.
+    if (!runState.externalAbort && err?.code === "ERR_HARNESS_WRITER_BUSY") {
+      return { ...failure, failureKind: "native_journal_busy", retryable: true, providerSessionRecovery: undefined,
+        errorDetails: { ...failure.errorDetails, code: err.code, retryable: true, pi_error_retryable: true } };
+    }
     if (err?.code === "ERR_NATIVE_SESSION_AUTHORITY" || err?.code === "ERR_HANDOFF_DISPATCH_BUDGET") {
       return { ...failure, failureKind: err.code === "ERR_NATIVE_SESSION_AUTHORITY" ? "safety_native_session_authority" : "safety_handoff_dispatch_budget",
         retryable: false, providerSessionRecovery: undefined };

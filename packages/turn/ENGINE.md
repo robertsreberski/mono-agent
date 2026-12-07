@@ -11,6 +11,64 @@ Agent Core supplies `runAgentLoop`; the engine does not fork those dependencies.
 The `sessions.js` contract owns storage outcomes, not runtime result objects,
 warnings or run-option policy. Process-wide provider fan-out stays in runtime.
 
+## Retained cold-summary admission
+
+`retained_summary_admitted` is a closed, version-1 metadata payload inside the
+schema-2 journal. It binds source publication/retained bytes, renderer UTF-8 entry
+and pack hashes, destination canonical epoch/owner/physical bucket/handle/journal,
+and the actual persisted seed-entry ID/message digest.
+`reseed_predecessor_admitted` is a separate closed version-1 payload with the same
+binding, destination and seed, but **no selection**: it authenticates a committed
+retained predecessor without claiming it was quoted. Exactly one receipt across
+both kinds is allowed;
+it must follow synthetic seed appends and host beginTurn/owner binding, precede
+operations, and sync before compaction or provider dispatch. IDs allow up to
+4,096 UTF-8 bytes within the overall 8-KiB metadata bound. Invalid/unavailable
+candidates before the write emit `retained_summary_admission_skipped` and keep
+legacy execution; write/fsync failures remain storage failures. No text copy or pin
+is stored. Orphan seeds and interrupted host-turn starts confer no protection.
+
+Late `eligibleForReseed()` runs under the canonical owner only after real fresh
+or create-on-miss resolution, with no inherited projection. It is independent of
+pack suppliers. Prepared dispatch installs this capability after its actual
+destination epoch/descriptor is ready. A true warm resume never admits again;
+without a real persisted synthetic seed anchor, admission is skipped.
+
+Host selection travels with that call's exact messages, not mutable supplier
+state. The host-only resolver is protected from request/private-route overrides
+and stripped from detached attempts. It derives the destination epoch only from
+canonical owned state; absence keeps legacy behavior with no receipt. Publication
+trust comes from the continuity participant's native evidence, not from storage
+matching labels. Reopen validates before repair/dispatch, including seed hashes
+and, when active, the exact bound retained source. Missing optional access/owner,
+disabled continuity, purge/revocation or an excluding continuation boundary emits
+`retained_summary_legacy_fallback` and runs legacy context without a protected cold
+predecessor. Diagnostic failure cannot block this fallback. Only structural receipt
+integrity failures against the actual owner/epoch/bucket/handle/journal/seed remain
+unavailable for reconstruction. A covering native checkpoint ends source resolution
+before any access check; coverage propagates on its active branch. Rewind reactivates
+resolution with the same legacy fallback for an absent source. Retained-only cuts
+guard context ancestry (tip), allowing queued steering metadata during generation;
+composed inherited-prefix cuts retain their existing sequence guard.
+
+The authenticated predecessor enters ordinary and split preparation before
+summary-input/budget planning. Native checkpoint predecessors take precedence over
+cold sources, including repaired projections. Existing refusal identities, paid
+ceilings, manual/reactive and inherited-prefix bypasses and capacity bounds stay
+unchanged. Before any summary call, retained-only input is checked through the
+actual ordinary/split request builders and provider headroom policy, including
+focus, evidence, conversation/pack, whole predecessor, protected frame and
+output/thinking reserves. Split reused-history output envelopes are checked too.
+If it cannot fit, preparation/targets/requests are rebuilt without the retained
+predecessor or its generated frame; a content-free
+`retained_summary_legacy_fallback` warning reports `destination_headroom`. That
+cut records no retained coverage. Legacy input can still fail its existing fit
+checks; if no cut commits, the receipt remains active for reconsideration.
+Native/inherited predecessor rules do not change.
+No-admission journal bytes/projections remain unchanged. Legacy journals
+are forward-readable; old readers reject the new closed kind. Binary downgrade
+against carrier-bearing journals requires a separately approved reconstruction/reset.
+
 ## Install / Usage
 
 ```bash
@@ -64,7 +122,12 @@ Owned, non-group/other-writable legacy roots (including 0755) are tightened to
 0700 through a pinned no-follow descriptor. Session directories/files remain strictly
 owner-private; writable or foreign-owned roots are rejected. One permanent catalogue mutex
 serializes acquisition and retired-writer lock reclamation; per-journal writer
-locks never hold that mutex over model execution. Torn owned tails are repaired
+locks never hold that mutex over model execution. Non-waiting writer acquisitions
+retry catalogue contention for up to 250 ms with abortable 10 ms polls, but still
+refuse an occupied journal writer immediately. Catalogue-only non-waiting probes
+remain immediate. Exhausted contention carries `ERR_HARNESS_WRITER_BUSY` and is
+retryable; runtime turns report `native_journal_busy`, not a provider failure or
+a session miss that could trigger cold replay. Torn owned tails are repaired
 and fsynced before reuse; complete corruption and resource failures are explicit.
 Native records above 2 MiB and journals above 32 MiB are supported.
 
@@ -112,7 +175,13 @@ rebuilt by the host, not historical prose.
 Compaction persists the exact summary envelope, ordered preserved message IDs,
 explicit derived messages, count/model/coverage/version metadata and syncs before
 completion/use. Process reopen replays that checkpoint with no summary call or
-new summary timestamp.
+new summary timestamp. Compaction flattens entries into repaired messages only
+when an interruption account is eligible in the active slice, using the same
+selector as prompt context. Stale or unknown accounts keep native checkpoints
+and ordinary native failed-draft handling (including `includeFailed:true` for
+mid-run estimates); live accounts retain the existing flattened projection.
+Eligibility includes a null anchor when the slice starts at index zero, even
+when that entry itself is a checkpoint.
 
 Protected host descriptors can explicitly opt in with `reconciliation: { version:
 1, purpose: "execution" | "compaction", fenceDigest, initialInputId }`. Execution
@@ -292,7 +361,7 @@ See the [runtime public API inventory](./README.md#public-api).
 
 ## Dependency Boundary
 
-Only exact-pinned Pi AI and Pi Agent Core 1.2.0 and Node built-ins. No dependency
+Only exact-pinned Pi AI and Pi Agent Core 1.6.0 and Node built-ins. No dependency
 on `turn` (including its host integration), `conversation`, channels or host config.
 
 ## What This Package Does Not Own

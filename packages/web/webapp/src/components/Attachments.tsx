@@ -6,6 +6,10 @@ import {
   useAuiEvent,
   useAuiState,
 } from "@assistant-ui/react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { useRecordedAudio } from "../recorded-audio-context";
+import { isAudioAttachment, presentTranscripts, type TranscriptPresentation } from "../voice-transcripts";
+import { VoiceNote } from "./VoiceNote";
 import { type GalleryImage, ImageGrid } from "./ImageGallery";
 import { Icon } from "./Icon";
 
@@ -31,6 +35,12 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
   const status = useAuiState((state) => state.attachment.status);
   const type = useAuiState((state) => state.attachment.type);
   const name = useAuiState((state) => state.attachment.name);
+  const id = useAuiState((state) => state.attachment.id);
+  const localFile = useAuiState((state) => state.attachment.file);
+  const contentType = useAuiState((state) => state.attachment.contentType)?.split(";", 1)[0]?.trim().toLowerCase();
+  const audio = isAudioAttachment(contentType);
+  const recorded = useRecordedAudio();
+  const captions = useContext(TranscriptContext)?.captions;
   const content = useAuiState((state) => state.attachment.content);
   const isUploading = status.type === "running";
   const isError = status.type === "incomplete";
@@ -42,6 +52,16 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
   // A sent image is shown full-size by `UserMessageAttachments` instead. The
   // composer keeps its chip, where the thumbnail sits beside upload progress.
   if (isMessageAttachment && type === "image") return null;
+  if (audio && contentType) return <VoiceNote key={id} id={id} name={name} contentType={contentType} file={localFile}
+    recorded={Boolean(recorded?.adapter.hasRecordings([{ id }]) || recorded?.adapter.hasIncompleteRecording([{ file: localFile, status }]))}
+    caption={captions?.get(id)} downloadHref={isMessageAttachment ? href : undefined} uploading={isUploading ? progress : undefined} failed={isError}
+    onRetry={isError && localFile ? () => {
+      aui.attachment().remove();
+      void aui.composer().addAttachment(localFile).catch(() => announce("Upload failed. Retry or remove the file."));
+    } : undefined}
+    actions={<>
+      {removable && <AttachmentPrimitive.Remove className="icon-button" aria-label="Remove file"><Icon name="close" size={14} /></AttachmentPrimitive.Remove>}
+    </>} />;
   const chipContent = (
     <>
       <span className="attachment-icon">
@@ -57,7 +77,7 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
     </>
   );
 
-  return (
+  const chip = (
     <AttachmentPrimitive.Root
       className={`attachment-chip${isError ? " is-error" : ""}`}
       aria-label={`${type} attachment${isUploading ? `, ${progress}% uploaded` : ""}`}
@@ -84,6 +104,10 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
         />
       )}
       {isError && <span className="attachment-error">Upload failed</span>}
+      {isError && localFile && <button type="button" className="attachment-retry" onClick={() => {
+        aui.attachment().remove();
+        void aui.composer().addAttachment(localFile).catch(() => announce("Upload failed. Retry or remove the file."));
+      }}>Retry upload</button>}
       {removable && (
         <AttachmentPrimitive.Remove className="icon-button attachment-remove" aria-label="Remove file">
           <Icon name="close" size={14} />
@@ -91,14 +115,16 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
       )}
     </AttachmentPrimitive.Root>
   );
+  return chip;
 }
 
-export function ComposerAttachments() {
+export function ComposerAttachments({ children }: { readonly children?: ReactNode }) {
   return (
     <div className="composer-attachments">
       <ComposerPrimitive.Attachments>
         {() => <AttachmentChip removable />}
       </ComposerPrimitive.Attachments>
+      {children}
     </div>
   );
 }
@@ -126,3 +152,15 @@ export function UserMessageAttachments() {
     </>
   );
 }
+
+const TranscriptContext = createContext<TranscriptPresentation | null>(null);
+export function VoiceMessagePresentation({ children }: { readonly children: ReactNode }) {
+  const content = useAuiState(state => state.message.content);
+  const attachments = useAuiState(state => state.message.attachments);
+  const presentation = useMemo(() => {
+    const texts = content.filter(part => part.type === "text");
+    return texts.length === 1 ? presentTranscripts(texts[0]!.text, attachments ?? []) : null;
+  }, [content, attachments]);
+  return <TranscriptContext.Provider value={presentation}>{children}</TranscriptContext.Provider>;
+}
+export function usePresentedUserText() { return useContext(TranscriptContext); }

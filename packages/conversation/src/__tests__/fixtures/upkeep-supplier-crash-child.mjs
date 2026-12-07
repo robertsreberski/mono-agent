@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { appendFileSync, closeSync, fsyncSync, openSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { ToolHistoryWriter } from "../../../dist/tool-history/writer.js";
@@ -31,7 +32,7 @@ globalThis.fetch = async () => {
 };
 const events = [];
 const supplier = createLedgerSupplier({ toolHistory: { writer, reader, continuityEnabled: true, logicalConversationId: id => id,
-  upkeep: { enabled: true, model: "fictional:base", recorderNamespace: "fictional-recorder", complete: async (_prompt, _signal, budget) => {
+  upkeep: { enabled: true, model: "fictional:base", recorderNamespace: resolve("/fictional-recorder"), complete: async (_prompt, _signal, budget) => {
     await fetch("https://fictional.invalid");
     return { text: JSON.stringify({ entries: [{ kind: "open_work", status: "unknown", value: "Fictional state.", sources: ["s0"] }], covered: ["s0"] }),
       receipt: { operationId: budget.operationId, model: "fictional:base", providerInvoked: true, status: "valid", reason: "completed", api: "openai-responses", capEnforcement: "request",
@@ -45,8 +46,12 @@ const supplier = createLedgerSupplier({ toolHistory: { writer, reader, continuit
   { conversationId: "fictional", userMessage: "New fictional boundary.", abortSignal: new AbortController().signal }, phase === "recover" ? "recovery-run" : "origin-run");
 await supplier.prepare({ sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000,
   withOwner: turn.withContinuityOwner.bind(turn) }, "cold_rebuild", event => events.push(event));
+// Inspect settled recovery after the worker releases its SQLite connection;
+// do not race a read-only connection's close against background export writes.
+await writer.close();
 const db = new DatabaseSync(reader.databasePath, { readOnly: true });
-const operations = db.prepare("SELECT state,outcome FROM continuity_upkeep_operations").all(); db.close();
+let operations;
+try { operations = db.prepare("SELECT state,outcome FROM continuity_upkeep_operations").all(); } finally { db.close(); }
 const published = !!reader.ledger({ logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "recovery-run" });
 process.send({ phase, calls: calls(), operations, published, events });
-await writer.close(); await turn.abort(); process.exit(0);
+await turn.abort(); process.exit(0);

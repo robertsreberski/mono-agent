@@ -1,3 +1,4 @@
+import { CONTINUITY_PACK_MAX_TOKENS, PACK_HEADER, PACK_RETRIEVAL_GUIDANCE, packTokens } from "../continuity/render-fit.js";
 import { createDurableHistoryStore } from "../history/canonical/store.js";
 import { bindContinuityQuotation, continuityQuotation } from "../tool-history/continuity-input.js";
 import { createHash } from "node:crypto";
@@ -67,9 +68,9 @@ it("joins finalized tool text by exact call identity, preserving state and compa
   const source = f.reader.snapshotContinuity(scope);
   expect(source.records).toHaveLength(1);
   expect(source.records[0]!.tool).toMatchObject({ name: "mail_send", state: "success" });
-  const { buildToolHistoryProjection } = await import("../tool-history/projection.js");
-  expect(buildToolHistoryProjection(f.reader, "fictional", "fictional", "current", new Set(), true, true)?.text).toContain("Use ConversationHistory");
-  expect(buildToolHistoryProjection(f.reader, "fictional", "fictional", "current")?.text).toContain("Use SessionHistory");
+  const { buildToolHistoryProjection } = await import("./fixtures/tool-history-projection.js");
+  expect(buildToolHistoryProjection(f.reader, "fictional", "fictional", "current", new Set(), true, true)?.text).toContain('Use History (scopes "said", "tools")');
+  expect(buildToolHistoryProjection(f.reader, "fictional", "fictional", "current")?.text).toContain('Use History (scope "tools")');
   const pack = renderContinuityPack(source, []);
   expect(pack.text).toContain("DRAFT-42"); expect(pack.text).toContain("SENT delivery=MESSAGE-42");
   expect(pack.counts.tool).toBe(1);
@@ -242,7 +243,7 @@ it("reserves tools before crowded owner requests and prioritizes send/draft over
   expect(pack.text!.indexOf('name="mail_send"')).toBeLessThan(pack.text!.indexOf('name="mail_draft"'));
   expect(pack.text!.indexOf('name="mail_draft"')).toBeLessThan(pack.text!.indexOf('name="mail_get_draft"'));
   expect(pack.toolReserved).toBeGreaterThanOrEqual(2); expect(pack.counts.owner).toBeGreaterThan(0);
-  expect(pack.omitted).toBeGreaterThan(0); expect(pack.tokens).toBeLessThanOrEqual(8000);
+  expect(pack.omitted).toBeGreaterThan(0); expect(pack.tokens).toBeLessThanOrEqual(CONTINUITY_PACK_MAX_TOKENS);
   expect(renderContinuityPack({ records, omitted: 0, gaps: 0 }, [])).toEqual(pack);
   expect(renderContinuityPack({ records, omitted: 0, gaps: 0 }, [], 1600).tokens).toBeLessThanOrEqual(1600);
 });
@@ -279,7 +280,7 @@ it("compacts effect heads so the oldest read survives a crowded pack; content-fr
   const firstFiller = text.indexOf('name="mail_search"');
   if (firstFiller !== -1) expect(text.indexOf('id="id-150"')).toBeLessThan(firstFiller);
   expect(pack.toolReserved).toBeGreaterThanOrEqual(8); expect(pack.counts.owner).toBeGreaterThan(0);
-  expect(pack.omitted).toBeGreaterThan(0); expect(pack.tokens).toBeLessThanOrEqual(8000);
+  expect(pack.omitted).toBeGreaterThan(0); expect(pack.tokens).toBeLessThanOrEqual(CONTINUITY_PACK_MAX_TOKENS);
   expect(renderContinuityPack(source, [])).toEqual(pack);
 });
 
@@ -291,4 +292,139 @@ it("never clips an effect's long first paragraph; a second-paragraph outcome is 
   expect(pack.text).toContain(`result_head=${JSON.stringify(`${long}\n\nTrailer.`)}`);
   expect(pack.text).toContain('result_head="Mail delivery report" result_omitted=true');
   expect(pack.text).not.toContain("MESSAGE-77");
+});
+
+it("adds the exact pack-only guidance only when available and charges its full estimate", () => {
+  expect(PACK_RETRIEVAL_GUIDANCE).toBe("Tool evidence id = History recordId (scope \"said\"), not invocation_id.\nGet the record before guessing exact values or claiming absence; search if no id is shown.\nFollow search/get cursors. Pack omission may be retrievable; source redaction/truncation is irreversible here.\n");
+  expect(Buffer.byteLength(PACK_RETRIEVAL_GUIDANCE)).toBe(273);
+  const source = { records: [record(1, "Fictional retained request.")], omitted: 0, gaps: 0 };
+  const legacy = renderContinuityPack(source, []);
+  const available = renderContinuityPack(source, [], 8000, undefined, false, { said: true, tools: false, runs: false });
+  expect(available.tokens - legacy.tokens).toBe(91);
+  expect(available.tokens).toBe(packTokens(available.text!));
+  expect(available.text).toContain(PACK_RETRIEVAL_GUIDANCE);
+  expect(legacy.text).not.toContain(PACK_RETRIEVAL_GUIDANCE);
+  const tool = { ...record(2, "Fictional result.", "tool"), tool: { name: "Read", state: "success", arguments: "x".repeat(3000), invocationId: "sth1_fictional" } };
+  for (const available of [false, true]) {
+    const pack = renderContinuityPack({ records: [tool], omitted: 0, gaps: 0 }, [], 8000, undefined, false, { said: available, tools: false, runs: false });
+    expect(pack.text).toContain("[arguments omitted: size]"); expect(pack.text).not.toContain("retrieve by reference");
+  }
+});
+
+it.each([false, true])("does not route to an unavailable source even with a live endpoint (available=%s)", async available => {
+  const f = await fixture();
+  vi.spyOn(f.reader, "snapshotContinuity").mockImplementation(() => { throw new Error("Fictional outage"); });
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
+  const supply = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Inspect", abortSignal: new AbortController().signal }, "current")!;
+  const text = String(supply([], 8000, "detached_context", () => {}, undefined, { said: available, tools: false, runs: false })[0]!.content);
+  expect(text).not.toContain("ConversationHistory");
+  expect(text).toContain("No historical evidence supplied");
+});
+
+it("never directs retrieval while a purge is pending, even with History said scope available", async () => {
+  const f = await fixture(); await publish(f.writer, "Fictional retained evidence.", "old");
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
+  const supply = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Inspect", abortSignal: new AbortController().signal }, "current")!;
+  expect(String(supply([], 8000, "model_change", () => {}, undefined, { said: true, tools: false, runs: false })[0]!.content)).toContain("Fictional retained evidence.");
+  persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+  const text = String(supply([], 8000, "detached_context", () => {}, undefined, { said: true, tools: false, runs: false })[0]!.content);
+  expect(text).toContain("coverage gap"); expect(text).not.toContain("ConversationHistory");
+  expect(text).not.toContain("Fictional retained evidence.");
+});
+
+
+it.each(["Plain fictional summary.", 'Quote "\\" and newline\nwith 🦊 Ω.'.repeat(50)])("admits a whole summary at the exact reserved-marker boundary, never a fragment: %s", text => {
+  const summary = { ...record(900, text, "summary"), provenance: "generated" as const, sha256: createHash("sha256").update(text).digest("hex") };
+  const line = `Generated summary evidence id=${JSON.stringify(summary.recordId)} sha256=${JSON.stringify(summary.sha256)}: ${JSON.stringify(text)}\n`;
+  const boundary = packTokens(PACK_HEADER + line) + 220;
+  const source = { records: [record(1, "Small owner rule."), summary], omitted: 0, gaps: 0 };
+  const exact = renderContinuityPack(source, [], boundary);
+  expect(exact.counts.summary).toBe(1); expect(exact.text).toContain(line);
+  expect(exact.text!.indexOf(line)).toBe(PACK_HEADER.length);
+  const overflow = renderContinuityPack(source, [], boundary - 1);
+  expect(overflow.counts.summary).toBe(0); expect(overflow.text).not.toContain("Generated summary evidence");
+  expect(overflow.text).not.toContain(JSON.stringify(text));
+  expect(overflow.text).toContain("Generated summary omitted: entry_tokens=");
+  expect(overflow.text).toContain("content_headroom_tokens=");
+  expect(overflow.degradedReason).toBe("summary_headroom"); expect(overflow.omitted).toBeGreaterThanOrEqual(1);
+  expect(overflow.tokens).toBeLessThanOrEqual(boundary - 1);
+});
+
+it("preserves coverage-gap degradation while disclosing whole-summary omission", () => {
+  const summary = { ...record(900, "Oversized fictional summary. ".repeat(2000), "summary"), provenance: "generated" as const };
+  const pack = renderContinuityPack({ records: [summary], omitted: 0, gaps: 1 }, []);
+  expect(pack.degradedReason).toBe("coverage_gap");
+  expect(pack.text).toContain("degraded=coverage_gap");
+  expect(pack.text).toContain("Generated summary omitted: entry_tokens=");
+  expect(pack.counts.summary).toBe(0); expect(pack.omitted).toBe(1);
+});
+
+it("retains a redacted summary exactly, including its retained digest and JSON quoting expansion", async () => {
+  const { retainContinuityText } = await import("../tool-history/continuity-payload.js");
+  const retained = retainContinuityText('Fictional note at /home/example/private/file.txt; keep "cobalt" 🦊.');
+  expect(retained.redacted).toBe(true);
+  const summary = { ...record(1, retained.text, "summary"), ...retained, provenance: "generated" as const };
+  const pack = renderContinuityPack({ records: [summary], omitted: 0, gaps: 0 }, []);
+  expect(pack.text).toContain(`sha256=${JSON.stringify(retained.sha256)}: ${JSON.stringify(retained.text)}\n`);
+  expect(pack.text).not.toContain("/home/example/private");
+  // Raw bytes alone would fit the default 16k ceiling (47,952 bytes); JSON
+  // quotation doubles them, so the whole entry must be omitted, not clipped.
+  const expanded = { ...summary, text: '"\\\n'.repeat(12000) };
+  const overflow = renderContinuityPack({ records: [expanded], omitted: 0, gaps: 0 }, []);
+  expect(Buffer.byteLength(expanded.text)).toBeLessThan(47952);
+  expect(overflow.counts.summary).toBe(0); expect(overflow.omitted).toBe(1);
+  expect(overflow.text).toContain("whole entry required");
+});
+
+it("carries the pinned summary through a >512-tool shortlist and crowded pack, without changing either bound", async () => {
+  const f = await fixture();
+  const binding = { conversationId: "fictional", logicalConversationId: "fictional", runId: "old-tools", isolated: false, continuityEnabled: true as const, finalizedContinuity: true as const };
+  for (let i = 0; i < 520; i++) {
+    const toolCallId = `pressure-${i}`;
+    await f.writer.persist(binding, { phase: "invocation", toolCallId, toolName: "mail_read", arguments: { id: i } });
+    await f.writer.persist(binding, { phase: "result", toolCallId, toolName: "mail_read", state: "success", content: "Fictional lookup detail. ".repeat(80) });
+  }
+  await f.writer.finishRun(binding, "completed");
+  for (let i = 0; i < 30; i++) await publish(f.writer, "Owner rule. ".repeat(100), `owner-${i}`);
+  await publish(f.writer, "Complete fictional summary 🦊: keep cobalt. ".repeat(150), "summary");
+  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(f.reader.databasePath);
+  db.exec("UPDATE continuity_records SET kind='summary',provenance='generated' WHERE run_id='summary'; INSERT INTO continuity_pins SELECT record_id,'summary','fictional',0 FROM continuity_records WHERE run_id='summary'"); db.close();
+  const snapshot = f.reader.snapshotContinuity(scope);
+  expect(snapshot.records).toHaveLength(512); expect(snapshot.records[0]!.kind).toBe("summary");
+  expect(snapshot.omitted).toBe(39); expect(snapshot.degradedReason).toBe("snapshot_bounds");
+  const pack = renderContinuityPack(snapshot, []);
+  expect(pack.counts.summary).toBe(1); expect(pack.counts.owner).toBeGreaterThan(0); expect(pack.counts.tool).toBeGreaterThan(0);
+  expect(pack.text).toContain(JSON.stringify(snapshot.records[0]!.text));
+  expect(pack.text!.indexOf("Generated summary evidence")).toBeLessThan(pack.text!.indexOf("Historical owner request"));
+  expect(pack.tokens).toBeLessThanOrEqual(CONTINUITY_PACK_MAX_TOKENS); expect(pack.omitted).toBeGreaterThan(snapshot.omitted);
+}, 30_000);
+
+it.each(["unpinned", "prepared", "purged", "cross-bucket", "current-run", "future"])("never substitutes an older summary for an ineligible %s pin", async mode => {
+  const f = await fixture();
+  await publish(f.writer, "Older unpinned summary.", "older");
+  await publish(f.writer, "Boundary owner.", "boundary");
+  await publish(f.writer, "Ineligible summary.", mode === "current-run" ? "current" : "target", "user", mode === "cross-bucket" ? "fictional:day" : "fictional");
+  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(f.reader.databasePath);
+  db.exec("UPDATE continuity_records SET kind='summary',provenance='generated' WHERE run_id IN ('older','target','current')");
+  if (mode !== "unpinned") db.exec("INSERT INTO continuity_pins SELECT record_id,'summary','fictional',0 FROM continuity_records WHERE run_id IN ('target','current')");
+  if (mode === "prepared") db.exec("UPDATE continuity_generations SET state='prepared' WHERE generation_id IN (SELECT generation_id FROM continuity_records WHERE run_id='target'); UPDATE continuity_records SET finalized=0 WHERE run_id='target'");
+  if (mode === "purged") db.exec("UPDATE continuity_records SET retained_text=NULL WHERE run_id='target'");
+  db.close();
+  const snapshot = f.reader.snapshotContinuity({ ...scope, ...(mode === "future" ? { historyBoundary: "boundary" } : {}) });
+  expect(snapshot.records.filter(record => record.kind === "summary")).toEqual([]);
+  expect(renderContinuityPack(snapshot, []).text).not.toContain("summary evidence");
+});
+
+
+it("keeps summary-first materialization within the existing 4-MiB snapshot byte bound", async () => {
+  const f = await fixture();
+  for (let i = 0; i < 6; i++) await publish(f.writer, "Fictional large owner note. ".repeat(33000), `large-${i}`);
+  await publish(f.writer, "Whole fitting summary under byte pressure.", "summary");
+  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(f.reader.databasePath);
+  db.exec("UPDATE continuity_records SET kind='summary',provenance='generated' WHERE run_id='summary'; INSERT INTO continuity_pins SELECT record_id,'summary','fictional',0 FROM continuity_records WHERE run_id='summary'"); db.close();
+  const source = f.reader.snapshotContinuity(scope);
+  expect(source.records[0]!.kind).toBe("summary"); expect(source.degradedReason).toBe("snapshot_bounds");
+  expect(source.records.reduce((n, record) => n + Buffer.byteLength(record.text), 0)).toBeLessThanOrEqual(4 * 1024 * 1024);
+  expect(source.omitted).toBeGreaterThan(0);
+  expect(renderContinuityPack(source, []).counts.summary).toBe(1);
 });

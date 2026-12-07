@@ -18,6 +18,7 @@ import { initPiMcpTools, closePiMcpClients } from "../../tools/mcp/tools.js";
 import { createNodeReplController } from "../../tools/commands/node-repl.js";
 import { createWebToolController } from "../../tools/web/web-controller.js";
 import { formatLiveInputGuidance } from "../../runtime/live-input-prompt.js";
+import { isTrustedReplyPresentationTool } from "./reply-text.js";
 import { createHarnessAdapter } from "./driver-adapter.js";
 import { requestRetryPolicy } from "./request-retry.js";
 import { appendStructuredOutputInstruction } from "./structured-output.js";
@@ -188,6 +189,8 @@ export async function buildTurnTools(runState: PiRunState, {
     const mcpInit = capabilities.tool_use === false
       ? { clients: [], tools: [], warnings: [] }
       : await initPiMcpTools(options.mcpServers || {}, reservedNames, (({
+        allowedTools: options.allowedTools,
+        disallowedTools: options.disallowedTools,
         cwd: options.cwd,
         persistArtifact,
         qaOutputDir,
@@ -282,7 +285,7 @@ export function toolResultErrorOverride(details: any): {
   return failed ? { isError: true } : undefined;
 }
 
-export function buildTurnHarness(runState: any, { session, piModels, model, thinkingLevel, systemPrompt, outputSchema, tools, toolExecutionMode, transport, maxRetries, maxRetryDelayMs, steeringMode, options, }: {
+export function buildTurnHarness(runState: any, { session, piModels, model, thinkingLevel, systemPrompt, outputSchema, tools, toolExecutionMode, transport, maxRetries, maxRetryDelayMs, steeringMode, options, onRetainedSummaryWarning, }: {
     session: any;
     piModels: any;
     model: any;
@@ -296,6 +299,7 @@ export function buildTurnHarness(runState: any, { session, piModels, model, thin
     maxRetryDelayMs: any;
     steeringMode: any;
     options: any;
+    onRetainedSummaryWarning?: (event: any) => void;
 }): Promise<{
     models: any;
     getPromptCacheRequest: () => any;
@@ -307,6 +311,7 @@ export function buildTurnHarness(runState: any, { session, piModels, model, thin
     setCompactionSettings(settings: any): Promise<void>;
     setMidRunCompactionArmed(value: any): void;
     appendMessage: (message: any) => any;
+    admitRetainedSummary(candidate: any, seedEntryId: string): Promise<void>;
     beginTurn: (id?: any, source?: any, descriptor?: any) => Promise<void>;
     endTurn: (status: any, result?: any) => Promise<void>;
     prompt(text: any, promptOptions?: any): Promise<{
@@ -344,7 +349,8 @@ export async function buildTurnHarness(runState: PiRunState, {
   maxRetryDelayMs,
   steeringMode,
   options,
-}: { session: PiSession; piModels: Models; model: PiModel; thinkingLevel: string; systemPrompt: string; outputSchema: any; tools: PiTool[]; toolExecutionMode: string; transport: string; maxRetries: number; maxRetryDelayMs: number; steeringMode: string; options: PiOptions }) {
+  onRetainedSummaryWarning,
+}: { onRetainedSummaryWarning?: (event: any) => void; session: PiSession; piModels: Models; model: PiModel; thinkingLevel: string; systemPrompt: string; outputSchema: any; tools: PiTool[]; toolExecutionMode: string; transport: string; maxRetries: number; maxRetryDelayMs: number; steeringMode: string; options: PiOptions }) {
   const providerCheckMaxTokens = options.providerCheckMaxTokens;
   const providerCheck = typeof providerCheckMaxTokens === "number" && Number.isSafeInteger(providerCheckMaxTokens) && providerCheckMaxTokens > 0;
   // Only adapters proven to honor request-local fetch and zero internal retries
@@ -357,6 +363,7 @@ export async function buildTurnHarness(runState: PiRunState, {
   const harness = await createHarnessAdapter(session, {
     ...(options.continuityRecording ? { continuityRecording: true, onCompactionPreparing: options.onCompactionPreparing } : {}),
     session,
+    retainedSummaryAccess: options.retainedSummaryAccess,
     models: piModels,
     model,
     thinkingLevel,
@@ -393,7 +400,20 @@ export async function buildTurnHarness(runState: PiRunState, {
   // failed delegation keeps its log — but pi hardcodes `isError: false` for
   // every resolved execute(), so without this the model would be told a failed,
   // timed-out, or empty delegation succeeded.
-  harness.on("tool_result", (event: any) => toolResultErrorOverride(event?.details));
+  const terminalPresentationNames = new Set((options.outputSchema ? [] : tools)
+    .filter(isTrustedReplyPresentationTool).map((tool) => tool.name));
+  harness.on("tool_result", (event: { details?: unknown; isError: boolean; toolName: string }) => {
+    const error = toolResultErrorOverride(event.details);
+    if (error) return error;
+    // Pi finishes the batch only if every call votes to terminate. It still
+    // places every result and polls for steering before ending the loop.
+    if (!event.isError && terminalPresentationNames.has(event.toolName)) return { terminate: true };
+  });
+  // Optional retention diagnostics are visible even during repair/admission,
+  // before ordinary message subscription, and on the manual compaction path.
+  harness.subscribe((event: any) => {
+    if (event.type === "warning" && ["retained_summary_legacy_fallback", "retained_summary_admission_skipped"].includes(event.code)) onRetainedSummaryWarning?.(event);
+  });
   // Reconcile native evidence without executing a provider/tool or claiming a
   // successful receipt. Do this before subscription: repair is old evidence,
   // not output or spend from the next user turn. Deferred suspension is

@@ -1,7 +1,8 @@
 import { chmod, cp, link, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import process from "node:process";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ import {
   verifyManagedRuntimeLaunch,
 } from "../service/managed-runtime/background-runtime.js";
 import type { ManagedBackgroundRuntimeDeps, ManagedRuntimeInstallInput, ManagedRuntimeProgress } from "../service/managed-runtime/types.js";
+import { verifyManagedRuntimeMaintenanceEntrypoint } from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
 import { fingerprintClosureFile } from "../service/managed-runtime/installed-closure.js";
 import { runtimeLayout } from "../service/managed-runtime/layout.js";
 import { runtimeMarkerFromJson } from "../service/managed-runtime/marker.js";
@@ -280,6 +282,75 @@ async function homeFixture(): Promise<string> {
 }
 
 describe("ensureManagedBackgroundRuntime", () => {
+  it.each(["fixture-self", "@fixture/self"])("resolves %s from an unnamed nested package scope in the installed closure", async (name) => {
+    const source = await fixturePackage();
+    const dependencyRoot = join(source.root, "node_modules", ...name.split("/"));
+    await mkdir(join(dependencyRoot, "esm"), { recursive: true });
+    await writeFile(join(source.root, "package.json"), JSON.stringify({
+      name: "@mono-agent/app", version: "9.8.7", type: "module", dependencies: { [name]: "1.0.0" },
+    }));
+    await writeFile(join(dependencyRoot, "package.json"), JSON.stringify({
+      name, version: "1.0.0", type: "module", exports: { ".": "./esm/index.js", "./value": "./value.js" },
+    }));
+    // Like dual CJS/ESM packages, the nested scope has no name: Node cannot use
+    // package self-resolution and must find the package via node_modules lookup.
+    await writeFile(join(dependencyRoot, "esm", "package.json"), '{"type":"module"}');
+    await writeFile(join(dependencyRoot, "esm", "index.js"), `export { value } from '${name}/value';\n`);
+    await writeFile(join(dependencyRoot, "value.js"), "export const value = 'self-reference-resolved';\n");
+    await writeFile(source.cliPath, `import { value } from '${name}'; console.log(value);\n`);
+    const homeDir = await homeFixture();
+    const input = { currentCliPath: source.cliPath, nodePath: process.execPath, homeDir };
+    const runtime = await ensureManagedBackgroundRuntime(input);
+    expect(execFileSync(process.execPath, [runtime.cliPath], { encoding: "utf8" }).trim())
+      .toBe("self-reference-resolved");
+
+    const installedApp = await realpath(dirname(dirname(runtime.cliPath)));
+    const installedDependency = await realpath(join(installedApp, "node_modules", ...name.split("/")));
+    const selfLink = join(installedDependency, "node_modules", ...name.split("/"));
+    expect(await realpath(selfLink)).toBe(installedDependency);
+    expect(await realpath(join(installedApp, "node_modules", "@mono-agent", "app"))).toBe(installedApp);
+    const manifest = JSON.parse(await readFile(join(runtime.installRoot, ".mono-agent-closure.json"), "utf8"));
+    expect(manifest.entries).toContainEqual(expect.objectContaining({
+      path: relative(await realpath(runtime.installRoot), selfLink).split(sep).join("/"),
+      type: "symlink", target: name.startsWith("@") ? "../.." : "..",
+    }));
+    // Full attestation and warm reuse both terminate despite the directory cycle.
+    await expect(attestManagedBackgroundRuntime({ currentCliPath: source.cliPath,
+      runtimeCliPath: runtime.cliPath, homeDir })).resolves.toBeDefined();
+    expect((await ensureManagedBackgroundRuntime(input)).verificationMode).toBe("fast-reuse");
+    // A missing expected self-link is not accepted by either verification path.
+    await rm(selfLink);
+    await expect(attestManagedBackgroundRuntime({ currentCliPath: source.cliPath,
+      runtimeCliPath: runtime.cliPath, homeDir })).rejects.toThrow();
+    const repaired = await ensureManagedBackgroundRuntime(input);
+    expect(repaired.verificationMode).toBe("repaired");
+    expect(execFileSync(process.execPath, [repaired.cliPath], { encoding: "utf8" }).trim())
+      .toBe("self-reference-resolved");
+  });
+
+  it("preserves an explicit same-name dependency instead of overwriting it with a self-link", async () => {
+    const source = await fixturePackage();
+    const current = join(source.root, "node_modules", "fixture-self");
+    const older = join(current, "node_modules", "fixture-self");
+    await mkdir(older, { recursive: true });
+    await writeFile(join(source.root, "package.json"), JSON.stringify({
+      name: "@mono-agent/app", version: "9.8.7", type: "module", dependencies: { "fixture-self": "2.0.0" },
+    }));
+    await writeFile(join(current, "package.json"), JSON.stringify({
+      name: "fixture-self", version: "2.0.0", type: "module", main: "index.js",
+      dependencies: { "fixture-self": "1.0.0" },
+    }));
+    await writeFile(join(current, "index.js"), "export { value } from 'fixture-self';\n");
+    await writeFile(join(older, "package.json"), JSON.stringify({
+      name: "fixture-self", version: "1.0.0", type: "module", main: "index.js",
+    }));
+    await writeFile(join(older, "index.js"), "export const value = 'older-dependency';\n");
+    await writeFile(source.cliPath, "import { value } from 'fixture-self'; console.log(value);\n");
+    const runtime = await ensureManagedBackgroundRuntime({ currentCliPath: source.cliPath,
+      nodePath: process.execPath, homeDir: await homeFixture() });
+    expect(execFileSync(process.execPath, [runtime.cliPath], { encoding: "utf8" }).trim()).toBe("older-dependency");
+  });
+
   it("validates renamed package paths and leaves an older version directory untouched", async () => {
     const source = await fixturePackage("9.8.7");
     const homeDir = await homeFixture();
@@ -732,6 +803,8 @@ describe("ensureManagedBackgroundRuntime", () => {
       installRoot: runtime.installRoot,
       packageVersion: runtime.packageVersion,
       cliSha256: runtime.cliSha256,
+      sourceClosureSha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      nodeAbi: runtime.nodeAbi,
       provenanceDetail: expect.stringContaining(`Runtime provenance: managed closure ${runtime.cliSha256}-`),
     });
   });
@@ -1415,7 +1488,7 @@ describe("ensureManagedBackgroundRuntime", () => {
     expect(second).toEqual({ ...first, verificationMode: "fast-reuse" });
   });
 
-  it.each([false, true])("rejects a stored duplicate link (conflicting: %s) and self-heals it", async (conflicting) => {
+  it.each([false, true])("rejects a stored duplicate link (conflicting: %s) without republishing launch identity", async (conflicting) => {
     const source = await hoistedPackageFixture();
     const homeDir = await homeFixture();
     const input = { currentCliPath: source.cliPath, nodePath: process.execPath, homeDir };
@@ -1435,15 +1508,16 @@ describe("ensureManagedBackgroundRuntime", () => {
     marker.reuseProofSha256 = createHash("sha256").update(contents).digest("hex");
     await writeFile(markerPath, `${JSON.stringify(marker)}\n`, { mode: 0o600 });
 
+    const markerBytes = await readFile(markerPath, "utf8");
     const recovered = await ensureManagedBackgroundRuntime(input);
     expect(recovered.installRoot).toBe(first.installRoot);
     expect(recovered.verificationMode).toBe("full-reuse");
-    const refreshed = JSON.parse(await readFile(proofPath, "utf8")) as typeof proof;
-    expect(new Set(refreshed.source.links.map((link) => link.path)).size).toBe(refreshed.source.links.length);
-    expect((await ensureManagedBackgroundRuntime(input)).verificationMode).toBe("fast-reuse");
+    expect(await readFile(proofPath, "utf8")).toBe(contents);
+    expect(await readFile(markerPath, "utf8")).toBe(markerBytes);
+    expect((await ensureManagedBackgroundRuntime(input)).verificationMode).toBe("full-reuse");
   });
 
-  it("upgrades a verified v4 marker once and then uses the warm stat proof", async () => {
+  it("preserves a finalized v4 marker and uses full verification", async () => {
     const source = await fixturePackage();
     const homeDir = await homeFixture();
     const input = { currentCliPath: source.cliPath, nodePath: process.execPath, homeDir };
@@ -1460,16 +1534,18 @@ describe("ensureManagedBackgroundRuntime", () => {
     const upgradedMarker = JSON.parse(await readFile(markerPath, "utf8")) as Record<string, unknown>;
 
     expect(upgraded.verificationMode).toBe("full-reuse");
-    expect(upgradedMarker.schema).toBe("mono-agent.managed-runtime.v5");
-    expect(upgradedMarker.reuseProofSha256).toMatch(/^[0-9a-f]{64}$/u);
-    expect(warm.verificationMode).toBe("fast-reuse");
+    expect(upgradedMarker).toEqual({ ...v4Marker, schema: "mono-agent.managed-runtime.v4" });
+    expect(warm.verificationMode).toBe("full-reuse");
   });
 
-  it("falls back to full verification and republishes a tampered warm proof", async () => {
+  it("preserves finalized marker bytes and launch proof when the warm cache is tampered", async () => {
     const source = await fixturePackage();
     const homeDir = await homeFixture();
     const input = { currentCliPath: source.cliPath, nodePath: process.execPath, homeDir };
     const first = await ensureManagedBackgroundRuntime(input);
+    const markerPath = join(first.installRoot, ".mono-agent-runtime.json");
+    const markerBytes = await readFile(markerPath);
+    const markerStats = await lstat(markerPath);
     const proofPath = join(dirname(first.installRoot), ".reuse-proofs", `${basename(first.installRoot)}.json`);
     await writeFile(proofPath, "{}\n", { mode: 0o600 });
 
@@ -1478,10 +1554,18 @@ describe("ensureManagedBackgroundRuntime", () => {
 
     expect(recovered.installRoot).toBe(first.installRoot);
     expect(recovered.verificationMode).toBe("full-reuse");
-    expect(warm.verificationMode).toBe("fast-reuse");
+    expect(warm.verificationMode).toBe("full-reuse");
+    expect(await readFile(markerPath)).toEqual(markerBytes);
+    expect((await lstat(markerPath)).mtimeMs).toBe(markerStats.mtimeMs);
+    expect(recovered.launchProof).toBe(first.launchProof);
+    await expect(verifyManagedRuntimeMaintenanceEntrypoint({
+      currentEntrypointPath: join(dirname(first.cliPath), "launchd-maintenance-entry.js"),
+      launchProof: first.launchProof, homeDir,
+    })).resolves.toBeUndefined();
+    await expect(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir })).resolves.toMatchObject({ installRoot: first.installRoot });
   });
 
-  it("falls back to content verification after source edit-and-restore, then refreshes the warm proof", async () => {
+  it("preserves the original launch proof after source edit-and-restore", async () => {
     const source = await fixturePackage();
     const homeDir = await homeFixture();
     const input = { currentCliPath: source.cliPath, nodePath: process.execPath, homeDir };
@@ -1496,7 +1580,9 @@ describe("ensureManagedBackgroundRuntime", () => {
 
     expect(recovered.installRoot).toBe(first.installRoot);
     expect(recovered.verificationMode).toBe("full-reuse");
-    expect(warm.verificationMode).toBe("fast-reuse");
+    expect(warm.verificationMode).toBe("full-reuse");
+    expect(recovered.launchProof).toBe(first.launchProof);
+    await expect(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir })).resolves.toMatchObject({ installRoot: first.installRoot });
   });
 
   it("fails closed and removes staging when installed CLI bytes do not match", async () => {

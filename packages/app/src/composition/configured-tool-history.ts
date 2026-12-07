@@ -1,3 +1,4 @@
+import { historyToolAvailabilityForRuntime } from "../request-tools/history-policy.js";
 import { createContinuityParticipant, acquireToolHistoryWriter, ToolHistoryReader, toolHistoryLogicalConversationId } from "@mono-agent/conversation";
 import type { ContinuityPublicationWriter, ConversationHistoryContinuityParticipant, ConversationHarnessToolHistoryOptions, ToolHistoryWriterHandle } from "@mono-agent/conversation";
 
@@ -8,7 +9,8 @@ interface LazyConfiguredToolHistoryOptions {
   readonly packEnabled?: boolean;
   readonly ledgerEnabled?: boolean;
   readonly upkeep?: ConversationHarnessToolHistoryOptions["upkeep"];
-  readonly conversationHistoryAvailable?: boolean;
+  readonly appOwnedHistory?: boolean;
+  readonly historyToolAvailabilityForRuntime?: ConversationHarnessToolHistoryOptions["historyToolAvailabilityForRuntime"];
   readonly rollover: "none" | "daily" | undefined;
   readonly onWarning?: (message: string) => void;
   /** Internal seam for deterministic acquisition-retry tests. */
@@ -313,7 +315,8 @@ export function lazyConfiguredToolHistory(
     ...(options.packEnabled === undefined ? {} : { packEnabled: options.packEnabled }),
     ...(options.ledgerEnabled ? { ledgerEnabled: true } : {}),
     ...(options.upkeep ? { upkeep: options.upkeep, mutateUpkeep: async (input: Parameters<ToolHistoryWriterHandle["writer"]["mutateUpkeep"]>[0]) => await continuityCall(async writer => await writer.mutateUpkeep(input)), publishLedger: async (generation: Parameters<ToolHistoryWriterHandle["writer"]["publishLedger"]>[0], reservation?: Parameters<ToolHistoryWriterHandle["writer"]["publishLedger"]>[1]) => await continuityCall(async writer => await writer.publishLedger(generation, reservation)) } : {}),
-    ...(options.conversationHistoryAvailable === undefined ? {} : { conversationHistoryAvailable: options.conversationHistoryAvailable }),
+    ...(options.appOwnedHistory ? { appOwnedHistory: true } : {}),
+    ...(options.historyToolAvailabilityForRuntime ? { historyToolAvailabilityForRuntime: options.historyToolAvailabilityForRuntime } : {}),
     writer,
     reader,
     logicalConversationId: (conversationId) =>
@@ -357,4 +360,11 @@ function toolHistoryAcquisitionErrorCode(error: unknown): string {
   return typeof candidate === "string" && /^history_[a-z0-9_]+$/u.test(candidate)
     ? candidate
     : "history_writer_unavailable";
+}
+
+/** Replay historical billing evidence at startup, regardless of feature flags. */
+export async function recoverConfiguredUpkeepAccounting(root: string, artifactRoot: string, onWarning: (message: string) => void): Promise<void> {
+  if (!new ToolHistoryReader(root).hasPendingUpkeepAccounting()) return;
+  const handle = await acquireToolHistoryWriter({ root, artifactRoot, onWarning });
+  try { await handle.writer.replayUpkeepAccounting(); } finally { await handle.release(); }
 }

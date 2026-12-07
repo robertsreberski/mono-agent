@@ -2,13 +2,14 @@ import type { ContinuityUpkeepResult } from "@mono-agent/turn/host";
 import type { UpkeepMutation, UpkeepAdmission, UpkeepReservation } from "../continuity/admission.js";
 import type { LedgerGeneration } from "../continuity/ledger.js";
 import type { SessionContextCapabilities } from "./session-capabilities.js";
-import type { AgentLiveInputOffer, AgentLiveInputOwnership, AgentLiveInputRequest, AgentAttachment, AgentContextImportRequest, AgentContextImportResult, AgentContinuationOriginContext, AgentContinuationTurn, AgentMessageSender, AgentPrecedingMessage, AgentReplyTarget, AgentSurface, AgentToolEnvironment, MemoryStore, MemoryCaptureSpeakerKind } from "@mono-agent/contracts";
+import type { AgentUpkeepAccounting, AgentLiveInputOffer, AgentLiveInputOwnership, AgentLiveInputRequest, AgentAttachment, AgentContextImportRequest, AgentContextImportResult, AgentContinuationOriginContext, AgentContinuationTurn, AgentMessageSender, AgentPrecedingMessage, AgentReplyTarget, AgentSurface, AgentToolEnvironment, MemoryStore, MemoryCaptureSpeakerKind } from "@mono-agent/contracts";
 import type { RunRecorder, RunSummary, RuntimeEventLike } from "@mono-agent/observability";
 import type { MonoRuntimeLike, RuntimeModelReference, RuntimeRunOptions } from "@mono-agent/turn/host/types";
 import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 
 import type { BuiltAgentContext } from "../context/index.js";
 import type { SkillsCache } from "../skills/index.js";
+import type { HistoryToolAvailability } from "../tool-history/nested-history.js";
 import type { ToolHistoryReader } from "../tool-history/reader.js";
 import type { ToolHistoryWriter } from "../tool-history/writer.js";
 import type { ToolPolicy } from "../tool-policy/index.js";
@@ -60,7 +61,10 @@ export interface ConversationHarnessFailure {
  * summary projection excludes that sensitive field in both the exported type
  * and the runtime payload.
  */
-export type ExternalRunSummary = Omit<RunSummary, "systemPrompt">;
+export type ExternalRunSummary = Omit<RunSummary, "systemPrompt" | "upkeepAccounting"> & {
+  readonly upkeepAccounting?: readonly Omit<AgentUpkeepAccounting,
+    "recorderNamespace" | "databaseId" | "incarnation" | "logicalConversationId">[];
+};
 
 export interface ConversationHarnessResponse {
   readonly text?: string;
@@ -77,6 +81,7 @@ export interface ConversationHarnessResponse {
 }
 
 export interface ConversationHarness {
+  /** Admission can reject; accepted operations resolve typed failed/cancelled outcomes. */
   compactConversation?(
     conversationId: string,
     options?: import("@mono-agent/contracts").AgentManualCompactionOptions,
@@ -482,16 +487,27 @@ export interface ConversationHarnessRuntimeOptionsExtension {
   readonly settleCleanup?: () => void | Promise<void>;
 }
 
+/** Completion receipts must retain binding.model and the supplied budget.operationId. */
+export interface ContinuityUpkeepBinding {
+  readonly model: string;
+  readonly complete: (prompt: string, signal: AbortSignal, budget?: { readonly operationId: string; readonly inputTokens: 64000 | 128000; maxEntries?: number | undefined }) => Promise<ContinuityUpkeepResult>;
+}
+
 export interface ConversationHarnessToolHistoryOptions {
   /** Positive configured capture capability; omitted for the legacy/OFF path. */
   readonly continuityEnabled?: true;
   /** Default-on deterministic cold rebuild evidence; false retains recording/retrieval. */
   readonly packEnabled?: boolean;
   readonly ledgerEnabled?: boolean;
-  readonly upkeep?: { readonly enabled: boolean; readonly model?: string; readonly recorderNamespace?: string; readonly complete: (prompt: string, signal: AbortSignal, budget?: { readonly operationId: string; readonly inputTokens: 64000 | 128000; maxEntries?: number | undefined }) => Promise<ContinuityUpkeepResult> };
+  readonly upkeep?: ({ readonly enabled: true; readonly recorderNamespace: string } | { readonly enabled: false; readonly recorderNamespace?: string }) & { readonly model?: string; readonly complete?: ContinuityUpkeepBinding["complete"];
+    /** Resolve once before selection/reservation. Undefined is a clean local skip. Model can be absent for custom callers; an explicit pin may still bind. Receipts must retain the binding model and budget operation ID. */
+    readonly bind?: (model: RuntimeModelReference | undefined, signal: AbortSignal, requestInference?: Pick<import("@mono-agent/turn/host/types").MonoRuntimeHostOptions, "resolvePiApiKey" | "resolveCustomPricing">) => Promise<ContinuityUpkeepBinding | undefined> };
   readonly mutateUpkeep?: (input: UpkeepMutation) => Promise<UpkeepAdmission | null>;
   readonly publishLedger?: (generation: LedgerGeneration, reservation?: UpkeepReservation) => Promise<void>;
-  readonly conversationHistoryAvailable?: boolean;
+  /** Positive app ownership, independent of which scopes this request offers. */
+  readonly appOwnedHistory?: boolean;
+  /** Evaluated after every runtime policy layer; absent means no History tool. */
+  readonly historyToolAvailabilityForRuntime?: (runtimeOptions: Readonly<Record<string, unknown>>) => HistoryToolAvailability;
   readonly writer: Pick<ToolHistoryWriter, "createSink" | "finishRun" | "resetConversation">;
   readonly reader: ToolHistoryReader;
   /** Collapse a physical rollover bucket into its current logical session. */

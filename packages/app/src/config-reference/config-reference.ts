@@ -22,8 +22,14 @@ import { SLACK_CONFIG_FIELDS } from "@mono-agent/channel-slack";
 import { TELEGRAM_CONFIG_FIELDS } from "@mono-agent/channel-telegram";
 import { WEBHOOK_CONFIG_FIELDS } from "@mono-agent/trigger-webhook";
 
-export const MONO_AGENT_CONFIG_SCHEMA_URL =
-  "https://raw.githubusercontent.com/robertsreberski/mono-agent/main/packages/app/schema/mono-agent.config.schema.json";
+/**
+ * Canonical config schema URL, served as a static asset by the project website.
+ * The generator mirrors `packages/app/schema/mono-agent.config.schema.json` to
+ * `marketing/public/schema.json`. Configs that still reference the former raw
+ * GitHub URL keep working: `$schema` accepts any string and the repository file
+ * stays in place.
+ */
+export const MONO_AGENT_CONFIG_SCHEMA_URL = "https://mono-agent.dev/schema.json";
 
 const CORE_FIELDS: readonly ConfigReferenceField[] = Object.keys(CORE_CONFIG_FIELD_IDS).map((jsonPath) =>
   referenceField({
@@ -468,6 +474,13 @@ export function monoAgentConfigWithSchema(config: MonoAgentConfigJson): MonoAgen
 
 export function allConfigReferenceFields(): readonly ConfigReferenceField[] {
   return [...CORE_FIELDS, ...APP_FIELDS, ...CHANNEL_FIELDS, {
+    jsonPath: "tui.apiKey",
+    env: "--",
+    type: "string",
+    defaultLabel: "ignored",
+    example: "",
+    description: "Deprecated and ignored, including MONO_AGENT_TUI_API_KEY. Operator routes are keyless; remove this obsolete setting when convenient.",
+  }, {
     jsonPath: "monitors",
     env: "--",
     type: "object",
@@ -765,6 +778,10 @@ function slackActionSchema(idKey: "callbackId" | "actionId", requireLabel: boole
 }
 
 function setRemovedConfigSchemas(root: Record<string, JsonSchema>): void {
+  setSchemaPath(root, ["tui", "apiKey"], {
+    deprecated: true,
+    description: "Deprecated and ignored. Operator endpoints no longer use an API key.",
+  });
   root.observability = {
     type: "object",
     deprecated: true,
@@ -1319,6 +1336,7 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
     "runtime.compaction.failureCooldownMs": { minimum: 0, maximum: 86_400_000 },
     "runtime.compaction.minSavingsTokens": { minimum: 0, maximum: 500_000 },
     "runtime.compaction.contextWindowOverride": { minimum: 32_000, maximum: 10_000_000 },
+    "providers.piNative.requestRetryBudgetMs": { minimum: 0, maximum: 180_000 },
     "runtime.retry.primaryAttempts": { minimum: 1, maximum: 10 },
     "runtime.retry.backoffMs": { minimum: 0, maximum: 60_000 },
     "runtime.retry.maxBackoffMs": { minimum: 0, maximum: 300_000 },
@@ -1415,7 +1433,7 @@ function typeFromKind(kind: JsonEnvFieldSpec["kind"], id: string): ConfigReferen
 }
 
 function inferType(id: string): ConfigReferenceType {
-  if (id === "tools.conversationSearch.datedSnippets") return "boolean";
+  if (id === "tools.conversationSearch.datedSnippets" || id === "tools.conversationRead.enabled") return "boolean";
   if (id === "runtime.model") return "string | object";
   if (id === "artifacts.replyFiles.maxStorageBytes") return "integer | unlimited";
   if (id === "tools.web.search.backend" || id === "tools.web.fetch.provider") return "string | string[]";
@@ -1464,6 +1482,7 @@ function inferType(id: string): ConfigReferenceType {
 }
 
 function defaultLabelFor(id: string): string {
+  if (id === "runtime.session.continuity.upkeep.extractionModel") return "conversation model";
   if ([
     "runtime.compaction.keepRecentTokens",
     "runtime.compaction.summaryMaxTokens",
@@ -1490,6 +1509,7 @@ function defaultLabelFor(id: string): string {
 function defaultValueFor(id: string): SettingsJsonValue | undefined {
   const defaults: Record<string, SettingsJsonValue> = {
     "tools.conversationSearch.datedSnippets": false,
+    "tools.conversationRead.enabled": false,
     "runtime.fallbacks": [],
     subagents: { enabled: false },
     "slack.resolveUserNames": true,
@@ -1575,6 +1595,7 @@ function defaultValueFor(id: string): SettingsJsonValue | undefined {
     "providers.piNative.cacheRetention": "long",
     "providers.piNative.piMaxRetries": 2,
     "providers.piNative.maxRetryDelayMs": 60_000,
+    "providers.piNative.requestRetryBudgetMs": 120_000,
     "providers.piNative.transport": "auto",
     "telegram.enabled": false,
     "telegram.allowAllChats": false,
@@ -1723,15 +1744,16 @@ function descriptionFor(id: string): string {
   if (id === "runtime.session.mode") return "Conversation session mode. Every durable-history user upgrades one way: the first durable turn rewrites canonical history as v3, with or without runtime.session.root or model switching. Stop all writers and back up canonical history and any native root first; rollback requires restoring the consistent backup.";
   if (id === "runtime.session.root") return "Durable sessions root. The first durable turn after upgrading writes session journals, .pending-turns and the new canonical history format. This is a one-way upgrade: older binaries must not run against this root; rollback requires restoring a backup.";
   if (id === "runtime.session.continuity.ledgerEnabled") return "Opt-in read-only reuse of a verified ledger, without buying upkeep. Upkeep also enables ledger reading. False by default; deterministic controls leave both switches off.";
-  if (id === "runtime.session.continuity.upkeep.enabled") return "Opt-in boundary ledger upkeep. One no-tools completion on configured runtime.model or extractionModel, no fallback; up to 64k estimated selected input, 4k output including reasoning, 60 seconds before first token. Only primary owned continuous cold seeds. Disabled by default in P3a.";
+  if (id === "runtime.session.continuity.upkeep.enabled") return "Opt-in boundary ledger upkeep. One no-tools completion on the turn's effective primary conversation model or explicit extractionModel, no fallback; up to 128k bootstrap / 64k incremental estimated input, 4k output including reasoning, 60 seconds before first token. Only primary owned continuous cold seeds. Disabled by default in P3a.";
   if (id === "runtime.session.continuity.upkeep.requireRequestCap") return "Skip before dispatch when the adapter cannot emit a server output cap. Default false. Codex otherwise uses conservative visible-stream abort; hidden reasoning/quota cannot be client-capped. Reported overrun invalidates extraction.";
-  if (id === "runtime.session.continuity.upkeep.extractionModel") return "Explicit upkeep model override; otherwise configured runtime.model, never the switched-to answer model. No fallback. Benchmark estimates use this actual model's prices.";
-  if (id === "runtime.session.continuity.packEnabled") return "Default-on deterministic continuity evidence at cold canonical-history rebuilds. No model call. At most 8000 estimated tokens, further limited by target headroom; whole owner quotations, finalized tool evidence, latest summary and coverage/omission marker. Subordinate historical requests are not fresh approval. False keeps B1 recording and retrieval but injects no pack; continuity.enabled=false takes precedence. True native resumes get no additional pack. Per-message replay pays pack input tokens each turn. Legacy canonical messages lack exact record identities, so uncertain overlap is retained and reported. Native model-switch handoffs and subagents are unchanged.";
-  if (id === "runtime.session.continuity.enabled") return "Default-on durable conversation evidence and ConversationHistory retrieval in the current logical conversation. No memory backend is required. Retains sanitized user/assistant text, portable summaries and permitted tool text in the existing sidecar, at most 1 MiB per record within its shared 256 MiB payload budget. Pins never silently expire; capacity exhaustion reports degraded continuity. Disabled capture does not upgrade a v2 sidecar; existing v3 evidence stays on disk for doctor, stats and purge, but ConversationHistory is not registered while disabled. Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or restart --clear-sessions. That evidence is never served while a purge is pending. Enabling upgrades the tool-history sidecar to v3 in place; older binaries refuse it, so rollback requires a pre-upgrade backup. Set runtime.session.continuity.enabled=false to opt out with legacy capture/storage behavior. This does not add a ledger, paid upkeep or tool-result clearing; deterministic cold packs are controlled separately by packEnabled.";
+  if (id === "runtime.session.continuity.upkeep.extractionModel") return "Explicit upkeep model override; otherwise the turn's effective primary conversation model, captured before fallback. Switches also select extraction, including private-to-cloud evidence egress (up to about 128k retained tokens). Pin the previous runtime.model here to preserve fixed extraction. No fallback; budgets unchanged.";
+  if (id === "runtime.session.continuity.packEnabled") return "Default-on deterministic continuity evidence at cold canonical-history rebuilds. No model call. At most 16000 estimated tokens, further limited by target headroom; whole owner quotations, finalized tool evidence, latest summary and coverage/omission marker. Subordinate historical requests are not fresh approval. False keeps B1 recording and retrieval but injects no pack; continuity.enabled=false takes precedence. True native resumes get no additional pack. Per-message replay pays pack input tokens each turn. Legacy canonical messages lack exact record identities, so uncertain overlap is retained and reported. Native model-switch handoffs and subagents are unchanged.";
+  if (id === "runtime.session.continuity.enabled") return "Default-on durable conversation evidence and History (said scope) retrieval in the current logical conversation. No memory backend is required. Retains sanitized user/assistant text, portable summaries and permitted tool text in the existing sidecar, at most 1 MiB per record within its shared 256 MiB payload budget. Pins never silently expire; capacity exhaustion reports degraded continuity. Disabled capture does not upgrade a v2 sidecar; existing v3 evidence stays on disk for doctor, stats and purge, but History (said scope) is not registered while disabled. Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or restart --clear-sessions. That evidence is never served while a purge is pending. Enabling upgrades the tool-history sidecar to v3 in place; older binaries refuse it, so rollback requires a pre-upgrade backup. Set runtime.session.continuity.enabled=false to opt out with legacy capture/storage behavior. This does not add a ledger, paid upkeep or tool-result clearing; deterministic cold packs are controlled separately by packEnabled.";
   if (id === "runtime.session.modelSwitch.enabled") return "OFF-default Web-only durable model switching. Requires continuous sessions, runtime.session.root. Every model change, including a return to an earlier model, uses a structured handoff (outgoing summary, then the previously validated summary plus later history, then incoming summary); there is no summary-less model change and native session state is never reused across models. Only Web persisted user-message IDs authorize switches or new summary generations (at most two billed summary calls per switch per generation); No-ID turns on non-native conversations keep the original cold-replay path; no-ID turns on native conversations inherit the current model even when a different sticky model is declared; model-specific context-window overrides for that different model do not carry. Changing runtime.model does not move existing native conversations until a persisted Web message selects the new model. Pending messages are not queued or replayed. With this on, Web turns with a persisted message ID (including a new conversation's first message) and no-ID wakes on native conversations use the primary model only: no configured fallback-chain backup or router re-attempt. Prepared requests resolve ordinary provider authentication on each actual call, including OAuth refresh; credentials are not lease-pinned. Other turns keep fallbacks.";
   if (id === "memory.capture.intentLifecycle") return "BuJo capture-only, default-off owner-supported intention state and inclusive civil end proposals. Reuses note status and due=; state changes supersede, never infer completion from a date. Tasks stay authoritative in the task app.";
   if (id === "memory.recall.intentExpiry") return "BuJo-only, default-off: exclude all dated notes and done/dropped notes from automatic sections, including unexpired/ambiguous legacy dates. Deliberate recall interprets reviewed note due= as an inclusive civil end. Requires reviewed curate audit before enablement; independent of intentLifecycle; no backfill.";
   if (id === "memory.recall.recency") return "BuJo-only, default-off bounded secondary recency ranking for relevance-qualified deliberate event/unlabelled-note hits: at most 0.02, 30-day half-life. Facts/preferences never decay; base scores, floors and automatic retrieval are unchanged.";
+  if (id === "tools.conversationRead.enabled") return "Opt in to ReadConversation on verified owner web turns. Reads bounded user and assistant prose from other ordinary chats of this agent, including archived chats. Requires tool policy permission; no memory prerequisite. Disabled by default.";
   if (id === "tools.conversationSearch.datedSnippets") return "Opt in to dated SearchConversations message evidence on verified owner web turns. Requires local BuJo memory; disabled by default. Telegram and the console UI keep legacy search. No new index or stored history fields.";
   if (id === "memory.capture.cron") return "Set false to skip automatic capture and raw audit for host-identified cron turns (including run-now); other turns and explicit Remember writes are unchanged. When Remember is enabled, this turn gets host-injected manual memory guidance. Unset preserves capture.";
   if (id === "memory.capture.webhook") return "Set false to skip automatic capture and raw audit for host-identified webhook turns; other turns and explicit Remember writes are unchanged. When Remember is enabled, this turn gets host-injected manual memory guidance. Unset preserves capture.";
@@ -1762,7 +1784,7 @@ function descriptionFor(id: string): string {
     return "Extra roots for managed Write and Edit while sandbox.mode is off; writable roots are also readable. Access requires lexical and realpath containment; native sandbox roots remain authoritative when sandboxing is enabled.";
   }
   if (id === "cron.operatorActions.enabled") {
-    return "Allows API-key-authenticated, explicitly confirmed run-now and runtime enable/disable actions. Defaults off and never rewrites cron config sources.";
+    return "Allows explicitly confirmed run-now and runtime enable/disable actions through the agent operator endpoint. Defaults off and never rewrites cron config sources.";
   }
   if (id === "cron.preflight") {
     return "Explicit argv evaluated before the model responder. `{\"run\":false}` ends the firing as skipped_gate with no model turn; `{\"run\":true,\"input\":\"…\"}` runs the job with the input appended to its prompt. Any failure (non-zero exit, signal, timeout, malformed verdict) fails open with the plain prompt. Never a shell line.";
@@ -1844,7 +1866,10 @@ function descriptionFor(id: string): string {
     return "Public display identity used for trace labels and default A2A metadata; never used in paths or service ids.";
   }
   if (id === "providers.piNative.piMaxRetries") {
-    return "Provider SDK-policy retries before a response starts (0–8, default 2): connection errors, HTTP 408/409/429/5xx and provider retry headers. A transient failure after a response started (websocket error/close, terminated stream, 5xx/429) re-sends that one assistant request up to three times (1 s/2 s/4 s), never a tool; 0 disables both. Probes and summaries are single-shot.";
+    return "Short provider retries (0–8, default 2). With outage recovery enabled, the driver owns connection/server retries and disables adapter retries; HTTP throttling stays short. With outage budget 0 or unsupported adapters, legacy SDK pre-response and up to three driver post-response retries apply. 0 disables both policies. Provider checks and summaries disable framework request retries; Bedrock retains AWS-owned SDK retries.";
+  }
+  if (id === "providers.piNative.requestRetryBudgetMs") {
+    return "Conversation assistant-request outage recovery window (integer 0–180000 ms, default 120000) for Anthropic Messages, OpenAI Responses and Codex. Retries only the failed model request, never completed tools or consumed live input. 0 restores legacy retries; piMaxRetries:0 disables both policies. Children use subagents.providerRetryBudgetMs independently; memory capture, reconciliation and curation keep legacy request retries. Unknown-outcome resends may duplicate provider billing. Provider checks and summaries disable framework request retries; Bedrock retains AWS-owned SDK retries.";
   }
   if (id === "providers.piNative.maxRetryDelayMs") {
     return "Ceiling for provider-requested retry delays in milliseconds (default 60000). Nonpositive embedder values use the default; longer requested delays fail.";
@@ -1853,7 +1878,7 @@ function descriptionFor(id: string): string {
     return "Canonical ordered fallback routes. Omitted per-route effort means that provider's default.";
   }
   if (id === "subagents") {
-    return "Subagent profiles the Agent tool can deploy, plus its caps. providerRetryBudgetMs (integer 0–180000 ms, default 120000) gives child assistant requests an outage recovery window; 0 restores legacy retries. piNative.piMaxRetries:0 disables both retry kinds. Interactive parent turns keep legacy policy. Bedrock retains AWS retry ownership. instances enables conversation-scoped persistent children when subagents are enabled and effective tool policy allows both Agent and AgentManage: root defaults to <artifacts.dir>/../subagents, maxPerConversation is 1–32 (default 8), idleTtlMs is 60000–604800000 (default 86400000), and maxTurns is 1–500 (default 60). Agent persist:true creates a child; AgentManage resumes or closes it. Persistent children automatically receive AskParent unless global/profile policy denies it; it durably saves a question and returns successful awaiting_reply. Answer through ordinary AgentManage in the same session. Disabling instances preserves stateless Agent. subagents.timeoutMs and definitions[].timeoutMs accept 1000–14400000 ms (up to four hours); a detached child's actual timer is clamped to remaining process-job runtime less a settlement margin (10% for short jobs, at most 15 s), and the hard job deadline still wins. Full four-hour child turns require processJobs.maxRuntimeMs above four hours. commandTimeoutMs (positive integer milliseconds, default 1800000) is the foreground Bash/Exec ceiling for all children: detached children clamp it to their process job's remaining runtime, and foreground children clamp it to their remaining turn time minus a settlement reserve (10% for short turns, at most 15 s). Child timers and parent aborts still stop commands sooner; interactive parent turns keep the 120 s default. models is an operator allow-list of model reference strings or {name?, model} objects; an omitted name uses the canonical reference. Explicit names must be lowercase kebab-case (1-40 characters), unique, and distinct from profile names and general-purpose; duplicate models are rejected. Agent accepts model from that list and effort on every call shape. Each value resolves as call-time override, profile pin, parent effective value, then base/runtime default. Disabled unless enabled is true, in which case Agent must also appear in tools.allowedTools. Each definition needs exactly one of prompt or promptPath; omitted allowedTools means a read-only default set, and the \"*\" wildcard is rejected. The agent may also author a specialized subagent at call time unless inline.enabled is false; inline.allowedTools caps what an authored subagent may request, defaulting to the parent agent's own built-ins. maxConcurrent is a ceiling, not a scheduling guarantee: Agent and read-only calls can overlap even when stateful tools are offered, but an invoked stateful, MCP, or unknown call is an exclusive FIFO barrier. Background jobs and detached children release admission on their started receipt.";
+    return "Subagent profiles the Agent tool can deploy, plus its caps. providerRetryBudgetMs (integer 0–180000 ms, default 120000) gives child assistant requests an outage recovery window; 0 restores legacy retries. piNative.piMaxRetries:0 disables both retry kinds. Parent outage recovery is configured independently by providers.piNative.requestRetryBudgetMs. Bedrock retains AWS retry ownership. instances enables conversation-scoped persistent children when subagents are enabled and effective tool policy allows both Agent and AgentManage: root defaults to <artifacts.dir>/../subagents, maxPerConversation is 1–32 (default 8), idleTtlMs is 60000–604800000 (default 86400000), and maxTurns is 1–500 (default 60). Agent persist:true creates a child; AgentManage resumes or closes it. Persistent children automatically receive AskParent unless global/profile policy denies it; it durably saves a question and returns successful awaiting_reply. Answer through ordinary AgentManage in the same session. Disabling instances preserves stateless Agent. subagents.timeoutMs and definitions[].timeoutMs accept 1000–14400000 ms (up to four hours); a detached child's actual timer is clamped to remaining process-job runtime less a settlement margin (10% for short jobs, at most 15 s), and the hard job deadline still wins. Full four-hour child turns require processJobs.maxRuntimeMs above four hours. commandTimeoutMs (positive integer milliseconds, default 1800000) is the foreground Bash/Exec ceiling for all children: detached children clamp it to their process job's remaining runtime, and foreground children clamp it to their remaining turn time minus a settlement reserve (10% for short turns, at most 15 s). Child timers and parent aborts still stop commands sooner; interactive parent turns keep the 120 s default. models is an operator allow-list of model reference strings or {name?, model} objects; an omitted name uses the canonical reference. Explicit names must be lowercase kebab-case (1-40 characters), unique, and distinct from profile names and general-purpose; duplicate models are rejected. Agent accepts model from that list and effort on every call shape. Each value resolves as call-time override, profile pin, parent effective value, then base/runtime default. Disabled unless enabled is true, in which case Agent must also appear in tools.allowedTools. Each definition needs exactly one of prompt or promptPath; omitted allowedTools means a read-only default set, and the \"*\" wildcard is rejected. The agent may also author a specialized subagent at call time unless inline.enabled is false; inline.allowedTools caps what an authored subagent may request, defaulting to the parent agent's own built-ins. maxConcurrent is a ceiling, not a scheduling guarantee: Agent and read-only calls can overlap even when stateful tools are offered, but an invoked stateful, MCP, or unknown call is an exclusive FIFO barrier. Background jobs and detached children release admission on their started receipt.";
   }
   if (id === "runtime.retry.primaryAttempts") {
     return "Total attempts on runtime.model including the first, before the chain advances. Retries fire only for transient provider failures (overloaded, rate-limited, timeout, network, 5xx); context overflow and bad credentials advance immediately. Set 1 to disable.";

@@ -103,7 +103,30 @@ v1 contract snapshot, not a new API major. Treat an unsupported major as an
 upgrade/reconfiguration requirement rather than silently interpreting it as v1.
 
 Bootstrap supplies discovered agents, a scoped first thread page, projects,
-tags, upload limits and console identity. Follow page cursors rather than
+tags, upload limits and console identity. `console.build` describes the running
+console server, and each live agent can include `agents[].build`. Both are
+optional and include the package `version`, with a full Git `commit` and
+`sourceState` (`clean` or `dirty`) when recorded at build time. A verified
+managed runtime can also include a short `closureId` and `nodeAbi`. Omission
+means unknown, not offline or out of date. Compare full commits, not display
+prefixes; the API version and `push.serviceWorkerVersion` are not build identity.
+`GET /api/v1/host/update` (claimed origin) returns `{ update, checking }`, where
+`update` is `{ state: "unsupported", reason }` or `{ state: "ready", status }`
+with the host's cached read-only update status; it never triggers network work.
+Both routes reject any query string; the GET rejects a body. `POST
+/api/v1/host/update/check` (exact origin, `Content-Type: application/json`,
+body exactly `{}`) runs one single-flight refresh and returns the same view
+plus `checkError` for this refresh; `recently_checked` means the host made an
+outbound check for the same inputs within the last minute and returned the
+latest result without upstream work. Right after the managed console starts,
+both routes answer the fixed `host_update_unavailable` 503 until its first
+snapshot exists; treat it as loading and retry shortly.
+Messages are fixed texts keyed by `code`; commit subjects and release notes are
+untrusted plain text. Validate the envelope and treat an unknown `state`,
+`reason` or enum value as "not available in this client version" rather than
+failing; an older server answers 404. `apply.available` is always `false` in
+this version.
+Follow page cursors rather than
 assuming bootstrap contains all conversations. Read the selected thread and its
 message pages; reconcile individual messages through their message GET route.
 Some tool payloads are truncated in normal reads: use the tool-call route or
@@ -203,3 +226,34 @@ fixtures and rejects stale committed artifacts. Independent route discovery
 checks both missing and extra routes and origin-policy drift; focused tests also
 prove that adding an unlisted handler fails. Static/PWA/shell routes and the
 internal ingress listener are outside this contract.
+
+## Optional voice transcription
+
+When bootstrap `voice.enabled` is true, `POST /api/v1/threads/:id/transcriptions`
+accepts raw WebM, MP4 or Ogg audio bytes and returns `{ "text": "..." }` without
+creating a turn. This route requires the actual exact `Origin` header, not just
+`X-Mono-Agent-Web-Origin` (manifest `requiresOriginHeader: true`). It is ephemeral,
+`no-store`, byte/deadline/concurrency bounded, and disabled if capability metadata
+is absent. Submit the transcript separately through the normal UUID-bearing
+submission/receipt path; never replay an ambiguous submission with a new ID.
+The browser stages recorded audio through ordinary uploads, then transcribes it
+before the normal synchronous UUID submission, including the same ordered
+attachment IDs. Audio retention is ordinary committed-attachment retention;
+this raw endpoint itself still stores no audio. Recording intent and successful
+transcript cache are client-memory only, never inferred from arbitrary audio
+filenames. Preparation must not bypass running-turn attachment restrictions.
+
+`voice.maxSeconds` is deprecated, optional on reads for old-server compatibility,
+and no longer emitted. There is no fixed browser recording-duration cutoff;
+byte/count/deadline/provider limits remain. Update pinned strict generated
+schemas/decoders accordingly. No asynchronous submission or processing receipt
+has been added.
+See [voice configuration, limits and retention](./web-console.md#voice-messages-opt-in).
+
+For immutable prepared submissions, `StartWebTurnInput.inheritRunSettings:
+false` disables fallback to mutable thread overrides. Supply captured effective
+`model`, compatible `effort` when known, and resolved `context1M` (`false` is an
+explicit choice). Omitted/true preserves ordinary text behavior. An absent effort
+with inheritance disabled uses the agent/model default, never a later thread
+selection. This flag is part of submission identity; active-turn live input still
+uses the existing active run rather than starting a differently configured turn.

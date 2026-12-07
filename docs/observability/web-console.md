@@ -51,6 +51,151 @@ mono-agent web run         # foreground service, including non-macOS hosts
 
 `--loopback` (the fresh default) binds `127.0.0.1`, `--host <addr>` binds wider, and the bind narrows the HTTP listener only — not every way the console can be reached. A managed macOS `start`/`restart` re-verifies an existing mono-agent-owned Tailscale Serve HTTPS route and publishes one only when asked with `--share-tailnet`; the foreground `run` command never configures Serve, `stop` removes only the exact route mono-agent owns, and no mode removes an unowned Serve handler, reverse proxy, or tunnel that already points at the port. The lifecycle status records the effective bind, theme, console name, and any owned Tailscale route so later commands operate on the same service rather than guessing; `mono-agent web` prints the effective URLs, `mono-agent web status --json` prints the listener and the owned route as separate fields, and `tailscale serve status` shows the Serve route. An installed service is never re-bound to the fresh default: a stopped install's bind/port/theme/name are recovered from its LaunchAgent definition, and an unreadable definition fails closed before anything changes.
 
+## Export a conversation as PDF
+
+Open **Conversation actions → Export as PDF** on desktop or mobile, including
+archived conversations. Rendering is server-side, with no print dialog or
+client-side PDF renderer. The PDF downloads directly. While it generates, the
+action is disabled
+and a status remains visible after the menu closes. Failures give a clear error;
+open the menu again to retry. The ready **Download PDF** link remains available
+until dismissed or you leave the conversation. On an installed iOS PWA, tap this
+link if the automatic download is not offered; iOS may show its PDF preview and
+Save to Files handoff. A physical installed-iOS download is not automated proof.
+
+The document contains the title, UTC export date and the whole retained durable
+transcript, not just the loaded screen: authored user messages, quotes, final
+assistant reply text and attachment names. Earlier tool-time narration, thinking,
+tool inputs/results, jobs, subagents, telemetry, errors, system/compaction notes
+and imported context wrappers are excluded. Check the document before sharing:
+ordinary message text and files can still contain personal information.
+
+Applied steers appear once as user messages; pending/queued/uncertain inputs carry
+a status, while cancelled unconsumed inputs are omitted. Running assistant drafts
+are omitted with a notice. Settled partial replies are labeled incomplete. Actual
+visible final replies from scheduled or notification turns remain messages; host
+prompts, synthetic silence and activity-only cards do not. Attachments-only
+messages retain their attachment names.
+
+Markdown headings, lists, emphasis, code, tables and safe links are supported.
+Grid table cells are plain text; inline formatting and clickable links are not
+preserved there.
+HTML, interactive apps, diagrams and math are not rendered. PNG/JPEG attachments
+use natural size (downscaled to fit), with a small muted filename caption. Owned
+Markdown images render at their authored position, without a duplicate at the
+message's end; remaining attachments follow the text. Image-bearing tables flow
+in row/column order with column labels. Remote, unowned and data-URL images remain
+short placeholders and are never fetched. Only already-owned uploads or message-bound agent
+artifacts can be read; remote image URLs and local paths are never fetched.
+Unsupported, expired, offline, corrupt or over-budget files get named placeholders.
+
+Exports are bounded: 2,000 stored rows / 32 MiB source JSON, 2 MiB message text /
+200,000 characters each for a message's text and its quote (separate limits),
+100,000 Markdown nodes / 32 nesting levels,
+20 table columns / 1,000 rows, 500 PDF pages / 32 MiB output, and a 30-second
+deadline. Only one export runs at a time (retry if busy). Images are limited to
+20 attempts, 5 MiB each / 20 MiB total, 4 megapixels each / 16 megapixels total.
+Oversized conversations fail explicitly rather than exporting a truncated tail.
+No export is stored on the service; the generated download remains in browser
+memory until dismissed or navigation. No configuration is needed. The existing
+trusted-network/Host/exact-origin boundary applies: there is no application login.
+
+PDFKit and unified/remark (MIT) generate the file in a bounded Node worker.
+Bundled Noto Sans regular/bold and Noto Sans Mono TTFs are SIL OFL 1.1 licensed;
+see [font provenance and license](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/assets/pdf-fonts). Latin (including
+Polish and German), Greek and Cyrillic have embedded fonts. CJK and color emoji
+have no fallback and unsupported glyphs may appear missing. This is not an
+all-script Unicode font collection. PDF.js is test-only, not a runtime dependency
+or browser bundle input.
+
+## Voice messages (opt-in)
+
+Use **paperclip → Record audio → Stop recording** to add a normal removable
+audio attachment. Keep typing or add other files, then use the ordinary **Send**.
+Stop never submits. There is no separate voice composer or voice-only Send.
+Only recordings made through Record audio are automatically transcribed; audio
+chosen through Upload files is unchanged. During an active response you can
+prepare recordings, but attachment-bearing Send waits until the response ends.
+
+At Send, the browser freezes authored text, quote, attachment order, effective
+model/effort/context settings, ownership and an explicit attempt UUID before
+awaiting thread creation or transcription. It transcribes recordings serially
+within one 150-second preparation deadline and composes filename-associated,
+numbered transcripts with authored text once, then uses the existing synchronous
+submission/receipt path. Successful transcripts are cached only in bounded
+attachment/attempt memory, keyed by immutable upload ID. Preparation failures
+send nothing and restore owned content without overwriting newer drafts. An
+uncertain dispatched attempt stays separate from newer work; Check / retry send
+reuses its exact prepared payload/settings/UUID, without retranscription.
+After navigation loses ownership or reload, recovery reads only saved
+thread/receipt references: it never reconstructs
+or automatically resubmits a request.
+
+Voice is disabled unless the console owner configures a server-side local
+OpenAI-compatible transcription service or operator-managed proxy. No browser
+speech service, automatic cloud fallback, provider credentials or agent-config
+selection is involved. Create an owner-private regular file (mode `0600`, not a
+symlink) named `voice.json` in the web state root, normally `~/.mono-agent/web`:
+
+```json
+{
+  "transcription": {
+    "endpoint": "http://127.0.0.1:50123/v1/audio/transcriptions",
+    "model": "local-whisper",
+    "language": "en",
+    "timeoutMs": 120000
+  }
+}
+```
+
+`endpoint` and `model` are required; `language` is optional and `timeoutMs`
+defaults to 120000 (integer range 100–120000 ms). Unknown fields, URL credentials,
+query strings/fragments and non-HTTP(S) endpoints are rejected. The file is
+bounded to 8 KiB and preserved by console state reset; invalid explicit config
+fails startup safely. Configuration is read at service startup. Embedders can
+supply `CreateWebServiceOptions.voice: WebVoiceConfig | false`; `false` disables
+voice even when a file exists. This file is web-owned, not an agent config key.
+Endpoint/model values never enter browser bootstrap, logs or error messages.
+
+The configured endpoint must accept OpenAI-style multipart `file`, `model` and
+optional `language`, returning JSON `{ "text": "..." }`. Redirects and direct
+cloud credential management are unsupported. It must decode the browser's actual
+WebM/Opus, MP4/AAC (Safari/iOS) or Ogg/Opus container; there is no transcoder.
+Format rejection is visible and does not create a user request. Accuracy depends
+on the device, speech, model and service; synthetic tests do not establish it.
+
+Browser recording needs HTTPS (or localhost), `getUserMedia` and MediaRecorder.
+Insecure LAN HTTP cannot access the microphone; use your existing trusted HTTPS
+route, not a broader listener. The existing trusted-local/LAN/tailnet access
+boundary remains unchanged: there is no application login and origin validation
+is not authentication.
+
+Recording has no fixed duration cutoff. Capture is limited to 10 MiB or the
+stricter remaining upload byte/count budget; very long recordings can still hit
+provider limits. Cancel, navigation, hiding the tab or unmount releases active
+capture. Stop creates a correctly typed File and uses ordinary staged upload,
+progress, removal and recovery. Staged files expire under the normal 24-hour
+policy; after Send, audio is retained as a normal committed conversation
+attachment, alongside transcript text. It is not persisted in browser storage.
+There are no server-side recording markers, transcript caches or preparation jobs.
+Explicit playback uses bounded local/same-origin Blob URLs, never autoplay;
+Download keeps the normal forced-download/no-sniff boundary.
+
+Bootstrap no longer emits `voice.maxSeconds`. It is deprecated and optional in
+the v1 read schema solely for older-server compatibility; clients must not treat
+it as a current recording-duration promise. Pin/update strict generated native
+decoders before adopting this package version.
+
+`POST /api/v1/threads/:id/transcriptions` accepts raw uncompressed audio with
+`Content-Type: audio/webm`, `audio/mp4` or `audio/ogg` (recognized codec parameters
+allowed) and a mandatory exact `Origin`. It returns `{ "text": "..." }` without
+submitting anything. Thread admission and concurrency reservations happen before
+buffering. It admits two operations globally and one per thread, without a queue;
+uploads have a 30-second deadline and actual-byte cap. Provider responses are
+limited to 64 KiB and transcripts to 8,000 characters. Responses are `no-store`;
+cancel, disconnect, timeout and shutdown abort provider work and release capacity.
+An absent bootstrap `voice` capability on an older server means unavailable.
+
 ## Console identity and curated themes
 
 By default every console identifies itself with the operating-system hostname.
@@ -98,6 +243,46 @@ the navigation shell, accent controls, browser chrome, and PWA background; text,
 online/degraded state, warnings, and destructive actions keep shared semantic
 colors. Theme choice is explicit rather than inferred from the hostname.
 
+## Console updates
+
+Settings → **Console updates** (or **Console updates** in the command
+palette, which works even when no agent is discovered or selected) opens a
+host-level, read-only view of what the managed console's install offers:
+channel and source, installed build, target, last check, what changed (nightly
+commit subjects or stable release notes, shown as plain text), and the managed
+services grouped as this install / managed elsewhere / unknown. Each service
+shows its running build as matching or differing from the install, and a
+**Needs restart** mark when an owned service runs a build that differs from the
+install. The update icon appears in the dashboard header only when an update is
+available or at least one owned service needs a restart, and opens the same
+view. **Check now** asks the host to refresh; the button is disabled while a
+check runs, including a scheduled check, which the open view follows until it
+settles; if the host has not confirmed the end of its check after about two
+minutes, the view says the status is not confirmed, re-reads slowly and offers
+**Refresh status**. A repeat check within a minute of an outbound check for
+the same channel and settings shows the latest result instead of contacting
+the upstream again; switching channel, or a check that needed no upstream
+request, is never held back. Right after the console starts, while it verifies
+itself and builds its first snapshot, the view shows "Loading" and retries
+shortly; the header icon stays hidden until then.
+
+The console serves cached host state from memory (`GET /api/v1/host/update`,
+no network and no git or launchd calls per request) and only checks on **Check
+now** or on its background schedule: shortly after the managed console starts
+and then about every 6 hours, unless `mono-agent update auto-check disable`
+turned it off. What a check contacts depends on the install and channel:
+nightly on a source checkout fetches from the trusted git upstream; stable on a
+source checkout reads the npm registry and fetches the release tag from the git
+upstream; stable on an npm install reads the npm registry and requests the
+GitHub release notes only when an update is offered; nightly on an npm install
+makes no upstream request. Applying updates is a later CLI feature; channel,
+console-apply and background checks change only with `mono-agent update …` on
+the host. A foreground `web run`, a console on another platform, a console
+started before this version (until one `mono-agent web restart`), or a console
+whose loaded definition no longer matches its service record reports that the
+view is unavailable; an older console server reports that updates are not
+supported. See the [`update` command](/observability/cli-reference/#update).
+
 ## Security boundary: trusted network, no login
 
 The console intentionally has no application authentication or multi-user accounts. Anyone who can reach its HTTP listener can read retained conversations, upload files, cancel turns, send instructions to every discovered agent, and operate provider-authentication flows. Treat the listener as an owner-equivalent operator surface:
@@ -109,16 +294,170 @@ The console intentionally has no application authentication or multi-user accoun
 
 Neither the bind nor the absence of a mono-agent-owned route proves local-only access: other proxies, tunnels, or routes are not inspected. Inspect `tailscale serve status` and your own proxy configuration before relying on loopback for local-only access — this matters most for a machine that ran a managed console before. A managed `--share-tailnet` failure is reported with a nonzero exit and the healthy local console stays running; it never claims the route was published.
 
-The server rejects unexpected Host/Origin combinations and does not enable cross-origin API access, but those checks are browser request-integrity controls, not authentication. Cron mutations additionally require the addressed agent's operator API key, an explicit agent-side opt-in, a source-qualified job route, and an agent-issued confirmation; those gates do not turn the web console into a multi-user authenticated application. Plain LAN HTTP is not encrypted. Tailscale transport protects direct tailnet traffic, while Tailscale Serve provides browser-trusted HTTPS when available.
+Accepted risk: anyone who can reach the console or the operator listener can operate the agent, including local users and processes and model tools with localhost/all networking or sandbox off; authentication is deferred.
 
-Cron read routes preserve the operator endpoint's compatibility posture: they are keyless only when that endpoint has no API key, and otherwise require its bearer. The retained cron config-view proxy reuses the agent's source-annotated field view; it can return the already-visible job prompt, but never reads the console-discovered config path or exposes arbitrary keys and credentials. A stopped or failed cron registry degrades only the advertised cron capability—agent liveness still returns from `/v1/info`.
+The server rejects unexpected Host/Origin combinations and does not enable cross-origin API access, but those checks are browser request-integrity controls, not authentication. Cron mutations additionally require an explicit agent-side opt-in, a source-qualified job route, and an agent-issued confirmation; those gates do not turn the web console into a multi-user authenticated application. Plain LAN HTTP is not encrypted. Tailscale transport protects direct tailnet traffic, while Tailscale Serve provides browser-trusted HTTPS when available.
 
-Provider-auth routes use the same compatibility posture: they are keyless when
-the addressed operator endpoint has no API key and otherwise require its bearer.
+Cron read routes are keyless. The retained cron config-view proxy reuses the agent's source-annotated field view; it can return the already-visible job prompt, but never reads the console-discovered config path or exposes arbitrary keys and credentials. A stopped or failed cron registry degrades only the advertised cron capability—agent liveness still returns from `/v1/info`.
+
+Provider-auth routes are keyless.
 This does not add a separate authentication boundary; the trusted LAN/tailnet
 and operating-system admission controls remain the boundary.
 
 At startup, mono-agent inspects the existing Tailscale Serve configuration. It prefers HTTPS `:443` only when free; otherwise it chooses the first free port in `8443`–`8499`. It never resets or replaces another Serve handler. Ownership is recorded locally, and `web stop` removes only the route this console created. If the first route cannot be created, the local/LAN service stays healthy and status prints the direct URLs plus remediation. If a restart cannot migrate an existing owned route to a changed app port, mono-agent restores the prior worker and exact route and exits nonzero.
+
+## Discover optional capabilities
+
+Open **Agent settings → Capabilities** to see memory (Lite, Journal or BuJo),
+webhook, Telegram, Slack, OpenAI-compatible API, cron, sandbox, MCP/tools and
+built-in tracing. A compact responsive grid shows purpose, status (text and icon)
+and the primary next step; expand a card for requirements, qualitative usage/cost,
+`ok`/`waiting`/`disabled`/`error` evidence and exact manual setup steps. Inspecting a memory tier does not select it for the agent. On agents advertising separate Enable support, eligible cards
+have **Enable Memory Lite…**, **Enable cron controls…** or **Enable subagents…**, and a recovery
+panel offers **Undo last console save…** while the save fence holds. Older agents keep manual
+setup guidance; read-only discovery alone does not imply write support. Tracing
+is already enabled; removed external exporters cannot be enabled here. For a
+screenshot walkthrough of one Enable, see
+[tutorial step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page);
+the [feature tour](/getting-started/feature-tour/) maps every feature to its console
+or config route.
+
+Supporting agents also advertise write-only credential entry for Telegram, Slack
+and the OpenAI-compatible channel’s **client bearer**, not model-provider auth.
+Telegram/Slack need allowlists or an existing explicit allow-all setting; the
+console never sets allow-all flags. Blank credential fields preserve saved values. **Confirm Save credentials** first prevalidates local prerequisites,
+then writes the selected owner-only dotenv and guarded config. For Telegram, Slack
+and the OpenAI-compatible channel, that config change sets the channel's `enabled`
+flag (unless an environment variable controls it) and, for Telegram and Slack, the
+entered allowlist. It never changes the running environment. Embedded hosts without an explicitly supplied reloadable
+`dotenvPath` report unavailable. Shell-shadowed credentials require owner-terminal
+resolution. Noncredential environment overrides are non-blocking: a note explains
+that Save does not change overridden settings. Unavailable targets retain manual
+setup guidance.
+
+Additional credential fields cover prepared A2A providers, Journal/BuJo embeddings,
+Parallel search/fetch and hosted Ollama search. A2A requires an installed plugin,
+enabled endpoint, Agent Card and skill; Save can require its optional bearer on
+the next start, but never installs or enables the provider. Embeddings require an
+existing valid Journal/BuJo managed root; Save never creates or migrates it.
+Existing custom `apiKeyEnv` references are preserved, with selected-action defaults
+`MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY`, shared `PARALLEL_API_KEY`, and `OLLAMA_API_KEY`.
+All `MONO_AGENT_*` names except the selected credential’s own default are
+reserved; operational, allowlist and other credential destinations are refused. Local/keyless
+embeddings stay unchanged. Parallel stays anonymous without an explicit Save.
+Ollama entry is offered only for the exact `https://ollama.com` origin, not local,
+custom or lookalike servers. Web tools must already select the provider and allow
+the corresponding tool; Save changes neither selection nor allow/deny rules.
+
+Status exposes only set/not-set, not values or lengths. Fields clear before
+request dispatch, on failure and on navigation; no credentials enter web storage,
+conversation history or retry queues. Browser/request memory still necessarily
+exists. A confirmed dotenv save with a failed config write shows **Saved; config
+pending** and offers **Retry configuration only**, without re-entering credentials.
+An uncertain dotenv outcome is different: inspect actual status and durable files
+before another explicit replacement; there is no automatic replay. The warning
+survives generation-driven card remounts. An explicit status refresh adds current
+set/not-set presence with a dismissible uncertainty note; presence cannot identify
+which value was saved. Fields are limited to 4096 UTF-8 bytes before dispatch
+and on the server. Reload reads
+actual saved config and credential presence, not inferred pending intent.
+Use the existing Restart confirmation when available; foreground saves apply only
+at the next owner-controlled start. A failed restart never rolls back the save.
+
+Enable first previews only owned fields and the expected config version. Review
+and **Confirm Save** (or Cancel). Saves normalize JSON formatting to two-space
+indentation, except Undo: the confirm panel says it restores the exact prior
+file, including its formatting. The agent reconstructs and validates the candidate, rejects duplicate
+keys, environment shadowing and stale process/config versions, preserves unrelated
+fields, and saves its durable config—not a managed worker's frozen startup copy.
+It keeps one owner-only `<config>.bak` backup slot containing exact prior bytes
+(base64) and the intended result hash. This backup can contain existing inline
+secrets: do not share or commit it. Unsafe backup destinations are refused.
+Safety ignore rules can remain after a refused Save; no config is published
+until validation passes. Each new Save replaces that single slot; it is not a
+multi-version history. When Git is available in a repository, tracked backups
+are refused and effective ignore rules are checked. Without Git or outside a
+repository, the Git check is skipped; files remain owner-only (0600), with local
+ignore rules. Verify backup tracking before later committing the agent folder.
+
+Ignore protection is installed before lock/staging directories exist, including
+for legacy official writers; writable-by-other-accounts ignore files are refused.
+Official writes queue within one process. Across processes they use an atomic
+try-lock, recover provably dead owners (PID plus start identity), and wait up to
+1.5 seconds for a live holder before reporting a conflict. A live lock is
+published with complete owner metadata; abandoned empty locks can be removed
+safely. Unverifiable or malformed ownership is never guessed away and may need
+owner-terminal inspection. Identity and bytes are rechecked immediately before
+rename, but editors that ignore the lock can still race that final check. This
+is not an atomic compare-and-swap against manual edits; the `.bak` envelope holds
+the prior bytes for owner-controlled recovery. There is no operation journal,
+arbitrary patch/path/command input or terminal Enable command.
+
+A **Configuration recovery** panel offers one-level **Undo last console save…**
+when a console save is on record. Undo restores the exact prior file, including
+its formatting, only while the saved configuration still hashes to the backup's
+recorded intended result; any later manual edit refuses Undo with a stale warning
+instead of guessing. Undo runs through the same guarded writer, preview, and Restart flow, then
+consumes the slot, so an Undo is never itself undoable and a second Undo is
+refused. A save that fails before publishing leaves no slot for bytes no file
+ever had; a failed Undo publishes nothing and stays retryable. It never deletes dotenv credentials or memory data: after Undo,
+credential cards may still show set. The panel stays hidden while no console
+save is available. A candidate the current validators reject is reported
+as invalid, not offered, with guidance to run `mono-agent validate`.
+
+Memory Lite is offered only when memory is unconfigured and the standard root is
+absent/empty or verified Lite; already-configured Lite is a no-op. No memory data
+is migrated or deleted. Cron controls only saves
+`cron.operatorActions.enabled: true` when valid jobs already exist; it never enables jobs or schedules. Subagent
+delegation sets `subagents.enabled: true` and appends `Agent` only to a
+restrictive explicit `tools.allowedTools` list; an omitted or `"*"` policy is
+left alone, and deny rules and profiles are never removed. It refuses when the
+policy denies Agent or when no `subagents` block is configured; zero definitions
+still allow general-purpose delegation. A dedicated **Subagents** card hosts the
+action, separate from the MCP / tools card. Tools,
+webhook and other cards remain guidance-only, except the credential fields described above.
+
+**Saved** is not **Active**. Managed agents reuse the existing Restart confirmation
+and durable tracking; activation needs a fresh startup's loaded-state evidence.
+Foreground/embedded agents show **Saved; applies on next start** and require an
+owner-controlled stop/start. A console save stays on record in the Capabilities
+recovery panel, which offers Undo while the save fence holds. Restart failure leaves saved settings intact; there
+is no automatic rollback. On conflict, refresh and review a new preview. An
+uncertain transport outcome means a save may have completed and requires
+inspection before retrying. A preview failure means nothing was saved. After an
+observed new start without activation, the card says saved but not active; it
+does not keep promising the next start.
+
+Status comes from the agent's read-only `validateMonoAgentFolder` checks with
+`allowFilesystemWrites: false`, `liveness: false` and `subprocessProbes: false`,
+not browser-side guesses.
+Read-only capability status never initiates provider/network/subprocess liveness probes. Ready
+means local configuration checks passed, not live readiness: embedding/model,
+browser/provider connectivity, computer-use executables and native sandbox
+availability/enforcement are explicitly not probed here. Run
+`mono-agent validate` in the owner terminal for live checks. Successful and
+sanitized failed reads are cached for five seconds; concurrent requests coalesce. It labels loaded managed startup snapshots separately
+from durable input paths, with the process's current environment, not a live
+reload. A loaded-snapshot report does not observe later durable edits. Durable edits may require restart and
+`.env` edits require a new process. Missing checks never mean ready. Readiness
+is not proof that a channel delivered a message; external MCP servers are not
+connected by validation. Optional host-preflight evidence is shown only if the
+agent supplies it. Older agents show an unsupported-version explanation; offline
+or failed reads do not masquerade as a disabled feature.
+
+Successful guided init can offer this console handoff, default **Not now**,
+only after its existing route/config checks. The no-login/network warning
+precedes consent. macOS follows managed-agent readiness; Linux still needs
+manual agent start and offers managed console only with a user manager; other
+platforms use foreground. An existing verified console is reused for either launch choice; none is restarted
+or rebound. Reuse explicitly warns about listeners bound beyond loopback or
+recorded Tailscale routes, naming the listener/route; SSH forwarding hints are
+shown for loopback and wildcard binds, targeting loopback. Enter, Ctrl-D and EOF
+at the consent prompt all mean
+Not now. Browser
+opening waits for console health; SSH/headless/open failures print a URL and
+private forwarding instructions. Identity-qualified links wait for that agent's
+discovery rather than selecting another. Flag/non-TTY scaffolding is unchanged.
 
 ## Restart one agent
 
@@ -155,9 +494,9 @@ recovery; an interrupted turn does not resume itself. A second externally sent
 signal's default action: the console cannot turn an external forced stop into
 a confirmed successful restart.
 
-Only a supervised launchd/systemd worker with a configured operator API key and
+Only a supervised launchd/systemd worker with
 a verifiably loaded relaunch policy advertises `capabilities.restart.supported`.
-Plain foreground/embedded, keyless, stopped, or unverifiable agents refuse.
+Plain foreground/embedded, stopped, or unverifiable agents refuse.
 When discovery confirms that an agent process generation changed, a dispatched
 web parent turn left running or failed by a lost connection gets one durable
 conversation notice. The original turn is never replayed. The conversation then waits for the user, with no automatic agent turn or
@@ -171,13 +510,12 @@ supervised restarts briefly drain running background jobs before cancellation,
 under a single shutdown-wide ten-second forced-exit bound; unresolved work is
 reconciled by the next process generation.
 
-The agent's `POST {basePath}/v1/restart` requires its bearer; the web console
+The agent's `POST {basePath}/v1/restart` is keyless; the web console
 proxies `POST /api/v1/agents/:id/restart` or a persisted reply-part click to the
 selected source, and browsers poll the web-owned operation. `ProposeRestart`
 carries **no restart authority** or target. This adds **no human login**:
 restart uses the same trusted console network/OS boundary and exact-origin
-checks as existing console mutations plus the existing operator bearer from
-web to agent. It is not an authenticated-human-only feature. Keep untrusted
+checks as existing console mutations. It is not an authenticated-human-only feature. Keep untrusted
 proxies and browsers off the console listener.
 
 ## Provider authentication
@@ -268,8 +606,134 @@ The independent read routes are agent `${basePath}/v1/provider-usage` and consol
 They are no-store, use the existing owner/operator and same-origin protections,
 and return `mono-agent.provider-usage.v1`. Usage failures never block the auth
 rows. The web server never reads credentials; vendor identifiers and secrets
-are dropped on the agent host before transport. No subscription usage is
-persisted by the service, and no quota purchase/reset endpoint is called.
+are dropped on the agent host before transport. Successful retained fetches also enter the agent-owned quota history below;
+no quota purchase/reset endpoint is called.
+
+### Usage analytics
+
+Open **Agent settings → Usage analytics**, or **View history** in the context
+popover. `?agent=<source-id>&settings=usage` is the existing settings handoff
+shape. Opening analytics reads local history and retained console accounting;
+it does not mount the live quota polling owner or add vendor checks. **Refresh
+analytics** re-reads those datasets. **Refresh usage** alone requests an explicit
+vendor check through the existing refresh/backoff path. **Clear quota history**
+requires confirmation and leaves conversation usage unchanged.
+
+The screen offers 6h, 24h, 7d, 30d and 90d ranges. Each provider card shows one
+plot per quota window on a shared time axis, with the latest checked percentage,
+measured pace, and reported reset time. Dots mark actual checks, and an isolated
+check also has a short tick. Solid lines join observations within a period;
+dashed segments show estimated holds and drops to zero at resets, rises from the
+start of the next observed period, and known long gaps within a period. Skipped
+periods and resets without known timing leave gaps. Reset markers are deduplicated
+per window; account boundaries break the line.
+
+A long gap exceeds twice the typical interval or six hours, whichever is longer.
+The typical interval is the median of at least three same-period gaps between
+checks of the same account; fewer intervals use the six-hour floor. Compression
+and reduction alone do not establish missing checks. Lines are not continuous
+measurements. Empty, stale, storage-unavailable, and unsupported or offline
+states remain separate. Historical quota stays agent/sign-in scoped as described
+below; conversation spend covers retained conversations across sign-ins.
+
+Token/cost bars stack by recorded model, with input, output, cache-read and
+cache-write detail, known-spend/partial labels, and top conversations/projects.
+Every chart has a keyboard-operable table alternative; dense quota observations
+are paged, and wide data tables scroll within their own keyboard-focusable region.
+Tokens for synchronous children remain in the inclusive parent model rather than
+being counted twice; detached jobs are independent. Compaction retains its recorded
+extraction model and included/extra precedence. Continuity upkeep is deduplicated
+per operation over the full thread range before assigning buckets, anchored at
+its first retained evidence in that range. Unknown prices are not free work.
+
+`GET /api/v1/agents/:id/usage-analytics` accepts half-open `from`/`to` instant
+bounds, `bucket=hour|day` and optional IANA `timeZone` (UTC default). The browser
+sends its viewer zone. Hour boundaries stay UTC and labels are local; day
+boundaries are actual viewer-local midnights, including 23/25-hour DST days. The
+response echoes the effective boundary zone; partial first/last bucket bounds
+are clamped to the requested range. Totals are independent of bucket
+width/timezone for the same retained message scope. Time attribution is the
+containing message's creation instant, including cumulative long-running job
+observations, not a reconstructed per-request or job-lifetime clock.
+
+The query includes archived, cron and background conversations of the selected
+source, including silent retained assistant observations. Deleting conversations
+removes their usage. Non-console runs and artifact summary prompt/reply text are
+not imported; run summaries have different retention and starting-model attribution
+and cannot reconcile this ledger. Unqualified legacy models have an explicit
+unknown provider. At most 20 named models plus Other and 10 conversation/project
+rankings are returned, without discarding counters from the total.
+
+Project rankings show all retained member spend and a separately labelled
+**Active-conversation basis**. That comparison preserves existing project summary
+rules: current non-archived members, main message costs, no detached-job surcharge.
+It equals the existing project-month figure for the same UTC calendar-month range;
+it need not equal the broader analytics total. Membership attribution is current.
+
+Queries are indexed and memoized, bounded to 90 days (7 days hourly), 100,000
+candidate messages, 64 MiB of message parts, a bounded read deadline and a 2 MiB
+response. An over-budget range fails explicitly rather than displaying incomplete
+top rankings; choose the shorter 6h range. No new config keys are needed.
+
+Console quota history GET/DELETE use
+`/api/v1/agents/:id/provider-usage/history`, with the same range/provider query
+and empty clear body as the operator routes below. They are exact-origin,
+no-store, capability-negotiated, current-generation proxies. The console never
+opens agent credential/history files. Old/offline agents can still show the
+console's retained token/cost dataset; quota history requires a supporting live
+agent. Existing snapshot clients and cached consoles retain their old routes.
+
+### Quota history
+
+Quota history is sampled only when an existing real vendor usage fetch succeeds:
+opening the existing usage surface, calling `ProviderUsage`, or explicitly
+refreshing. Cache reads and failed/discarded requests do not record samples.
+There is no background sampler. History reads do not fetch live usage. Persistence
+uses a bounded serialized queue outside live-result publication; storage timeouts
+never strand quota/tool reads. Shutdown has a short drain deadline and fences late
+writes. A pending sample can be lost on interruption; history reports degradation
+instead of changing vendor success/backoff. Opening an existing store also prunes
+expired samples and account fingerprints before serving history. Failures
+retain the last actual successful observation, not a synthetic zero; after a
+restart the exact failed attempts are unknown.
+
+The agent stores owner-private SQLite under `.mono-agent/provider-usage-v1/`,
+separate from console conversation usage. Retention is 90 days, capped at 50,000
+compressed sample rows, 64 auth-scope/provider partitions and a 128 MiB database
+plus bounded rollback journal. Consecutive observations with unchanged usage in
+the same period share a daily payload with the latest reset estimate. Reset
+estimates within 5% of the period (up to ten minutes) count as the same reset;
+when a reset is not reported, a drop in usage signals a new period. First/last
+timestamps are actual checks, and gap/count metadata is not evidence of continuous
+monitoring. Reductions retain first/last, extrema and reset/account boundaries.
+Capacity truncation is explicit. Missing intervals are not zero usage.
+
+History belongs to this agent and configured sign-in scope, not the rotating
+access token. It remains readable for activated providers after sign-out.
+“Quota history for this agent's sign-in. A marker shows where a different account
+was detected.” Codex account id, Copilot device token/host and API key replacement
+can detect a change through store-private HMAC fingerprints. Raw identifiers,
+credentials and fingerprints never reach the browser. Anthropic has no stable
+identifier in this credential interface, so re-login/account changes cannot be
+detected there; its timeline remains continuous. The live cache's credential
+race fence is unchanged, and a discarded fetch never writes history.
+
+Supporting agents advertise `capabilities.providerUsage.history.version: 1`.
+`GET ${basePath}/v1/provider-usage/history` requires `from`, `to`, `bucket` and
+optionally `timeZone`/`provider`; the bounds are half-open instants, at most
+90 days (7 days for hourly queries). Day reduction uses the validated IANA
+viewer zone, default UTC; hourly boundaries stay UTC. The response echoes the
+effective zone. Detected account markers are timestamps only, and lines must not
+connect across them. `DELETE` on that path with `{}` clears activated providers'
+history in this scope when `history.clear: true` is advertised. An in-flight
+real fetch may legitimately create a fresh post-clear sample. Existing agents
+without history keep their current snapshot routes unchanged.
+
+Conversation/session reset does not clear quota history. For a damaged history
+store, stop the agent before removing only `.mono-agent/provider-usage-v1/`, then
+start it normally under owner control; there is no automatic destructive repair.
+Storage errors affect history availability, not successful vendor quota or its
+backoff. These percentages are not a console spend ledger or dollar conversion.
 
 Copilot uses the agent’s Pi `github-copilot` credential. For OAuth, quota reads
 send the underlying GitHub device-flow token in `credential.refresh`, never the
@@ -360,9 +824,7 @@ store. Checks run at most two providers concurrently, time out, can be cancelled
 and observe a one-minute cooldown.
 
 Every browser proxy route requires the exact console origin. The addressed
-agent's provider-auth routes are keyless when its operator endpoint has no API
-key; when it has one, the web server sends the discovered bearer over the
-loopback operator connection and the agent enforces it. These are request
+agent's provider-auth routes are keyless. These are request
 integrity and compatibility controls inside the trusted-network, single-user
 posture above; they are not per-human owner/admin login.
 
@@ -509,6 +971,10 @@ turn receives fresh tags as a compact context line. Stored messages remain
 unchanged. Agents can manage the same tags through the existing
 [Console project tools](/tools/mcp/#console-project-tools).
 
+With `tools.conversationRead.enabled: true`, an agent answering a verified owner
+web turn can look up prose in another ordinary chat it owns, including archived
+chats, without opening the chat in the browser or marking it read. See
+[reading another web conversation](/tools/mcp/#read-another-web-conversation).
 
 One **Dashboard** carries all navigation: a fixed 340-pixel left column on desktop and the entrance screen at 900 pixels and below. Top to bottom it holds the console name and connection state, the selected agent with the notifications, agent-settings and new-conversation controls, a horizontally scrolling strip of auto-discovered trace sources showing their current health, conversation search, a **Running** section, a **Projects** section, the **Recent** listing, and a footer with the data-mode indicator and the archive shelf. There is no rail width to choose and no stored layout preference.
 
@@ -853,6 +1319,16 @@ bounded route chain, same-model retries, route effort, and Pi's effective thinki
 level. Failed chains name the last attempt without claiming that it answered.
 Raw provider errors and request identifiers remain outside browser payloads.
 
+In **Agent settings → About**, compare the running agent and console server
+builds. The display shows the package version, an abbreviated commit when known,
+and **modified** for a build from dirty sources. The agent shows **Differs from
+console** if the package versions differ, if both commits are known and differ,
+or if both source states are known and one is clean while the other is dirty.
+Managed closure IDs and Node ABIs do not affect the hint. An older or offline
+agent can show **Unknown build** without affecting capability detection or
+stored history. This is independent of the browser service worker's update
+notification; it does not check for or apply updates.
+
 The dashboard header also has a separate **Agent settings** dialog for defaults used
 when the web console creates a new conversation. Model and effort can each
 inherit resolved config or be overridden. **Revert to config** clears both
@@ -936,10 +1412,13 @@ Type `/` in an empty composer to open the keyboard-friendly command popover for 
 An agent can call `SuggestReplies` to attach 2–8 non-blocking choices directly
 beneath its final answer, including web-bound background/job wake replies.
 The compact buttons wrap on mobile and support keyboard navigation. Clicking
-one sends its label verbatim as an ordinary user message in the same
-conversation; the current agent run never waits for a choice. The choices are
-stored with the answer and survive reload. They remain readable but disabled
-after a click, while a turn is running, or after any later user message.
+one appends its label to the composer on a new line if there's already text.
+You can combine choices and edit the draft before sending it yourself. The
+current agent run never waits for a choice. The choices are stored with the
+answer and survive reload. They remain readable but disabled until the answer
+settles, after any later user message, or when the conversation is no longer
+selected. Settled choices still work during another run if the composer is
+available.
 Use `AskUser` instead when a run must wait for the operator's response.
 See [web-only quick replies](/tools/rich-replies/#web-only-quick-replies) for
 validation, tool policy, and unsupported-destination behavior.

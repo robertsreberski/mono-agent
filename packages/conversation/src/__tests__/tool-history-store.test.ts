@@ -14,7 +14,7 @@ import { acquireToolHistoryWriter, assertToolHistoryWorkerBuildFresh, ToolHistor
 import { ToolHistoryReader } from "../tool-history/reader.js";
 import { TOOL_HISTORY_DATABASE, TOOL_HISTORY_DIRECTORY, TOOL_HISTORY_OWNER_ACQUIRE_CEILING_MS, TOOL_HISTORY_OWNER_DATABASE, TOOL_HISTORY_PERSISTENCE_CEILING_MS, TOOL_HISTORY_USER_VERSION, toolHistoryRecordId, type ToolHistoryRunBinding, type ToolHistoryWriterOptions } from "../tool-history/contracts.js";
 import { CONTINUITY_USER_VERSION } from "../tool-history/continuity-contracts.js";
-import { buildToolHistoryProjection } from "../tool-history/projection.js";
+import { buildToolHistoryProjection } from "./fixtures/tool-history-projection.js";
 
 const tempDirs: string[] = [];
 const children = new Set<ChildProcess>();
@@ -56,6 +56,7 @@ beforeAll(async () => {
   const fixtureScope = join(sourceFixtureRoot, "node_modules", "@mono-agent");
   await mkdir(fixtureScope, { recursive: true, mode: 0o700 });
   await Promise.all([
+    symlink(fileURLToPath(new URL("../../../contracts", import.meta.url)), join(fixtureScope, "contracts"), "dir"),
     symlink(fileURLToPath(new URL("../../../observability", import.meta.url)), join(fixtureScope, "observability"), "dir"),
     symlink(fileURLToPath(new URL("../../../turn", import.meta.url)), join(fixtureScope, "turn"), "dir"),
   ]);
@@ -76,14 +77,18 @@ beforeAll(async () => {
     "continuity/ledger",
     "continuity/ledger-storage",
     "continuity/admission",
+    "continuity/accounting-outbox",
     "continuity/progress",
     "continuity/frontier",
     "continuity/retirement",
     "continuity/span-geometry",
+    "continuity/ranking",
     "continuity/render-fit",
     "continuity/ledger-error",
     "tool-history/continuity-storage",
     "tool-history/continuity-reader",
+    "tool-history/ranked-scan",
+    "tool-history/sqlite-text",
     "tool-history/reader",
     "tool-history/writer",
     "tool-history/paths",

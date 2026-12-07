@@ -95,6 +95,8 @@ type MonoAgentPiNativeProviderJson = {
   readonly cacheRetention?: "short" | "long";
   readonly piMaxRetries?: number;
   readonly maxRetryDelayMs?: number;
+  /** Conversation assistant-request outage window (0–180000 ms, default 120000; 0 restores legacy). */
+  readonly requestRetryBudgetMs?: number;
 };
 
 export type MonoAgentProvidersJson = {
@@ -255,6 +257,7 @@ export interface MonoAgentConfigJson extends SettingsJson {
     };
     /** Default-off BuJo owner-web conversation evidence. */
     readonly conversationSearch?: { readonly datedSnippets?: boolean };
+    readonly conversationRead?: { readonly enabled?: boolean };
     /** Opt-in local desktop control via the separately installed cua-driver. */
     readonly computerUse?: {
       readonly backend: "cua-driver";

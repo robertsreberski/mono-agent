@@ -10,6 +10,8 @@ export interface ContractRoute {
   /** For native clients without an Origin header. See originPolicy. */
   readonly requiresClaimedOrigin: boolean;
   readonly originPolicy: "host" | "exact" | "claimed";
+  /** This route requires the actual Origin header, not the native claimed-origin alternative. */
+  readonly requiresOriginHeader?: true;
   readonly queryType?: keyof WebApiDtos;
   readonly resultStatuses?: readonly number[];
   readonly responseContentType?: string;
@@ -18,7 +20,7 @@ export interface ContractRoute {
 function route(
   method: ContractRoute["method"], path: string, requestType: Dto, responseType: Dto,
   successStatus: readonly number[] = [200], originPolicy: ContractRoute["originPolicy"] = "host",
-  extra: Pick<ContractRoute, "queryType" | "resultStatuses" | "responseContentType"> = {},
+  extra: Pick<ContractRoute, "queryType" | "resultStatuses" | "responseContentType" | "requiresOriginHeader"> = {},
 ): ContractRoute {
   return { method, path: path === "/healthz" ? path : `/api/v1${path}`, requestType, responseType,
     successStatus, requiresClaimedOrigin: originPolicy !== "host", originPolicy, ...extra };
@@ -28,12 +30,25 @@ function route(
 export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/healthz", "NoBody", "ApiHealth"),
   route("GET", "/mcp-app-proxy", "NoBody", "Html", [200], "host", { responseContentType: "text/html" }),
+  route("POST", "/threads/:id/transcriptions", "Binary", "ApiTranscription", [200], "exact", { requiresOriginHeader: true }),
   route("GET", "/bootstrap", "NoBody", "ApiBootstrap", [200], "host", { queryType: "ApiBootstrapQuery" }),
   route("PATCH", "/agents/:id", "ApiPatchAgent", "ApiAgent"),
   route("PUT", "/agents/:id/run-defaults", "ApiPutRunDefaults", "ApiAgent"),
   route("DELETE", "/agents/:id/run-defaults", "NoBody", "ApiAgent"),
   route("POST", "/agents/:id/provider-usage/refresh", "ApiEmpty", "ApiProviderUsage", [200], "exact", { queryType: "ApiProviderQuery" }),
+  route("GET", "/agents/:id/credentials", "NoBody", "ApiCredentials", [200], "exact"),
+  route("POST", "/agents/:id/credentials/save", "ApiCredentialSave", "ApiCredentialSaved", [200], "exact"),
+  route("POST", "/agents/:id/credentials/retry", "ApiCredentialRetry", "ApiCredentialSaved", [200], "exact"),
+  route("GET", "/agents/:id/capability-actions", "NoBody", "ApiCapabilityActions", [200], "exact"),
+  route("POST", "/agents/:id/capability-actions/preview", "ApiCapabilityActionInput", "ApiCapabilityActionPreview", [200], "exact"),
+  route("POST", "/agents/:id/capability-actions/save", "ApiCapabilityActionSaveInput", "ApiCapabilityActionSaved", [200], "exact"),
+  route("GET", "/agents/:id/capabilities", "NoBody", "ApiCapabilities", [200], "exact"),
+  route("GET", "/agents/:id/provider-usage/history", "NoBody", "ApiProviderUsageHistory", [200], "exact", { queryType: "ApiProviderUsageHistoryQuery" }),
+  route("DELETE", "/agents/:id/provider-usage/history", "ApiEmpty", "ApiEmpty", [200], "exact", { queryType: "ApiProviderQuery" }),
+  route("GET", "/agents/:id/usage-analytics", "NoBody", "ApiUsageAnalytics", [200], "exact", { queryType: "ApiUsageAnalyticsQuery" }),
   route("GET", "/agents/:id/provider-usage", "NoBody", "ApiProviderUsage", [200], "exact", { queryType: "ApiProviderQuery" }),
+  route("GET", "/host/update", "NoBody", "ApiHostUpdate", [200], "claimed"),
+  route("POST", "/host/update/check", "ApiEmpty", "ApiHostUpdateCheck", [200], "exact"),
   route("POST", "/agents/:id/restart", "ApiEmpty", "ApiRestart", [200], "exact"),
   route("GET", "/agents/:id/restart", "NoBody", "ApiLatestRestart", [200], "exact"),
   route("GET", "/agents/:id/restart/:operationId", "NoBody", "ApiRestart", [200], "exact"),
@@ -69,6 +84,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/threads/:threadId/messages/:messageId/tool-calls/:toolCallId", "NoBody", "ApiToolCall"),
   route("POST", "/threads/:threadId/messages/:messageId/parts/:partId/restart", "ApiEmpty", "ApiRestart", [200], "exact"),
   route("GET", "/threads/:threadId/messages/:messageId", "NoBody", "ApiMessage", [200], "host", { queryType: "ApiFullQuery" }),
+  route("POST", "/threads/:id/export/pdf", "NoBody", "Binary", [200], "exact", { responseContentType: "application/pdf" }),
   route("GET", "/threads/:id/usage", "NoBody", "ApiThreadUsage"),
   route("GET", "/threads/:id", "NoBody", "ApiThreadDetail", [200], "host", { queryType: "ApiFullQuery" }),
   route("GET", "/threads/:id/messages", "NoBody", "ApiMessagePage", [200], "host", { queryType: "ApiMessagesQuery" }),

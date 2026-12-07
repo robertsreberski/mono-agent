@@ -1,3 +1,5 @@
+import { compactionFailureDetail, compactionSuccessDetail } from "../manual-compaction";
+import { shortModelName } from "./route-label";
 import { ModelMarkers } from "./ModelMarkers";
 import { isConversationMarker } from "../conversation-markers";
 import { ProjectMarkers } from "./project/ProjectIdentity";
@@ -28,7 +30,7 @@ import { api } from "../api";
 import { useConsoleStore } from "../console-store";
 import { currentDataMode, useDataMode } from "../data-mode";
 import { useDocumentVisible } from "../document-visibility";
-import { formatTokenCount } from "../usage";
+import { formatUsageCost, formatTokenCount } from "../usage";
 import type {
   AskAnswer,
   AskSnapshot,
@@ -37,7 +39,7 @@ import type {
   RunAttribution as RunAttributionValue,
   RestartProposalPart as RestartProposalValue,
 } from "../types";
-import { UserMessageAttachments } from "./Attachments";
+import { UserMessageAttachments, VoiceMessagePresentation, usePresentedUserText } from "./Attachments";
 import {
   ACTIVITY_DATA_PARTS,
   ACTIVITY_GROUP_BY,
@@ -904,10 +906,7 @@ function ContextCompactionDisplay({ payload, isMessageRunning = false }: { reado
     ? `${formatTokenCount(before)} → ${count(after)} tokens`
     : status === "succeeded" && before !== undefined ? `${count(before)} tokens before`
       : status === "succeeded" && after !== undefined ? `${count(after)} tokens after` : undefined;
-  const detail = status === "succeeded" ? undefined
-    : payload.reason === "model_changed" ? "Model changed."
-      : payload.reason === "nothing_to_compact" ? "Nothing to compact yet."
-        : payload.reason === "outcome_unknown" ? "Response lost; it may have completed." : undefined;
+  const detail = status === "succeeded" ? compactionSuccessDetail(payload.reason) : compactionFailureDetail(payload);
 
   return <div className={`context-compaction-row is-${status}`} role="note"
     aria-label={[label, counts, detail, triggerLabel].filter(Boolean).join(" · ")}>
@@ -1283,24 +1282,35 @@ function ReplyOptionsPart({ data }: DataMessagePartProps) {
   const aui = useAui();
   const messageId = useAuiState((state) => state.message.id);
   const threadId = useAuiState((state) => state.message.metadata.custom?.threadId);
-  const { selectedThreadId } = useConsoleStore();
+  const { selectedThreadId, selectedThread, selectionLoading, selectionError } = useConsoleStore();
   const selectionChanged = selectedThreadId !== undefined && selectedThreadId !== threadId;
+  const composerUnavailable = selectionLoading || selectionError != null
+    || Boolean(selectedThread?.archivedAt) || selectedThread?.trigger?.kind === "cron";
+  const inputDisabled = useAuiState((state) => state.thread.isDisabled || Boolean(state.thread.composer.dictation?.inputDisabled));
   const settled = useAuiState((state) => state.message.status?.type === "complete");
-  const running = useAuiState((state) => state.thread.isRunning);
   const laterUser = useAuiState((state) => {
     const index = state.thread.messages.findIndex((message) => message.id === messageId);
     return index < 0 || state.thread.messages.slice(index + 1).some((message) => message.role === "user");
   });
-  const clicked = useRef(false);
-  const [sent, setSent] = useState(false);
   const options = Array.isArray(payload.options) ? payload.options.filter((option): option is string => typeof option === "string") : [];
-  const disabled = !settled || running || laterUser || sent || selectionChanged;
+  const disabled = !settled || laterUser || selectionChanged || composerUnavailable || inputDisabled;
   return <div className="reply-options" role="group" aria-label="Suggested replies">
-    {options.map((label) => <button key={label} type="button" disabled={disabled} onClick={() => {
-      if (disabled || clicked.current) return;
-      clicked.current = true;
-      setSent(true);
-      aui.thread().append({ role: "user", content: [{ type: "text", text: label }] });
+    {options.map((label) => <button key={label} type="button" disabled={disabled} onClick={(event) => {
+      if (disabled) return;
+      const input = event.currentTarget.closest(".thread-root")?.querySelector<HTMLTextAreaElement>("#composer-input");
+      if (!input || input.disabled || input.readOnly) return;
+      const composer = aui.thread().composer();
+      const current = composer.getState().text.trimEnd();
+      const text = current ? `${current}\n${label}` : label;
+      composer.setText(text);
+      // Focus in the click/tap handler so WebKit can open the software keyboard.
+      input.focus({ preventScroll: true });
+      // Place the caret after the controlled textarea receives the new text.
+      window.requestAnimationFrame(() => {
+        if (document.activeElement === input && input.value === text) {
+          input.setSelectionRange(text.length, text.length);
+        }
+      });
     }}>{label}</button>)}
   </div>;
 }
@@ -1424,11 +1434,10 @@ function AssistantParts() {
     | "running" | "complete" | "failed" | "cancelled" | "interrupted" | undefined;
   const timing = useMemo(() => activityTiming(startedAt, finishedAt), [startedAt, finishedAt]);
   // Grouping coalesces ADJACENT parts, so prose between two runs of work
-  // splits a streaming turn into several Activity bands. Each counts its own
-  // steps; the clock belongs to the band holding the turn's last activity —
-  // the one the turn is still working in — because earlier bands are finished
-  // and the window is the turn's, not theirs. A settled turn folds to a single
-  // band, which then owns it.
+  // splits a turn into several Activity bands, including after settlement.
+  // Each counts its own steps; the clock belongs to the band holding the turn's
+  // last activity because earlier bands are finished and the window is the
+  // turn's, not theirs.
   const openBandIndex = lastActivityIndex(content);
   return (
     <>
@@ -1497,21 +1506,37 @@ function AssistantParts() {
   );
 }
 
+function UserText() {
+  const presentation = usePresentedUserText();
+  if (!presentation?.captions.size) return <MarkdownText />;
+  if (!presentation.text) return null;
+  return <MarkdownTextPrimitive className="markdown" data-aui-quote-selectable components={MARKDOWN_COMPONENTS} remarkPlugins={MARKDOWN_REMARK_PLUGINS} preprocess={() => presentation.text} />;
+}
+const userParts = { ...parts, Text: UserText };
+
 export function UserMessage() {
   return (
     <>
     <MessagePrimitive.Root className="message message-user">
       <MessageGallery>
-        <div className="message-user-content">
+        <VoiceMessagePresentation><div className="message-user-content">
           <UserMessageAttachments />
-          <MessagePrimitive.Parts components={parts} />
-        </div>
+          <MessagePrimitive.Parts components={userParts} />
+        </div></VoiceMessagePresentation>
       </MessageGallery>
       <LiveInputStatus />
       <MessageActions label="Copy message" />
     </MessagePrimitive.Root>
     </>
   );
+}
+
+function UpkeepMessageCost() {
+  const usage = useAuiState(state => state.message.metadata.custom?.upkeepUsage) as import("../../../src/contracts.js").WebThreadUsage | undefined;
+  if (!usage?.upkeep) return null;
+  return <details className="message-upkeep-cost"><summary>Message cost {formatUsageCost(usage.total)} · Continuity upkeep {formatUsageCost(usage.upkeep)}</summary>
+    {usage.byModel.map(row => <div key={row.model ?? "unknown"}>{row.model ? shortModelName(row.model) : "Unknown model"}: {formatUsageCost(row)}</div>)}
+  </details>;
 }
 
 export function AssistantMessage() {
@@ -1521,6 +1546,7 @@ export function AssistantMessage() {
       <MessageGallery>
         <div className="assistant-content">
           <AssistantParts />
+          <UpkeepMessageCost />
           <MessagePrimitive.Error>
             <div className="message-error" role="alert">The response ended with an error.</div>
           </MessagePrimitive.Error>

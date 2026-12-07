@@ -171,6 +171,10 @@ export type {
   SearchWebThreadsInput,
   WebThreadTrigger,
   WebTheme,
+  WebHostUpdate,
+  WebHostUpdateAdapter,
+  WebHostUpdateError,
+  WebHostUpdateStatus,
 } from "./contracts.js";
 
 export {
@@ -183,3 +187,9 @@ export {
 export { WebConsoleError } from "./errors.js";
 
 export type { ConsoleToolScope, ConsoleToolOperation, ConsoleToolName, ExternalConsoleToolScope, WebConsoleToolScope } from "./console-tools.js";
+
+export type { WebVoiceConfig } from "./voice-config.js";
+
+export type { WebCapabilitySetupSnapshot } from "./contracts.js";
+
+export type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabilityActionSaveInput, WebCapabilityActionPreview, WebCapabilityActionSaved } from "./contracts.js";

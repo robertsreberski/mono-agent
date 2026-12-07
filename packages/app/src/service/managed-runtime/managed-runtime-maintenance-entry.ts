@@ -27,15 +27,35 @@ interface MaintenanceRuntimeMarker {
   readonly installedAt: string;
 }
 
-/**
- * Verify the lightweight executable against the same path-free launch proof
- * and private managed-runtime marker carried by the main worker definition.
- */
-export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
+interface MaintenanceEntrypointProof {
   readonly currentEntrypointPath: string;
   readonly launchProof: string;
   readonly homeDir?: string;
-}): Promise<void> {
+}
+
+/** Verify the lightweight executable against the worker's private runtime proof. */
+export async function verifyManagedRuntimeMaintenanceEntrypoint(input: MaintenanceEntrypointProof): Promise<void> {
+  await readVerifiedMaintenanceEntrypoint(input);
+}
+
+/** Read only the declaration in the exact entry bytes authenticated by a loaded helper's proof. */
+export async function readManagedRuntimeUpdateCapabilities(
+  input: MaintenanceEntrypointProof & { readonly signal?: AbortSignal },
+): Promise<readonly string[]> {
+  const entry = await readVerifiedMaintenanceEntrypoint(input, input.signal);
+  input.signal?.throwIfAborted();
+  const declarations = [...entry.toString("utf8").matchAll(/^\/\/ mono-agent-runtime-update-capabilities: (.*)$/gmu)];
+  if (declarations.length === 0) return [];
+  const list = declarations[0]?.[1];
+  if (declarations.length !== 1 || list === undefined
+    || !/^[a-z0-9]+(?:-[a-z0-9]+)+(?: [a-z0-9]+(?:-[a-z0-9]+)+)*$/u.test(list)) {
+    throw new Error("The managed runtime update capability declaration is malformed.");
+  }
+  return list.split(" ");
+}
+
+async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointProof, signal?: AbortSignal): Promise<Buffer> {
+  signal?.throwIfAborted();
   const proof = decodeManagedRuntimeLaunchProof(input.launchProof);
   const entryPath = resolve(input.currentEntrypointPath);
   const home = resolve(input.homeDir ?? accountHomeDirectory());
@@ -61,12 +81,12 @@ export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
     || !/^[0-9a-f]{64}-[0-9a-f]{64}$/u.test(segments[2] ?? "")) {
     throw new Error("The launchd maintenance entry has an invalid managed runtime layout.");
   }
-  await verifyPrivateAncestors(home, installRoot);
-  await verifyManagedPackageDirectories(installRoot, packageRoot);
+  await verifyPrivateAncestors(home, installRoot, signal);
+  await verifyManagedPackageDirectories(installRoot, packageRoot, signal);
 
   const markerPath = join(installRoot, ".mono-agent-runtime.json");
-  const markerInitial = await readStableFile(markerPath, MAX_MARKER_BYTES, true);
-  const entryInitial = await readStableFile(entryPath, MAX_ENTRY_BYTES, false);
+  const markerInitial = await readStableFile(markerPath, MAX_MARKER_BYTES, true, signal);
+  const entryInitial = await readStableFile(entryPath, MAX_ENTRY_BYTES, false, signal);
   if (sha256(markerInitial.bytes) !== proof.markerSha256
     || sha256(entryInitial.bytes) !== proof.maintenanceEntrySha256) {
     throw new Error("The launchd maintenance entry does not match its managed runtime launch proof.");
@@ -94,9 +114,10 @@ export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
   const cliPath = join(packageRoot, "dist", "cli.js");
   const manifestPath = join(installRoot, ".mono-agent-closure.json");
   const [cliInitial, manifestInitial] = await Promise.all([
-    readStableFile(cliPath, MAX_ENTRY_BYTES, false),
-    readStableFile(manifestPath, MAX_CLOSURE_MANIFEST_BYTES, true),
+    readStableFile(cliPath, MAX_ENTRY_BYTES, false, signal),
+    readStableFile(manifestPath, MAX_CLOSURE_MANIFEST_BYTES, true, signal),
   ]);
+  signal?.throwIfAborted();
   if (sha256(cliInitial.bytes) !== marker.cliSha256
     || sha256(manifestInitial.bytes) !== marker.closureManifestSha256) {
     throw new Error("The launchd maintenance entry closure fingerprints do not match its runtime marker.");
@@ -114,11 +135,12 @@ export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
   }
 
   const [markerFinal, entryFinal, cliFinal, manifestFinal] = await Promise.all([
-    readStableFile(markerPath, MAX_MARKER_BYTES, true),
-    readStableFile(entryPath, MAX_ENTRY_BYTES, false),
-    readStableFile(cliPath, MAX_ENTRY_BYTES, false),
-    readStableFile(manifestPath, MAX_CLOSURE_MANIFEST_BYTES, true),
+    readStableFile(markerPath, MAX_MARKER_BYTES, true, signal),
+    readStableFile(entryPath, MAX_ENTRY_BYTES, false, signal),
+    readStableFile(cliPath, MAX_ENTRY_BYTES, false, signal),
+    readStableFile(manifestPath, MAX_CLOSURE_MANIFEST_BYTES, true, signal),
   ]);
+  signal?.throwIfAborted();
   if (!markerFinal.bytes.equals(markerInitial.bytes)
     || !entryFinal.bytes.equals(entryInitial.bytes)
     || !cliFinal.bytes.equals(cliInitial.bytes)
@@ -129,15 +151,17 @@ export async function verifyManagedRuntimeMaintenanceEntrypoint(input: {
     || !sameStats(manifestFinal.stats, manifestInitial.stats)) {
     throw new Error("The managed runtime maintenance entry changed during launch attestation.");
   }
+  return entryFinal.bytes;
 }
 
-async function verifyManagedPackageDirectories(installRoot: string, packageRoot: string): Promise<void> {
+async function verifyManagedPackageDirectories(installRoot: string, packageRoot: string, signal?: AbortSignal): Promise<void> {
   for (const path of [
     join(installRoot, "node_modules"),
     join(installRoot, "node_modules", "@mono-agent"),
     packageRoot,
     join(packageRoot, "dist"),
   ]) {
+    signal?.throwIfAborted();
     const details = await lstat(path, { bigint: true });
     if (!details.isDirectory() || details.isSymbolicLink() || !currentUserOwns(details)) {
       throw new Error(`Managed runtime package ancestor ${path} is unsafe.`);
@@ -145,7 +169,7 @@ async function verifyManagedPackageDirectories(installRoot: string, packageRoot:
   }
 }
 
-async function verifyPrivateAncestors(home: string, installRoot: string): Promise<void> {
+async function verifyPrivateAncestors(home: string, installRoot: string, signal?: AbortSignal): Promise<void> {
   const base = join(home, ".mono-agent");
   const pathRelative = relative(base, installRoot);
   if (pathRelative.length === 0
@@ -157,6 +181,7 @@ async function verifyPrivateAncestors(home: string, installRoot: string): Promis
   const paths = [base];
   for (const segment of pathRelative.split(sep)) paths.push(join(paths.at(-1)!, segment));
   for (const path of paths) {
+    signal?.throwIfAborted();
     const details = await lstat(path, { bigint: true });
     if (!details.isDirectory()
       || details.isSymbolicLink()
@@ -171,12 +196,29 @@ async function readStableFile(
   path: string,
   maxBytes: number,
   ownerOnly: boolean,
+  signal?: AbortSignal,
 ): Promise<{ readonly bytes: Buffer; readonly stats: BigIntStats }> {
+  signal?.throwIfAborted();
   const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   try {
+    signal?.throwIfAborted();
     const before = await handle.stat({ bigint: true });
     assertSafeFile(before, path, maxBytes, ownerOnly);
-    const bytes = await handle.readFile();
+    // Inventory can cancel between bounded reads; FileHandle.readFile does not
+    // accept an AbortSignal. Keep the helper startup path unchanged.
+    let bytes: Buffer;
+    if (signal === undefined) {
+      bytes = await handle.readFile();
+    } else {
+      bytes = Buffer.alloc(Number(before.size));
+      for (let offset = 0; offset < bytes.length;) {
+        signal.throwIfAborted();
+        const { bytesRead } = await handle.read(bytes, offset, Math.min(bytes.length - offset, 256 * 1024), offset);
+        if (bytesRead === 0) throw new Error(`Managed runtime file ${path} ended during a bounded read.`);
+        offset += bytesRead;
+      }
+      signal.throwIfAborted();
+    }
     const [after, named] = await Promise.all([
       handle.stat({ bigint: true }),
       lstat(path, { bigint: true }),

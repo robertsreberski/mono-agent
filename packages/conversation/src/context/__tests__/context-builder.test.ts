@@ -37,10 +37,9 @@ describe('buildAgentContext', () => {
     });
     expect(context.sections.map((section) => section.id)).toEqual(['core', 'identity', 'user-message']);
     expect(context.sections[0]?.content).toBe(DEFAULT_SOUL_TEXT);
-    expect(DEFAULT_SOUL_TEXT).toMatch(
-      /active conversation history.*MemoryRecall \(when available\) for a targeted durable fact.*MemoryJournal \(when available\) for a broad retrospective over an explicit calendar-date range.*RunHistory or SessionHistory for exact execution evidence/su,
-    );
-    expect(DEFAULT_SOUL_TEXT).toContain('RunHistory {} when available');
+    expect(context.systemPrompt).toContain(DEFAULT_SOUL_TEXT);
+    expect(context.sections[0]?.content).toContain('History (when available)');
+    expect(context.sections[0]?.content).toContain('For unhinted interrupted-work recovery, start with History {scope:"runs"} when that tool and scope are available.');
     expect(context.prompt).toContain('## Core Guardrails');
     expect(context.prompt).toContain('## Identity\n\nYou are Test Agent.');
     expect(context.prompt).toContain('## Current User Message\n\nSummarize the current task.');
@@ -60,6 +59,9 @@ describe('buildAgentContext', () => {
       source: 'SOUL.md',
     });
     expect(context.metadata.sources).toEqual(['SOUL.md']);
+    expect(context.systemPrompt).toContain('## Core Guardrails\n\nCustom SOUL guardrails.');
+    expect(context.prompt).not.toContain(DEFAULT_SOUL_TEXT);
+    expect(context.systemPrompt).not.toContain('Route evidence by scope');
   });
 
   it('includes a session block source in the metadata sources', () => {

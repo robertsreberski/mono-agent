@@ -13,6 +13,8 @@ export interface WebConsoleToolScope {
   readonly turnId: string;
   /** Host opt-in at owner-authenticated capability issuance, never a tool argument. */
   readonly datedSnippets?: true;
+  /** Independently granted to an authenticated owner turn, never a tool argument. */
+  readonly readConversation?: true;
 }
 /**
  * A live human turn on another channel (a Telegram message), issued through
@@ -31,10 +33,10 @@ export interface ExternalConsoleToolScope {
   readonly pid: number;
 }
 export type ConsoleToolScope = WebConsoleToolScope | ExternalConsoleToolScope;
-export const CONSOLE_TOOL_NAMES = ["ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "CreateConversation", "SetConversationProject", "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule"] as const;
+export const CONSOLE_TOOL_NAMES = ["ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject", "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule"] as const;
 export type ConsoleToolName = typeof CONSOLE_TOOL_NAMES[number];
 /** Tools that never change state: no operation receipt is written for them. */
-export const CONSOLE_READ_TOOL_NAMES: ReadonlySet<ConsoleToolName> = new Set<ConsoleToolName>(["ListTags", "ListProjects", "GetProject", "ListConversations", "SearchConversations", "GetWakeSchedule"]);
+export const CONSOLE_READ_TOOL_NAMES: ReadonlySet<ConsoleToolName> = new Set<ConsoleToolName>(["ListTags", "ListProjects", "GetProject", "ListConversations", "SearchConversations", "ReadConversation", "GetWakeSchedule"]);
 /**
  * The project tools a channel turn may use. Tag, read-state and wake-up tools
  * stay web-only: they act on web threads a channel turn does not own.
@@ -101,6 +103,12 @@ export function executeConsoleTool(store: WebStore, scope: ConsoleToolScope, ope
     || operation.args?.after !== undefined || operation.args?.before !== undefined || operation.args?.role !== undefined);
   try { return executeOperation(store, scope, operation); }
   catch (error) {
+    if (operation.tool === "ReadConversation") {
+      const allowed = ["console_tool_unavailable", "thread_not_found", "invalid_console_tool",
+        "invalid_conversation_cursor", "conversation_anchor_unavailable"];
+      if (error instanceof WebConsoleError && allowed.includes(error.code)) throw new WebConsoleError(error.code, error.code, error.status);
+      throw new WebConsoleError("conversation_read_failed", "conversation_read_failed", 500);
+    }
     if (!rich) throw error;
     const allowed = new Set(["conversation_search_unavailable", "invalid_conversation_search", "invalid_console_tool", "agent_not_found"]);
     const code = error instanceof WebConsoleError && allowed.has(error.code) ? error.code : "conversation_search_failed";
@@ -118,7 +126,8 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
     ClearWakeSchedule: ["expectedRevision"],
     ListProjects: ["channel", "limit", "cursor"], GetProject: ["projectId"], CreateProject: ["name", "context", "color", "attachCurrentConversation"],
     UpdateProject: ["projectId", "name", "context", "color", "archived"], DeleteProject: ["projectId"],
-    ListConversations: ["tagId", "projectId", "archived", "limit", "cursor"], SearchConversations: ["query", "limit", "dated", "after", "before", "role"], CreateConversation: ["title", "projectId"], SetConversationProject: ["conversationId", "projectId"],
+    ListConversations: ["tagId", "projectId", "archived", "limit", "cursor"], SearchConversations: ["query", "limit", "dated", "after", "before", "role"],
+    ReadConversation: ["conversationId", "limit", "anchorMessageId", "cursor"], CreateConversation: ["title", "projectId"], SetConversationProject: ["conversationId", "projectId"],
   };
   if (!CONSOLE_TOOL_NAMES.includes(operation.tool) || !args || Array.isArray(args) || typeof args !== "object"
     || Object.keys(args).some((key) => !keys[operation.tool].includes(key))) return invalid("Unknown tool or argument.");
@@ -321,6 +330,13 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
         ...(page.nextCursor === undefined ? {} : { cursor: page.nextCursor }) };
       break;
     }
+    case "ReadConversation": {
+      if (scope.kind === "external" || scope.readConversation !== true || !store.isOwnerConsoleTurn(scope.threadId, scope.turnId)) {
+        throw new WebConsoleError("console_tool_unavailable", "console_tool_unavailable", 403);
+      }
+      result = store.readConsoleConversation(scope, args);
+      break;
+    }
     case "SearchConversations": {
       // The search bar's own path: FTS5 over message text plus title substring
       // matches, ranked the same way, over this agent's chats (archived included).
@@ -348,7 +364,10 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
         || (args.role !== undefined && args.role !== "user" && args.role !== "assistant")) {
         throw new WebConsoleError("invalid_conversation_search", "invalid_conversation_search", 400);
       }
+      const readAnchors = scope.kind !== "external" && scope.readConversation === true
+        && store.isOwnerConsoleTurn(scope.threadId, scope.turnId);
       const page = store.searchThreads({ sourceId: scope.sourceId, query,
+        ...(readAnchors ? { includeMessageMatch: true } : {}),
         limit: pageLimit(args.limit ?? (rich ? 10 : undefined)), scope: "chats",
         ...(rich ? { dated: { ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }),
           ...(args.role === undefined ? {} : { role: args.role }) } } : {}),
@@ -359,6 +378,9 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
           ...conversationSummary(tagMap, hit.thread), titleMatch: hit.titleMatch, messageMatches: hit.messageMatches,
           // The console wraps matches in control-character sentinels for highlighting; a model wants plain text.
           ...(hit.snippet === undefined ? {} : { snippet: hit.snippet.replace(/[\u0002\u0003]/gu, "") }),
+          ...(readAnchors && hit.thread.id !== scope.threadId && hit.messageMatch !== undefined
+            && store.isReadableConsoleAnchor(scope.sourceId, hit.thread.id, hit.messageMatch.messageId)
+            ? { readAnchorMessageId: hit.messageMatch.messageId } : {}),
           ...(rich ? { match: hit.messageMatch === undefined ? { kind: "title", consoleUrl: `/?thread=${encodeURIComponent(hit.thread.id)}` }
             : { kind: "message", ...hit.messageMatch, snippet: hit.snippet ?? "", consoleUrl: `/?thread=${encodeURIComponent(hit.thread.id)}` } } : {}),
         })),

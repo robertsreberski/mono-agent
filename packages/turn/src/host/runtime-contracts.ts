@@ -288,7 +288,8 @@ export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions
    * primaryAttempt=false forbids buying upkeep. Explicit upkeep may hold the
    * exclusive conversation up to 60s; default is local-only. The target headroom
    * excludes the returned prefix; returned evidence must fit maxTokens. */
-  readonly coldContext?: (budget: { readonly maxTokens: number; readonly reason: string; readonly primaryAttempt: boolean }) => Promise<{ readonly messages: readonly RuntimeMessage[]; readonly replayMessages?: readonly RuntimeMessage[] }>;
+  readonly retainedSummaryAccess?: RuntimeContracts.RuntimeRunOptions["retainedSummaryAccess"];
+  readonly coldContext?: RuntimeContracts.RuntimeRunOptions["coldContext"];
   readonly onSessionTurnDetached?: (attempt: RuntimeSessionTurnDetachedAttempt) => Promise<void>;
   readonly messages: readonly RuntimeMessage[];
   readonly abortSignal: AbortSignal;
@@ -348,7 +349,7 @@ export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions
   // Pi-native provider knobs (all optional; Pi is the only bridge).
   readonly piTransport?: PiTransport;
   readonly piMaxRetries?: number;
-  /** Child outage recovery window; zero keeps legacy request retries. */
+  /** Request-local outage window; direct default/zero keeps legacy retries. Configured conversations default to 120000 ms. */
   readonly piRequestRetryBudgetMs?: number;
   readonly maxRetryDelayMs?: number;
   readonly sessionsRoot?: string;
@@ -417,7 +418,7 @@ export interface RuntimeNativeDispatchSnapshot {
 /** Only session binding is supplied after preparation. Instructions, input,
  * root, model, policy and resolved tools cannot be replaced at run time. */
 export type RuntimeNativeDispatchBinding = Partial<Pick<RuntimeRunOptions, "sessionId" | "providerSessionId" | "providerAttributionSessionId"
-  | "sessionKeepAlive" | "sessionIdleTimeoutMs" | "sessionTurn" | "sessionRecovery" | "nativeSessionAuthority" | "nativeSessionProjection">>;
+  | "sessionKeepAlive" | "sessionIdleTimeoutMs" | "sessionTurn" | "sessionRecovery" | "nativeSessionAuthority" | "nativeSessionProjection" | "retainedSummaryAccess">>;
 
 export interface RuntimeNativePreparedDispatch {
   readonly snapshot: RuntimeNativeDispatchSnapshot;
@@ -433,6 +434,10 @@ export interface RuntimeNativePreparedDispatch {
 
 
 export interface MonoRuntimeLike {
+  /** Sessionless extraction using this runtime's answer-route inference defaults.
+   * Set pinned only for an explicit extractor override distinct from the routed primary.
+   */
+  prepareContinuityUpkeep?(options: RuntimeRunOptions, settings?: { readonly pinned?: boolean; readonly requireRequestCap?: boolean; readonly defaults?: Pick<MonoRuntimeHostOptions, "resolvePiApiKey" | "resolveCustomPricing"> }): Promise<import("../contracts/continuity-upkeep.js").ContinuityUpkeepBinding | undefined>;
   prepareNativeDispatch?(systemPrompt: string, options: RuntimeRunOptions): Promise<RuntimeNativePreparedDispatch>;
   run(systemPrompt: string, options: RuntimeRunOptions): Promise<RuntimeResult>;
   configureTools?(next?: RuntimeToolOptions): void;

@@ -1,3 +1,5 @@
+import { hasUpkeepTelemetry, messageUsageRollup } from "../../src/message-cost.js";
+import { sumThreadUsage } from "../../src/thread-usage.js";
 import { isLegacySilentCronMessage } from "./cron-visibility";
 import {
   AssistantRuntimeProvider,
@@ -9,6 +11,11 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RecordedAudioContext } from "./recorded-audio-context";
+import { loadRecordedDrafts, recordedStorageUnavailable, removeRecordedDraft, saveRecordedDraft, type RecordedDraft } from "./recorded-draft-store";
+import { canRenewRecordedSubmission, recordedSubmissionOutcome, withRecordedSendLock } from "./recorded-send-guard";
+import type { AttachmentSubmissionSession } from "./console-store";
+import { RecordedSubmissionAttempt } from "./recorded-submission";
 import { WebUploadAttachmentAdapter } from "./attachment-adapter";
 import { ReplyAccessProvider } from "./components/reply-access";
 import { shouldShowMessageRunAttribution } from "./components/RunAttribution";
@@ -267,6 +274,7 @@ const joinAdjacentText = (parts: readonly ConvertedPart[], joinReasoning = false
 const ACTIVITY_PART_TYPES: ReadonlySet<string> = new Set([
   "reasoning",
   "tool-call",
+  "data-note",
   "data-subagent",
   "data-process-job",
   "data-process-job-event",
@@ -279,28 +287,16 @@ const isBlankText = (part: ConvertedPart): boolean =>
 const isSteerPart = (part: ConvertedPart): boolean => part.type === "data-steer";
 
 /**
- * Lay a completed assistant turn out as one activity log over one answer.
+ * Keep response prose and activity in source order, including after settlement.
+ * Earlier text is still a response, not a thought or an activity note. The text
+ * join above repairs split sentences without crossing tools or message boundaries.
  *
- * The renderer coalesces only ADJACENT activity parts, so prose the model writes
- * between tool calls splits a turn into alternating bands of answer and
- * activity — which is how a settled message ended up reading as four disclosures
- * wedged into three paragraphs. In a completed turn the last prose IS the answer
- * and everything before it is working-out, so interim prose becomes a `note`
- * (activity, like a tool row) and the whole run closes up.
- *
- * A consumed steer is an ordering barrier inside that log: activity produced
- * before the steer stays before it and activity produced after stays after, so
- * the band splits at exactly the point the run consumed the follow-up. The
- * answer still closes the turn.
- *
- * A compaction before the final answer is an ordering barrier, like a steer:
- * it separates adjacent Activity bands at the instant it happened. A manual
- * result attached after the answer stays after it. Running turns already keep
- * this source order. Neither divider hides inside Activity. An error part likewise
- * stays behind the answer, as does any newer unplaced data part. A turn with
- * no answer text keeps its original stream order.
+ * Only reply adornments move: choices, restart cards, files and errors retain
+ * their existing placement below the last response text. Steers, scheduled wakes
+ * and pre-answer compactions stay inline; manual after-answer compactions stay
+ * below the reply. A turn without response text keeps its original order.
  */
-const foldSettledActivity = (parts: readonly ConvertedPart[]): ConvertedPart[] => {
+const layoutSettledReply = (parts: readonly ConvertedPart[]): ConvertedPart[] => {
   const visible = parts.filter((part) => !isBlankText(part));
   let answerIndex = -1;
   visible.forEach((part, index) => {
@@ -308,32 +304,21 @@ const foldSettledActivity = (parts: readonly ConvertedPart[]): ConvertedPart[] =
   });
   if (answerIndex < 0) return visible;
 
-  const folded: ConvertedPart[] = [];
-  let activity: ConvertedPart[] = [];
+  const chronological: ConvertedPart[] = [];
   const afterAnswer: ConvertedPart[] = [];
-  const flush = (): void => {
-    folded.push(...activity);
-    activity = [];
-  };
   visible.forEach((part, index) => {
-    if (index === answerIndex) return;
-    if (isSteerPart(part) || part.type === "data-scheduled-wake"
+    if (part.type === "text" || ACTIVITY_PART_TYPES.has(part.type)
+      || isSteerPart(part) || part.type === "data-scheduled-wake"
       || (part.type === "data-context-compaction" && index < answerIndex)) {
-      flush();
-      folded.push(part);
-      return;
+      chronological.push(part);
+    } else {
+      afterAnswer.push(part);
     }
-    if (part.type === "text") {
-      activity.push({ type: "data-note", data: { text: part.text } });
-      return;
-    }
-    (ACTIVITY_PART_TYPES.has(part.type) ? activity : afterAnswer).push(part);
   });
-  flush();
   // Answer actions belong beneath the reply, not in Activity or after files.
   const choices = afterAnswer.filter((part) => part.type === "data-reply-options");
   const proposals = afterAnswer.filter((part) => part.type === "data-restart-proposal");
-  return [...folded, visible[answerIndex]!, ...choices, ...proposals,
+  return [...chronological, ...choices, ...proposals,
     ...afterAnswer.filter((part) => part.type !== "data-restart-proposal" && part.type !== "data-reply-options")];
 };
 
@@ -452,18 +437,13 @@ export const convertWebMessage = (
     }));
   }), message.role === "assistant" && !hasCronReplyContext);
   const converted = joined.filter((part) => part.type !== "data-assistant-message-boundary");
-  // Only a COMPLETED turn is known to have an answer. Streaming is still
-  // writing one, and a cancelled/failed/interrupted turn was stopped with none
-  // (the store finalizes all three with no final text), so its last prose is
-  // narration: folding would invert the chronology and dress that narration up
-  // as the answer. Those turns keep arrival order apart from the text join
-  // above, which only repairs a thought splitting one sentence in two.
+  // Preserve the same prose/activity chronology for live and completed turns.
+  // Settlement only arranges reply adornments below the response.
   const ordered = message.role === "assistant" && message.status === "complete" && !hasCronReplyContext
-    ? foldSettledActivity(converted)
+    ? layoutSettledReply(converted)
     : converted;
-  // Clustering runs after folding so a settled turn and the streaming turn that
-  // preceded it cluster the same runs; folding first would regroup the parts
-  // underneath an already-built cluster.
+  // Cluster only adjacent calls after laying out the reply; prose and visible
+  // ordering barriers must continue to split the activity bands.
   const content = clusterToolCalls(ordered) as typeof ordered;
   const status: ThreadMessageLike["status"] =
     message.status === "running"
@@ -475,6 +455,7 @@ export const convertWebMessage = (
           : message.status === "failed"
             ? { type: "incomplete", reason: "error", error: "Agent run failed" }
             : { type: "incomplete", reason: "other", error: "Agent run was interrupted" };
+  const usage = message.role === "assistant" && hasUpkeepTelemetry(message.parts) ? messageUsageRollup(message) : undefined;
   return {
     id: message.id,
     role: message.role,
@@ -490,6 +471,7 @@ export const convertWebMessage = (
       custom: {
         ...(message.role === "system" && content[0]?.type === "data-conversation-marker"
           ? { conversationMarker: content[0] } : {}),
+        ...(usage?.upkeep ? { upkeepUsage: sumThreadUsage([usage]) } : {}),
         turnId: message.turnId,
         threadId: message.threadId,
         updatedAt: message.updatedAt,
@@ -519,13 +501,10 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     agentId: store.selectedAgentId,
     threadId: store.selectedThreadId,
   };
-  const limitKey = `${limits.maxFileBytes}:${limits.maxFilesPerTurn}:${limits.maxTurnBytes}:${limits.accept.join("|")}`;
-  const attachmentAdapter = useMemo(
-    () => new WebUploadAttachmentAdapter(limits),
-    // The serialized key keeps in-flight adapter state across SSE bootstrap refreshes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [limitKey],
-  );
+  // An outbox can span bootstrap/limit refreshes. Replacing this adapter would
+  // strand attempts holding its files and could delete their staged uploads.
+  const [attachmentAdapter] = useState(() => new WebUploadAttachmentAdapter(limits));
+  attachmentAdapter.updateLimits(limits);
   const attachmentContext = `${store.selectedAgentId ?? "none"}:${store.selectedThreadId ?? "new"}`;
   const previousAttachmentContext = useRef<string | null>(null);
   useEffect(() => {
@@ -540,7 +519,9 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
   }, [attachmentAdapter, attachmentContext]);
   useEffect(
     () => () => {
-      attachmentAdapter.disposeUnsent({ includeRecovering: true });
+      // Frozen recorded recoveries also have durable device bytes. Do not
+      // delete their staged server IDs during a provider unmount/reload.
+      attachmentAdapter.disposeUnsent();
       noteComposerAttachments(false);
     },
     [attachmentAdapter],
@@ -568,6 +549,191 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     [attachmentAdapter],
   );
 
+  type RecordedState = { saved?: boolean; memoryOnly?: boolean; attempt: RecordedSubmissionAttempt; agentId: string | null; busy: boolean; checking?: boolean; removed?: boolean; error?: string; uncertain: boolean };
+  const recordedRef = useRef<RecordedState[]>([]);
+  const [recordedStates, setRecordedStates] = useState<RecordedState[]>([]);
+  const [recordedLoaded, setRecordedLoaded] = useState(false);
+  const [recordedNotice, setRecordedNotice] = useState<string>();
+  const memoryNotice = "Recording storage unavailable. Recordings stay in this window, but cannot be kept across reloads.";
+  const otherWindow = "This recorded message is in progress in another window. Retry here after it finishes.";
+  const publishRecorded = useCallback(() => setRecordedStates([...recordedRef.current]), []);
+  const recordedState = recordedStates.find(state => state.agentId === store.selectedAgentId
+    && state.attempt.threadId === store.selectedThreadId);
+  const attemptFromDraft = useCallback((draft: RecordedDraft) => {
+    attachmentAdapter.restoreFiles(draft.files.map(entry => ({ ...entry, file: new File([entry.file], entry.name, { type: entry.file.type }) })));
+    let session: AttachmentSubmissionSession | undefined;
+    const get = () => session ??= storeRef.current.captureAttachmentSubmission(draft.owner);
+    const owner: AttachmentSubmissionSession = {
+      submissionId: draft.owner.submissionId, snapshot: () => session?.snapshot() ?? draft.owner,
+      isCurrent: () => true, prepare: signal => get().prepare(signal),
+      assertCanSendAttachments: () => get().assertCanSendAttachments(), submit: (...args) => get().submit(...args),
+    };
+    const attempt = new RecordedSubmissionAttempt(owner, attachmentAdapter, { ...draft, threadId: draft.owner.threadId });
+    attempt.restore(draft); return attempt;
+  }, [attachmentAdapter]);
+  const persistRecorded = async (state: RecordedState, draft: RecordedDraft) => {
+    if (state.memoryOnly) return;
+    try { await saveRecordedDraft(draft); state.saved = true; }
+    catch (error) {
+      // Never leave an older durable copy marked unsent while dispatching a
+      // different in-memory payload. Fallback is safe only before any save.
+      if (recordedStorageUnavailable(error) && !state.saved) { state.memoryOnly = true; setRecordedNotice(memoryNotice); }
+      else throw error;
+    }
+  };
+  const retireRecorded = async (state: RecordedState) => {
+    if (state.saved) await removeRecordedDraft(state.attempt.owner.submissionId);
+    recordedRef.current = recordedRef.current.filter(item => item !== state);
+    attachmentAdapter.completeSend(state.attempt.attachments);
+  };
+  const replaceUnaccepted = async (state: RecordedState) => {
+    const previous = state.attempt.snapshot();
+    const draft = { ...previous, owner: { ...previous.owner, submissionId: crypto.randomUUID() }, dispatched: false, composed: undefined };
+    if (state.saved) await saveRecordedDraft(draft, previous.owner.submissionId);
+    state.attempt = attemptFromDraft(draft); state.uncertain = false;
+  };
+  const pendingSubmission = "Send is still in progress. Retry waits for the same request; no duplicate will be sent.";
+  const markMemoryOnly = (state: RecordedState) => {
+    state.saved = false; state.memoryOnly = true; setRecordedNotice(memoryNotice);
+  };
+  const adoptLatest = (state: RecordedState, latest: RecordedDraft) => {
+    const local = state.attempt.snapshot();
+    if (latest.dispatched !== local.dispatched || latest.composed !== local.composed || latest.owner.threadId !== local.owner.threadId
+      || latest.attachments.map(item => item.id).join() !== local.attachments.map(item => item.id).join()) {
+      attachmentAdapter.completeSend(state.attempt.attachments);
+      state.attempt = attemptFromDraft(latest); state.uncertain = latest.dispatched;
+    }
+  };
+  const runRecorded = async (state: RecordedState): Promise<void> => {
+    if (state.attempt.submissionPending) { state.error = pendingSubmission; publishRecorded(); return; }
+    if (state.busy || state.checking) return;
+    state.busy = true; delete state.error; publishRecorded();
+    try {
+      const acquired = await withRecordedSendLock(state.attempt.owner.submissionId, async () => {
+        let receiptChecked = false;
+        if (state.saved) {
+          const latest = (await loadRecordedDrafts()).find(draft => draft.owner.submissionId === state.attempt.owner.submissionId);
+          // Absence may be OS eviction, not successful submission. Keep browser
+          // bytes unless this dispatched identity has an accepted receipt.
+          if (!latest) {
+            if (state.attempt.dispatched) {
+              receiptChecked = true;
+              if (await recordedSubmissionOutcome(state.attempt.threadId, state.attempt.owner.submissionId) === "accepted") {
+                state.saved = false; await retireRecorded(state); return;
+              }
+            }
+            markMemoryOnly(state);
+          } else adoptLatest(state, latest);
+        }
+        if (!receiptChecked && state.attempt.dispatched && await recordedSubmissionOutcome(state.attempt.threadId, state.attempt.owner.submissionId) === "accepted") {
+          await retireRecorded(state); return;
+        }
+        try {
+          await state.attempt.send(draft => persistRecorded(state, draft));
+          await retireRecorded(state);
+        } catch (failure) {
+          let settledFailure = failure;
+          if (state.attempt.submissionPending) {
+            state.uncertain = true; state.busy = false; state.error = pendingSubmission; publishRecorded();
+            // The wrapper deadline cannot release the cross-window lock while
+            // the underlying HTTP submission is still capable of arriving.
+            try {
+              await state.attempt.waitForSubmission();
+              if (!state.removed) await retireRecorded(state);
+              return;
+            } catch (underlyingFailure) {
+              if (state.removed) return;
+              settledFailure = underlyingFailure;
+            }
+            state.busy = true; publishRecorded();
+          }
+          if (state.attempt.dispatched) {
+            if (canRenewRecordedSubmission(settledFailure, state.attempt.reposted)) {
+              try { await replaceUnaccepted(state); }
+              catch { /* Keep the old uncertain identity if atomic replacement fails. */ }
+            } else if (await recordedSubmissionOutcome(state.attempt.threadId, state.attempt.owner.submissionId) === "accepted") {
+              await retireRecorded(state); return;
+            }
+          }
+          if (state.saved && !state.attempt.dispatched) {
+            try { await saveRecordedDraft(state.attempt.snapshot()); }
+            catch { /* The previous durable copy stays conservative and recoverable. */ }
+          }
+          state.uncertain = state.attempt.dispatched;
+          state.error = state.uncertain ? "Send not confirmed. Retry checks the same message without sending a duplicate."
+            : settledFailure instanceof DOMException && settledFailure.name === "AbortError" ? "Audio preparation interrupted. Your recording is kept. Retry to transcribe and send."
+            : settledFailure instanceof Error ? settledFailure.message : "Audio preparation interrupted. Retry to transcribe and send again.";
+          attachmentAdapter.retainForRecovery(state.attempt.attachments);
+        }
+      });
+      if (!acquired) state.error = otherWindow;
+    } catch (failure) {
+      state.error = state.saved && recordedStorageUnavailable(failure)
+        ? "Saved recording storage is unavailable. Sending is paused to avoid duplicates. Remove still clears this window's recovery."
+        : failure instanceof Error ? failure.message : "Recording recovery unavailable. Retry or Remove.";
+    } finally { state.busy = false; publishRecorded(); }
+  };
+  useEffect(() => {
+    let active = true;
+    void loadRecordedDrafts().then(drafts => {
+      if (!active) return;
+      const states: RecordedState[] = drafts.map(draft => ({ saved: true, attempt: attemptFromDraft(draft), agentId: draft.owner.sourceId,
+        busy: false, checking: draft.dispatched, uncertain: draft.dispatched,
+        error: draft.dispatched ? undefined : "Recording recovered on this device. Retry to send, or Remove." }));
+      recordedRef.current.push(...states);
+      // Reading bytes is the readiness boundary. Slow receipt checks belong only
+      // to their own drafts, never to another conversation's new Send.
+      setRecordedLoaded(true); publishRecorded();
+      for (const state of states.filter(item => item.checking)) void (async () => {
+        try {
+          const acquired = await withRecordedSendLock(state.attempt.owner.submissionId, async () => {
+            const latest = (await loadRecordedDrafts()).find(draft => draft.owner.submissionId === state.attempt.owner.submissionId);
+            if (latest) adoptLatest(state, latest);
+            if (state.attempt.dispatched && await recordedSubmissionOutcome(state.attempt.threadId, state.attempt.owner.submissionId) === "accepted") {
+              if (!latest) state.saved = false;
+              await retireRecorded(state);
+            } else {
+              if (!latest) markMemoryOnly(state);
+              state.error = "Recording recovered on this device. Retry checks the same send, or Remove.";
+            }
+          });
+          if (!acquired) state.error = otherWindow;
+        } catch { state.error = "Could not reconcile the saved message. Retry to check its receipt, or Remove."; }
+        finally { state.checking = false; if (active) publishRecorded(); }
+      })();
+    }).catch(error => {
+      if (active) {
+        setRecordedNotice(recordedStorageUnavailable(error) ? memoryNotice : "Saved recordings could not be read. Try reloading to recover them.");
+        setRecordedLoaded(true);
+      }
+    });
+    return () => { active = false; };
+  }, [attemptFromDraft, publishRecorded]);
+  const forgetRecorded = async (state: RecordedState, pending = false) => {
+    state.removed = true;
+    recordedRef.current = recordedRef.current.filter(item => item !== state);
+    attachmentAdapter.completeSend(state.attempt.attachments); publishRecorded();
+    if (pending) setRecordedNotice("Recovery removed from this window. The original send may still arrive.");
+    if (state.saved) {
+      try { await removeRecordedDraft(state.attempt.owner.submissionId); }
+      catch { setRecordedNotice(`Recovery removed from this window. ${pending ? "The original send may still arrive. " : ""}Its saved copy could not be deleted and may return after reload.`); }
+    }
+  };
+  const removeRecorded = async (state: RecordedState) => {
+    if (state.attempt.submissionPending) {
+      // This window already owns the send's lock. Forget local recovery without
+      // releasing that lease or pretending to cancel the underlying request.
+      await forgetRecorded(state, true); return;
+    }
+    if (state.busy || state.checking) return;
+    state.busy = true; publishRecorded();
+    try {
+      const acquired = await withRecordedSendLock(state.attempt.owner.submissionId, () => forgetRecorded(state));
+      if (!acquired) state.error = otherWindow;
+    } catch { state.error = "Could not remove the saved recording. Retry Remove."; }
+    finally { state.busy = false; publishRecorded(); }
+  };
+
   const onNew = useCallback(
     async (message: AppendMessage, _options?: SubmissionOptions) => {
       const text = message.content
@@ -589,11 +755,37 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         queueRecovery(text, attachments, quote, submissionContext);
         return;
       }
+      const activeRecorded = recordedRef.current.find(state => state.agentId === submissionContext.agentId && state.attempt.threadId === submissionContext.threadId);
+      if (activeRecorded && (activeRecorded.busy || attachments.some(item => activeRecorded.attempt.attachments.some(original => original.id === item.id)) || attachmentAdapter.hasRecordings(attachments))) {
+        const original = activeRecorded.attempt;
+        const duplicate = text === original.text && quote?.messageId === original.quote?.messageId && quote?.text === original.quote?.text
+          && attachments.length === original.attachments.length && attachments.every((item, index) => item.id === original.attachments[index]?.id);
+        if (!activeRecorded.busy && attachmentAdapter.hasRecordings(attachments)) {
+          activeRecorded.error = "Retry or remove the pending recording before sending another recorded message.";
+          publishRecorded();
+        }
+        if (!duplicate) {
+          // A newer queued draft is recoverable, but never lend it files already
+          // owned by the admitted attempt or merge an uncertain attempt into it.
+          const admittedIds = new Set(original.attachments.map(({ id }) => id));
+          queueRecovery(text, attachments.filter(({ id }) => !admittedIds.has(id)), quote, submissionContext);
+        }
+        return;
+      }
       if (turnStartingRef.current) {
         queueRecovery(text, attachments, quote, submissionContext);
         return;
       }
-
+      if (attachmentAdapter.hasRecordings(attachments)) {
+        if (!recordedLoaded) { queueRecovery(text, attachments, quote, submissionContext); return; }
+        const attempt = new RecordedSubmissionAttempt(store.captureAttachmentSubmission(), attachmentAdapter,
+          { text, attachments, quote, threadId: store.selectedThreadId });
+        attachmentAdapter.beginSend(attachments);
+        const state = { attempt, agentId: store.selectedAgentId, busy: false, uncertain: false };
+        recordedRef.current.push(state);
+        void runRecorded(state);
+        return;
+      }
       // The ref closes the gap before React publishes isSendDisabled. This must
       // happen before the first await so two same-tick composer sends are atomic.
       turnStartingRef.current = true;
@@ -642,7 +834,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         }
       })();
     },
-    [attachmentAdapter, queueRecovery, store],
+    [attachmentAdapter, publishRecorded, queueRecovery, recordedLoaded, runRecorded, store],
   );
 
   /**
@@ -778,7 +970,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     convertMessage,
     isLoading: store.selectionLoading || store.detailLoading,
     isRunning,
-    isSendDisabled: !selectedCanSend || turnStarting || runningManualCompaction(store.selectedThread),
+    isSendDisabled: !selectedCanSend || turnStarting || Boolean(recordedState?.busy) || runningManualCompaction(store.selectedThread),
     onNew,
     onCancel: () => store.cancelTurn("api"),
     queue: submissionQueue,
@@ -876,7 +1068,14 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
             catalogByProvider={routeOwner?.sourceId === store.selectedAgentId ? store.catalogByProvider : undefined}
           >
             <ReplyAccessProvider refreshAttachment={store.refreshReplyAttachmentAccess}>
-              {children}
+              <RecordedAudioContext.Provider value={{ adapter: attachmentAdapter, busy: Boolean(recordedState?.busy), checking: Boolean(recordedState?.checking),
+                error: recordedState?.error, notice: recordedNotice, uncertain: Boolean(recordedState?.uncertain),
+                pending: Boolean(recordedState), text: recordedState?.attempt.text,
+                files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],
+                retry: () => { if (recordedState) void runRecorded(recordedState); },
+                remove: () => { if (recordedState) void removeRecorded(recordedState); } }}>
+                {children}
+              </RecordedAudioContext.Provider>
             </ReplyAccessProvider>
           </RouteCapabilitiesProvider>
         </ToolCallRepairProvider>

@@ -20,12 +20,28 @@ Catalog responsibility: Serves the always-on browser operator console for persis
 User Stop also marks a running `AskUser` question as interrupted; answer in a new message.
 
 - Discover local agents through the shared trace-source registry and probe their
-  loopback operator endpoints.
+  loopback operator endpoints. Agent settings shows the live generation's
+  build identity alongside the host-injected console server build, when known.
+- Serve the host-level Console updates view: `GET /api/v1/host/update` (cached,
+  read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
+  through a host-injected `WebHostUpdateAdapter`; without one the routes answer
+  an explicit `unsupported` status. The web package never imports the app.
 - Publish a separate sanitized ACP import contract with canonical agent-owned
   workspace and compatibility metadata, never operator credentials or paths.
 - Render the host's `degraded_native_context` runtime warning in the existing
   conversation activity-note presentation; leave every other runtime warning
   store-only rather than displaying raw provider diagnostics.
+- Keep committed context-compaction markers successful even when the summary
+  omits protected details, runs beyond its target, or is cut off. Render only
+  allow-listed notes, never provider text.
+- Include continuity upkeep once in message/thread totals and running cards,
+  with its own extraction-model slice. Unknown spend retains a known subtotal
+  and an explicit partial label; inference, compaction and child work are not
+  repriced at the answer model. Shaped reloads and stream replay use the same
+  browser-safe derivation. Storage-local accounting identities never reach the
+  browser, including full transcript reads. Cache-hit percentages in upkeep
+  threads use inclusive reported tokens; incomplete counters suppress the ratio.
+  Status-only skips without accounting or spend evidence contribute nothing.
 - Persist agents, threads, messages, structured reasoning/tool/telemetry parts,
   revisions, turns, attachments, and agent pin preferences under
   `~/.mono-agent/web`.
@@ -42,15 +58,14 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   attribution without exposing raw provider diagnostics.
 - Proxy ephemeral, exact-origin provider-auth status and login sessions to the
   currently connected capability-advertising agent without storing credentials,
-  prompt input, or session projections. The client omits authorization for an
-  agent with no operator API key and sends the discovered bearer when one exists.
-- Restart one selected, keyed, supervised agent from settings or a persisted
+  prompt input, or session projections. Current agents serve these routes keylessly.
+- Restart one selected, supervised agent from settings or a persisted
   `ProposeRestart` reply card. The browser confirms interruptions before POST,
   polls one durable SQLite operation through reload, and reports success only
   after a new process generation on the same source id answers a ready probe.
   Definitive refusal is failure; ambiguous or two-minute-expired requests are
   not confirmed. A model-provided part never chooses the target or grants
-  authority; origin checks and the existing operator bearer remain the boundary.
+  authority; origin checks and the trusted network/OS posture remain the boundary.
 - Let an MCP-capable agent replace the interim first-message title with a short
   semantic title and evolve it after a material topic shift, while treating any
   user rename as a permanent lock.
@@ -113,6 +128,311 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   remain stack-only.
 ## Install / Usage
 
+### Capabilities in agent settings
+
+**Capabilities** combines read-only discovery with separately advertised typed
+Enable actions on supporting agents. The console
+feature-detects the selected live agent's `capabilitySetup.version: 1` read claim
+and proxies `GET /api/v1/agents/:id/capabilities` to its operator endpoint. Reads
+require exact origin (native clients can use the existing claimed-origin
+header), are non-cacheable, validate the bounded operator response and reject a
+result if its selected process generation changed while reading. Web never
+loads agent config paths or imports app setup code. Older agents show “This
+agent version doesn't report capabilities”; offline/transport errors are not
+converted into validation statuses.
+
+Cards show purpose, requirements, qualitative usage/cost, validation section
+statuses, and exact manual CLI/config steps. Memory tier choices inspect recipes
+only. Separate Enable actions preview and confirm Save for eligible Memory Lite
+and controls for valid existing cron jobs; they never accept arbitrary patches,
+paths, commands or credentials. The agent owns the durable write and private
+backup. Managed agents reuse Restart confirmation/tracking and fresh startup
+verification; foreground/embedded saves remain pending until next start. Restart
+failure never automatically rolls back. Older agents retain manual guidance.
+Supporting agents additionally offer write-only Telegram/Slack credential fields
+and an OpenAI-compatible client bearer field. These are not model-provider
+credentials. Values are cleared before dispatch, after errors and on navigation,
+and are never stored in browser application state or web SQLite. Status is only
+set/not-set. Confirm Save writes the agent-owned dotenv before guarded config;
+“Saved; config pending” offers config-only retry. An uncertain dotenv outcome is
+not automatically replayed. Uncertainty survives generation-driven card remounts;
+an explicit status refresh shows current presence alongside a dismissible note,
+not proof of which value was saved. Noncredential environment overrides are
+non-blocking and are not changed by Save. Telegram/Slack accept existing explicit
+allow-all settings, but the console never sets them. Fields are bounded to
+4096 UTF-8 bytes on both client and server. Use the existing Restart confirmation to activate;
+foreground saves apply on the next owner-controlled start. Prepared A2A,
+Journal/BuJo embeddings, Parallel search/fetch and exact-hosted-Ollama credentials
+use the same workflow. Save never installs/enables A2A, creates/migrates memory
+roots, changes a provider selection or relaxes tool policy. Local/keyless
+embeddings and local Ollama remain keyless. Parallel stays anonymous unless the
+owner selects Save; its default key is shared by search/fetch, while existing
+custom references are preserved. New proxies negotiate the extended inventory; older
+agents retain the three-card status contract and unsupported actions show manual
+guidance. Browser/request memory necessarily exists;
+this is not a physical-memory-erasure guarantee.
+Built-in tracing is already enabled; removed exporters are unsupported. Optional
+host-preflight evidence appears only when explicitly supplied by the agent.
+`?agent=<source-id>&settings=capabilities` is an init handoff link: discovery keeps
+that target pending instead of silently selecting another agent.
+
+Anyone reaching the console/operator listener can operate the agent and set
+credentials. Local users/processes and sufficiently network-enabled model tools
+can reach it. After restart, dotenv credentials also remain inherited by
+Exec/Bash tools; credential entry does not prevent deliberate tool-driven
+credential access or exfiltration. There is no new authentication layer.
+
+### Usage analytics screen
+
+Open **Agent settings → Usage analytics**, the context popover's **View history**,
+or the existing `?agent=<id>&settings=usage` handoff. The responsive screen has
+6h/24h/7d/30d/90d ranges, per-window quota lines/reset/account markers and measured
+pace, stacked model token/cost bars, accessible observation/bucket tables, and
+top conversations/projects. Empty/partial/stale states keep unknown cost distinct
+from zero. Explicit vendor refresh preserves existing backoff; opening the screen
+only reads history and local accounting. Confirmed quota clear never deletes
+conversation costs. No chart dependency or new polling owner is introduced.
+
+### Retained usage analytics API
+
+`GET /api/v1/agents/:id/usage-analytics` queries retained console messages, not
+vendor bills or run-summary text. `from`/`to` are half-open instant bounds (at
+most 90 days); `bucket` is `hour` (up to 7 days) or `day`, with optional IANA
+`timeZone`. Day buckets follow actual local midnights, including DST; hourly
+boundaries remain UTC. The response echoes the effective zone and attributes
+observations to their containing message's creation time. Archived, cron and
+background conversations are included; deleted messages are not.
+
+Thread accounting stays canonical: synchronous children are inclusive, detached
+work is independent, compaction follows existing receipts, and upkeep operations
+are deduplicated over the whole thread range before bucketing. Token-only models
+remain visible; unknown price retains a known subtotal instead of becoming free.
+Top project rows separately expose the older active-member/main-only project
+summary basis, which agrees with project month figures for a UTC calendar month.
+
+Queries reuse bounded message rollups and a covering thread/date index behind
+the source-scoped join.
+They refuse ranges above 100,000 messages, 64 MiB of message parts or the bounded
+read deadline rather than returning misleading complete rankings. Output keeps
+20 models plus Other, 10 conversations/projects and a 2 MiB response cap.
+Supporting agents additionally expose no-store console history GET/DELETE at
+`/api/v1/agents/:id/provider-usage/history`, proxied to the current generation's
+operator; web never reads agent credentials or history files. Reads do not fetch
+vendor usage. New consoles retain local accounting with older/offline agents,
+while unsupported history is an explicit separate state.
+
+### Conversation PDF export
+
+Open **Conversation actions → Export as PDF** on desktop or mobile, including
+archived conversations. Rendering is server-side, with no print dialog or
+client-side PDF renderer. The PDF downloads directly. While it generates, the
+action is disabled
+and a status remains visible after the menu closes. Failures give a clear error;
+open the menu again to retry. The ready **Download PDF** link remains available
+until dismissed or you leave the conversation. On an installed iOS PWA, tap this
+link if the automatic download is not offered; iOS may show its PDF preview and
+Save to Files handoff. A physical installed-iOS download is not automated proof.
+
+The document contains the title, UTC export date and the whole retained durable
+transcript, not just the loaded screen: authored user messages, quotes, final
+assistant reply text and attachment names. Earlier tool-time narration, thinking,
+tool inputs/results, jobs, subagents, telemetry, errors, system/compaction notes
+and imported context wrappers are excluded. Check the document before sharing:
+ordinary message text and files can still contain personal information.
+
+Applied steers appear once as user messages; pending/queued/uncertain inputs carry
+a status, while cancelled unconsumed inputs are omitted. Running assistant drafts
+are omitted with a notice. Settled partial replies are labeled incomplete. Actual
+visible final replies from scheduled or notification turns remain messages; host
+prompts, synthetic silence and activity-only cards do not. Attachments-only
+messages retain their attachment names.
+
+Markdown headings, lists, emphasis, code, tables and safe links are supported.
+Grid table cells are plain text; inline formatting and clickable links are not
+preserved there.
+HTML, interactive apps, diagrams and math are not rendered. PNG/JPEG attachments
+use natural size (downscaled to fit), with a small muted filename caption. Owned
+Markdown images render at their authored position, without a duplicate at the
+message's end; remaining attachments follow the text. Image-bearing tables flow
+in row/column order with column labels. Remote, unowned and data-URL images remain
+short placeholders and are never fetched. Only already-owned uploads or message-bound agent
+artifacts can be read; remote image URLs and local paths are never fetched.
+Unsupported, expired, offline, corrupt or over-budget files get named placeholders.
+
+Exports are bounded: 2,000 stored rows / 32 MiB source JSON, 2 MiB message text /
+200,000 characters each for a message's text and its quote (separate limits),
+100,000 Markdown nodes / 32 nesting levels,
+20 table columns / 1,000 rows, 500 PDF pages / 32 MiB output, and a 30-second
+deadline. Only one export runs at a time (retry if busy). Images are limited to
+20 attempts, 5 MiB each / 20 MiB total, 4 megapixels each / 16 megapixels total.
+Oversized conversations fail explicitly rather than exporting a truncated tail.
+No export is stored on the service; the generated download remains in browser
+memory until dismissed or navigation. No configuration is needed. The existing
+trusted-network/Host/exact-origin boundary applies: there is no application login.
+
+PDFKit and unified/remark (MIT) generate the file in a bounded Node worker.
+Bundled Noto Sans regular/bold and Noto Sans Mono TTFs are SIL OFL 1.1 licensed;
+see [font provenance and license](./assets/pdf-fonts/README.md). Latin (including
+Polish and German), Greek and Cyrillic have embedded fonts. CJK and color emoji
+have no fallback and unsupported glyphs may appear missing. This is not an
+all-script Unicode font collection. PDF.js is test-only, not a runtime dependency
+or browser bundle input.
+
+### Voice messages (opt-in)
+
+Use **paperclip → Record audio → Stop recording** (the round square-icon button)
+to add a normal removable
+audio attachment. Keep typing or add other files, then use the ordinary **Send**.
+Stop never submits. There is no separate voice composer or voice-only Send.
+Only recordings made through Record audio are automatically transcribed; audio
+chosen through Upload files is unchanged. During an active response you can
+prepare recordings, but attachment-bearing Send waits until the response ends.
+
+At Send, the browser freezes authored text, quote, attachment order, effective
+model/effort/context settings, ownership and an explicit attempt UUID before
+awaiting thread creation or transcription. It transcribes recordings serially
+within one 150-second preparation deadline and composes filename-associated,
+numbered transcripts with authored text once, then uses the existing synchronous
+submission/receipt path. Send continues for its frozen conversation when you
+navigate elsewhere or hide the app. Failed or interrupted preparation keeps a separate pending message with
+**Retry** and **Remove**, without overwriting newer drafts. Retry retranscribes
+preparation failures; **Check / retry send** reuses the exact prepared
+payload/settings/UUID for a possibly accepted send, without retranscription.
+
+Before preparation, the browser saves pending text, quote, settings and attachment
+bytes in device IndexedDB. Before dispatch it saves the exact prepared payload and
+submission UUID. Reload checks saved submission receipts, silently clears
+accepted sends, and restores manual recovery for the rest; it never automatically resubmits.
+Storage is bounded to eight pending messages and 80 MiB total; existing recordings
+are never evicted to admit another. Unavailable/blocked storage before the first
+save uses memory-only sending with a non-blocking notice that recovery cannot survive reload. Full storage stops
+dispatch without evicting other recordings: remove another saved message, then
+Retry. If an already saved attempt cannot update its durable payload, dispatch
+waits rather than leave a stale unsent copy that could duplicate it after reload.
+Confirmed success or explicit Remove clears device bytes. Pending
+recordings otherwise stay on this device until removed; clearing website data or
+OS eviction of website storage can still erase them. Restored, definitely
+undispatched recordings reserve fresh staged uploads, since server staging expires.
+Possibly accepted attempts keep their original IDs to preserve idempotency.
+A missing GET receipt is still uncertain: an earlier POST may arrive later.
+Retry re-POSTs the same prepared payload and UUID. Only a definitive re-POST
+answer after the server's UUID lookup (a rejected receipt or permanently missing
+attachment) permits a new identity. The original submission promise retains its
+cross-window lock until it actually settles, even after the confirmation timeout. Where supported,
+exclusive browser locks keep two windows from retrying/restaging the same saved
+attempt simultaneously. Pending, idle recovery does not block ordinary text/file
+sends or use another conversation's attachment budget. Receipt checks run
+independently with a per-draft “Checking saved send…” status; they do not delay
+new recorded Sends in other conversations. If device storage evicts a draft,
+in-memory recording bytes remain recoverable. Remove clears this window even if
+the saved copy cannot be deleted, with a notice that it may return after reload.
+Removing local recovery does not cancel an unsettled send: its original request
+retains its lock until settlement and may still arrive.
+
+Voice is disabled unless the console owner configures a server-side local
+OpenAI-compatible transcription service or operator-managed proxy. No browser
+speech service, automatic cloud fallback, provider credentials or agent-config
+selection is involved. Create an owner-private regular file (mode `0600`, not a
+symlink) named `voice.json` in the web state root, normally `~/.mono-agent/web`:
+
+```json
+{
+  "transcription": {
+    "endpoint": "http://127.0.0.1:50123/v1/audio/transcriptions",
+    "model": "local-whisper",
+    "language": "en",
+    "timeoutMs": 120000
+  }
+}
+```
+
+`endpoint` and `model` are required; `language` is optional and `timeoutMs`
+defaults to 120000 (integer range 100–120000 ms). Unknown fields, URL credentials,
+query strings/fragments and non-HTTP(S) endpoints are rejected. The file is
+bounded to 8 KiB and preserved by console state reset; invalid explicit config
+fails startup safely. Configuration is read at service startup. Embedders can
+supply `CreateWebServiceOptions.voice: WebVoiceConfig | false`; `false` disables
+voice even when a file exists. This file is web-owned, not an agent config key.
+Endpoint/model values never enter browser bootstrap, logs or error messages.
+
+The configured endpoint must accept OpenAI-style multipart `file`, `model` and
+optional `language`, returning JSON `{ "text": "..." }`. Redirects and direct
+cloud credential management are unsupported. It must decode the browser's actual
+WebM/Opus, MP4/AAC (Safari/iOS) or Ogg/Opus container; there is no transcoder.
+Format rejection is visible and does not create a user request. Accuracy depends
+on the device, speech, model and service; synthetic tests do not establish it.
+
+Browser recording needs HTTPS (or localhost), `getUserMedia` and MediaRecorder.
+Insecure LAN HTTP cannot access the microphone; use your existing trusted HTTPS
+route, not a broader listener. The existing trusted-local/LAN/tailnet access
+boundary remains unchanged: there is no application login and origin validation
+is not authentication.
+
+Recording has no fixed duration cutoff. Capture is limited to 10 MiB or the
+stricter remaining upload byte/count budget; very long recordings can still hit
+provider limits. Cancel, navigation, hiding the tab or unmount releases active
+capture. Stop creates a correctly typed File and uses ordinary staged upload,
+progress, removal and recovery. Staged files expire under the normal 24-hour
+policy; after Send, audio is retained as a normal committed conversation
+attachment, alongside transcript text. Pending sends are also saved on this
+device as described above.
+There are no server-side recording markers, transcript caches or preparation jobs.
+The composer shows a compact recording pill with rolling microphone-amplitude
+history, elapsed time, leading Stop and trailing Discard, aligned in place with
+the finished voice note. Recording status remains available to assistive tech
+without a visible label. Reduced-motion preferences keep the meter
+static. A compact, single-row voice note replaces native audio controls in drafts
+and sent messages: Play / Pause, keyboard- and pointer-seekable waveform, duration,
+and draft remove/upload retry actions. Healthy recorded/captioned voice notes keep playback without a
+download control; ordinary uploaded audio and unavailable-playback fallbacks keep
+their file download. Local files decode eagerly
+without a network request. Remote waveforms decode only after a short visible
+dwell, through a consumer-cancellable queue; leaving view cancels pending work
+and Data Saver skips automatic remote previews. Only compact peaks/duration and
+skip metadata are cached, so Play
+may fetch remote audio again (concurrent preview/Play share live work, with
+independent cancellation). Preview-only transfers stop at 2 MiB, checking both
+Content-Length and streamed bytes. An immutable oversize marker in the bounded
+32-entry compact cache prevents re-visibility from refetching while retained.
+Play upgrades shared work to the
+10 MiB playback limit (or retries if the preview already hit its cap); cancelling
+Play restores the smaller budget for remaining preview consumers. Queue wait has
+no deadline: the 30-second load/decode deadline starts after acquiring the slot,
+while queued work is cancelled only when all its consumers leave.
+Optional peak decoding accepts at most 2 MiB at 3kHz
+(about 8 minutes at 32 kbit/s or 4 minutes at 64 kbit/s). A single fetch/decode
+queue and native decoder lease serialize previews, including a lease retained
+until a timed-out native decoder settles. Larger files keep neutral bars but
+still play within the 10 MiB playback limit. At the >= 6 kbit/s Opus nominal
+minimum design floor, 2 MiB / 750 B/s is about 2796 seconds; 3000Hz × stereo ×
+4-byte Float32 is about 67 MB (64 MiB) of output PCM for that one lease.
+MediaRecorder/AAC rates are far higher. Extreme DTX/ultra-low-bitrate files are an
+accepted residual for owner-only uploads decoded in the owner's local tab, not
+an absolute memory/security guarantee. Unsupported codecs keep neutral bars. Local playback
+starts directly in the Play gesture; remote audio blocked by gesture policy says
+“Tap to play”. Sent transcripts appear as quiet captions beneath the matching
+audio (long captions expand), while stored and model-facing text stays unchanged.
+Explicit playback uses bounded local/same-origin Blob URLs, never autoplay;
+Other file downloads keep the normal forced-download/no-sniff boundary. The app-shell
+CSP allows only same-origin and `blob:` media. Sent players share the message
+bubble's inset, with transcript captions directly below; draft chips retain
+separate attachment styling and touch controls keep their 44px hit areas.
+
+Bootstrap no longer emits `voice.maxSeconds`. It is deprecated and optional in
+the v1 read schema solely for older-server compatibility; clients must not treat
+it as a current recording-duration promise. Pin/update strict generated native
+decoders before adopting this package version.
+
+`POST /api/v1/threads/:id/transcriptions` accepts raw uncompressed audio with
+`Content-Type: audio/webm`, `audio/mp4` or `audio/ogg` (recognized codec parameters
+allowed) and a mandatory exact `Origin`. It returns `{ "text": "..." }` without
+submitting anything. Thread admission and concurrency reservations happen before
+buffering. It admits two operations globally and one per thread, without a queue;
+uploads have a 30-second deadline and actual-byte cap. Provider responses are
+limited to 64 KiB and transcripts to 8,000 characters. Responses are `no-store`;
+cancel, disconnect, timeout and shutdown abort provider work and release capacity.
+An absent bootstrap `voice` capability on an older server means unavailable.
+
 ### Scheduled wake-ups
 
 An ordinary existing conversation can have one schedule, configured through
@@ -170,6 +490,17 @@ effort, has normal console tools and background-job access but cannot rename the
 conversation or insert an inactivity-resumption marker. The transcript retains a
 standalone **Scheduled wake-up** item even if the agent sends no answer.
 
+A wake-up may end silently on the same terms as a process-job completion wake.
+Its prompt offers `FinishSilently({})` and, when that tool is unavailable, an
+exact `NOTHING_TO_REPORT` reply; an empty final answer is a failure. Agents do
+not yet admit `FinishSilently` on scheduled wake-ups, so silence currently uses
+the sentinel. A host-certified silent turn, or a final reply that is exactly the sentinel, is
+stored without answer text and creates no response push, leaving only the
+**Scheduled wake-up** item. Narrated sentinels, attachments, MCP apps, restart
+proposals, reply options and reply failures stay visible, and an operator
+message steered into the running wake (pending, applied or uncertain) makes the
+reply visible. Ordinary chat turns are never silenced.
+
 The composer’s ↵ control chooses a device-local, persisted Enter preference:
 Enter sends with Shift+Enter for a newline, or Enter inserts a newline with
 Cmd/Ctrl+Enter to send. The default is newline on every device; only an explicit choice enables
@@ -178,22 +509,20 @@ The hint stays visible on phones as well as desktops. Escape dismisses input
 suggestions without stopping a run; use Stop response (or `/stop`) deliberately.
 Mid-turn plain-text sends use the active turn’s live-input admission path.
 
-On iPhone and iPad the installed console paints the band behind the status bar
-itself (`apple-mobile-web-app-status-bar-style: black-translucent`). A fixed,
-full-width, header-coloured band covers the safe-area inset: WebKit's
-`LocalFrameView::fixedContainerEdges` probes the top midpoint at y=4 for a
-fixed/sticky box spanning at least 90% of the viewport. Recognising this edge
-hides the installed console's soft scroll-edge blur (or colours the hard pocket
-on iPad), without covering header content or using layout space. On a full-screen
-installed iPad with a nonzero top inset, the Dashboard, Project and conversation
-headers add up to 40px of top clearance so their content sits below the iPadOS 27
-hard pocket's measured ~64pt blur; the error toast clears it too. iPhone, browser
-tabs and inset-zero Stage Manager windows keep their original layout. The band
-follows the active theme instead of a system strip whose colour iOS samples
-once and caches until relaunch. iOS reads the status-bar style when the app is
-added to the Home Screen: an older install must be removed and added again.
-Status-bar glyph contrast follows the system appearance, which the console’s
-light and dark themes follow as well.
+On iPhone and iPad the installed console uses an opaque system status bar
+(`apple-mobile-web-app-status-bar-style: default`) and starts the web view below
+it, rather than placing headers behind the iOS/iPadOS 27 hard scroll-edge blur.
+A fixed, full-width, opaque header-coloured top edge (at least 6px in standalone
+mode) drives WebKit's colour extension without extra header clearance. Headers
+still respect any reported safe-area inset for browser tabs and older installs.
+
+**Existing iOS/iPadOS Home Screen installs must be removed and added again** to
+adopt this status-bar mode: updating the service worker or reloading is not
+enough (WebKit 316008). The system band's colour may be sampled and cached until
+relaunch (WebKit 301994), so a live theme change is not guaranteed to recolour
+that system-owned area. Status-bar glyph contrast follows system appearance.
+Stage Manager window controls and theme switching still need physical-device
+validation; the console does not guess a window-controls exclusion zone.
 
 Cancellation requests accept an optional `origin` (`user-stop`,
 `client-disconnect`, `client-reconnect`, `service-shutdown`, or `api`) on
@@ -269,10 +598,12 @@ Private IP literals, localhost, the machine hostname, and its exact `.local`
 name are accepted as browser hosts. Set `MONO_AGENT_WEB_ALLOWED_HOSTS` to a
 comma-separated list of any additional exact DNS names (for example the node's
 Tailscale DNS name); suffix wildcards are intentionally not trusted. When a
-managed agent protects its loopback operator endpoint, discovery prefers
+legacy agent protects its loopback operator endpoint, discovery prefers
 `MONO_AGENT_TUI_API_KEY` from that agent's attested, owner-owned dotenv file,
 then its config `tui.apiKey`. Only agents publishing neither key use the
-console process's ambient `MONO_AGENT_TUI_API_KEY` as a shared-key fallback.
+console process's ambient `MONO_AGENT_TUI_API_KEY` as a shared-key fallback. This extracts only the legacy key, never other dotenv
+values. Current agents ignore it; remove extraction/header forwarding after one
+published release.
 
 One Dashboard is the console's whole navigation surface: a fixed 340-pixel left
 column on desktop, and the entrance screen on narrow touch screens. Its header
@@ -408,7 +739,18 @@ transcript shows a transient running divider and then the persisted result.
 The console allows up to 15 minutes for the agent's response; when it cannot
 confirm an outcome it persists a failed-status marker explicitly labeled
 **outcome unknown** (a late commit may have succeeded), while an explicit agent
-failure is labeled failed. Neither marker is an in-progress state.
+failure is labeled failed. Failure markers include an allow-listed reason (for
+example, provider overloaded, cancelled, authentication, or insufficient summary
+headroom) and the HTTP status when available, never provider error prose.
+Automatic markers also explain known skips, such as a recent failed attempt or
+a historical preservation refusal. An unrecognized reason leaves a neutral
+skipped or failed marker with no diagnostic. Benign automatic skips that did
+not invoke a provider (for example, nothing to compact) do not add transcript
+markers; manual outcomes and actionable automatic failures or refusals remain
+visible.
+Scheduled **Compact conversation first** uses the same diagnostics. The explicit
+15-minute deadline, not the HTTP client's shorter idle-header timer, bounds the
+request. Neither marker is an in-progress state.
 Structured reasoning, routine tools, and process-job lifecycle evidence share
 the stream-aware Activity disclosure, which collapses at every terminal
 message state without reordering answer parts. Receipt-bearing job launches fold their launch call into one start row,
@@ -490,8 +832,7 @@ cannot drain safely within two seconds reports `replacement_timeout`. Secret
 input is cleared before submission. The web
 server requires exact origin, proxies through the agent's ordinary operator
 connection, marks responses no-store, and never reads the Pi auth path. The
-operator request is keyless when that agent has no API key and uses its bearer
-when it does. Auth state is component/agent memory only—not SQLite, thread
+operator request is keyless on current agents. Auth state is component/agent memory only—not SQLite, thread
 history, browser storage, or run artifacts. The console remains a
 trusted-network single-user surface, not a per-human authenticated application.
 
@@ -707,6 +1048,12 @@ Web turns can use the app-owned console tools described in
 woken by a background process job advertise the same capability;
 cron and webhook channels do not.
 
+The separately opted-in `ReadConversation` tool is only for verified live owner
+web turns. It reads settled user and assistant prose (including wake replies)
+from another ordinary chat of the same agent, including archived chats, in
+bounded pages. This does not mark the target read or expose raw non-prose parts.
+See [reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 Schema 38 adds channel conversations for
 [Telegram forum topics as projects](../../docs/channels/telegram.md#forum-topics-as-projects):
 the owning agent process reports what it observed over the owner-private
@@ -770,7 +1117,7 @@ non-v1 text remains ordinary text.
 
 The web HTTP config-view, run-now, and effective-enabled proxies remain available
 for operator clients. Mutations still require same-origin requests, source-qualified
-routing, an operator API key, explicit agent-side opt-in, an idempotency key, and
+routing, explicit agent-side opt-in, an idempotency key, and
 agent-issued confirmation. Runtime enable state, run history, action audit, and
 idempotency are agent-owned; web SQLite is a reconnect/refresh projection.
 
@@ -830,17 +1177,18 @@ id or raw generation is in the browser DTO. A used proposal carries only the
 **web** operation id so progress survives a reload. Active conversation counts
 are approximate warnings and never admission gates. The console does not add
 human login: its existing trusted-network/OS boundary and browser exact-origin
-checks still apply; web sends the discovered operator bearer to the agent.
+checks still apply.
 
 ### Non-blocking quick replies
 
 Assistant `reply_options` parts persist in existing message JSON without a new
 table or migration. The webapp renders a compact wrapping chip row directly
-below the final answer. Clicking a label uses the normal user-message send
-path in that conversation; transcript state disables old choices after any
-later user message or while a turn runs, with a local double-click guard.
-Web-bound background/job wakes retain the part. Choices survive reload and
-other devices; no separate durable click state or cross-device lock is added.
+below the final answer. Clicking a choice appends its label to the composer
+on a new line if there is already text. The operator can combine or edit
+choices before sending a message. Choices are disabled until the answer is
+settled, after any later user message, or when the conversation is no longer
+selected. Web-bound background/job wakes retain the part. Choices survive
+reload and other devices; drafts stay local to the browser.
 The app-owned `SuggestReplies` tool validates 2–8 distinct trimmed single-line
 labels (1–75 characters), obeys tool policy, and never blocks the current run.
 
@@ -919,6 +1267,16 @@ normal run accounting already includes summary spend.
 
 
 Agent settings uses the compact project/tag sheet layout and shows core subscription meters beneath matching Claude, Codex, OpenCode Go and GitHub Copilot auth rows. Only providers activated by this agent’s effective model references appear; credentials alone do not activate providers. When Provider authentication is supported, unmatched usage rows are not rendered, even while auth status is loading. Operators advertising usage without authentication render their scoped snapshot as meter-only cards, without auth badges or controls. Paid Copilot shows Credits; free shows Chat/Completions. Pin/close controls match the dashboard’s 36×36px/10px-radius geometry on desktop and coarse touch; provider text actions remain 10px/28px. The live-only `supportsProviderUsage` capability enables an independent no-store `/api/v1/agents/:id/provider-usage` proxy, with connection-generation fencing. The web host never reads the Pi store; the agent shares its five-minute cache with the read-only `ProviderUsage` tool. An additive live `supportsProviderUsageRefresh` capability exposes the compact **Refresh usage** text button next to **Check access**. Its exact-origin, no-store `POST /api/v1/agents/:id/provider-usage/refresh` awaits fresh account-usage data, bypassing successful cache freshness but not backoff. Pending/failure feedback retains usable meters and actual fetch timestamps; late responses are fenced to the sheet owner. Refresh usage supplies passive **Credential OK** evidence only for agent-owned Pi credentials, never inference proof; Copilot local fallback tokens add no auth evidence. Check access probes configured authentication providers. Older agents retain cached reads without the manual control.
+
+### Conversation PDF source map
+
+`store.ts#pdfMessages` reads a bounded complete durable transcript;
+`pdf-model.ts` is the messages-only allowlist and resource policy;
+`service.ts#exportPdf` owns media admission and attachment membership;
+`pdf-worker-client.ts` / `pdf-render-worker.ts` isolate deadline-limited layout;
+`pdf-renderer.ts` maps Markdown to PDFKit. The HTTP route and headers stay in
+`server.ts`. Browser binary download lives in `webapp/src/api.ts`, with the shared
+menu in `Chat.tsx` and persistent feedback in `PdfExport.tsx`.
 
 ### Silent cron history
 
@@ -1015,6 +1373,7 @@ id discovery no longer reports, are left alone.
 
 ### Package structure
 
+- `src/voice-config.ts`, `transcription.ts`, `voice-upload.ts`: server-only opt-in validation and bounded raw-audio admission/transcription (recorded attachments use ordinary uploads).
 - `src/api-contract.ts`: HTTP body/query wrapper DTOs referencing the domain contracts.
 - `scripts/contract/`: explicit route descriptors and fictional fixture inputs.
 - `scripts/generate-api-contract.mjs`: deterministic JSON Schema/manifest/fixture generation and drift checks.
@@ -1026,11 +1385,16 @@ id discovery no longer reports, are left alone.
 | [`service.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/service.ts) | Application lifecycle for discovery, threads, turns, agent-authored automatic titles, live-input delivery/fallback, attachments, `AskUser` snapshots/submission, provider-auth connection-generation guarding, cancellation, notifications, and invalidation. |
 | [`store.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/store.ts) | Owner-private SQLite schema and transactional persistence, including race-safe automatic-title updates that never overwrite a user rename, and a bounded per-message LRU for on-demand full-thread usage accounting. |
 | [`message-cost.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/message-cost.ts) and [`thread-usage.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/thread-usage.ts) | Browser-safe per-message token/cost rollup and conversation-wide sum, with synchronous delegation as a subset and detached spend added once. |
-| [`operator-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/operator-client.ts) | Structured turn streaming, info/capabilities, live-input settlement, pending/submitted `AskUser`, cancellation, durable history append, conditionally bearer-authenticated provider-auth, and owner-authenticated process-job requests over the operator protocol. |
+| [`operator-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/operator-client.ts) | Structured turn streaming, info/capabilities, live-input settlement, pending/submitted `AskUser`, cancellation, durable history append, keyless provider-auth, and owner-authenticated process-job requests over the operator protocol. |
 | [`notification-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-client.ts) and [`notification-ingress.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-ingress.ts) | Bounded, authenticated cron/webhook delivery and source/thread-bound process-job cards. |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |
 
 ## Public API
+
+`WebVoiceConfig` is the server-only `CreateWebServiceOptions.voice` embedding
+override (`false` disables file configuration). The browser API exposes only
+capability limits and the transcription result; endpoint/model selection stays
+on the server. See [voice messages](#voice-messages-opt-in).
 
 Recovery-aware process-job notifications optionally carry private v1
 `wakeRecovery` metadata through the existing bearer-authenticated ingress. A
@@ -1182,6 +1546,12 @@ WebAgentsChangedPayload
 WebAttachment
 WebBootstrap
 WebBootstrapScope
+WebCapabilityActionInput
+WebCapabilityActionPreview
+WebCapabilityActionSaveInput
+WebCapabilityActionSaved
+WebCapabilityActionsSnapshot
+WebCapabilitySetupSnapshot
 WebConsoleError
 WebConsoleIdentity
 WebConsoleToolScope
@@ -1197,6 +1567,10 @@ WebExternalConversationChannel
 WebExternalConversationState
 WebExternalObservationInput
 WebExternalTurn
+WebHostUpdate
+WebHostUpdateAdapter
+WebHostUpdateError
+WebHostUpdateStatus
 WebJobActivity
 WebLiveInputReceipt
 WebMessage
@@ -1247,6 +1621,7 @@ WebThreadUsage
 WebTypedEvent
 WebUsageSlice
 WebUsageTokens
+WebVoiceConfig
 WebWakeSchedule
 WebWakeScheduleDefinition
 beginWebExternalTurn
@@ -1366,7 +1741,8 @@ race.
 
 The server depends only on the `core` `@mono-agent/contracts` and
 `@mono-agent/config` packages, the `observability` trace-source registry, and
-Express. Its Node-side clients use `@mono-agent/channel-operator/client` for
+Express, plus PDFKit and unified/remark for server-side conversation PDF exports.
+Its Node-side clients use `@mono-agent/channel-operator/client` for
 bounded NDJSON decoding and long-lived turn and host-wake fetch mechanics;
 authentication, loopback policy, and lifecycle ownership remain in web.
 Its compiled browser bundle additionally contains the production graph
@@ -1397,6 +1773,36 @@ import another operator surface or start the operator adapter server.
 
 ## Verification
 
+After the dependency-closure build, prove PDF download against an isolated built
+service/worker with fictional durable history (no provider calls or owner state):
+
+```bash
+pnpm --filter @mono-agent/web... run build
+pnpm --filter @mono-agent/web run smoke:pdf
+```
+
+The smoke checks a real PDF response, download headers, 110 durable messages and
+independently extracted Polish/German text. PDF renderer/filter and route tests
+live in `src/__tests__/pdf-export.test.ts` and `pdf-route.test.ts`; Chat's unit and
+browser suites cover the menu, progress, errors and the iOS fresh-gesture fallback.
+Set `PDF_EXPORT_ARTIFACTS=<ignored absolute directory>` for the backend PDF tests
+and `VITE_PDF_EXPORT_SHOTS=<ignored absolute directory>` for Chat browser tests to
+save fictional PDFs/page renders and desktop/mobile feedback screenshots.
+
+
+After building the web package, opt into the production-CSP playback regression:
+
+```bash
+pnpm --filter @mono-agent/web... run build
+VITE_SERVER_PLAYBACK=1 pnpm --dir packages/web/webapp run test:browser src/VoiceConversation.browser.test.tsx
+```
+
+This starts an isolated automated server using the built app and real security
+headers. Synthetic API data and native Chromium synthetic-microphone WebM/Opus
+bytes exercise actual blob playback and 44px touch controls, without media mocks.
+The ordinary standalone browser lane skips only this build-dependent regression;
+its layout, composer and recording coverage remains independent of server builds.
+
 `pnpm --filter @mono-agent/web run generate:api-contract` refreshes the four
 committed JSON artifacts. `check:api-contract` validates fixtures and rejects
 stale output; it runs before package tests, including root recursive CI tests.
@@ -1422,6 +1828,55 @@ then runs focused unit checks, typecheck, production build and the full browser
 suite. It copies the canonical contract source and the existing pure web helpers,
 not a contracts package install or dist tree. Normal local browser tests still use
 `pnpm --dir packages/web/webapp run test:browser`.
+
+### Tablet layout coverage
+
+On touch devices at normal zoom, a keyboard-reduced or panned visual viewport
+pins the shell and input overlays to its height and top offset. Mobile chat
+inherits that box; no keyboard-height subtraction is applied a second time.
+Document scrolling remains browser-owned: the tracker only follows the reported
+visual viewport, without scroll resets that could undo WebKit's keyboard pan.
+Without the keyboard (or during pinch zoom), the existing `100dvh` layout stays
+browser-owned. `visual-viewport.test.ts` covers activation/cleanup;
+`Dashboard.browser.test.tsx` checks synthetic keyboard geometry on tablet and
+phone widths. Set `VITE_KEYBOARD_SHOTS=<absolute dir>` for labeled synthetic
+Chromium screenshots; these do not prove iPadOS keyboard/panning behavior.
+
+Screens wider than 560 CSS pixels with a coarse pointer or no hover (touch
+tablets, including no-hover devices without a coarse pointer) keep 44px primary
+navigation/composer targets and omit the keyboard-shortcut hint. Outlined filter
+chips keep their compact 26px pill and extend only an invisible tap band to 44px. The existing navigation remains full-width
+push/pop through 900px, with a persistent 340px sidebar above that breakpoint;
+phone and fine-pointer desktop spacing is unchanged. Header top padding respects the shared
+status-bar inset independently of tablet spacing; no extra clearance is added.
+
+`Dashboard.browser.test.tsx` runs in both fine-pointer and touch Chromium contexts,
+including 744×1133, 1133×744 and 600×900 layouts, plus a 600px-tall resize and a
+500px-wide window. Set `VITE_IPAD_MINI_SHOTS=<absolute dir>` to capture synthetic
+light/dark dashboard/navigation and conversation/composer screenshots. These
+forced-standalone, zero-inset browser fixtures do not reproduce installed iPadOS system chrome,
+window controls or the on-screen keyboard.
+
+### Synthetic voice round trip
+
+After the dependency-closure build, capture a synthetic Chromium microphone
+recording and optional screenshots through the ordinary automated browser suite:
+
+```sh
+VITE_VOICE_SHOTS="$PWD/output/voice" \
+  pnpm --dir packages/web/webapp exec vitest run --config vitest.browser.config.ts \
+  src/VoiceConversation.browser.test.tsx
+node packages/web/scripts/smoke-voice.mjs
+```
+
+The smoke imports built `dist`, uses isolated temporary state and loopback fixture
+transcription/operator HTTP servers, and checks exactly one ordinary request and
+reply through duplicate receipt recovery. Provider failure, timeout and cancel
+create zero additional requests. Audio and a text file use normal staged upload,
+removal and committed retention; retained audio remains downloadable after the
+temporary test service is reopened, with forced-download/nosniff headers. Fixtures prove
+transport/lifecycle, not physical devices or real-provider accuracy. WebKit's
+states are deterministic fixtures; real recording is exercised only in Chromium.
 
 ### Console Storybook
 

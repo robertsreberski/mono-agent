@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { ToolHistoryWriter } from "../../../dist/tool-history/writer.js";
 import { createDurableHistoryStore } from "../../../dist/history/canonical/store.js";
 import { DatabaseSync } from "node:sqlite";
@@ -16,13 +17,11 @@ const fence = await turn.withContinuityOwner(async ownerToken => {
   return await writer.mutateUpkeep({ kind: "claim", expected, ownerToken });
 });
 const reservation = { databaseId: fence.databaseId, ...scope, incarnation: fence.incarnation, fence: fence.fence, ownerToken: fence.ownerToken,
-  operationId: `operation-${phase}`, runId: "origin-run", recorderNamespace: "fictional-recorder", model: "fictional:base", manifest: "a".repeat(64), parent: null,
+  operationId: `operation-${phase}`, runId: "origin-run", recorderNamespace: resolve("/fictional-recorder"), model: "fictional:base", manifest: "a".repeat(64), parent: null,
   budget: fence.bootstrap ? "bootstrap" : "incremental" };
 let fetches = 0;
 globalThis.fetch = async () => { fetches++; return new Response("{}"); };
 if (phase === "recover") {
-  const db = new DatabaseSync(join(root, "tool-history", "tool-lifecycles.sqlite"), { readOnly: true });
-  const rows = db.prepare("SELECT reservation,state,outcome FROM continuity_upkeep_operations").all(); db.close();
   let bootstrapRejected = false, incrementalRejected = false;
   if (!fence.bootstrap) {
     try { await writer.mutateUpkeep({ kind: "reserve", reservation: { ...reservation, budget: "bootstrap", model: "fictional:changed-model", manifest: "b".repeat(64) } }); }
@@ -30,8 +29,14 @@ if (phase === "recover") {
     try { await writer.mutateUpkeep({ kind: "reserve", reservation: { ...reservation, budget: "incremental", model: "fictional:changed-model", manifest: "c".repeat(64) } }); }
     catch { incrementalRejected = true; }
   }
+  // Inspect the durable recovery result after the worker has stopped. Closing
+  // a second SQLite connection while its exporter writes can itself hit BUSY.
+  await writer.close();
+  const db = new DatabaseSync(join(root, "tool-history", "tool-lifecycles.sqlite"), { readOnly: true });
+  let rows;
+  try { rows = db.prepare("SELECT reservation,state,outcome FROM continuity_upkeep_operations").all(); } finally { db.close(); }
   process.send({ phase, bootstrap: fence.bootstrap, bootstrapRejected, incrementalRejected, fetches, rows });
-  await writer.close(); await turn.abort(); process.exit(0);
+  await turn.abort(); process.exit(0);
 }
 await turn.withContinuityOwner(async () => await writer.mutateUpkeep({ kind: "reserve", reservation }));
 if (phase !== "reserved") {

@@ -8,7 +8,7 @@ import { LAUNCHD_LOG_MAX_BYTES } from "../service/launchd/launchd-logs.js";
 import { execFile } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { describe, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import { listTraceSources, registerTraceSource } from "@mono-agent/observability";
 import type { RecordedRunListItem, TraceSourceListItem } from "@mono-agent/observability";
 
-import { ensureBackgroundReady, forceRestartBackground, maintainLaunchdController, unattendedLogDeps, restartBackground, startBackground, stopBackground, tailLogs } from "../service/background/background.js";
+import { pollInstanceReady, ensureBackgroundReady, forceRestartBackground, maintainLaunchdController, unattendedLogDeps, restartBackground, startBackground, stopBackground, tailLogs } from "../service/background/background.js";
 import { canonicalBackgroundConfigPath, managedLaunchdLogMaintenanceEnvironment, resolveInstanceTarget } from "../service/background/target.js";
 import { defaultBackgroundDeps } from "../service/background/deps.js";
 import { statusBackground } from "../service/background/status.js";
@@ -33,12 +33,15 @@ import { recordManagedSnapshotRefusal } from "../cli/commands/cli-background-com
 import type { LaunchctlRunner } from "../service/launchd/launchd.js";
 import type { ProcessIncarnation } from "@mono-agent/conversation/process-incarnation";
 import type { OwnerPrivateLock } from "../durable-state/owner-private-lock.js";
-import { readLaunchdSnapshotRefusal, clearLaunchdSnapshotRefusal } from "../service/launchd/launchd-snapshot-refusal.js";
+import { readLaunchdStartupRefusal, clearLaunchdSnapshotRefusal, writeLaunchdStartupRefusal } from "../service/launchd/launchd-snapshot-refusal.js";
 import {
   readLaunchdLogMonitorStatus,
   removeLaunchdLogMonitorStatus,
   writeLaunchdLogMonitorStatus,
 } from "../service/launchd/launchd-log-monitor-status.js";
+
+import { inspectMaintenanceSource } from "../service/update/maintenance-source.js";
+import { checkoutBlockers, updateMaintenanceFixture } from "./fixtures/update-maintenance-source-fixture.js";
 
 const POLL = { timeoutMs: 5_000, intervalMs: 100 };
 const CLOCK_START = 1_000_000;
@@ -375,6 +378,8 @@ function makeHarness(opts: {
       installRoot: "/home/u/.mono-agent/runtimes/agent-app/verified",
       packageVersion: "0.8.0",
       cliSha256: "a".repeat(64),
+      sourceClosureSha256: "a".repeat(64),
+      nodeAbi: process.versions.modules,
       provenanceDetail: "verified runtime",
     })),
     ...(opts.resolveManagedRuntimePackages === undefined
@@ -1688,6 +1693,100 @@ describe("LaunchAgent private filesystem boundary", () => {
 });
 
 describe("maintainLaunchdController", () => {
+  const recoveryKinds = ["unhealthy worker", "snapshot drift", "definition drift", "runtime upgrade"] as const;
+  const checkoutStates = ["complete dirty build", ...checkoutBlockers, "marker replaced during staging",
+    "lock appears during staging", "hold appears during staging", "staging failed with changed fingerprint",
+    "staging failed with unchanged fingerprint", "identity inspection failed", "npm controller"] as const;
+  it.each(checkoutStates.flatMap((checkoutState) => recoveryKinds.map((reason) => [checkoutState, reason] as const)))(
+    "%s: %s uses the proven runtime and preserves the expected exit code",
+    async (checkoutState, reason) => {
+      const f = await updateMaintenanceFixture();
+      try {
+        const initialBlocker = checkoutBlockers.find((blocker) => blocker === checkoutState);
+        if (initialBlocker !== undefined) await f.block(initialBlocker);
+        const controllerCli = checkoutState === "npm controller"
+          ? join(f.home, "node_modules", "@mono-agent", "app", "dist", "cli.js") : f.cliPath;
+        if (checkoutState === "npm controller") {
+          await mkdir(dirname(controllerCli), { recursive: true });
+          await writeFile(controllerCli, "// installed controller\n");
+          await f.writeHold(); // npm adoption ignores the hold for a source checkout.
+        }
+        const source = await inspectMaintenanceSource(controllerCli, f.home);
+        const privateCliPath = "/home/example/runtimes/helper/dist/cli.js";
+        const original = makeTarget({ cliPath: source.kind === "unavailable" ? privateCliPath : source.cliPath,
+          controllerCliPath: controllerCli });
+        const target = reason === "definition drift" ? { ...original, environment: { ...original.environment, PATH: "/usr/bin:/bin:/fixture" } } : original;
+        const prior = reason === "snapshot drift" ? makeSnapshot(original, "prior") : original.expectedSnapshot!;
+        const { runner, calls } = makeRunner({ loaded: true, initialPid: 4321, bootstrapPid: 5432,
+          maintenanceLoaded: true, maintenancePid: process.pid, mainPrintOutput: managedLaunchctlPrint(original, { snapshot: prior }) });
+        const stage = vi.fn<BackgroundDeps["ensureManagedRuntime"]>(async ({ currentCliPath, nodePath }) => {
+          const isSource = currentCliPath === controllerCli;
+          if (isSource) {
+            if (checkoutState === "marker replaced during staging" || checkoutState === "staging failed with changed fingerprint") {
+              await f.writeMarker("2030-01-02T00:00:01.000Z");
+            }
+            if (checkoutState === "lock appears during staging") await f.block("build lock");
+            if (checkoutState === "hold appears during staging") await f.writeHold();
+            if (checkoutState.startsWith("staging failed")) throw new Error("fixture staging failure");
+          }
+          return {
+            cliPath: isSource ? "/home/example/runtimes/source/dist/cli.js" : privateCliPath,
+            installRoot: "/home/example/runtimes/selected", nodePath, packageVersion: "0.8.1", cliSha256: "b".repeat(64),
+            nodeAbi: "137", verificationMode: "installed", launchProof: isSource ? "source-proof" : "private-proof",
+          };
+        });
+        const inspect = vi.fn(async () => {
+          if (checkoutState === "identity inspection failed") throw new Error("fixture identity read failure");
+          return { packageVersion: "0.8.1", cliSha256: "b".repeat(64) };
+        });
+        const harness = makeHarness({ runner, currentPid: () => process.pid, inspectManagedRuntimeSourceIdentity: inspect, ensureManagedRuntime: stage,
+          list: listReturning(() => calls.some((call) => call[0] === "bootstrap") ? [makeSource(target, { pid: 5432 })] : [
+            makeSource(original, { pid: 4321, ...(reason === "unhealthy worker" ? { health: "stale" } : {}), metadata: { backgroundSnapshot: prior } }),
+          ]),
+        });
+        const allowUnattendedStop = vi.fn<NonNullable<BackgroundDeps["allowUnattendedStop"]>>(async () => true);
+        const stableFailure = checkoutState === "staging failed with unchanged fingerprint";
+        expect(await maintainLaunchdController(target, { ...harness.deps, allowUnattendedStop }, {
+          sourceAvailable: source.kind !== "unavailable",
+          ...(source.kind === "checkout" ? { checkoutSource: { ...source, privateCliPath } } : {}),
+          controlPoll: POLL, readinessPoll: POLL,
+        }), harness.err.join(" ")).toBe(stableFailure ? 1 : 0);
+        const staged = stage.mock.calls.map(([input]) => input.currentCliPath);
+        const adoptsSource = checkoutState === "complete dirty build" || checkoutState === "npm controller";
+        const stagedSource = initialBlocker === undefined && checkoutState !== "identity inspection failed";
+        const repairs = reason !== "runtime upgrade";
+        expect(staged).toEqual(adoptsSource ? [controllerCli] : [
+          ...(stagedSource ? [controllerCli] : []), ...(repairs && !stableFailure ? [privateCliPath] : []),
+        ]);
+        if (initialBlocker !== undefined) expect(inspect).not.toHaveBeenCalled();
+        const activityReasons = allowUnattendedStop.mock.calls.flatMap(([, request]) => request.reasons);
+        expect(activityReasons.includes("runtime-upgrade")).toBe(adoptsSource);
+        if (adoptsSource || (repairs && !stableFailure)) {
+          expect(harness.written[0]?.data).toContain(adoptsSource ? "source-proof" : "private-proof");
+          expect(harness.written[1]?.data).toContain(controllerCli);
+        } else {
+          expect(harness.written).toEqual([]);
+          expect(calls.some(([verb]) => verb === "bootout" || verb === "bootstrap")).toBe(false);
+          expect(runner.isAlive(4321)).toBe(true);
+        }
+        const skipLines = harness.err.filter((line) => line.includes("did not use checkout source"));
+        const skipReason = checkoutState === "identity inspection failed" ? "checkout identity unreadable"
+          : checkoutState === "lock appears during staging" ? "build lock present"
+            : checkoutState === "hold appears during staging" ? "update hold present"
+              : checkoutState === "marker replaced during staging" || checkoutState === "staging failed with changed fingerprint"
+                ? "checkout changed during staging" : undefined;
+        expect(skipLines).toHaveLength(skipReason === undefined ? 0 : 1);
+        if (skipReason !== undefined) expect(skipLines[0]).toContain(`${skipReason}.`);
+        if (stableFailure) expect(harness.err.join(" ")).toContain("fixture staging failure");
+        if (checkoutState === "build lock" || checkoutState === "lock appears during staging") {
+          expect((await lstat(f.lockPath)).isSymbolicLink()).toBe(true);
+        } else await expect(lstat(f.lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await f.cleanup();
+      }
+    },
+  );
+
   it("treats a console-approved effective snapshot as healthy despite unchanged loaded argv", async () => {
     const target = makeTarget();
     const anchor = makeSnapshot(target, "original");
@@ -1825,6 +1924,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -1910,6 +2011,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2005,6 +2108,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2084,6 +2189,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/old",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "old runtime",
       }),
     });
@@ -2149,6 +2256,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/current",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "current runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2191,6 +2300,8 @@ describe("maintainLaunchdController", () => {
         installRoot: "/home/u/.mono-agent/runtimes/agent-app/current",
         packageVersion: "0.13.0",
         cliSha256: "a".repeat(64),
+        sourceClosureSha256: "a".repeat(64),
+        nodeAbi: process.versions.modules,
         provenanceDetail: "current runtime",
       }),
       ensureManagedRuntime: async (input) => {
@@ -2214,7 +2325,6 @@ describe("maintainLaunchdController", () => {
       readinessPoll: POLL,
     })).toBe(0);
     expect(installationInput).toBe(helperCli);
-    expect(harness.err.join(" ")).toContain("without claiming an upgrade");
     expect(harness.written[1]?.data).toContain(`<string>${originalControllerCli}</string>`);
     expect(runner.isLoaded(target.label)).toBe(true);
   });
@@ -3080,6 +3190,30 @@ describe("stopBackground", () => {
 });
 
 describe("statusBackground", () => {
+  it("never reports a refused cooldown PID as running even with a matching cached healthy manifest", async () => {
+    const home = await mkdtemp(join(tmpdir(), "runtime-refusal-status-"));
+    try {
+      const target = makeTarget({ paths: { ...makeTarget().paths, logDir: join(home, "logs") } });
+      const { runner } = makeRunner({ loaded: true, initialPid: 4321 });
+      const harness = makeHarness({ runner, list: listReturning(() => [makeSource(target, { pid: 4321 })]), isAlive: () => true });
+      await writeLaunchdStartupRefusal(target.label, target.paths, "runtime-proof-refused");
+      expect(await statusBackground(target, harness.deps, { json: true })).toBe(1);
+      const result = JSON.parse(harness.out.join(""));
+      expect(result).toMatchObject({
+        ok: false,
+        startupFailure: { reason: "runtime-proof-refused", message: expect.stringContaining("mono-agent restart --config") },
+        instance: { health: "stopped", status: "stopped", pid: null },
+      });
+      expect(result.instance).not.toHaveProperty("transports");
+      expect(await pollInstanceReady(target, harness.deps, { sinceMs: 0, timeoutMs: 0, intervalMs: 100 })).toBeUndefined();
+      harness.out.length = 0;
+      expect(await statusBackground(target, harness.deps)).toBe(1);
+      expect(harness.out.join("")).toContain("refused its finalized runtime proof");
+      await clearLaunchdSnapshotRefusal(target.label, target.paths);
+      expect(await pollInstanceReady(target, harness.deps, { sinceMs: 0, timeoutMs: 0, intervalMs: 100 })).toBeDefined();
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
   it("shows an offline launchd snapshot refusal in text and JSON until approved startup clears it", async () => {
     const home = await mkdtemp(join(tmpdir(), "snapshot-refusal-status-"));
     try {
@@ -3087,14 +3221,14 @@ describe("statusBackground", () => {
       const { runner } = makeRunner({ loaded: false });
       const harness = makeHarness({ runner, list: listReturning(() => []), isAlive: () => false });
       await recordManagedSnapshotRefusal(target.configPath, target.paths);
-      expect(await readLaunchdSnapshotRefusal(target.label, target.paths)).toBe(true);
+      expect(await readLaunchdStartupRefusal(target.label, target.paths)).toBe("snapshot-refused");
       expect(await statusBackground(target, harness.deps, { json: true })).toBe(1);
       expect(JSON.parse(harness.out.join(""))).toMatchObject({ ok: false, startupFailure: { reason: "snapshot-refused" } });
       harness.out.length = 0;
       expect(await statusBackground(target, harness.deps)).toBe(1);
       expect(harness.out.join("")).toContain("mono-agent restart");
       await clearLaunchdSnapshotRefusal(target.label, target.paths);
-      expect(await readLaunchdSnapshotRefusal(target.label, target.paths)).toBe(false);
+      expect(await readLaunchdStartupRefusal(target.label, target.paths)).toBeUndefined();
       harness.out.length = 0;
       await statusBackground(target, harness.deps, { json: true });
       expect(JSON.parse(harness.out.join(""))).not.toHaveProperty("startupFailure");
@@ -3704,6 +3838,8 @@ describe("unattended maintenance activity protection", () => {
     expect(gate.status()?.lastDecision?.reasons).toContain(drift === "runtime" ? "runtime-upgrade" : drift === "snapshot" ? "snapshot-drift" : "definition-drift");
     expect(calls.some((call) => call[0] === "bootout" || call[0] === "bootstrap")).toBe(false);
     expect(harness.written).toEqual([]);
+    expect(runner.isLoaded("com.mono-agent-maintenance.demo-0a1b2c3d")).toBe(true);
+    expect(runner.isAlive(process.pid)).toBe(true);
   });
 
   it("a live but unready worker recovers immediately even with unknown activity", async () => {
