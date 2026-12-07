@@ -1,8 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { mkdtemp, open, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -11,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   assertPiOAuthLoginPersistenceSupported,
+  createTerminalIo,
   runPiOAuthLogin,
 } from "../providers/pi-oauth-login.js";
 
@@ -18,6 +21,7 @@ const dirs: string[] = [];
 const execFileAsync = promisify(execFile);
 const wrongStateFixtureReportPrefix = "mono-agent-pi-oauth-wrong-state:";
 const wrongStateFixture = fileURLToPath(new URL("./fixtures/pi-oauth-wrong-state.mjs", import.meta.url));
+const entryFixture = fileURLToPath(new URL("./fixtures/pi-oauth-login-entry.ts", import.meta.url));
 
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -122,6 +126,34 @@ describe("Pi OAuth terminal wrapper", () => {
     expect(output.join("")).toContain("Fictional instructions\n\n");
     expect(output.join("")).toContain("Enter code: FAKE-CODE\n\n");
     expect(output.join("")).toContain("Fictional progress\n");
+  });
+
+  it.skipIf(process.platform === "win32")("shows the provider's own copy-code prompt and keeps the callback wording for browser races", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-manual-"));
+    dirs.push(dir);
+    const questions: string[] = [];
+    const login: typeof loginPiOAuth = async (_providerId, callbacks) => {
+      await callbacks.onManualCodeInput?.({
+        message: "Paste the code Anthropic shows after you sign in:",
+        placeholder: "code#state",
+      });
+      await callbacks.onManualCodeInput?.({
+        message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
+        placeholder: "http://localhost:53692/callback",
+      });
+      return { access: "fake-access", refresh: "fake-refresh", expires: 4_200_000_000_000 };
+    };
+
+    await runPiOAuthLogin("anthropic", {
+      authPath: join(dir, "auth.json"), login,
+      io: { ask: async (question) => { questions.push(question); return "fictional"; }, write: vi.fn() },
+    });
+
+    expect(questions).toEqual([
+      "Paste the code Anthropic shows after you sign in:\n> ",
+      expect.stringMatching(/OAuth state will be validated\), or wait for the localhost callback:\n> $/u),
+    ]);
+    expect(questions[0]).not.toMatch(/localhost/u);
   });
 
   it("keeps Anthropic's shipped code/state validation when its fixed callback port is occupied", async () => {
@@ -293,6 +325,129 @@ describe("Pi OAuth terminal wrapper", () => {
     expect((await stat(authPath)).mode & 0o777).toBe(0o600);
   });
 });
+
+describe("Pi OAuth helper process lifecycle", () => {
+  it.skipIf(process.platform === "win32")("exits once login settles even while an idle callback connection stays open", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
+    dirs.push(dir);
+
+    const result = await runEntryFixture(dir, "idle-callback", { keepStdinOpen: true, killAfterMs: 10_000 });
+
+    expect(result).toMatchObject({ code: 0, signal: null, killed: false });
+    expect(result.stdout).toContain("Credentials saved to auth.json");
+    expect(JSON.parse(await readFile(join(dir, "auth.json"), "utf8"))).toEqual({
+      anthropic: { type: "oauth", access: "fictional-access", refresh: "fictional-refresh", expires: 4_200_000_000_000 },
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("control: the same idle connection keeps a process alive without the explicit exit", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
+    dirs.push(dir);
+
+    const result = await runEntryFixture(dir, "idle-callback-no-exit", { keepStdinOpen: true, killAfterMs: 3_000 });
+
+    // The credential was written and login settled, yet the process had to be
+    // killed: this is the hang the explicit exit removes.
+    expect(result.stdout).toContain("login settled");
+    expect(result.killed).toBe(true);
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("fails loudly when terminal input closes before a selection is answered", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
+    dirs.push(dir);
+
+    const result = await runEntryFixture(dir, "terminal-select", { keepStdinOpen: false, killAfterMs: 10_000 });
+
+    expect(result).toMatchObject({ code: 1, killed: false });
+    expect(result.stdout).toContain("Enter number (1-2): ");
+    expect(result.stderr).toContain(
+      "Pi OAuth login failed: Terminal input closed before an answer was entered; login did not complete.",
+    );
+    await expect(stat(join(dir, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  }, 20_000);
+});
+
+describe("Pi OAuth terminal input", () => {
+  it("answers a question from terminal input", async () => {
+    const { input, output, terminal } = fakeTerminal();
+    const answer = terminal.io.ask("Enter number (1-2): ");
+    input.write("2\r");
+    await expect(answer).resolves.toBe("2");
+    terminal.close();
+    expect(output.read()?.toString()).toContain("Enter number (1-2): ");
+  });
+
+  it("rejects a pending question when input reaches EOF instead of settling silently", async () => {
+    const { input, terminal } = fakeTerminal();
+    const answer = terminal.io.ask("Enter number (1-2): ");
+    input.end();
+    await expect(answer).rejects.toThrow(/Terminal input closed before an answer was entered/u);
+    await expect(terminal.io.ask("Again: ")).rejects.toThrow(/Terminal input closed/u);
+  });
+
+  it("rejects a pending question on a typed Ctrl-C or Ctrl-D byte", async () => {
+    for (const key of ["\u0003", "\u0004"]) {
+      const { input, terminal } = fakeTerminal();
+      const answer = terminal.io.ask("Enter number (1-2): ");
+      input.write(key);
+      await expect(answer).rejects.toThrow(key === "\u0003"
+        ? /cancelled from the terminal \(Ctrl-C\)/u
+        : /Terminal input closed before an answer was entered/u);
+    }
+  });
+
+  it("withdraws a superseded question so the next one receives the answer", async () => {
+    const { input, terminal } = fakeTerminal();
+    const controller = new AbortController();
+    const superseded = terminal.io.ask("Paste the redirect URL:\n> ", { signal: controller.signal });
+    controller.abort();
+    const next = terminal.io.ask("Enter value: ");
+    input.write("fictional\r");
+    await expect(next).resolves.toBe("fictional");
+    terminal.close();
+    // Closing deliberately after login neither answers nor rejects it.
+    await expect(Promise.race([superseded, Promise.resolve("still pending")])).resolves.toBe("still pending");
+  });
+});
+
+function fakeTerminal(): { input: PassThrough; output: PassThrough; terminal: ReturnType<typeof createTerminalIo> } {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  return { input, output, terminal: createTerminalIo({ input, output, terminal: true }) };
+}
+
+async function runEntryFixture(
+  cwd: string,
+  mode: string,
+  options: { readonly keepStdinOpen: boolean; readonly killAfterMs: number },
+): Promise<{ code: number | null; signal: NodeJS.Signals | null; killed: boolean; stdout: string; stderr: string }> {
+  const require = createRequire(import.meta.url);
+  const viteNode = createRequire(require.resolve("vitest/package.json")).resolve("vite-node/vite-node.mjs");
+  const child = spawn(process.execPath, [viteNode, entryFixture, mode], {
+    cwd,
+    env: { ...process.env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  if (!options.keepStdinOpen) child.stdin.end();
+  let killed = false;
+  const timer = setTimeout(() => {
+    killed = true;
+    child.kill("SIGKILL");
+  }, options.killAfterMs);
+  try {
+    const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+      child.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+    });
+    return { code, signal, killed, stdout, stderr };
+  } finally {
+    clearTimeout(timer);
+    child.stdin.destroy();
+  }
+}
 
 function stubLogin(credentials: { access: string; refresh: string; toJSON?: () => unknown }): typeof loginPiOAuth {
   return vi.fn(async () => ({ expires: 4_200_000_000_000, ...credentials }));
