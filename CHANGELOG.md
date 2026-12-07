@@ -6,6 +6,8 @@
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.
 - Let web console users collapse Activity while a turn is still running.
+- Fix tool-call image previews that stay blank when viewport updates arrive
+  together.
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
