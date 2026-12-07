@@ -9,6 +9,8 @@ import { fail } from "./continuity-observation-input.mjs";
 import { digest } from "./continuity-recorded-schema.mjs";
 import { assertE2ProbeLookupRounds, e2ReplayArm } from "./continuity-e2-protocol.mjs";
 import { assertE2PhaseAdapter } from "./continuity-e2-runtime.mjs";
+import { proofRefusalCode } from "./continuity-e2-checks.mjs";
+import { knownRefusalCode } from "./continuity-e2-diagnostics.mjs";
 
 import { FACT, NEXT_ACTION } from "./continuity-e2-tools.mjs";
 
@@ -89,9 +91,18 @@ export function createE2Models({ pi, estimators, models, limits, summary = "faux
   let protectedRefused = false;
   const registered = new Set(models.map(m => m.model)), faux = new Map(), lifecycle = new Map();
   const report = { sourceRequests: 0, probeRequests: 0, summaryRequests: [], compactions: [], ...(summary === "real" || protectedMode ? { compactionRefusals: [] } : {}), requestSizing: [], ...(ab ? { withheldPacks: 0 } : {}) };
-  let position = null, sticky = null, positionRequests = 0;
-  const refuse = code => { sticky ??= code; fail(sticky); };
-  const check = () => { if (sticky) fail(sticky); };
+  let position = null, sticky = null, stickyCauseCode, positionRequests = 0;
+  const throwSticky = () => {
+    if (!stickyCauseCode) fail(sticky);
+    throw Object.assign(new Error(`${sticky} (cause: ${stickyCauseCode})`), { code: sticky, causeCode: stickyCauseCode });
+  };
+  const refuse = (code, causeCode) => { if (sticky == null) { sticky = code; stickyCauseCode = causeCode; } throwSticky(); };
+  const check = () => { if (sticky) throwSticky(); };
+  const sourceCauseCode = error => {
+    const code = error?.code;
+    // Even identifier-shaped codes can contain private text; publish only registered values.
+    return knownRefusalCode(code) ?? proofRefusalCode(code) ?? "UNCODED";
+  };
   const sourceCodes = new Set(["E2_SOURCE_REQUEST_LIMIT", "E2_TOOL_CALL_MISMATCH", "E2_STEER_INVALID", "E2_STEER_REFUSED", "E2_STEER_NOT_DELIVERED"]);
   const keyOf = model => `${model?.provider}:${model?.id}`;
   function backend(model) {
@@ -171,12 +182,17 @@ export function createE2Models({ pi, estimators, models, limits, summary = "faux
           if (position.probe) {
             if (++report.probeRequests > limits.probeRequests) refuse("E2_PROBE_REQUEST_LIMIT");
           } else if (++report.sourceRequests > limits.sourceRequests) refuse("E2_SOURCE_REQUEST_LIMIT");
-          try { assertEffectiveSoul(context, soul); sourceContext(context); } catch (error) { refuse(error?.code === "E2_SOUL_MISMATCH" || ["E2_PROBE_REQUEST_LIMIT", "E2_PROBE_TOOLS_REFUSED", "E2_STEER_NOT_DELIVERED", ...(ab ? ["E2_AB_PACK_PRESENT", "E2_HISTORY_DEGRADED"] : [])].includes(error?.code) ? error.code : "E2_SOURCE_REPLY_REFUSED"); }
+          try { assertEffectiveSoul(context, soul); sourceContext(context); } catch (error) {
+            const known = error?.code === "E2_SOUL_MISMATCH" || ["E2_PROBE_REQUEST_LIMIT", "E2_PROBE_TOOLS_REFUSED", "E2_STEER_NOT_DELIVERED", ...(ab ? ["E2_AB_PACK_PRESENT", "E2_HISTORY_DEGRADED"] : [])].includes(error?.code);
+            refuse(known ? error.code : "E2_SOURCE_REPLY_REFUSED", known ? undefined : sourceCauseCode(error));
+          }
           const paidRole = position.probe ? (positionRequests++ === 0 ? "probe" : "continuation") : position.paidRole ?? null;
           report.requestSizing.push({ turn: position.turn, message: position.message, role: paidRole ?? "setup-scripted", paidRole,
             model: keyOf(model), maxOutputTokens: options?.maxTokens ?? model.maxTokens, size: sizeContext(context, estimators) });
           if (summary === "real" && paidRole !== null) return paidAdapter.stream(original, model, context, options, paidRole);
-          const bound = backend(model); bound.provider.setResponses([async () => { try { return await sourceReply(context); } catch (error) { refuse(sourceCodes.has(error?.code) ? error.code : "E2_SOURCE_REPLY_REFUSED"); } }]);
+          const bound = backend(model); bound.provider.setResponses([async () => { try { return await sourceReply(context); } catch (error) {
+            refuse(sourceCodes.has(error?.code) ? error.code : "E2_SOURCE_REPLY_REFUSED", sourceCodes.has(error?.code) ? undefined : sourceCauseCode(error));
+          } }]);
           return bound.collection.streamSimple(bound.model, context, options);
         };
         if (method === "completeSimple") return async (model, context, options = {}) => {
