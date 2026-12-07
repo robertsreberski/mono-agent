@@ -22,6 +22,9 @@
   together.
 - Keep restart proposal cards settled when reopening a conversation, including
   suggestions superseded by a restart made elsewhere.
+- Let `mono-agent init` configure background commands, one-off subagents, and
+  persistent background subagents. Native SRT protects background job state by
+  default; running without SRT requires an explicit unsafe opt-in.
 
 - Fix provider OAuth setup in `mono-agent init` and `mono-agent auth login`
   hanging after a successful browser login: the bundled login helper now exits

@@ -47,7 +47,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     signature: "mono-agent init [--preset <id>] [--with <csv>] [--yes] [--auth] [--dry-run]\n" +
       "                [--name <display-name>] [--model <ref>] [--effort <level>]\n" +
       "                [--fallback <ref> [--fallback-effort <provider-default|level>]]...\n" +
-      "                [--memory lite|journal|bujo]",
+      "                [--memory lite|journal|bujo] [--background-jobs] [--subagents]\n" +
+      "                [--background-subagents] [--unsafe-background-without-srt]",
     lines: [
       "Fast scaffold-only path: flags or non-TTY input; without explicit --auth,",
       "it makes no provider call and never claims readiness. Bare init on a TTY runs",
@@ -57,6 +58,14 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "(default: Not now). Capabilities shows setup steps; supported features can be",
       "enabled there with a previewed, confirmed save that applies on the next start.",
       "--preset seeds a blueprint; --with adds channels.",
+      "Background work is optional. --background-jobs lets Bash/Exec finish in the background.",
+      "--subagents enables one-off Agent tasks. --background-subagents enables persistent Agent",
+      "children and AgentManage, plus ProcessJobs for the children and any allowed Bash/Exec tools.",
+      "Background jobs need Pi-native routes and a supported POSIX host. Init checks SRT before",
+      "writing (except --dry-run): managed on macOS, or on PATH elsewhere.",
+      "--unsafe-background-without-srt requires a background flag and disables SRT, even for a",
+      "sandbox preset. Trusted hosts only: commands run on the host; job state and the operator",
+      "secret become model-accessible.",
       `Effort levels: ${EFFORT_LEVELS.join(", ")}; an omitted fallback effort uses that provider's default.`,
       "Pi forwards the configured effort to the selected provider. Message text never changes effort.",
       "--auth runs supported Pi provider auth/preflight before writing.",

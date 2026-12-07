@@ -78,6 +78,10 @@ export interface ParsedCliArgs {
   readonly fallbacks?: readonly CliFallbackArg[];
   readonly effort?: string;
   readonly memory?: "lite" | "journal" | "bujo";
+  readonly backgroundJobs?: boolean;
+  readonly subagents?: boolean;
+  readonly backgroundSubagents?: boolean;
+  readonly unsafeBackgroundWithoutSrt?: boolean;
   /** init/validate: build/check against this preset id. */
   readonly preset?: string;
   /** init: additional channels to enable on top of the preset/default config. */
@@ -404,6 +408,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let canAssignFallbackEffort = false;
   let effort: string | undefined;
   let memory: "lite" | "journal" | "bujo" | undefined;
+  let backgroundJobs = false;
+  let subagents = false;
+  let backgroundSubagents = false;
+  let unsafeBackgroundWithoutSrt = false;
   let preset: string | undefined;
   let withChannels: readonly string[] | undefined;
   let yes = false;
@@ -764,6 +772,18 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         memory = raw;
         break;
       }
+      case "--background-jobs":
+        backgroundJobs = true;
+        break;
+      case "--subagents":
+        subagents = true;
+        break;
+      case "--background-subagents":
+        backgroundSubagents = true;
+        break;
+      case "--unsafe-background-without-srt":
+        unsafeBackgroundWithoutSrt = true;
+        break;
       case "--preset":
         preset = requireValue(rest, ++i, flag);
         break;
@@ -1035,6 +1055,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   assertFlagCommand(fallbacks.length > 0, "--fallback", cmd, ["init"]);
   assertFlagCommand(effort !== undefined, "--effort", cmd, ["init"]);
   assertFlagCommand(memory !== undefined, "--memory", cmd, ["init"]);
+  assertFlagCommand(backgroundJobs, "--background-jobs", cmd, ["init"]);
+  assertFlagCommand(subagents, "--subagents", cmd, ["init"]);
+  assertFlagCommand(backgroundSubagents, "--background-subagents", cmd, ["init"]);
+  assertFlagCommand(unsafeBackgroundWithoutSrt, "--unsafe-background-without-srt", cmd, ["init"]);
   assertFlagCommand(preset !== undefined, "--preset", cmd, ["init", "validate"]);
   assertFlagCommand(withChannels !== undefined, "--with", cmd, ["init"]);
   assertFlagCommand(yes, "--yes", cmd, ["init", "web"]);
@@ -1090,6 +1114,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(fallbacks.length === 0 ? {} : { fallbacks }),
     ...(effort === undefined ? {} : { effort }),
     ...(memory === undefined ? {} : { memory }),
+    ...(backgroundJobs ? { backgroundJobs } : {}),
+    ...(subagents ? { subagents } : {}),
+    ...(backgroundSubagents ? { backgroundSubagents } : {}),
+    ...(unsafeBackgroundWithoutSrt ? { unsafeBackgroundWithoutSrt } : {}),
     ...(preset === undefined ? {} : { preset }),
     ...(withChannels === undefined ? {} : { withChannels }),
     ...(yes ? { yes } : {}),

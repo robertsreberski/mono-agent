@@ -3,6 +3,8 @@ import process from "node:process";
 
 import type { ParsedCliArgs } from "../cli/cli-args.js";
 import { effectiveFirstRunEnvironment, resolveEffectivePiAuthPath, withExactProcessEnvironment } from "./first-run-readiness.js";
+import { BACKGROUND_WORK_UNSAFE_WARNING, backgroundWorkSrtSource, backgroundWorkSummary, needsProcessJobs } from "./background-work.js";
+import { runInitSandboxPreflight } from "./sandbox-preflight.js";
 import { initMonoAgentFolder } from "./init.js";
 import { composeWizardPlan, referencedSetupModelRefs } from "./wizard/answers.js";
 import { answersFromCli, isWithChannel } from "./wizard/from-flags.js";
@@ -26,6 +28,10 @@ export async function runFlagsInit(args: ParsedCliArgs, environment: RunInitEnvi
   }
 
   const answers = answersFromCli({
+    ...(args.backgroundJobs ? { backgroundJobs: true } : {}),
+    ...(args.subagents ? { subagents: true } : {}),
+    ...(args.backgroundSubagents ? { backgroundSubagents: true } : {}),
+    ...(args.unsafeBackgroundWithoutSrt ? { unsafeBackgroundWithoutSrt: true } : {}),
     ...(args.model === undefined ? {} : { model: args.model }),
     ...(args.name === undefined ? {} : { name: args.name }),
     ...(args.fallbacks === undefined ? {} : { fallbacks: args.fallbacks }),
@@ -36,9 +42,22 @@ export async function runFlagsInit(args: ParsedCliArgs, environment: RunInitEnvi
   });
 
   const previewPlan = composeWizardPlan(answers, {
-    dirBasename: basename(process.cwd()),
-    skillsRootExists: await pathExists(resolve(process.cwd(), "skills")),
+    dirBasename: basename(cwd),
+    skillsRootExists: await pathExists(resolve(cwd, "skills")),
   });
+  const background = answers.backgroundWork;
+  const writesConfig = !(await pathExists(resolve(cwd, "mono-agent.config.json")));
+  if (writesConfig && background?.unsafeWithoutSrt) {
+    process.stderr.write(ui.hint(BACKGROUND_WORK_UNSAFE_WARNING));
+  }
+  if (writesConfig && !args.dryRun && background !== undefined && needsProcessJobs(background)
+    && previewPlan.configJson.sandbox?.mode === "native") {
+    const preflight = await runInitSandboxPreflight(false, { keypress: false, source: backgroundWorkSrtSource() });
+    if (!preflight.ok) {
+      process.stderr.write(ui.errorLine(preflight.message));
+      return preflight.kind === "cancelled" ? 130 : 1;
+    }
+  }
   const nonInteractivePiAuthPath = resolveEffectivePiAuthPath({
     cwd,
     ...(nonEmptyEnv(environment.shellEnv.MONO_AGENT_PI_AUTH_PATH)
@@ -86,6 +105,9 @@ export async function runFlagsInit(args: ParsedCliArgs, environment: RunInitEnvi
   });
 
   printInitResult(result);
+  if (background !== undefined && result.created.includes(result.configPath)) {
+    process.stdout.write(`Background work: ${backgroundWorkSummary(background, previewPlan.configJson.tools?.allowedTools ?? [])}\n`);
+  }
   printSecretsChecklist(result.plan.secrets, new Set());
   printNextSteps(result.configPath);
   return 0;

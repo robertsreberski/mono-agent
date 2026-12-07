@@ -6,6 +6,15 @@ import * as p from "@clack/prompts";
 import type { EffortLevel } from "@mono-agent/config";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 
+import {
+  BACKGROUND_WORK_UNSAFE_WARNING,
+  NO_BACKGROUND_WORK,
+  backgroundWorkSrtSource,
+  backgroundWorkSummary,
+  needsProcessJobs,
+  processJobsSetupProblem,
+  type BackgroundWorkChoices,
+} from "../background-work.js";
 import { findModule } from "../modules/catalog.js";
 import { hasSensitivePersistedEnvironmentValue } from "../first-run-readiness.js";
 import {
@@ -113,6 +122,7 @@ interface DraftAnswers {
   channels: string[];
   memory: string | undefined;
   sandbox: boolean;
+  backgroundWork: BackgroundWorkChoices;
   allowedTools: string[];
   moduleInputs: Record<string, Record<string, string>>;
   /**
@@ -386,7 +396,7 @@ async function collectAnswers(ctx: WizardRunContext): Promise<CollectedAnswers> 
 
 /**
  * The full custom flow: name/Role → model → optional-capabilities gate (when
- * declined: tools → sandbox → review; when accepted additionally: channels →
+ * declined: tools → sandbox → background work → review; when accepted additionally: channels →
  * memory → per-module inputs) → summary.
  */
 async function collectCustom(ctx: WizardRunContext): Promise<CollectedAnswers> {
@@ -598,7 +608,7 @@ function wizardStepHasInteractivePrompt(step: number, draft: DraftAnswers): bool
     case 7:
       return safetyPolicyHasInteractivePrompt(draft);
     case 8:
-      return false;
+      return true;
     default:
       return false;
   }
@@ -686,6 +696,10 @@ async function collectInteractiveFromSeed(
             p.log.info("The runtime route changed, so tool and sandbox safety choices must be confirmed again.");
             await promptTools(draft);
             await promptSafetyPolicy(draft);
+          }
+          if (returnToReviewAfterStep === 1 && needsProcessJobs(draft.backgroundWork)
+            && processJobsSetupProblem(selectedRuntimeModels(draft)) !== undefined) {
+            await promptBackgroundWork(draft);
           }
           advanceAfter(1);
           break;
@@ -782,18 +796,15 @@ async function collectInteractiveFromSeed(
           }
           advanceAfter(6);
           break;
-        case 7: {
+        case 7:
           await promptSafetyPolicy(draft);
-          if (returnToReviewAfterStep === 7) {
-            returnToReviewAfterStep = undefined;
-            step = finalStep;
-          } else {
-            step = finalStep;
+          if (returnToReviewAfterStep === 7 && needsProcessJobs(draft.backgroundWork)) {
+            await promptBackgroundWork(draft);
           }
+          advanceAfter(7);
           break;
-        }
         case 8:
-          // Compatibility index retained for setup-repair callers from older flows.
+          await promptBackgroundWork(draft);
           advanceAfter(8);
           break;
         case 9: {
@@ -879,6 +890,60 @@ async function promptSafetyPolicy(draft: DraftAnswers): Promise<void> {
       draft.sandbox = true;
       p.log.info("Managed SRT enabled because unsandboxed Pi allow-all access was not confirmed.");
     }
+  }
+}
+
+async function promptBackgroundWork(draft: DraftAnswers): Promise<void> {
+  type Choice = "shell" | "stateless" | "persistent";
+  const problem = processJobsSetupProblem(selectedRuntimeModels(draft));
+  if (problem !== undefined) p.note(problem, "Background jobs unavailable");
+  let choices = draft.backgroundWork;
+  for (;;) {
+    const selected = await multiselect<Choice>({
+      message: "Background work (optional; Space selects, Enter continues)",
+      options: [
+        ...(problem === undefined ? [{ value: "shell" as const, label: "Background process jobs", hint: "run Bash/Exec commands without waiting" }] : []),
+        { value: "stateless", label: "Subagents", hint: "delegate one-off tasks with Agent" },
+        ...(problem === undefined ? [{ value: "persistent" as const, label: "Background / persistent subagents", hint: "revisit Agent children with AgentManage; also enables jobs for any allowed Bash/Exec tools" }] : []),
+      ],
+      initialValues: [
+        ...(problem === undefined && choices.shellJobs ? ["shell" as const] : []),
+        ...(choices.subagents === "stateless" ? ["stateless" as const] : []),
+        ...(problem === undefined && choices.subagents === "persistent" ? ["persistent" as const] : []),
+      ],
+      required: false,
+    });
+    const next: BackgroundWorkChoices = {
+      shellJobs: selected.includes("shell"),
+      subagents: selected.includes("persistent") ? "persistent" : selected.includes("stateless") ? "stateless" : "off",
+    };
+    if (!needsProcessJobs(next)) {
+      draft.backgroundWork = next;
+      return;
+    }
+    const protection = await select({
+      message: "How should background work be protected? (overrides the general sandbox choice)",
+      options: [
+        { value: "native", label: "Use native SRT (recommended)", hint: backgroundWorkSrtSource() === "managed"
+          ? "protect job state; install and verify managed SRT before writing config"
+          : "protect job state; check SRT on PATH before writing config" },
+        { value: "unsafe", label: "Run without SRT (unsafe; trusted host only)" },
+        { value: "back", label: "Change background work selection" },
+      ],
+      initialValue: choices.unsafeWithoutSrt ? "unsafe" : "native",
+    });
+    if (protection === "native") {
+      draft.backgroundWork = next;
+      return;
+    }
+    if (protection === "unsafe") {
+      p.note(BACKGROUND_WORK_UNSAFE_WARNING, "Unsafe background work");
+      if (await confirm({ message: "Accept unprotected background work without SRT?", initialValue: false })) {
+        draft.backgroundWork = { ...next, unsafeWithoutSrt: true };
+        return;
+      }
+    }
+    choices = next;
   }
 }
 
@@ -1423,16 +1488,19 @@ async function confirmSummary(
       ".gitignore (ensure /.env is ignored)",
     );
   }
-  const toolsLine = isAllowAllTools(draft.allowedTools)
+  const effectiveTools = plan.configJson.tools?.allowedTools ?? [];
+  const toolsLine = isAllowAllTools(effectiveTools)
     ? "all tools"
-    : draft.allowedTools.length > 0
-      ? draft.allowedTools.join(", ")
+    : effectiveTools.length > 0
+      ? effectiveTools.join(", ")
       : "none (chat-only)";
   const alwaysOn = alwaysOnTools(answers);
   const runtimeRoutes = [
     { model: draft.model, effort: draft.effort },
     ...draft.fallbacks,
   ];
+  const nativeSrt = plan.configJson.sandbox?.mode === "native";
+  const externalSrt = nativeSrt && needsProcessJobs(draft.backgroundWork) && backgroundWorkSrtSource() === "external";
   const potentiallyBilledCalls = runtimeRoutes.filter((route) => modelRefMayBill(route.model)).length;
   const providerActions = [
     ...setupPlan.detectedModelRefs.map((modelRef) =>
@@ -1446,8 +1514,10 @@ async function confirmSummary(
       }
       return `${action.label}: check the current credential/service state first; if needed run ${providerSetupActionCommandLine(action)} (cwd: ${action.cwd})`;
     }),
-    ...(draft.sandbox
-      ? ["Managed SRT: install the pinned tool in the private user cache and run the functional fail-closed preflight"]
+    ...(nativeSrt
+      ? [externalSrt
+        ? "External SRT: check native SRT on PATH and run the functional fail-closed preflight"
+        : "Managed SRT: install the pinned tool in the private user cache and run the functional fail-closed preflight"]
       : []),
   ];
   const lines = [
@@ -1461,9 +1531,11 @@ async function confirmSummary(
     ...runtimeRoutes.map((route, index) =>
       `  ${index === 0 ? "Primary" : `Fallback ${index}`}: ${route.model} [${route.effort ?? "provider default"}]`,
     ),
-    `Capabilities: ${capabilities.length > 0 ? capabilities.join(", ") : "none"}`,
+    `${answers.backgroundWork === undefined ? "Capabilities" : "Other capabilities"}: ${capabilities.length > 0 ? capabilities.join(", ") : "none"}`,
     `Tools:        ${toolsLine}`,
-    `Managed SRT:  ${draft.sandbox ? "enabled" : "disabled"}`,
+    `${externalSrt ? "External" : "Managed"} SRT:  ${nativeSrt ? "enabled" : "disabled"}`,
+    `Background work: ${backgroundWorkSummary(draft.backgroundWork, effectiveTools)}`,
+    ...(draft.backgroundWork.unsafeWithoutSrt ? [BACKGROUND_WORK_UNSAFE_WARNING] : []),
     ...(alwaysOn.length > 0 ? [`Always on:    ${alwaysOnDisplay(alwaysOn).join(", ")}`] : []),
     `Readiness:    ${runtimeRoutes.length} real model call(s), one per selected route; ${potentiallyBilledCalls} potentially billed`,
     "Browser:      after setup, run mono-agent web run --loopback and open http://127.0.0.1:5050 in a second terminal",
@@ -1493,7 +1565,7 @@ async function confirmSummary(
       setupRequired:
         (keepPreviousSetup
           ? options.existing.runProviderSetup
-          : setupPlan.actions.length > 0) || draft.sandbox,
+          : setupPlan.actions.length > 0) || nativeSrt,
     }),
     initialValue: "create",
   });
@@ -1516,6 +1588,7 @@ async function confirmSummary(
             : [{ value: "2", label: "Add optional capabilities (channels, memory)" }]),
           { value: "6", label: "Tools" },
           { value: "7", label: "Route safety and sandbox" },
+          { value: "8", label: "Background work" },
           { value: "9", label: "Return to review" },
         ],
         initialValue: "1",
@@ -1708,6 +1781,7 @@ function draftFrom(answers: WizardAnswers): DraftAnswers {
     channels: [...answers.channels],
     memory: answers.memory,
     sandbox: answers.sandbox,
+    backgroundWork: answers.backgroundWork ?? NO_BACKGROUND_WORK,
     allowedTools: [...answers.allowedTools],
     moduleInputs,
     // A preset/seed that already selects optional capabilities opens the gate
@@ -1736,6 +1810,8 @@ function toWizardAnswers(draft: DraftAnswers): WizardAnswers {
     channels: [...draft.channels],
     ...(draft.memory === undefined ? {} : { memory: draft.memory }),
     sandbox: draft.sandbox,
+    ...(!needsProcessJobs(draft.backgroundWork) && draft.backgroundWork.subagents === "off"
+      ? {} : { backgroundWork: draft.backgroundWork }),
     allowedTools: [...draft.allowedTools],
     moduleInputs: draft.moduleInputs,
   };

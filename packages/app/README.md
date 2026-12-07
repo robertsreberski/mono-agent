@@ -1630,6 +1630,13 @@ host checks the selected model's owner before admission; uncertified owners
 retain legacy canonical commit behavior rather than projecting missing native
 evidence as interrupted answers.
 
+During `mono-agent init`, the optional **Background work** step configures
+background `Bash`/`Exec` jobs, one-off `Agent` delegation, or persistent children
+with `AgentManage`. Use the [equivalent init flags](https://docs.mono-agent.dev/getting-started/quickstart/#optional-background-work)
+with any preset. Init uses native SRT for job protection by default; only
+explicitly opt out on a trusted host where the model may access job state and
+the operator secret.
+
 ## Architecture
 
 App-created policy-gated MCP specs carry cloneable matching metadata so the

@@ -77,6 +77,7 @@ export function configurationRecoveryEditLabel(step: number | undefined): string
     case 5: return "Edit capability details";
     case 6: return "Edit tools";
     case 7: return "Edit route safety and sandbox";
+    case 8: return "Edit background work";
     default: return "Edit setup choices";
   }
 }

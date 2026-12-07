@@ -12,6 +12,7 @@ const { CANCEL, ESCAPE, promptMock } = vi.hoisted(() => ({
     autocompleteAnswers: [] as unknown[],
     confirmAnswers: [] as unknown[],
     multiselectAnswers: [] as unknown[],
+    backgroundAnswers: [] as unknown[],
     textAnswers: [] as unknown[],
     passwordAnswers: [] as unknown[],
     selectCalls: [] as Array<Record<string, unknown>>,
@@ -147,6 +148,11 @@ vi.mock("@clack/prompts", () => ({
   }),
   multiselect: vi.fn(async (options: Record<string, unknown>) => {
     promptMock.callOrder.push(`multiselect:${String(options?.message ?? "")}`);
+    if (String(options.message).startsWith("Background work")) {
+      return promptMock.backgroundAnswers.length === 0
+        ? options.initialValues
+        : nextPromptAnswer(promptMock.backgroundAnswers, "background work");
+    }
     return nextPromptAnswer(promptMock.multiselectAnswers, "multiselect");
   }),
   text: vi.fn(async (options: Record<string, unknown>) => {
@@ -181,6 +187,7 @@ vi.mock("../memory/memory-embedding-service.js", async (importOriginal) => {
   };
 });
 
+import { backgroundWorkSrtSource } from "../setup/background-work.js";
 import { defaultAnswers } from "../setup/wizard/answers.js";
 import {
   guidedModelRefProblem,
@@ -194,6 +201,7 @@ beforeEach(() => {
     promptMock.autocompleteAnswers,
     promptMock.confirmAnswers,
     promptMock.multiselectAnswers,
+    promptMock.backgroundAnswers,
     promptMock.textAnswers,
     promptMock.passwordAnswers,
     promptMock.selectCalls,
@@ -330,6 +338,39 @@ describe("wizard production flow", () => {
     expect(review).toContain("mono-agent web run --loopback");
   });
 
+  it.skipIf(process.platform === "win32").each([true, false])("requires explicit consent before keeping the unsafe posture (%s)", async (accept) => {
+    promptMock.selectAnswers.push("__custom__", "", "unsafe", ...(accept ? [] : ["native"]), "create");
+    promptMock.autocompleteAnswers.push("openai-codex:gpt-5.6-terra");
+    promptMock.textAnswers.push("Workshop Agent");
+    promptMock.confirmAnswers.push(false, false, true, true, accept);
+    promptMock.backgroundAnswers.push(["shell", "persistent"]);
+
+    const result = await runInitWizard({ cwd: "/tmp/workshop-agent" });
+
+    expect(result.status).toBe("answers");
+    if (result.status !== "answers") return;
+    expect(result.answers.backgroundWork).toEqual({ shellJobs: true, subagents: "persistent", ...(accept ? { unsafeWithoutSrt: true } : {}) });
+    const consent = promptMock.confirmCalls.find((call) => call.message === "Accept unprotected background work without SRT?");
+    expect(consent?.initialValue).toBe(false);
+    expect(lastCallIndex("note:Unsafe background work")).toBeLessThan(lastCallIndex("confirm:Accept unprotected background work"));
+    const review = promptMock.notes.find((note) => note.title === "Creation review")?.message ?? "";
+    expect(review).toContain(accept ? "ProcessJobs: UNSAFE (no SRT)" : `ProcessJobs: ${backgroundWorkSrtSource()} SRT`);
+    expect(review.includes("operator secret are model-accessible")).toBe(accept);
+  });
+
+  it("edits one-off subagents from the creation review", async () => {
+    promptMock.selectAnswers.push("__custom__", "", "edit", "8", "create");
+    promptMock.autocompleteAnswers.push("openai-codex:gpt-5.6-terra");
+    promptMock.textAnswers.push("Workshop Agent");
+    promptMock.confirmAnswers.push(false, false, true, true);
+    promptMock.backgroundAnswers.push([], ["stateless"]);
+
+    const result = await runInitWizard({ cwd: "/tmp/workshop-agent" });
+
+    expect(result).toMatchObject({ status: "answers", answers: { backgroundWork: { shellJobs: false, subagents: "stateless" } } });
+    expect(promptMock.notes.filter((note) => note.title === "Creation review").at(-1)?.message).toContain("Shell jobs: off; subagents: one-off only");
+  });
+
   it("declines a preset's seeded channels and memory at the gate and writes neither", async () => {
     promptMock.selectAnswers.push("telegram-assistant", "", "create");
     promptMock.autocompleteAnswers.push("openai-codex:gpt-5.6-terra");
@@ -368,6 +409,7 @@ describe("wizard production flow", () => {
     promptMock.autocompleteAnswers.push("openai-codex:gpt-5.6-terra");
     promptMock.textAnswers.push("Gate Edit Agent", "0 8 * * *", ESCAPE);
     promptMock.multiselectAnswers.push(["channel:cron"], ESCAPE);
+    promptMock.backgroundAnswers.push([], [], ESCAPE);
     promptMock.confirmAnswers.push(
       false, // no fallbacks
       false, // gate #1: decline (default path)

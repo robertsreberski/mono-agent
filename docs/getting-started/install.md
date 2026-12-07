@@ -312,7 +312,7 @@ Bare `init` behaves differently per platform and input mode, and the docs do not
 
 - **macOS, interactive**: it proves every selected route sequentially, prepares the private managed runtime, starts or refreshes the single canonical per-config `launchd` agent, waits for a fresh exact-snapshot ready trace source, then prints the browser-first handoff: confirm the running agent with `status`, run `mono-agent web run --loopback` in a second terminal, and open `http://127.0.0.1:5050`. Interrupted preflight can resume fingerprint-matching successes or restart all checks.
 - **Linux, interactive**: the wizard still runs and proves the routes, but it does not start the systemd user service for you. It prints the manual start handoff — terminal 1 `mono-agent start` (which requires a usable systemd **user** manager) or `mono-agent start --foreground` without one, then terminal 2 `mono-agent web run --loopback`, because the console needs that agent process to stay alive.
-- **Any flag, `--yes`, or a non-TTY**: init is scaffold-only. It never runs the readiness proof, never starts a process, and never labels the result ready.
+- **Any flag, `--yes`, or a non-TTY**: init is scaffold-only. It never runs the model readiness proof, starts the agent, or labels the result ready. Explicitly requested protected background work does run the native SRT check; see [background work choices](/getting-started/quickstart/#optional-background-work).
 
 Off macOS, edit the preserved scaffold manually, validate, start the service or foreground process, and open the browser console. See [Setup security and managed runtime](/reference/setup-security/) for the closure, environment, single-instance, and snapshot-integrity contracts behind the managed path.
 

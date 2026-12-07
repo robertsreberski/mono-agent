@@ -180,11 +180,25 @@ when its server uses authentication, name the populated owner-only `.env` variab
 
 **Allow all tools** is the default and includes shell, file, web, and enabled channel-send tools. A mixed chain requires explicit per-route acceptance after the wizard displays the concrete route matrix. Pi keeps mono-agent tools and optional managed SRT; provider-owned routes use their documented native contract. Unsupported capabilities are never silently dropped.
 
+### Optional background work
+
+Leave **Background work** empty for the default first run, or choose what the agent can do:
+
+| Choice | What it enables | Scaffold flag |
+| --- | --- | --- |
+| Background process jobs | `Bash` and `Exec` can run commands without waiting for them to finish. | `--background-jobs` |
+| Subagents | `Agent` can delegate one-off tasks. It waits for the result, and the child cannot be resumed. | `--subagents` |
+| Background / persistent subagents | `Agent` can start a child and continue without waiting; `AgentManage` can revisit the child in the same conversation. This also enables ProcessJobs, so any allowed `Bash` or `Exec` can run in the background. | `--background-subagents` |
+
+Background jobs require Pi-native model routes (including fallbacks) on a supported POSIX host. Init adds the necessary tools and checks native SRT by default to keep job state out of the model's reach. On macOS, it installs the pinned managed copy if needed. On other supported hosts, install SRT and its platform prerequisites yourself and put `srt` on `PATH` before init. For a trusted host without SRT, choose the unsafe option in the wizard and confirm the warning, or add `--unsafe-background-without-srt` alongside a background flag. This turns the sandbox off, even over a sandbox preset. Commands run directly on the host; the model can access ProcessJobs state and the operator secret. There is no automatic unsafe fallback if SRT fails. See [Background process jobs](/tools/background-process-jobs/) for where jobs and wake-ups are available.
+
+### Readiness and starting the agent
+
 After the explicit **Creation review**, the wizard makes one disposable no-tool call for every selected route, sequentially, with a 90-second cloud or 240-second local deadline per route. A detected Pi auth-store entry or declared `apiKeyEnv` credential skips redundant authentication, but it is not called verified until the exact route succeeds. Escape or Ctrl-C interrupts safely. Recovery can resume routes already verified under the same non-secret plan fingerprint, restart all checks, edit choices, or cancel without writing. Choosing authentication repair clears all prior route proofs before the checks rerun. Provider failure, timeout, empty output, or any tool action fails that route. On macOS, **Agent ready** additionally requires the committed config and every selected credential, channel, sandbox, memory, and observability expectation to be ready. The managed background process must then prove its live identity, exact committed snapshot, durable environment, and reachable operator endpoint before the wizard prints its handoff. See [Setup security and managed runtime](/reference/setup-security/) for the closure-integrity, single-instance, frozen-input, and snapshot-commitment contracts behind that proof.
 
 On Linux the wizard completes the same route and configuration checks, then stops with a **Manual start required** handoff instead of installing the systemd user service for you. That handoff starts the agent in one terminal (`mono-agent start`, which needs a usable systemd **user** manager, or `mono-agent start --foreground` without one) and prints `mono-agent web run --loopback` for the browser console in a second terminal.
 
-Passing any flag or running without a TTY skips the wizard and writes a scaffold only. It never runs the readiness proof, starts a process, or labels the result ready. These flags remain useful for automation:
+Passing any flag or running without a TTY skips the wizard and writes a scaffold only. It never runs the model readiness proof, starts the agent, or labels the result ready. If you request protected background work, init runs the SRT enforcement check before writing (except with `--dry-run`). The background work flags can be combined with any preset.
 
 Optional flags:
 
