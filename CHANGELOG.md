@@ -10,6 +10,7 @@
 - Fix supervised restarts from the console timing out on agents with large
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.
+- Let web console users collapse Activity while a turn is still running.
 - Fix tool-call image previews that stay blank when viewport updates arrive
   together.
 
