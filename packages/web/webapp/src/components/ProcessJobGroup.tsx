@@ -51,6 +51,7 @@ const OUTCOME_WORDS: Readonly<Record<NonNullable<ProcessJobParentCall["outcome"]
   applied: "applied",
   pending: "pending",
   not_applied: "not applied",
+  delivery_uncertain: "delivery uncertain",
   unsupported: "unsupported",
   stopped: "stopped",
   stop_requested: "stop requested",
@@ -59,8 +60,8 @@ const OUTCOME_WORDS: Readonly<Record<NonNullable<ProcessJobParentCall["outcome"]
 
 /**
  * The parent call's own result in words, when the row has no turn to show it.
- * Only what the host confirmed is said: a steer or stop shows its receipt's
- * known status, a close says "instance closed" only when the host's result
+ * Only what the host confirmed is said: a steer shows its final settlement or receipt status, a stop shows its
+ * receipt status, a close says "instance closed" only when the host's result
  * confirms it, and a foreground call says it was answered only when it
  * returned a result. Anything unknown says nothing.
  */

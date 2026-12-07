@@ -560,7 +560,143 @@ describe("parent stop", () => {
   }, 30_000);
 });
 
+const steerAdmission = () => ({ offerId: randomUUID(), deadlineAt: Date.now() + 6_000, onOffered: () => {} });
+
 describe("parent steer", () => {
+  it("never exposes text to a waiting consumer when durable offer admission fails", async () => {
+    const f = await managedFixture(); const waiting = deferred<void>(); const finish = deferred<void>();
+    const observed = deferred<IteratorResult<unknown>>();
+    const { agent, send } = tools(f, async (request: any) => {
+      void request.liveInput[Symbol.asyncIterator]().next().then(observed.resolve);
+      waiting.resolve();
+      await finish.promise;
+      return { text: "done" };
+    });
+    const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
+    await waiting.promise;
+    const jobId = started.details.jobId;
+    const completion = processJobSettlement(f.service, jobId);
+    failMutationOnce(f, (records) => records.get(jobId)?.subagentSteers?.some((entry: unknown) => typeof entry === "string"));
+    try {
+      const result = await send.execute("steer", { id: "helper", steer: "Never deliver this draft." });
+      expect(result).toMatchObject({ isError: true, details: { steer: { jobId, offerId: expect.any(String), status: "not_applied" } } });
+      expect(f.service.health).toMatchObject({ state: "degraded", failureOperation: "subagent.steer_offer" });
+      expect((await f.store.get(jobId))?.subagentSteers).toBeUndefined();
+    } finally { finish.resolve(); }
+    expect(await observed.promise).toEqual({ done: true, value: undefined });
+    await completion;
+    expect((await f.store.get(jobId))?.subagentSteers).toBeUndefined();
+  }, 30_000);
+
+  it("reports pending while the acknowledged steer write is held, preserves the fact on write failure, and recovers the crash snapshot as uncertain", async () => {
+    const f = await managedFixture(); const waiting = deferred<void>(); const finish = deferred<void>();
+    const writing = deferred<void>(); const releaseWrite = deferred<void>();
+    const { agent, send } = tools(f, async (request: any) => {
+      const next = request.liveInput[Symbol.asyncIterator]().next();
+      waiting.resolve();
+      const message = (await next).value;
+      expect(message.body).toBe("Prefer the smaller patch.");
+      expect(message.acknowledge()).toBe("recorded");
+      await finish.promise;
+      return { text: "done" };
+    });
+    const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
+    await waiting.promise;
+    const jobId = started.details.jobId;
+    const mutate = f.store.mutate.bind(f.store);
+    let armed = true;
+    vi.spyOn(f.store, "mutate").mockImplementation((fn) => mutate(async (records) => {
+      const result = await fn(records);
+      if (armed && records.get(jobId)?.subagentSteers?.some((entry) => typeof entry !== "string" && entry.status === "applied")) {
+        armed = false;
+        writing.resolve();
+        await releaseWrite.promise;
+        throw new Error("injected failure before settlement commit");
+      }
+      return result;
+    }));
+    try {
+      const steering = send.execute("steer", { id: "helper", steer: "Prefer the smaller patch." });
+      await writing.promise; // proves the child acknowledged and a commit has not happened
+      const result = await steering;
+      expect(result).toMatchObject({ details: { steer: { jobId, offerId: expect.any(String), status: "pending", delivery: "offered" } } });
+      const { offerId } = result.details.steer;
+      releaseWrite.resolve();
+      const crashSnapshot = (await f.store.get(jobId))!;
+      expect(crashSnapshot.subagentSteers).toEqual([offerId]);
+      // Make sure the failed observer has unwound before the terminal commit.
+      await (f.service as unknown as { withLock(operation: () => Promise<void>): Promise<void> }).withLock(async () => {});
+      expect(f.service.health).toMatchObject({ state: "degraded", failureOperation: "subagent.steer_settlement" });
+      const completion = processJobSettlement(f.service, jobId);
+      finish.resolve();
+      await completion;
+      expect(await f.store.get(jobId)).toMatchObject({ state: "succeeded", subagentSteers: [
+        { offerId, status: "applied", settledAt: expect.any(String) },
+      ] });
+      // A store failure degrades managed publication; terminal persistence
+      // can still succeed without sending a wake in this owner generation.
+      expect(f.wake).not.toHaveBeenCalled();
+
+      await f.service.stop();
+      const store = await openProcessJobStore(f.root, f.store.stateDir);
+      await store.mutate((records) => { records.set(jobId, crashSnapshot); });
+      const recovered = await openProcessJobsService({ ...f.options, store }); services.push(recovered);
+      expect(await recovered.get(jobId)).toMatchObject({ state: "interrupted", steerSettlements: [
+        { offerId, status: "not_applied", reason: "delivery_uncertain", settledAt: expect.any(String) },
+      ] });
+    } finally { releaseWrite.resolve(); finish.resolve(); }
+  }, 40_000);
+
+  it.each(["lock", "admission commit"] as const)("prevents delivery after the tool expires waiting for the %s", async (holdAt) => {
+    const f = await managedFixture(); const waiting = deferred<void>(); const finish = deferred<void>();
+    const entered = deferred<void>(); const release = deferred<void>(); const invoked = deferred<void>();
+    const observed = deferred<IteratorResult<unknown>>();
+    const controller = f.service.internalController(origin, 0);
+    let serviceReceipt: ReturnType<NonNullable<typeof controller.steer>> | undefined;
+    const { agent, send } = tools(f, async (request: any) => {
+      void request.liveInput[Symbol.asyncIterator]().next().then(observed.resolve);
+      waiting.resolve();
+      await finish.promise;
+      return { text: "done" };
+    }, { backgroundSubagentController: { ...controller, steer: (...args: Parameters<NonNullable<typeof controller.steer>>) => {
+      serviceReceipt = controller.steer!(...args);
+      invoked.resolve();
+      return serviceReceipt;
+    } } });
+    const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
+    await waiting.promise;
+    const jobId = started.details.jobId;
+    const service = f.service as unknown as { withLock(operation: () => Promise<void>): Promise<void> };
+    const held = holdAt === "lock" ? service.withLock(async () => { entered.resolve(); await release.promise; }) : undefined;
+    if (holdAt === "admission commit") {
+      const mutate = f.store.mutate.bind(f.store);
+      let armed = true;
+      vi.spyOn(f.store, "mutate").mockImplementation((fn) => mutate(async (records) => {
+        const result = await fn(records);
+        if (armed && records.get(jobId)?.subagentSteers?.some((entry) => typeof entry === "string")) {
+          armed = false;
+          entered.resolve();
+          await release.promise;
+        }
+        return result;
+      }));
+    }
+    try {
+      if (held) await entered.promise;
+      const steering = send.execute("steer", { id: "helper", steer: "This text expires while admission is blocked." });
+      await invoked.promise;
+      await entered.promise;
+      const result = await steering;
+      expect(result).toMatchObject({ isError: true, details: { steer: { jobId, status: "not_applied", offerId: expect.any(String) } } });
+      release.resolve();
+      await held;
+      await expect(serviceReceipt).resolves.toMatchObject({ offerId: result.details.steer.offerId, delivery: "rejected", reason: "expired" });
+      expect((await f.store.get(jobId))?.subagentSteers).toBeUndefined();
+    } finally { release.resolve(); finish.resolve(); }
+    expect(await observed.promise).toEqual({ done: true, value: undefined });
+    expect((await done(f.service, jobId)).steerSettlements).toBeUndefined();
+  }, 30_000);
+
   const liveMailbox = (f: Awaited<ReturnType<typeof managedFixture>>): ReadonlyMap<string, unknown> =>
     (f.service as unknown as { readonly subagentLiveInput: ReadonlyMap<string, unknown> }).subagentLiveInput;
 
@@ -582,27 +718,83 @@ describe("parent steer", () => {
     const job = await done(f.service, first.details.jobId);
     expect(steered).toEqual(["prefer the smaller diff"]);
     expect(job.output.preview).toContain("acted on: prefer the smaller diff");
+    expect((f.wake.mock.calls[0]?.[0] as ProcessJobWakeInput).prompt).not.toContain("Subagent steers not confirmed applied");
     // Every termination path must remove the mailbox, not merely close it.
     await vi.waitFor(() => expect(liveMailbox(f).size).toBe(0), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     const late = await f.service.internalController!(origin, 0).steer!(
-      { instanceId: "helper", instanceIncarnation: (await f.instances.get("helper"))!.incarnation!, turnToken: first.details.jobId }, "too late");
+      { instanceId: "helper", instanceIncarnation: (await f.instances.get("helper"))!.incarnation!, turnToken: first.details.jobId }, "too late", steerAdmission());
     expect(late).toMatchObject({ jobId: first.details.jobId, delivery: "rejected", reason: "inactive" });
     expect((await send.execute("late", { id: "helper", steer: "too late" })).details.steer)
       .toMatchObject({ code: "subagent_steer_not_running", status: "not_applied", applied: false });
     await send.execute("close", { id: "helper", close: true });
   }, 20_000);
 
-  it("reports pending when the child cannot read its mailbox within the bounded wait", async () => {
-    const f = await managedFixture(); const entered = deferred<void>();
-    const run = vi.fn(async (request: any) => { entered.resolve(); await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true })); return { text: "cancelled" }; });
+  it("settles pending steers on the live surface and in the terminal wake, and recovers the durable facts", async () => {
+    const surface = vi.fn(async (_job: ProcessJobProjection) => {});
+    const f = await managedFixture(undefined, {}, true, undefined, surface);
+    const entered = deferred<void>(); const consume = deferred<void>(); const finish = deferred<void>();
+    const read = deferred<string>();
+    const run = vi.fn(async (request: any) => {
+      entered.resolve();
+      await consume.promise;
+      const next = await request.liveInput[Symbol.asyncIterator]().next();
+      expect(next.value.acknowledge()).toBe("recorded");
+      read.resolve(next.value.id);
+      await finish.promise;
+      return { text: "done", subagentContinuity: { turnToken: request.turnToken, state: "retained" } };
+    });
     const { agent, send } = tools(f, run);
-    const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
-    const result = await send.execute("steer", { id: "helper", steer: "look at the tests too" });
-    expect(result.details.steer).toMatchObject({ status: "pending", applied: false, delivery: "offered", reason: "not_settled" });
-    await send.execute("stop", { id: "helper", stop: true });
-    await done(f.service, first.details.jobId);
-    await vi.waitFor(() => expect(liveMailbox(f).size).toBe(0), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
-  }, 25_000);
+    const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
+    const jobId = first.details.jobId;
+    await entered.promise;
+    try {
+      const pending = { jobId, status: "pending", applied: false, delivery: "offered", reason: "not_settled" };
+      const firstSteer = await send.execute("steer-one", { id: "helper", steer: "Compare the fictional samples." });
+      const received = firstSteer.details.steer;
+      expect(received).toMatchObject({ ...pending, offerId: expect.any(String) });
+      expect(JSON.parse(firstSteer.content[0].text)).toEqual(received);
+      // Queue a second offer before the first is read, and leave this one unread.
+      const secondSteer = await send.execute("steer-two", { id: "helper", steer: "Skip the fictional south bed." });
+      const missed = secondSteer.details.steer;
+      expect(missed).toMatchObject({ ...pending, offerId: expect.any(String) });
+      expect(missed.offerId).not.toBe(received.offerId);
+      expect((await f.store.get(jobId))?.subagentSteers).toEqual([received.offerId, missed.offerId]);
+      expect(await f.service.get(jobId)).not.toHaveProperty("steerSettlements");
+      consume.resolve();
+      expect(await read.promise).toBe(received.offerId);
+      await vi.waitFor(() => expect(surface).toHaveBeenCalledWith(expect.objectContaining({ jobId, state: "running",
+        steerSettlements: [{ offerId: received.offerId, status: "applied", settledAt: expect.any(String) }],
+      })), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
+      const runningSnapshot = (await f.store.get(jobId))!;
+      expect(runningSnapshot.subagentSteers).toEqual([
+        { offerId: received.offerId, status: "applied", settledAt: expect.any(String) }, missed.offerId,
+      ]);
+      finish.resolve();
+      const terminal = await done(f.service, jobId);
+      expect(parseProcessJobProjection(terminal).state).toBe("succeeded");
+      expect(terminal.steerSettlements).toEqual([
+        runningSnapshot.subagentSteers![0], { offerId: missed.offerId, status: "not_applied", reason: "closed", settledAt: expect.any(String) },
+      ]);
+      const wake = f.wake.mock.calls.find(([input]) => (input as ProcessJobWakeInput).projection.jobId === jobId)?.[0] as ProcessJobWakeInput;
+      expect(wake.prompt).toContain(`Subagent steers not confirmed applied: 1. Offer IDs: ${missed.offerId}.`);
+      expect(wake.prompt).not.toContain(received.offerId);
+      expect(wake.prompt).not.toContain("Skip the fictional south bed");
+
+      await f.service.stop();
+      const store = await openProcessJobStore(f.root, f.store.stateDir);
+      const reopened = await openProcessJobsService({ ...f.options, store }); services.push(reopened);
+      expect((await reopened.get(jobId))).toMatchObject({ steerSettlements: terminal.steerSettlements });
+      await reopened.stop();
+      // Restore exactly the running snapshot the real service had committed.
+      // Emulate a crash before mailbox closure, with no live mailbox on reopen.
+      await store.mutate((records) => { records.set(jobId, runningSnapshot); });
+      const recoveryStore = await openProcessJobStore(f.root, f.store.stateDir);
+      const recovered = await openProcessJobsService({ ...f.options, store: recoveryStore }); services.push(recovered);
+      expect(await recovered.get(jobId)).toMatchObject({ state: "interrupted", steerSettlements: terminal.steerSettlements!.map((steer) =>
+        steer.offerId === missed.offerId ? { ...steer, reason: "delivery_uncertain", settledAt: expect.any(String) } : steer) });
+      expect((await recoveryStore.get(jobId))?.subagentSteers?.every((entry) => typeof entry !== "string")).toBe(true);
+    } finally { consume.resolve(); finish.resolve(); }
+  }, 35_000);
 
   it.each([false, true])("reports unsupported whichever side of the offer observed it (offerFirst=%s)", async (offerFirst) => {
     const f = await managedFixture(); const entered = deferred<void>(); const gate = deferred<any>(); const offered = deferred<void>();
@@ -618,11 +810,18 @@ describe("parent steer", () => {
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
     try {
       const steering = send.execute("steer", { id: "helper", steer: "go" });
+      if (offerFirst) {
+        await vi.waitFor(async () => expect((await f.store.get(first.details.jobId))?.subagentSteers).toEqual([expect.any(String)]),
+          { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
+      }
       offered.resolve();
       const result = await steering;
       expect(result.isError).toBeUndefined();
       expect(result.details.steer).toMatchObject({ status: "unsupported", applied: false, delivery: "unsupported", reason: "unsupported" });
-    } finally { gate.resolve({ text: "done" }); await done(f.service, first.details.jobId); }
+      if (offerFirst) await vi.waitFor(async () => expect(await f.service.get(first.details.jobId)).toMatchObject({
+        steerSettlements: [{ offerId: result.details.steer.offerId, status: "unsupported", reason: "unsupported", settledAt: expect.any(String) }],
+      }), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
+    } finally { offered.resolve(); gate.resolve({ text: "done" }); await done(f.service, first.details.jobId); }
   }, 20_000);
 
   it("calls a settled turn inactive, not retryable, before its terminal state is persisted", async () => {
@@ -638,12 +837,12 @@ describe("parent steer", () => {
     (f.service as unknown as { closeSubagentLiveInput(jobId: string): void }).closeSubagentLiveInput(first.details.jobId);
     expect(liveMailbox(f).has(first.details.jobId)).toBe(true);
     expect((await f.service.get(first.details.jobId))?.state).toBe("running");
-    expect(await controller.steer!(identity, "too late")).toMatchObject({ jobId: first.details.jobId, delivery: "rejected", reason: "inactive" });
+    expect(await controller.steer!(identity, "too late", steerAdmission())).toMatchObject({ jobId: first.details.jobId, delivery: "rejected", reason: "inactive" });
     gate.resolve({ text: "done" });
     await done(f.service, first.details.jobId);
     await vi.waitFor(() => expect(liveMailbox(f).size).toBe(0), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     // Once the entry is gone the started job still reads inactive, never not_started.
-    expect(await controller.steer!(identity, "too late")).toMatchObject({ delivery: "rejected", reason: "inactive" });
+    expect(await controller.steer!(identity, "too late", steerAdmission())).toMatchObject({ delivery: "rejected", reason: "inactive" });
   }, 20_000);
 
   it("refuses a queued turn that has no provider loop yet, and a foreground turn", async () => {
@@ -1720,6 +1919,7 @@ describe("managed detached production execution", () => {
       publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
     await reopened.activateWakes();
     await vi.waitFor(async () => expect((await reopened.get(queued.details.jobId))?.wake.state).toBe("delivered"), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
+    expect(await reopened.get(queued.details.jobId)).not.toHaveProperty("steerSettlements");
     expect(salvage.mock.calls.some(([identity]) => identity.jobId === queued.details.jobId)).toBe(false);
     const queuedWake = f.wake.mock.calls.find(([input]) => (input as ProcessJobWakeInput).projection.jobId === queued.details.jobId)?.[0] as ProcessJobWakeInput | undefined;
     expect(queuedWake?.prompt).not.toContain('"salvage"');

@@ -395,3 +395,21 @@ describe("the shelf partition", () => {
     expect(expectPartition(list, minuteAt(90)).counts).toEqual({ question: 0, active: 1, issue: 0, cancelled: 1, done: 1 });
   });
 });
+
+it.each([["closed", "not_applied"], ["delivery_uncertain", "delivery_uncertain"]] as const)(
+  "settles a %s steer only by exact turn and offer ID, leaving legacy receipts unchanged", (reason, outcome) => {
+    const offerId = "11111111-1111-4111-8111-111111111111";
+    const turn = agentTurn("turned", "researcher-1", 0, { durationMinutes: 3,
+      extra: { steerSettlements: [{ offerId, status: "not_applied", reason, settledAt: at(3) }] } });
+    const args = { id: "researcher-1", steer: "Skip the south bed." };
+    const calls = collectProcessJobParentCalls([parentMessage("m", 1, [
+      manageCall("match", args, { instanceId: args.id, jobId: turn.jobId, offerId, status: "pending" }),
+      manageCall("other-turn", args, { instanceId: args.id, jobId: "another", offerId, status: "pending" }),
+      manageCall("other-id", args, { instanceId: args.id, jobId: turn.jobId, offerId: "22222222-2222-4222-8222-222222222222", status: "pending" }),
+      manageCall("legacy", args, { instanceId: args.id, jobId: turn.jobId, status: "pending" }),
+      manageCall("final", args, { instanceId: args.id, jobId: turn.jobId, offerId, status: "applied" }),
+    ])], "thread");
+    const outcomes = group(items([turn], calls)[0]).steps.flatMap((step) => step.kind === "call" ? [step.call.outcome] : []);
+    expect(outcomes).toEqual([outcome, "pending", "pending", "pending", "applied"]);
+    expect(calls[0]?.outcome).toBe("pending");
+  });

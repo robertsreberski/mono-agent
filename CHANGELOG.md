@@ -6,10 +6,16 @@
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs
   must select a current model explicitly.
-
+- Fix `AgentManage` steers to detached children: record offers before delivery,
+  update the console job card as delivery settles, and identify unconfirmed
+  steers in the parent completion wake.
+- Fix transient database locks making `History` report that retained
+  conversation text or tool history is unavailable.
 - Fix supervised restarts from the console timing out on agents with large
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.
+- Fix tool-call image previews that stay blank when viewport updates arrive
+  together.
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 

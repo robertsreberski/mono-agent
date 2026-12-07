@@ -83,6 +83,24 @@ describe("process-job contracts", () => {
     ]) expect(() => parseProcessJobProjection(invalid)).toThrow(TypeError);
   });
 
+  it("accepts only bounded final steer facts on detached subagent projections", () => {
+    const base = projection();
+    const child = { ...base, kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: false };
+    const applied = { offerId: "11111111-1111-4111-8111-111111111111", settledAt: base.timestamps.admittedAt, status: "applied" };
+    const missed = { ...applied, offerId: "22222222-2222-4222-8222-222222222222", status: "not_applied", reason: "closed" };
+    const uncertain = { ...missed, offerId: "33333333-3333-4333-8333-333333333333", reason: "delivery_uncertain" };
+    const steerSettlements = [applied, missed, uncertain];
+    expect(parseProcessJobProjection({ ...child, steerSettlements })).toMatchObject({ steerSettlements });
+    expect(parseProcessJobProjection(child)).toEqual(child);
+    for (const invalid of [
+      [applied, applied], [{ ...applied, text: "not projectable" }], [{ ...applied, offerId: "invalid" }],
+      [{ ...applied, settledAt: "yesterday" }], [{ ...applied, status: "pending" }], [{ ...missed, reason: "unsupported" }],
+      Array.from({ length: 101 }, (_, index) => ({ ...applied, offerId: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}` })),
+    ]) expect(() => parseProcessJobProjection({ ...child, steerSettlements: invalid })).toThrow(TypeError);
+    expect(() => parseProcessJobProjection({ ...child, tool: "PeerAgent", steerSettlements })).toThrow(TypeError);
+    expect(() => parseProcessJobProjection({ ...base, steerSettlements })).toThrow(TypeError);
+  });
+
   it("parses a PeerAgent job without classifying it as a managed subagent", () => {
     const peer = { ...projection(), kind: "internal", tool: "PeerAgent", instanceId: "finance", childStillBusy: false };
     expect(parseProcessJobProjection(peer)).toEqual(peer);

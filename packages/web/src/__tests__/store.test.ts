@@ -3194,6 +3194,30 @@ describe("WebStore", () => {
     reopened.close();
   });
 
+  it("retains settled steer facts when a stale surface publication arrives", async () => {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const initial = { ...fakeProcessJob({ conversationId: "web:" + thread.id }), tool: "Agent" as const,
+      kind: "internal" as const, instanceId: "helper", childStillBusy: false };
+    const update = (processJob: ProcessJobProjection) => store.upsertProcessJobCard({
+      sourceId: "agent-one", threadId: thread.id, processJob, deliveryKey: initial.wake.deliveryKey,
+    });
+    update(initial);
+    const steerSettlements = [{ offerId: "11111111-1111-4111-8111-111111111111", status: "applied" as const,
+      settledAt: initial.timestamps.admittedAt }];
+    update({ ...initial, steerSettlements });
+    update(initial);
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const parts = reopened.getThreadDetail(thread.id)!.messages.flatMap((message) => message.parts);
+      expect(parts.find((part) => part.type === "process-job")).toMatchObject({ job: { steerSettlements } });
+    } finally { reopened.close(); }
+  });
+
   it("persists unknown job money as browser markers and reopens its nullable accounting", async () => {
     const base = await temporaryRoot(); cleanup.push(base);
     const stateDir = join(base, "state");

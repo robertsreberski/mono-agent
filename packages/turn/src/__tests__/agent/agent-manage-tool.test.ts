@@ -400,14 +400,18 @@ describe("AgentManage steer", () => {
     ["rejected", "not_applied", false, "not_started"],
     ["unsupported", "unsupported", false, "unsupported"],
   ])("maps delivery %s onto an honest receipt", async (delivery: any, status: any, applied: any, reason: any) => {
-    const steer = vi.fn(async () => ({ jobId: "owned-token", delivery, ...(reason === undefined ? {} : { reason }) }));
+    const steer = vi.fn(async (_identity: unknown, _text: string, { offerId }: { offerId: string }) => ({
+      jobId: "owned-token", offerId, delivery, ...(reason === undefined ? {} : { reason }),
+    }));
     const f = setup({ backgroundSubagentController: { steer } });
     f.records.set("helper", { ...runningRecord });
     const result = await f.send.execute("steer", { id: "helper", steer: "prefer the smaller diff" });
-    expect(steer).toHaveBeenCalledWith({ instanceId: "helper", instanceIncarnation: "epoch", turnToken: "owned-token" }, "prefer the smaller diff");
+    expect(steer).toHaveBeenCalledWith({ instanceId: "helper", instanceIncarnation: "epoch", turnToken: "owned-token" }, "prefer the smaller diff", expect.objectContaining({
+      offerId: expect.stringMatching(/^[0-9a-f-]{36}$/u), deadlineAt: expect.any(Number), onOffered: expect.any(Function), signal: expect.any(AbortSignal),
+    }));
     expect(result.isError).toBeUndefined();
     expect(result.details).toEqual({ tool: "AgentManage", executed: false, steer: { instanceId: "helper", jobId: "owned-token",
-      status, applied, delivery, ...(reason === undefined ? {} : { reason }) } });
+      status, applied, delivery, offerId: steer.mock.calls[0]![2].offerId, ...(reason === undefined ? {} : { reason }) } });
     expect(JSON.parse(result.content[0].text)).toEqual(result.details.steer);
     expect(f.options.run).not.toHaveBeenCalled();
     await expect(f.send.execute("message", { id: "helper", message: "next" })).rejects.toThrow("busy");
@@ -416,20 +420,31 @@ describe("AgentManage steer", () => {
   it.each([
     { jobId: "other-token", delivery: "consumed" },
     { jobId: "owned-token", delivery: "delivered" },
+    { jobId: "owned-token", delivery: "offered" },
+    { jobId: "owned-token", delivery: "offered", offerId: "11111111-1111-4111-8111-111111111111" },
   ])("never trusts a proof that does not describe this turn: %j", async (proof: any) => {
     const f = setup({ backgroundSubagentController: { steer: vi.fn(async () => proof) } });
     f.records.set("helper", { ...runningRecord });
     const result = await f.send.execute("steer", { id: "helper", steer: "go" });
     expect(result).toMatchObject({ isError: true, details: { steer: { code: "subagent_steer_unavailable", applied: false } } });
   });
-  it("bounds a hung controller without claiming delivery", async () => {
+  it.each([false, true])("bounds a hung controller with a correlatable receipt (offered=%s)", async (offered) => {
     vi.useFakeTimers();
     try {
-      const f = setup({ backgroundSubagentController: { steer: vi.fn(() => new Promise(() => {})) } });
+      const steer = vi.fn((_identity: unknown, _text: string, admission: { offerId: string; signal: AbortSignal; onOffered: () => void }) => {
+        if (offered) admission.onOffered();
+        return new Promise(() => {});
+      });
+      const f = setup({ backgroundSubagentController: { steer } });
       f.records.set("helper", { ...runningRecord });
       const result = f.send.execute("steer", { id: "helper", steer: "go" });
       await vi.advanceTimersByTimeAsync(6000);
-      expect(await result).toMatchObject({ isError: true, details: { steer: { code: "subagent_steer_unavailable", status: "not_applied", applied: false } } });
+      const admission = steer.mock.calls[0]![2];
+      expect(admission.signal.aborted).toBe(true);
+      expect(await result).toMatchObject({ details: { steer: { jobId: "owned-token", offerId: admission.offerId, applied: false,
+        ...(offered ? { status: "pending", delivery: "offered", reason: "not_settled" } : { status: "not_applied", code: "subagent_steer_unavailable" }),
+      } } });
+      expect((await result).isError).toBe(offered ? undefined : true);
     } finally { vi.useRealTimers(); }
   });
   it("offers the steering mode and its limits in the stable description and schema", () => {

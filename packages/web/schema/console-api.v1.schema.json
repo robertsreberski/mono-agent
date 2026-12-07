@@ -3065,6 +3065,12 @@
             "peerQuestion": {
               "$ref": "#/definitions/PeerProcessJobQuestion"
             },
+            "steerSettlements": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ProcessJobSteerSettlement"
+              }
+            },
             "schema": {
               "type": "string",
               "const": "mono-agent.process-job-projection.v1"
@@ -3338,6 +3344,89 @@
         "queue_expired",
         "interrupted"
       ]
+    },
+    "ProcessJobSteerSettlement": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "applied"
+            },
+            "offerId": {
+              "type": "string"
+            },
+            "settledAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "offerId",
+            "settledAt",
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "unsupported"
+            },
+            "reason": {
+              "type": "string",
+              "const": "unsupported"
+            },
+            "offerId": {
+              "type": "string"
+            },
+            "settledAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "offerId",
+            "reason",
+            "settledAt",
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "not_applied"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "closed",
+                "failed",
+                "cancelled",
+                "delivery_uncertain"
+              ]
+            },
+            "offerId": {
+              "type": "string"
+            },
+            "settledAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "offerId",
+            "reason",
+            "settledAt",
+            "status"
+          ]
+        }
+      ],
+      "description": "A final observation of one steer offer, not a claim that the child obeyed it."
     },
     "ProcessJobSubagentProgress": {
       "type": "object",

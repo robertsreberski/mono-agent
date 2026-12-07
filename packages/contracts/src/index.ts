@@ -54,6 +54,7 @@ export {
   isPeerProcessJobQuestion,
   isProcessJobErrorCode,
   isProcessJobState,
+  isProcessJobSteerSettlement,
   isProcessJobSubagentProgress,
   isProcessJobSubagentRoute,
   MAX_PROCESS_JOB_OUTSTANDING_LIFECYCLES,
@@ -72,6 +73,7 @@ export type {
   ProcessJobOperator,
   ProcessJobProjection,
   ProcessJobState,
+  ProcessJobSteerSettlement,
   ProcessJobSubagentProgress,
 } from "./process-jobs.js";
 

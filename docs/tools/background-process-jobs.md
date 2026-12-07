@@ -898,21 +898,31 @@ Invalid requests return a JSON error receipt with a human-readable `message`,
   digits or hyphens, starting with a letter or digit.
 - `subagent_steer_unexpected_parameters`: only `id` and `steer` are accepted; the
   message lists unexpected keys in sorted order.
-- `subagent_steer_unavailable`: no steering controller, or the offer's delivery
-  stayed unknown within the bounded wait.
+- `subagent_steer_unavailable`: no steering controller, or the request could
+  not be admitted before the deadline.
 - `subagent_steer_foreground_unsupported`: the instance's active turn is foreground.
 - `subagent_steer_instance_not_found`, `subagent_steer_not_running`: unknown or
   closed instance, or no detached turn to steer — use `message` to start one.
 
-The offer waits at most three seconds for the child to settle it, and the whole
-operation is bounded at six seconds. The receipt reports only what this offer did:
+The offer waits at most three seconds for a durable settlement, and the whole
+operation is bounded at six seconds. An expired request that has not reached
+the mailbox cannot deliver later. A request already offered returns a pending
+receipt with its offer ID if settlement is not yet confirmed.
 
 | `status` | Meaning |
 | --- | --- |
-| `applied` | The child consumed the text into its turn (`applied:true`). |
+| `applied` | The child consumed the text into its turn and the acknowledgement was recorded (`applied:true`). |
 | `pending` | Offered and still unsettled within the bounded wait; it may still be consumed, so do not resend. |
-| `not_applied` | Refused. `not_started` means the turn is still queued with no provider loop yet, and is the only retryable reason. `inactive` means the turn has started but can no longer take input — it settled, was cancelled, moved on to its wrap-up continuation, or lost its mailbox to a host restart. `cancelled`, `closed`, `full`, `too_large` and `invalid` come from the mailbox itself. |
+| `not_applied` | Delivery was not confirmed. `delivery_uncertain` means the offer may have been consumed. `not_started` means the turn is still queued with no provider loop yet, and is the only retryable reason. `inactive` means the turn has started but can no longer take input — it settled, was cancelled, moved on to its wrap-up continuation, or lost its mailbox to a host restart. `cancelled`, `closed`, `full`, `too_large` and `invalid` come from the mailbox itself. |
 | `unsupported` | This child's runtime route cannot take live input at all. |
+
+Offers carry an `offerId` that the job records before exposing the steer to the
+child. The job records the final outcome by that ID, not the steer text. The
+console updates the original pending row, and the parent completion wake lists
+offers not confirmed applied. A known unread closure is `not_applied` with
+reason `closed`. If recovery finds an unsettled offer after a crash, it records
+`not_applied` with reason `delivery_uncertain`: the old mailbox cannot prove
+whether the child consumed it. The console shows “delivery uncertain”.
 
 The mailbox is in-process and never persisted: it is created with the detached
 turn and closed and removed at every termination path, including cancellation,
