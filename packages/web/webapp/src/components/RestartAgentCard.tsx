@@ -1,5 +1,9 @@
+import { useEffect, useState } from "react";
+import { api } from "../api";
 import { shortReason, useAgentRestart } from "./use-agent-restart";
 import type { RestartOperation, RestartProposalPart } from "../types";
+
+type RestartAvailability = NonNullable<RestartProposalPart["restartable"]>;
 
 export interface RestartAgentCardProps {
   readonly sourceId: string;
@@ -10,7 +14,7 @@ export interface RestartAgentCardProps {
     readonly threadId: string;
     readonly messageId: string;
     readonly partId: string;
-    readonly restartable: NonNullable<RestartProposalPart["restartable"]>;
+    readonly restartable: RestartAvailability;
   };
   /** From activeThreads.runningCounts, before POST; advisory, never a gate. */
   readonly approximateRunningCount?: number;
@@ -27,11 +31,64 @@ const STAGES: readonly { readonly key: RestartOperation["stage"]; readonly label
   { key: "back_online", label: "Back online" },
 ];
 
+type PersistedProposalProps = Pick<RestartAgentCardProps, "sourceId" | "agentLabel" | "reason" | "approximateRunningCount"> & {
+  readonly proposal: NonNullable<RestartAgentCardProps["proposal"]>;
+};
+
+/** A transcript cache can outlive the proposal state, which isn't a transcript edit. */
+export function PersistedRestartProposalCard(props: PersistedProposalProps) {
+  const { threadId, messageId, partId, restartable } = props.proposal;
+  const needsCheck = props.sourceId !== "" && threadId !== "" && messageId !== "" && partId !== ""
+    && restartable.state !== "used" && restartable.state !== "stale";
+  const [checked, setChecked] = useState<RestartAvailability | "error">();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!needsCheck) return;
+    const controller = new AbortController();
+    void api.message(threadId, messageId, controller.signal).then((message) => {
+      if (controller.signal.aborted) return;
+      const part = message.parts.find((part): part is RestartProposalPart =>
+        part.type === "restart_proposal" && part.id === partId);
+      setChecked(part?.restartable ?? { state: "unsupported", reason: "This restart proposal is unavailable." });
+    }).catch(() => {
+      if (!controller.signal.aborted) setChecked("error");
+    });
+    return () => controller.abort();
+  }, [needsCheck, threadId, messageId, partId, attempt]);
+
+  // On a cache hit, withhold the action until the exact persisted part has
+  // been checked. A used or superseded part is immutable and needs no check.
+  const current = needsCheck ? checked : restartable;
+  if (current === undefined || current === "error") {
+    return (
+      <section className="restart-agent-card" aria-label="Agent restart" aria-live="polite">
+        <p className="restart-agent-outcome">{current === "error"
+          ? "Couldn't check this restart proposal." : "Checking restart status…"}</p>
+        {current === "error" && <div className="restart-agent-actions">
+          <button type="button" onClick={() => { setChecked(undefined); setAttempt((value) => value + 1); }}>
+            Check restart status
+          </button>
+        </div>}
+      </section>
+    );
+  }
+  return <RestartAgentCard {...props} proposal={{ ...props.proposal, restartable: current }} />;
+}
+
 export function RestartAgentCard({
   sourceId, agentLabel, reason, proposal, approximateRunningCount = 0, initialOperation,
   allowRestartAgain = false, unavailableReason,
 }: RestartAgentCardProps) {
   const { confirming, setConfirming, requesting, requestUnknown, pollWarning, operationId, disabled, submit, outcome, outcomeReason, progressStage, restartAgain } = useAgentRestart({ sourceId, proposal, initialOperation, unavailableReason });
+  const settledProposalNote = operationId !== undefined ? undefined
+    : proposal?.restartable.state === "stale"
+      ? shortReason(proposal.restartable.reason) ?? "The agent has restarted since this suggestion."
+      : proposal?.restartable.state === "used" ? "This proposal was used, but its restart status is unavailable." : undefined;
+  if (settledProposalNote !== undefined) {
+    return <section className="restart-agent-card" aria-label="Agent restart" aria-live="polite">
+      <p className="restart-agent-outcome">{settledProposalNote}</p>
+    </section>;
+  }
   return (
     <section className={`restart-agent-card${outcome === undefined ? "" : ` is-${outcome}`}`} aria-label="Agent restart" aria-live="polite">
       {outcome === undefined && !requesting && operationId === undefined && (

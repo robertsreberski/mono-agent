@@ -69,7 +69,7 @@ import { cronRunAnchor } from "./CronChannelHeader";
 import { McpAppPart, ReplyAttachmentPart, ReplyFailurePart } from "./ReplyParts";
 import { RunAttribution } from "./RunAttribution";
 import { ProcessJobActivityEventPart } from "./ProcessJob";
-import { RestartAgentCard } from "./RestartAgentCard";
+import { PersistedRestartProposalCard } from "./RestartAgentCard";
 
 export const copyTextWithFallback = async (text: string): Promise<void> => {
   if (navigator.clipboard?.writeText) {
@@ -1333,7 +1333,8 @@ function RestartProposalPart({ data }: DataMessagePartProps) {
     ...(typeof state.reason === "string" ? { reason: state.reason } : {}),
     ...(typeof state.operationId === "string" ? { operationId: state.operationId } : {}),
   };
-  return <RestartAgentCard
+  return <PersistedRestartProposalCard
+    key={JSON.stringify([sourceId, threadId, messageId, partId])}
     sourceId={sourceId}
     agentLabel={selectedAgent?.sourceId === sourceId ? selectedAgent.label : "agent"}
     {...(reason === undefined ? {} : { reason })}

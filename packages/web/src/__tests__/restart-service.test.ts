@@ -92,6 +92,9 @@ describe("web-owned restart lifecycle", () => {
     const s = await scenario({ response: () => new Promise<Response>((resolve) => { release = resolve; }) });
     try {
       const card = proposal(s);
+      const before = s.service.thread(card.thread.id);
+      expect(before.messages.find((message) => message.id === card.messageId)?.parts)
+        .toContainEqual(expect.objectContaining({ type: "restart_proposal", restartable: { state: "available" } }));
       const first = s.service.restartFromProposal(card.thread.id, card.messageId, card.partId);
       await vi.waitFor(() => expect(release).toBeDefined());
       const linked = s.service.store.restartProposalBinding(card.messageId, card.partId)?.operationId;
@@ -103,6 +106,12 @@ describe("web-owned restart lifecycle", () => {
       expect(await first).toMatchObject({ id: linked, stage: "restarting" });
       expect(s.service.message(card.thread.id, card.messageId).parts.find((p) => p.type === "restart_proposal"))
         .toMatchObject({ restartable: { state: "used", operationId: linked } });
+      const after = s.service.thread(card.thread.id);
+      // Availability is projected from the binding; claiming it doesn't edit the transcript.
+      expect(after.thread.revision).toBe(before.thread.revision);
+      expect(after.messages.find((message) => message.id === card.messageId)?.parts)
+        .toContainEqual(expect.objectContaining({ type: "restart_proposal",
+          restartable: expect.objectContaining({ state: "used", operationId: linked }) }));
       expect(s.service.latestAgentRestart("agent-one")).toMatchObject({ id: linked, stage: "restarting" });
     } finally { await s.service.stop(); }
   });
