@@ -88,7 +88,8 @@ describe("process-job contracts", () => {
     const child = { ...base, kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: false };
     const applied = { offerId: "11111111-1111-4111-8111-111111111111", settledAt: base.timestamps.admittedAt, status: "applied" };
     const missed = { ...applied, offerId: "22222222-2222-4222-8222-222222222222", status: "not_applied", reason: "closed" };
-    const steerSettlements = [applied, missed];
+    const uncertain = { ...missed, offerId: "33333333-3333-4333-8333-333333333333", reason: "delivery_uncertain" };
+    const steerSettlements = [applied, missed, uncertain];
     expect(parseProcessJobProjection({ ...child, steerSettlements })).toMatchObject({ steerSettlements });
     expect(parseProcessJobProjection(child)).toEqual(child);
     for (const invalid of [

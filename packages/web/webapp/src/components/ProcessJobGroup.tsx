@@ -51,6 +51,7 @@ const OUTCOME_WORDS: Readonly<Record<NonNullable<ProcessJobParentCall["outcome"]
   applied: "applied",
   pending: "pending",
   not_applied: "not applied",
+  delivery_uncertain: "delivery uncertain",
   unsupported: "unsupported",
   stopped: "stopped",
   stop_requested: "stop requested",

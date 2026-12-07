@@ -5,7 +5,7 @@ import { MAX_IN_MEMORY_RECORDS, conversationSlotAvailable, enforceAdmission, pen
 import { processJobSummary, boundOutput, outputPreview, internalOutputPreview, internalResultReference, boundedSafeDiagnostic } from "./presentation.js";
 import { isInternal, type ServiceStartRequest, type ProcessJobWakeInput } from "./types.js";
 import { MAX_WAKE_CERTIFICATES, validWakeToken } from "./process-jobs-wake-fence.js";
-import type { SubagentStopIdentity, SubagentSteerProof, SubagentStopProof } from "./process-jobs-internal.js";
+import type { SubagentStopIdentity, SubagentSteerAdmission, SubagentSteerProof, SubagentStopProof } from "./process-jobs-internal.js";
 import { createLiveInputMailbox, type LiveInputMailbox } from "@mono-agent/conversation";
 import type { SubagentVerificationTarget, SubagentVerificationObservation } from "../subagents/subagent-verification-observer.js";
 import type { SubagentCommandReceipts } from "../subagents/types.js";
@@ -303,7 +303,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   // In-process only: a steering mailbox never outlives its detached turn, and a
   // host restart leaves this map empty so steer answers with a truthful negative.
   private readonly subagentLiveInput = new Map<string, LiveInputMailbox>();
-  /** Facts observed while their serialized store mutations are still waiting. */
+  /** Delivery facts not yet committed by either their own write or the terminal transition. */
   private readonly observedSteerSettlements = new Map<string, ProcessJobSteerSettlement>();
   private readonly managedPublications = new Map<string, Promise<void>>();
   /** Coalesces a durable publication edge observed while this job's publisher is busy. */
@@ -399,7 +399,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
 
   internalController(origin: ProcessJobOriginRecord, chainDepth: number | (() => number)): InternalProcessJobsController {
     const captured = structuredClone(origin);
-    return Object.freeze({ managed: this.managedRegistry !== undefined, stop: (identity: SubagentStopIdentity) => this.stopSubagent(captured.conversationId, identity), steer: (identity: SubagentStopIdentity, text: string) => this.steerSubagent(captured.conversationId, identity, text), startInternal: (request: InternalProcessJobRequest) => this.start(
+    return Object.freeze({ managed: this.managedRegistry !== undefined, stop: (identity: SubagentStopIdentity) => this.stopSubagent(captured.conversationId, identity), steer: (identity: SubagentStopIdentity, text: string, admission: SubagentSteerAdmission) => this.steerSubagent(captured.conversationId, identity, text, admission), startInternal: (request: InternalProcessJobRequest) => this.start(
       captured, typeof chainDepth === "function" ? chainDepth() : chainDepth, request,
     ) });
   }
@@ -509,73 +509,100 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
    * forces no answer and changes no ownership: the receipt reports only what
    * this offer did, so an unconsumed offer stays visibly unconsumed.
    */
-  private async steerSubagent(conversationId: string, identity: SubagentStopIdentity, text: string): Promise<SubagentSteerProof> {
-    if (!isSubagentUuid(identity.turnToken) || !isSubagentUuid(identity.instanceIncarnation) || !this.managedRegistry) {
+  private async steerSubagent(conversationId: string, identity: SubagentStopIdentity, text: string, admission: SubagentSteerAdmission): Promise<SubagentSteerProof> {
+    const { offerId, deadlineAt, signal, onOffered } = admission;
+    if (!isSubagentUuid(identity.turnToken) || !isSubagentUuid(identity.instanceIncarnation) || !this.managedRegistry
+      || !isSubagentUuid(offerId) || !Number.isFinite(deadlineAt)) {
       throw Object.assign(new Error("subagent_steer_unavailable"), { code: "subagent_steer_unavailable" });
     }
-    const ownerIdentity: SubagentOwnerIdentity = { ...identity, conversationId, jobId: identity.turnToken, storeRoot: this.settings.stateDir };
+    const expired = () => signal?.aborted || Date.now() >= deadlineAt;
+    const jobId = identity.turnToken;
+    const rejected = (reason: string): SubagentSteerProof => ({ jobId, offerId, delivery: "rejected", reason });
+    const ownerIdentity: SubagentOwnerIdentity = { ...identity, conversationId, jobId, storeRoot: this.settings.stateDir };
     const admitted = await this.withManagedLock(async (): Promise<SubagentSteerProof | {
-      jobId: string; offerId: string; settled: Promise<ProcessJobSteerSettlement>;
+      settled: Promise<ProcessJobSteerSettlement | undefined>;
     }> => {
-      const record = await this.storeGet(identity.turnToken, "subagent.steer");
+      if (expired()) return rejected("expired");
+      const record = await this.storeGet(jobId, "subagent.steer");
       if (!record?.subagentOwnership || !sameSubagentOwner(ownerIdentity, this.managedIdentity(record))) {
         throw Object.assign(new Error("subagent_stale_turn"), { code: "subagent_stale_turn" });
       }
-      const { jobId } = record;
-      const offerId = randomUUID();
-      const rejected = (reason: string): SubagentSteerProof => ({ jobId, offerId, delivery: "rejected", reason });
+      if (expired()) return rejected("expired");
       if (!this.storageOperational || this.stopping || isTerminalProcessJobState(record.state)
         || record.cancelRequested || record.subagentOwnership.revoked) return rejected("inactive");
       const mailbox = this.subagentLiveInput.get(jobId);
       // A queued turn can be retried; a started turn with no mailbox cannot.
       if (mailbox === undefined) return rejected(record.startedAt ? "inactive" : "not_started");
       if ((record.subagentSteers?.length ?? 0) >= AGENT_LIVE_INPUT_MAX_MESSAGES) return rejected("full");
-      const offer = mailbox.offer({ conversationId, id: offerId, text, receivedAt: this.now().toISOString(), targetRunId: jobId });
-      if (offer.status !== "accepted") {
-        return offer.reason === "unsupported" ? { jobId, offerId, delivery: "unsupported", reason: offer.reason } : rejected(offer.reason);
-      }
-      const settled = offer.settled.then((result) => this.observeSteerSettlement(jobId, offerId, result));
-      // A pending receipt is issued only after the accepted offer is durably
-      // associated with this job. Terminal/restart recovery can then close it.
+      if (record.subagentSteers?.some((entry) => (typeof entry === "string" ? entry : entry.offerId) === offerId)) return rejected("invalid");
+      // The pending ID is committed before the child can see any text. There
+      // is no await between the post-write deadline check and mailbox exposure.
       await this.storeMutate("subagent.steer_offer", (records) => {
         (requireRecord(records, jobId).subagentSteers ??= []).push(offerId);
       });
-      return { jobId, offerId, settled };
+      const receivedAt = this.now().toISOString();
+      const unavailable = expired() ? "expired" : !this.storageOperational || this.stopping ? "inactive" : undefined;
+      const offer = unavailable === undefined ? mailbox.offer({ conversationId, id: offerId, text, receivedAt, targetRunId: jobId }) : undefined;
+      if (offer?.status !== "accepted") {
+        // Never exposed: remove the reservation without recording a missed
+        // delivery for the wake. A crash before this write stays ambiguous.
+        await this.storeMutate("subagent.steer_withdraw", (records) => {
+          const current = requireRecord(records, jobId);
+          const steers = current.subagentSteers?.filter((entry) => entry !== offerId);
+          if (steers?.length) current.subagentSteers = steers;
+          else delete current.subagentSteers;
+        });
+        const reason = offer?.reason ?? unavailable ?? "inactive";
+        return reason === "unsupported" ? { jobId, offerId, delivery: "unsupported", reason } : rejected(reason);
+      }
+      const settled = offer.settled.then((result) => this.persistSteerSettlement(jobId, offerId, result));
+      onOffered();
+      return { settled };
     });
     if (!("settled" in admitted)) return admitted;
     // Do not hold the mutation lock while a child mid-tool has yet to read its
     // mailbox. The observer remains attached after this bounded receipt wait.
-    const { jobId, offerId, settled } = admitted;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const waited = new Promise<undefined>((resolveWait) => { timer = setTimeout(() => resolveWait(undefined), 3_000); });
+    const waited = new Promise<undefined>((resolveWait) => {
+      timer = setTimeout(() => resolveWait(undefined), Math.min(3_000, Math.max(0, deadlineAt - Date.now())));
+    });
     try {
-      const settlement = await Promise.race([settled, waited]);
+      const settlement = await Promise.race([admitted.settled, waited]);
       if (settlement === undefined) return { jobId, offerId, delivery: "offered", reason: "not_settled" };
       if (settlement.status === "applied") return { jobId, offerId, delivery: "consumed" };
       return { jobId, offerId, delivery: settlement.status === "unsupported" ? "unsupported" : "rejected", reason: settlement.reason };
     } finally { clearTimeout(timer); }
   }
 
-  private observeSteerSettlement(jobId: string, offerId: string, result: AgentLiveInputSettlement): ProcessJobSteerSettlement {
+  private async persistSteerSettlement(jobId: string, offerId: string, result: AgentLiveInputSettlement): Promise<ProcessJobSteerSettlement | undefined> {
     const settledAt = this.now().toISOString();
     const settlement: ProcessJobSteerSettlement = result.status === "applied"
       ? { offerId, settledAt, status: "applied" }
       : result.reason === "unsupported" ? { offerId, settledAt, status: "unsupported", reason: result.reason }
         : { offerId, settledAt, status: "not_applied", reason: result.reason };
     this.observedSteerSettlements.set(offerId, settlement);
-    void this.withManagedLock(async () => {
-      const changed = await this.storeMutate("subagent.steer_settlement", (records) => {
-        const steers = records.get(jobId)?.subagentSteers;
-        const pending = steers?.indexOf(offerId) ?? -1;
-        if (steers === undefined || pending < 0) return false;
-        steers[pending] = settlement;
-        return true;
+    try {
+      return await this.withManagedLock(async () => {
+        let changed = false;
+        const committed = await this.storeMutate("subagent.steer_settlement", (records) => {
+          const steers = records.get(jobId)?.subagentSteers;
+          const pending = steers?.indexOf(offerId) ?? -1;
+          if (steers === undefined || pending < 0) {
+            // The terminal write may have committed the fact before we got the lock.
+            return steers?.find((entry): entry is ProcessJobSteerSettlement => typeof entry !== "string" && entry.offerId === offerId);
+          }
+          steers[pending] = settlement;
+          changed = true;
+          return settlement;
+        });
+        if (changed) this.scheduleSurfaceUpdate(jobId);
+        return committed;
       });
-      if (changed) this.scheduleSurfaceUpdate(jobId);
-    }).catch(() => {
+    } catch {
+      // Keep the observation: a later terminal write can still commit it.
       this.options.logger?.warn?.("Subagent steer settlement could not be persisted.", { jobId, offerId });
-    }).finally(() => { this.observedSteerSettlements.delete(offerId); });
-    return settlement;
+      return undefined;
+    }
   }
 
   private transitionTerminal(
@@ -584,17 +611,18 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     now: Date,
     code?: ProcessJobErrorCode,
     message?: string,
+    pendingSteerReason: "closed" | "delivery_uncertain" = "closed",
   ): void {
     if (isTerminalProcessJobState(record.state)) return;
     record.state = state;
     record.completedAt = now.toISOString();
     // Terminal state and the last steer outcomes commit together. Preserve an
-    // observed fact even when its own mutation is queued behind this one; after
-    // a restart there is no mailbox or observation, so pending offers close.
+    // observed fact even when its own write failed or is still queued. A
+    // recovered pending offer has no mailbox proof that it was unread.
     if (record.subagentSteers?.some((entry) => typeof entry === "string")) {
       const settledAt = record.completedAt;
       record.subagentSteers = record.subagentSteers.map((entry) => typeof entry !== "string" ? entry
-        : this.observedSteerSettlements.get(entry) ?? { offerId: entry, settledAt, status: "not_applied", reason: "closed" });
+        : this.observedSteerSettlements.get(entry) ?? { offerId: entry, settledAt, status: "not_applied", reason: pendingSteerReason });
     }
     if (record.startedAt !== null && record.durationMs === null) {
       record.durationMs = Math.max(0, now.getTime() - Date.parse(record.startedAt));
@@ -1225,7 +1253,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
             if (ownership.command) retainSubagentCommandReceipt(current.subagentCommandReceipts ??= emptySubagentCommandReceipts(), subagentCommandReceipt(ownership.command, this.now().getTime()));
           }
           else if (["starting", "running"].includes(current.state)) current.childStillBusy = true;
-          this.transitionTerminal(current, "interrupted", this.now(), "process_job_agent_restarted", "Subagent interrupted by restart; never replayed.");
+          this.transitionTerminal(current, "interrupted", this.now(), "process_job_agent_restarted", "Subagent interrupted by restart; never replayed.", "delivery_uncertain");
         });
         this.scheduleSurfaceUpdate(record.jobId);
         continue;
@@ -2656,7 +2684,12 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
 
   private reconcileMutation(snapshot: ProcessJobMutationSnapshot): void {
     for (const jobId of snapshot.deletedKeys) this.reconcileRecord(jobId, undefined);
-    for (const [jobId, record] of snapshot.candidates) this.reconcileRecord(jobId, record);
+    for (const [jobId, record] of snapshot.candidates) {
+      for (const steer of record.subagentSteers ?? []) {
+        if (typeof steer !== "string") this.observedSteerSettlements.delete(steer.offerId);
+      }
+      this.reconcileRecord(jobId, record);
+    }
   }
 
   private pruneConsistentOverlay(record: DurableProcessJobRecord): void {

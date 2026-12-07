@@ -529,9 +529,16 @@ export type RuntimeSubagentsOptions = {
       instanceId: string;
       instanceIncarnation: string;
       turnToken: string;
-    }, text: string): Promise<{
+    }, text: string, admission: {
+      readonly offerId: string;
+      /** Do not offer at or after this wall-clock deadline. */
+      readonly deadlineAt: number;
+      readonly signal?: AbortSignal;
+      /** Called synchronously once the durably admitted text becomes consumable. */
+      readonly onOffered: () => void;
+    }): Promise<{
       jobId: string;
-      offerId?: string;
+      offerId: string;
       delivery: "consumed" | "offered" | "rejected" | "unsupported";
       reason?: string;
     }>;

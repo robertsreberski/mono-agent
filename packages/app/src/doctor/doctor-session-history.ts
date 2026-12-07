@@ -22,6 +22,7 @@ interface SessionToolHistoryDoctorOptions {
   readonly historyRoot: string;
   readonly artifactRoot?: string;
   readonly requestScopedToolSupported: boolean;
+  readonly skipIntegrityCheck?: boolean;
 }
 
 /** Read-only storage/security/recovery audit for canonical tool lifecycle state. */
@@ -151,7 +152,7 @@ async function inspectSessionToolHistorySection(
   );
 
   const contentInspection = contentSecure
-    ? inspectContentDatabase(contentPath, Number(contentInfo.size), owner.live === true, worsen, options.artifactRoot)
+    ? inspectContentDatabase(contentPath, Number(contentInfo.size), owner.live === true, worsen, options)
     : "unavailable";
   if (contentInspection === "pristine") {
     details.push("Tool history database is a pristine zero-byte file; the next writer can initialize it safely.");
@@ -256,7 +257,7 @@ function inspectContentDatabase(
   size: number,
   liveOwner: boolean,
   worsen: (status: ValidationStatus, detail: string) => void,
-  artifactRoot?: string,
+  { artifactRoot, skipIntegrityCheck }: Pick<SessionToolHistoryDoctorOptions, "artifactRoot" | "skipIntegrityCheck">,
 ): "readable" | "pristine" | "unavailable" {
   let database: DatabaseSync | undefined;
   try {
@@ -293,10 +294,12 @@ function inspectContentDatabase(
       worsen("error", `Tool-history journal_mode is ${journalMode}; expected DELETE.`);
       return "unavailable";
     }
-    const integrity = String(Object.values(database.prepare("PRAGMA integrity_check").get() as Record<string, unknown>)[0]);
-    if (integrity !== "ok") {
-      worsen("error", `Tool-history integrity_check failed: ${integrity}.`);
-      return "unavailable";
+    if (!skipIntegrityCheck) {
+      const integrity = String(Object.values(database.prepare("PRAGMA integrity_check").get() as Record<string, unknown>)[0]);
+      if (integrity !== "ok") {
+        worsen("error", `Tool-history integrity_check failed: ${integrity}.`);
+        return "unavailable";
+      }
     }
     if (userVersion === CONTINUITY_USER_VERSION) {
       const present = new Set((database.prepare(

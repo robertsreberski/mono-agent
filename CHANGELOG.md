@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-- Fix pending `AgentManage` steers to detached children: update the console
-  job card when delivery settles, and identify missed steers in the parent
-  completion wake.
+- Fix `AgentManage` steers to detached children: record offers before delivery,
+  update the console job card as delivery settles, and identify unconfirmed
+  steers in the parent completion wake.
+- Fix supervised restarts from the console timing out on agents with large
+  tool-history databases. `mono-agent validate` still runs the full integrity
+  check.
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 

@@ -105,9 +105,9 @@ export interface ProcessJobParentCall {
   readonly at: string;
 }
 
-/** Receipt statuses the AgentManage steer and stop tools define. */
+/** Receipt statuses, plus the operator label for an uncertain steer. */
 export type ProcessJobControlOutcome =
-  | "applied" | "pending" | "not_applied" | "unsupported"
+  | "applied" | "pending" | "not_applied" | "unsupported" | "delivery_uncertain"
   | "stopped" | "stop_requested" | "already_idle";
 
 const STEER_OUTCOMES: ReadonlySet<string> = new Set(["applied", "pending", "not_applied", "unsupported"]);
@@ -285,9 +285,11 @@ const controlReceipt = (
   const record = wholeResultRecord(result);
   if (record === undefined || record.instanceId !== instanceId) return {};
   const outcomes = kind === "steer" ? STEER_OUTCOMES : STOP_OUTCOMES;
+  const outcome = kind === "steer" && record.status === "not_applied" && record.reason === "delivery_uncertain"
+    ? "delivery_uncertain" : typeof record.status === "string" && outcomes.has(record.status) ? record.status as ProcessJobControlOutcome : undefined;
   return {
     ...(kind === "steer" && typeof record.offerId === "string" && JOB_UUID.test(record.offerId) ? { offerId: record.offerId } : {}),
-    ...(typeof record.status === "string" && outcomes.has(record.status) ? { outcome: record.status as ProcessJobControlOutcome } : {}),
+    ...(outcome === undefined ? {} : { outcome }),
     ...(typeof record.jobId === "string" && record.jobId.length > 0 ? { targetJobId: record.jobId } : {}),
   };
 };

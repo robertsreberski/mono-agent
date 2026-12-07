@@ -4,8 +4,12 @@ import { verifySupervisedRestart, type PreparedSupervisedRestartInputs, type Sup
 
 const INSPECTION_TIMEOUT_MS = 1_000;
 const CAPABILITY_TTL_MS = 30_000;
-const INPUT_TIMEOUT_MS = 5_000;
+// Leave 500 ms after inspection (1 s) plus preparation (7.5 s) for the operator
+// POST's 9 s verification cap, and another 1 s before the web console's 10 s
+// upstream request timeout. The browser restart POST adds no shorter timeout.
+const INPUT_TIMEOUT_MS = 7_500;
 const INPUT_REFUSAL = "Startup input validation failed. Run `mono-agent validate` from its folder.";
+const INPUT_TIMED_OUT: TuiRestartSupport = { supported: false, reason: "Startup input validation timed out. The old worker is still serving." };
 const TIMED_OUT: TuiRestartSupport = { supported: false, reason: "Supervisor verification timed out." };
 const PENDING: TuiRestartSupport = { supported: false, reason: "Supervisor verification is pending." };
 
@@ -72,7 +76,7 @@ export function createSupervisedRestartAuthority(
             if (controller.signal.aborted || Date.now() >= deadline) {
               controller.abort();
               await result.dispose().catch(() => undefined);
-              return { supported: false, reason: "Startup input validation timed out." };
+              return INPUT_TIMED_OUT;
             }
             prepared = result;
             return { supported: result.supported, ...(result.reason === undefined ? {} : { reason: result.reason }) };
@@ -83,14 +87,16 @@ export function createSupervisedRestartAuthority(
               new Promise<TuiRestartSupport>((resolve) => {
                 timer = setTimeout(() => {
                   controller.abort();
-                  resolve({ supported: false, reason: "Startup input validation timed out. The old worker is still serving." });
-                }, INPUT_TIMEOUT_MS);
+                  resolve(INPUT_TIMED_OUT);
+                }, Math.max(0, deadline - Date.now()));
                 timer.unref();
               }),
             ]) };
           } finally { if (timer !== undefined) clearTimeout(timer); }
         }
         if (ticket === revision) cached = { verdict: { ...verdict }, expiresAt: Date.now() + CAPABILITY_TTL_MS };
+        // Give a completed verification a fresh, short handoff window, without
+        // extending it past the overall verification deadline.
         const expiresAt = Math.min(deadline, Date.now() + INSPECTION_TIMEOUT_MS);
         const timer = setTimeout(() => {
           freshTokens.delete(verdict);

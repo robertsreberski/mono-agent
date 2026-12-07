@@ -187,7 +187,8 @@ function buildGroup(
     if (receipt.action === "steer" && receipt.outcome === "pending" && receipt.offerId !== undefined && receipt.targetJobId !== undefined) {
       const target = byId.get(receipt.targetJobId)?.job;
       const settlement = target?.kind === "internal" ? target.steerSettlements?.find(({ offerId }) => offerId === receipt.offerId) : undefined;
-      if (settlement !== undefined) call = { ...receipt, outcome: settlement.status };
+      if (settlement !== undefined) call = { ...receipt, outcome: settlement.status === "not_applied" && settlement.reason === "delivery_uncertain"
+        ? "delivery_uncertain" : settlement.status };
     }
     while (next < unpaired.length && time(unpaired[next]!.job.timestamps.admittedAt) < time(call.at)) pushTurn(unpaired[next++]!);
     const reply = call.action === "message" && asked;

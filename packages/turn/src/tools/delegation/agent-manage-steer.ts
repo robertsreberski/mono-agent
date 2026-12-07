@@ -1,6 +1,8 @@
 // @ts-check
 
-const OFFER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+import { randomUUID } from "node:crypto";
+
+const STEER_TIMEOUT_MS = 6_000;
 
 /**
  * Steering offers text to a turn already in progress. It is a host-owned
@@ -8,8 +10,9 @@ const OFFER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  */
 export async function steerSubagent(subagents: import("../../contracts/runtime.js").RuntimeSubagentsOptions | null | undefined, params: { id: string; steer?: string }, signal?: AbortSignal): Promise<any> {
   let jobId: string | null = null;
+  const offerId = randomUUID();
   const error = (code: string, message?: string) => receipt({ code, instanceId: typeof params.id === "string" ? params.id : null, jobId,
-    status: "not_applied", applied: false, ...(message === undefined ? {} : { message }) }, true);
+    status: "not_applied", applied: false, ...(jobId === null ? {} : { offerId }), ...(message === undefined ? {} : { message }) }, true);
   // Bounded independently of the contracts package, which tool files do not
   // import; mirrors AGENT_LIVE_INPUT_MAX_CHARACTERS (contracts).
   if (typeof params.steer !== "string" || !params.steer.trim() || params.steer.length > 8_000) {
@@ -24,11 +27,19 @@ export async function steerSubagent(subagents: import("../../contracts/runtime.j
   const instances = subagents?.instances;
   const controller = subagents?.backgroundSubagentController;
   if (!instances || !controller?.steer) return error("subagent_steer_unavailable");
-  let timer;
-  let expired = false;
-  // The whole operation is bounded. A timed-out offer is an unknown outcome,
-  // never an applied one.
-  const timeout = new Promise((resolve) => { timer = setTimeout(() => { expired = true; resolve(error("subagent_steer_unavailable", "the steer offer did not settle in time; its delivery is unknown.")); }, 6_000); });
+  const deadlineAt = Date.now() + STEER_TIMEOUT_MS;
+  const timeoutController = new AbortController();
+  const admissionSignal = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal;
+  let offered = false;
+  const pending = () => receipt({ instanceId: params.id, jobId, offerId, status: "pending", applied: false,
+    delivery: "offered", reason: "not_settled" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      timeoutController.abort();
+      resolve(offered ? pending() : error("subagent_steer_unavailable", "the steer was not offered before the deadline."));
+    }, STEER_TIMEOUT_MS);
+  });
   const operation = async () => {
     try {
       const record = await instances.get(params.id);
@@ -39,15 +50,19 @@ export async function steerSubagent(subagents: import("../../contracts/runtime.j
       if (!["queued", "running"].includes(record.status) || !record.incarnation || record.activeTurn?.kind !== "detached") {
         return error("subagent_steer_not_running", "steering reaches only a queued or running detached turn; use message to start a new turn.");
       }
-      if (expired || signal?.aborted) return error("subagent_steer_unavailable");
+      if (admissionSignal.aborted || Date.now() >= deadlineAt) return error("subagent_steer_unavailable");
       jobId = record.activeTurn.token;
-      const proof = await controller.steer!({ instanceId: record.id, instanceIncarnation: record.incarnation, turnToken: jobId }, params.steer!);
-      if (!proof || proof.jobId !== jobId || !["consumed", "offered", "rejected", "unsupported"].includes(proof.delivery)) return error("subagent_steer_unavailable");
+      const proof = await controller.steer!({ instanceId: record.id, instanceIncarnation: record.incarnation, turnToken: jobId }, params.steer!, {
+        offerId, deadlineAt, signal: admissionSignal, onOffered: () => { offered = true; },
+      });
+      if (!proof || proof.jobId !== jobId || proof.offerId !== offerId || !["consumed", "offered", "rejected", "unsupported"].includes(proof.delivery)) {
+        return offered ? pending() : error("subagent_steer_unavailable");
+      }
       const status = proof.delivery === "consumed" ? "applied" : proof.delivery === "offered" ? "pending" : proof.delivery === "unsupported" ? "unsupported" : "not_applied";
-      return receipt({ instanceId: record.id, jobId, status, applied: status === "applied", delivery: proof.delivery,
-        ...(typeof proof.offerId === "string" && OFFER_ID.test(proof.offerId) ? { offerId: proof.offerId } : {}),
+      return receipt({ instanceId: record.id, jobId, status, applied: status === "applied", delivery: proof.delivery, offerId: proof.offerId,
         ...(proof.reason === undefined ? {} : { reason: proof.reason }) });
     } catch (cause: any) {
+      if (offered) return pending();
       const code = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "";
       return error(["subagent_stale_turn", "subagent_steer_unavailable"].includes(code) ? code : "subagent_steer_unavailable");
     }
