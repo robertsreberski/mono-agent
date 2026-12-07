@@ -8,7 +8,7 @@ sidebar:
 This page lists what an agent can do and where you turn each feature on. Some features have a button in the browser console. Most are one block in `mono-agent.config.json`. A few are CLI commands or are always on. For the complete list of every config key, see the [feature matrix](/reference/feature-matrix/).
 
 :::note[Console Enable and credential fields ship in the published release]
-The Capabilities page, its Enable actions, credential fields, and Undo are in the published `0.27.1` release. On older versions, use the config route in the table below. See [Release status](/reference/release-status/).
+The Capabilities page, its Enable actions, credential fields, and Undo are in the published `0.28.0` release. On older versions, use the config route in the table below. See [Release status](/reference/release-status/).
 :::
 
 ## Four ways to turn something on

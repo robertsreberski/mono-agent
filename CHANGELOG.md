@@ -5,6 +5,10 @@
 - Fix transient database locks making `History` report that retained
   conversation text or tool history is unavailable.
 
+- Fix supervised restarts from the console timing out on agents with large
+  tool-history databases. `mono-agent validate` still runs the full integrity
+  check.
+
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
 - **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
