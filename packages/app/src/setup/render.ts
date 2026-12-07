@@ -35,6 +35,11 @@ export function readinessRoutesForDisplay(plan: WizardPlan): readonly { model: s
   return routes;
 }
 
+/** Operator-facing wording for a route outcome; a resumed run reuses earlier proof. */
+export function readinessRouteStatusLabel(status: ReadinessRouteResult["status"]): string {
+  return status === "skipped_verified" ? "already verified" : status;
+}
+
 export function printReadinessRouteSummary(
   result: ReadinessProbeResult,
   planned: readonly { model: string; effort?: string }[],
@@ -52,7 +57,7 @@ export function printReadinessRouteSummary(
       : route.status === "interrupted"
         ? ui.badge("waiting")
         : ui.badge("error");
-    const state = route.status === "skipped_verified" ? "verified earlier" : route.status.replaceAll("_", " ");
+    const state = readinessRouteStatusLabel(route.status);
     process.stdout.write(
       `${badge}Route ${route.index + 1}/${planned.length}: ${route.model} ` +
       ui.style.dim(`(effort: ${route.effort ?? "provider-default"})`) +

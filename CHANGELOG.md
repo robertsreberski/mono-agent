@@ -6,6 +6,9 @@
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs
   must select a current model explicitly.
+- Give native `Agent` and `AgentManage` turns a four-hour default budget, in
+  foreground or detached. Keep explicit child timeouts and process-job caps,
+  and leave the default ceiling for Bash/Exec and `PeerAgent` jobs unchanged.
 - Fix `AgentManage` steers to detached children: record offers before delivery,
   update the console job card as delivery settles, and identify unconfirmed
   steers in the parent completion wake.
@@ -14,8 +17,26 @@
 - Fix supervised restarts from the console timing out on agents with large
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.
+- Let web console users collapse Activity while a turn is still running.
 - Fix tool-call image previews that stay blank when viewport updates arrive
   together.
+
+- Fix provider OAuth setup in `mono-agent init` and `mono-agent auth login`
+  hanging after a successful browser login: the bundled login helper now exits
+  as soon as the credential is saved, even when the browser leaves a
+  connection to the localhost callback open.
+- Fix provider setup reporting success when the login helper exited without
+  logging in. A credential identical to the one already stored is now a
+  failure, and the configured store is left unchanged.
+- Fix the bundled login helper exiting silently with success when terminal
+  input closes or a Ctrl-C/Ctrl-D keystroke arrives before an answer; it now
+  fails with a clear message.
+- Let "Repair authentication" in `mono-agent init` re-authenticate only the
+  providers whose login or route check failed, falling back to every route
+  when the failure names no provider.
+- Show Anthropic's own prompt for copy-code login instead of the browser
+  callback wording, and label routes verified in an earlier readiness attempt
+  as "already verified".
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 

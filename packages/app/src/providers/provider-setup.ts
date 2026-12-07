@@ -15,7 +15,7 @@ import {
   syncFile,
   withPiAuthFileLock,
 } from "./auth-store-write.js";
-import { assertOAuthCredential, assertUnchangedSiblingCredentials } from "./credential-values.js";
+import { assertNewOAuthCredential, assertOAuthCredential, assertUnchangedSiblingCredentials } from "./credential-values.js";
 import { DEFAULT_PROVIDER_PREFLIGHT_TIMEOUT_MS, positivePreflightTimeout, runHttpAction, runSpawnedCommand } from "./command.js";
 import { isProviderSetupPiApiKeyAction, isProviderSetupPiLoginAction, providerSetupActionCommandLine } from "./setup-plan.js";
 import type {
@@ -163,6 +163,7 @@ async function runPiLoginAction(
           throw new Error("Bundled Pi login exited successfully without producing auth.json; the configured store was not changed.");
         }
         const provider = action.id.slice("pi-login:".length);
+        assertNewOAuthCredential(original.auth[provider], staged.auth[provider], provider);
         assertOAuthCredential(staged.auth[provider], provider);
         assertUnchangedSiblingCredentials(original.auth, staged.auth, provider);
         await assertPiAuthStoreUnchanged(authPath, original, ownerUid);

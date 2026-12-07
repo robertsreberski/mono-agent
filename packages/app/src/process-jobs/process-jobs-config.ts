@@ -55,6 +55,8 @@ export interface ProcessJobsSettings {
   readonly maxActivePerConversation: number;
   readonly maxQueued: number;
   readonly maxRuntimeMs: number;
+  /** App-internal: only config that omits maxRuntimeMs opts native jobs into using their requested budget. */
+  readonly nativeSubagentRuntimeFromRequest?: boolean;
   readonly maxQueueAgeMs: number;
   readonly maxOutputBytes: number;
   readonly previewChars: number;
@@ -315,6 +317,7 @@ async function resolvedSettings(
     ),
     maxQueued: bounded(block.maxQueued, "processJobs.maxQueued", PROCESS_JOBS_DEFAULTS.maxQueued, PROCESS_JOBS_CAPS.maxQueued),
     maxRuntimeMs: bounded(block.maxRuntimeMs, "processJobs.maxRuntimeMs", PROCESS_JOBS_DEFAULTS.maxRuntimeMs, PROCESS_JOBS_CAPS.maxRuntimeMs),
+    nativeSubagentRuntimeFromRequest: block.maxRuntimeMs === undefined,
     maxQueueAgeMs: bounded(block.maxQueueAgeMs, "processJobs.maxQueueAgeMs", PROCESS_JOBS_DEFAULTS.maxQueueAgeMs, PROCESS_JOBS_CAPS.maxQueueAgeMs),
     maxOutputBytes: bounded(block.maxOutputBytes, "processJobs.maxOutputBytes", PROCESS_JOBS_DEFAULTS.maxOutputBytes, PROCESS_JOBS_CAPS.maxOutputBytes),
     previewChars: bounded(block.previewChars, "processJobs.previewChars", PROCESS_JOBS_DEFAULTS.previewChars, PROCESS_JOBS_CAPS.previewChars),

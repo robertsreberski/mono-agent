@@ -187,7 +187,11 @@ facts, not process-wide transport correlation.
 Registries and session transcripts survive restarts and are
 removed by `restart --clear-sessions`. Instances are conversation-scoped and
 serialized; cross-conversation reuse is unsupported. With ProcessJobs enabled,
-persistent Agent/AgentManage can detach with `background: true`. Every child's
+persistent Agent/AgentManage can detach with `background: true`. Native child
+turns default to four hours, overridden by `subagents.timeoutMs` or the profile's
+`timeoutMs` (which takes precedence). When `processJobs.maxRuntimeMs` is omitted,
+detached native jobs get that turn budget plus settlement; an explicit value
+still caps all jobs. Setup and settlement can shorten the turn. Every child's
 foreground Bash/Exec ceiling is bounded by `subagents.commandTimeoutMs` (positive
 integer ms, default 1800000): detached children clamp it to remaining job runtime
 at child-run setup; foreground children clamp it to remaining turn time minus a

@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelId, RunningChannel } from "../channels/types.js";
 import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
-import { PROCESS_JOBS_CAPS, PROCESS_JOBS_DEFAULTS } from "../process-jobs/process-jobs-config.js";
+import { loadProcessJobsSettings, PROCESS_JOBS_CAPS, PROCESS_JOBS_DEFAULTS } from "../process-jobs/process-jobs-config.js";
 import {
   openProcessJobsService,
   type ProcessJobsHealth,
@@ -1272,7 +1272,11 @@ describe("process job service", () => {
     // The tool relays this back to the model. Without it a host-narrowed budget
     // is indistinguishable from the one that was asked for, which is how three
     // consecutive 120s kills read as the model's own mistake.
-    const fixture = await createFixture({ maxRuntimeMs: 30 * 60 * 1_000 });
+    const { cwd } = await createFixture();
+    ownershipRoots.push(cwd);
+    const configPath = join(cwd, "mono-agent.config.json");
+    await writeFile(configPath, JSON.stringify({ processJobs: { enabled: true } }));
+    const fixture = { cwd, settings: await loadProcessJobsSettings({ cwd, configPath }) };
     const completion = deferred<ProcessJobProcessResult>();
     const service = await startService(fixture);
     // requestOf asks for one hour, so the service ceiling is what applies.
@@ -1282,6 +1286,12 @@ describe("process job service", () => {
     expect(await service.get(started.jobId))
       .toMatchObject({ limits: { maxRuntimeMs: 30 * 60 * 1_000 } });
     completion.resolve(processResult());
+
+    const peer = await service.internalController(ORIGIN, 0).startInternal({
+      kind: "internal", tool: "PeerAgent", jobId: randomUUID(), instanceId: "peer",
+      timeoutMs: 60 * 60 * 1_000, cleanup: async () => {}, run: async () => ({ status: "ok", output: "done" }),
+    });
+    expect(peer.maxRuntimeMs).toBe(30 * 60 * 1_000);
   });
 
   it("grants the full requested runtime when it fits under the ceiling", async () => {

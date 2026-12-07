@@ -47,7 +47,7 @@ export const SUBAGENT_HARD_DENY = Object.freeze([
 const DEFAULT_MAX_CONCURRENT = 5;
 const DEFAULT_MAX_PER_TURN = 20;
 const DEFAULT_MAX_TURNS = 100;
-const DEFAULT_TIMEOUT_MS = 300_000;
+const DEFAULT_TIMEOUT_MS = 4 * 60 * 60 * 1_000;
 /**
  * Fixed turn budget for the single post-max-turns wrap-up continuation (issue
  * #994). Deliberately not configurable in this change: the behaviour ships
@@ -376,6 +376,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         ...(override === undefined ? {} : { model: override.model }),
         ...(params.effort === undefined ? {} : { effort: params.effort }),
       };
+      const configuredTimeoutMs = positiveInt(profile.timeoutMs, positiveInt(subagents!.timeoutMs, DEFAULT_TIMEOUT_MS));
       let instance: RuntimeSubagentInstance | undefined;
       const requested = {
         ...(profile.model === undefined ? {} : { model: `${profile.model.provider}:${profile.model.model}` }),
@@ -437,8 +438,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             // `description` is the model-authored activity label (never the prompt); it names the job card.
             ...(typeof params.description === "string" && params.description.trim() ? { description: params.description } : {}),
             // Request headroom for the child timer and settlement. The host still
-            // clamps this job to processJobs.maxRuntimeMs at admission.
-            timeoutMs: positiveInt(profile.timeoutMs, positiveInt(subagents!.timeoutMs, DEFAULT_TIMEOUT_MS)) + JOB_SETTLEMENT_MARGIN_MS,
+            // enforces its hard runtime cap at admission.
+            timeoutMs: configuredTimeoutMs + JOB_SETTLEMENT_MARGIN_MS,
             // The identity is host-validated; raw prompts and tool parameters never enter job metadata.
             cleanup: () => instances!.releaseReservation!(retained.id, reservation!),
             run: async (childSignal, _writeOutput, reportProgress, execution) => {
@@ -487,7 +488,6 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           releaseSlot();
           throw new Error("tool execution aborted");
         }
-        const configuredTimeoutMs = positiveInt(profile.timeoutMs, positiveInt(subagents!.timeoutMs, DEFAULT_TIMEOUT_MS));
         let begun = false;
         let timeoutMs;
         try {

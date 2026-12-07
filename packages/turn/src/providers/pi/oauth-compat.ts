@@ -27,7 +27,13 @@ export type OAuthCredential = import("@earendil-works/pi-ai").OAuthCredential;
 
 export type ProviderAuthInteraction = import("@earendil-works/pi-ai").ProviderAuthInteraction;
 
-export type OAuthLoginCallbacks = import("@earendil-works/pi-ai/oauth").OAuthLoginCallbacks;
+/**
+ * Pi's legacy six-callback surface, except that `onManualCodeInput` also
+ * receives the provider's prompt. A zero-argument callback still conforms.
+ */
+export type OAuthLoginCallbacks = Omit<import("@earendil-works/pi-ai/oauth").OAuthLoginCallbacks, "onManualCodeInput"> & {
+  onManualCodeInput?: (prompt?: { message: string; placeholder?: string; signal?: AbortSignal }) => Promise<string>;
+};
 
 let providerIndexCache: Map<string, import("@earendil-works/pi-ai").Provider> | undefined;
 
@@ -115,7 +121,10 @@ export async function resolveOAuthApiKey(providerId: string, credentials: Record
  *
  * `manual_code` must stay wired to `onManualCodeInput`: Anthropic races its
  * localhost callback against a pasted redirect URL, and that path is the reason
- * `app`'s `runPiOAuthLogin` exists at all.
+ * `app`'s `runPiOAuthLogin` exists at all. The callback receives the provider's
+ * prompt (message, placeholder and the prompt's own abort signal) because the
+ * same `manual_code` type also carries flows with no localhost callback, such
+ * as Anthropic's copy-code login, whose wording must not promise one.
  */
 export function toAuthInteraction(callbacks: OAuthLoginCallbacks): ProviderAuthInteraction {
   if (callbacks === null || typeof callbacks !== "object") {
@@ -140,7 +149,11 @@ export function toAuthInteraction(callbacks: OAuthLoginCallbacks): ProviderAuthI
       }
 
       if (prompt.type === "manual_code" && typeof callbacks.onManualCodeInput === "function") {
-        return await callbacks.onManualCodeInput();
+        return await callbacks.onManualCodeInput({
+          message: prompt.message,
+          ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder }),
+          ...(prompt.signal === undefined ? {} : { signal: prompt.signal }),
+        });
       }
 
       return await callbacks.onPrompt({

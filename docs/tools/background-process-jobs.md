@@ -73,7 +73,6 @@ clearing conversation state cannot delete process-job records or output.
     "maxConcurrent": 4,
     "maxActivePerConversation": 2,
     "maxQueued": 8,
-    "maxRuntimeMs": 1800000,
     "maxQueueAgeMs": 300000,
     "maxOutputBytes": 1048576,
     "previewChars": 2000,
@@ -93,7 +92,7 @@ clearing conversation state cannot delete process-job records or output.
 | `maxConcurrent` | 4 | 32 |
 | `maxActivePerConversation` | 2 | 8 |
 | `maxQueued` | 8 | 64 |
-| `maxRuntimeMs` | 30 minutes | 24 hours |
+| `maxRuntimeMs` | 30 minutes for Bash/Exec and PeerAgent; requested turn budget plus settlement for detached `Agent`/`AgentManage` | 24 hours |
 | `maxQueueAgeMs` | 5 minutes | 1 hour |
 | `maxOutputBytes` | 1 MiB | 8 MiB |
 | `previewChars` | 2,000 | 8,000 |
@@ -102,11 +101,12 @@ clearing conversation state cannot delete process-job records or output.
 | `retention.maxAgeMs` | 7 days | 30 days |
 | `retention.artifactMaxBytes` | 256 MiB | 1 GiB |
 
-The compiled maximum bounds configuration, configuration bounds each job, and
-a tool call may narrow only `timeout_ms` and `max_output_chars`. Queue age starts
-at admission. The runtime deadline starts when the detached launch gate is
-spawned immediately before ownership is persisted, so waiting in a busy queue
-does not consume the runtime budget.
+An explicit `maxRuntimeMs` caps every job, even when set to 30 minutes. Omit it
+to let detached native children use their requested budget under the compiled
+maximum. Bash/Exec calls may narrow runtime and output limits with `timeout_ms`
+and `max_output_chars`. Queue age starts at admission. The runtime deadline
+starts at launch, so waiting in the process-job queue does not consume runtime.
+Setup after launch does consume runtime.
 
 ## Durable root registry and request barrier
 
@@ -800,12 +800,15 @@ ceiling; the child timer and parent abort still stop commands sooner, as does
 the detached job deadline, including for commands started later in the turn.
 Raising the command ceiling does not extend
 `subagents.timeoutMs`, profile timeouts, or `processJobs.maxRuntimeMs`.
-Both child turn timeout fields accept 1,000–14,400,000 ms (four hours). For
-attached detached children the effective timer is the smaller of that timeout
-and the job's remaining runtime minus a settlement reserve (10% of remaining
-runtime, capped at 15 seconds). Admission fails when no child budget remains;
-the job's hard deadline is never extended. Configure `processJobs.maxRuntimeMs`
-above 14,415,000 ms for a full four-hour child turn. A timeout that actually
+Native child turns default to a four-hour budget, including continuations.
+`definitions[].timeoutMs` overrides `subagents.timeoutMs`; both accept
+1,000–14,400,000 ms. Without an explicit `processJobs.maxRuntimeMs`, the job
+budget defaults to the requested turn budget plus 15 seconds for settlement.
+The detached child timer uses the smaller of the configured turn budget and the
+job's remaining runtime minus a settlement reserve (10% of remaining runtime,
+capped at 15 seconds). Setup and explicit caps can shorten the actual turn.
+Admission fails when no child budget remains; the hard job deadline is never
+extended. A timeout that actually
 settled with matching native Pi continuity and released commands/publication
 is inspectable as `resumable:true` and accepts ordinary `AgentManage({id,
 message})` (also `background:true`) without an ack. An uncertified timeout,
