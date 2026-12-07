@@ -223,6 +223,32 @@ describe("Agent tool outcomes", () => {
       .rejects.toThrow(/tool execution aborted/u);
   });
 
+  it.each([
+    { label: "default", expected: 14_400_000, global: undefined, profile: undefined },
+    { label: "global override", expected: 60_000, global: 60_000, profile: undefined },
+    { label: "profile override", expected: 90_000, global: 60_000, profile: 90_000 },
+  ])("enforces the $label foreground child timer", async ({ expected, global, profile }) => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const run = vi.fn((request: any) => new Promise((resolve) => {
+        request.abortSignal.addEventListener("abort", () => resolve({ text: "", cancelled: true }), { once: true });
+      }));
+      const tool = createAgentTool(subagentOptions({ run, timeoutMs: global, definitions: [{ ...PROFILE, timeoutMs: profile }] }));
+      const pending = tool.execute("c1", { name: PROFILE.name, prompt: "Check the timer" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run).toHaveBeenCalledOnce();
+      const { abortSignal, deadlineAt, maxTurns } = run.mock.calls[0]![0];
+      expect(deadlineAt).toBe(startedAt + expected);
+      expect(maxTurns).toBe(100);
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(abortSignal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(abortSignal.aborted).toBe(true);
+      expect((await pending).content[0].text).toContain("· timeout ·");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("reports a timeout with its partial activity preserved", async () => {
     vi.useFakeTimers();
     try {

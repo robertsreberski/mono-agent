@@ -573,7 +573,10 @@ describe("config reference", () => {
     expect(schemaNode(jobs, "maxConcurrent")).toMatchObject({ minimum: 1, maximum: 32, default: 4 });
     expect(schemaNode(jobs, "maxActivePerConversation")).toMatchObject({ maximum: 8, default: 2 });
     expect(schemaNode(jobs, "maxQueued")).toMatchObject({ maximum: 64, default: 8 });
-    expect(schemaNode(jobs, "maxRuntimeMs")).toMatchObject({ maximum: 86_400_000, default: 1_800_000 });
+    const runtimeCap = schemaNode(jobs, "maxRuntimeMs");
+    expect(runtimeCap).toMatchObject({ type: "integer", minimum: 1, maximum: 86_400_000 });
+    // Materializing a schema default would silently set a hard cap on native children.
+    expect(runtimeCap).not.toHaveProperty("default");
     expect(schemaNode(jobs, "maxQueueAgeMs")).toMatchObject({ maximum: 3_600_000, default: 300_000 });
     expect(schemaNode(jobs, "maxOutputBytes")).toMatchObject({ maximum: 8_388_608, default: 1_048_576 });
     expect(schemaNode(jobs, "previewChars")).toMatchObject({ maximum: 8_000, default: 2_000 });

@@ -153,7 +153,10 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
   all-root separation from every clear-sessions purge, doctor section, operator
   routes, and `mono-agent jobs` CLI at the app boundary. This
   local contract does not resist a hostile same-UID provider; use OS privilege
-  separation when that is in the threat model.
+  separation when that is in the threat model. When `processJobs.maxRuntimeMs`
+  is omitted, Bash/Exec and PeerAgent keep their 30-minute ceiling, while
+  detached native Agent/AgentManage jobs use their bounded turn budget plus
+  settlement. An explicit ceiling still caps all jobs.
 - Retain each settled detached Agent/AgentManage final result as a private
   tool-output artifact. Completion stdout JSON exposes its absolute path through
   `resultReference` and `artifacts`; the parent wake leads with that reference

@@ -257,7 +257,8 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     "maxConcurrent": 4,                   // cap 32
     "maxActivePerConversation": 2,        // cap 8
     "maxQueued": 8,                       // cap 64
-    "maxRuntimeMs": 1800000,              // 30 min; cap 24 h; a call may narrow
+    // Omit maxRuntimeMs: 30 min for Bash/Exec and PeerAgent, turn budget plus
+    // settlement for detached native children. Set it to hard-cap all jobs.
     "maxQueueAgeMs": 300000,              // 5 min; cap 1 h
     "maxOutputBytes": 1048576,            // 1 MiB combined; cap 8 MiB
     "previewChars": 2000,                 // cap 8000; a call may narrow

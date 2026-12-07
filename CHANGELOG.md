@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Give native `Agent` and `AgentManage` turns a four-hour default budget, in
+  foreground or detached. Keep explicit child timeouts and process-job caps,
+  and leave the default ceiling for Bash/Exec and `PeerAgent` jobs unchanged.
+
 - Fix `AgentManage` steers to detached children: record offers before delivery,
   update the console job card as delivery settles, and identify unconfirmed
   steers in the parent completion wake.
