@@ -35,6 +35,17 @@ export type PiOAuthCredentialsSnapshot = {
   [key: string]: any;
 };
 
+/**
+ * The provider's own manual-code prompt. `signal` aborts when the prompt is
+ * superseded (for example, a localhost callback won the race), so a terminal
+ * question can be withdrawn.
+ */
+export type PiOAuthManualCodePrompt = {
+  message: string;
+  placeholder?: string;
+  signal?: AbortSignal;
+};
+
 export type PiOAuthLoginCallbacks = {
   onAuth: (info: {
     url: string;
@@ -52,7 +63,7 @@ export type PiOAuthLoginCallbacks = {
     allowEmpty?: boolean;
   }) => Promise<string>;
   onProgress?: (message: string) => void;
-  onManualCodeInput?: () => Promise<string>;
+  onManualCodeInput?: (prompt?: PiOAuthManualCodePrompt) => Promise<string>;
   onSelect: (prompt: {
     message: string;
     options: Array<{

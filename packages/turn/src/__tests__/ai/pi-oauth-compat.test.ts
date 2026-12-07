@@ -169,7 +169,26 @@ describe("toAuthInteraction", () => {
     await expect(interaction.prompt({ type: "manual_code", message: "Paste" }))
       .resolves.toBe("https://localhost/callback?code=c&state=s");
     expect(onManualCodeInput).toHaveBeenCalledOnce();
+    expect(onManualCodeInput).toHaveBeenCalledWith({ message: "Paste" });
     expect(cb.onPrompt).not.toHaveBeenCalled();
+  });
+
+  it("hands the provider's manual-code prompt and its abort signal to onManualCodeInput", async () => {
+    const onManualCodeInput = vi.fn(async () => "fictional-code#fictional-state");
+    const interaction = toAuthInteraction(callbacks({ onManualCodeInput }));
+    const signal = new AbortController().signal;
+
+    await expect(interaction.prompt({
+      type: "manual_code",
+      message: "Paste the code shown after you sign in:",
+      placeholder: "code#state",
+      signal,
+    })).resolves.toBe("fictional-code#fictional-state");
+    expect(onManualCodeInput).toHaveBeenCalledWith({
+      message: "Paste the code shown after you sign in:",
+      placeholder: "code#state",
+      signal,
+    });
   });
 
   it("falls back to onPrompt when the optional manual-code callback is absent", async () => {

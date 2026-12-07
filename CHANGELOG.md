@@ -13,6 +13,23 @@
 - Fix tool-call image previews that stay blank when viewport updates arrive
   together.
 
+- Fix provider OAuth setup in `mono-agent init` and `mono-agent auth login`
+  hanging after a successful browser login: the bundled login helper now exits
+  as soon as the credential is saved, even when the browser leaves a
+  connection to the localhost callback open.
+- Fix provider setup reporting success when the login helper exited without
+  logging in. A credential identical to the one already stored is now a
+  failure, and the configured store is left unchanged.
+- Fix the bundled login helper exiting silently with success when terminal
+  input closes or a Ctrl-C/Ctrl-D keystroke arrives before an answer; it now
+  fails with a clear message.
+- Let "Repair authentication" in `mono-agent init` re-authenticate only the
+  providers whose login or route check failed, falling back to every route
+  when the failure names no provider.
+- Show Anthropic's own prompt for copy-code login instead of the browser
+  callback wording, and label routes verified in an earlier readiness attempt
+  as "already verified".
+
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
 - **Upgrade note:** 0.28.0 contains one breaking change. The single `History`

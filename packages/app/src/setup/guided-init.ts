@@ -35,7 +35,7 @@ import {
   planProviderSetup,
 } from "../providers/setup-plan.js";
 import { detectProviderCredentialStates } from "../providers/credential-state.js";
-import type { ProviderSetupPlan } from "../providers/setup-types.js";
+import type { ProviderSetupPlan, ProviderSetupResult } from "../providers/setup-types.js";
 import { readinessProbeTimeoutMs, runAllRouteReadinessProbe } from "./readiness-probe.js";
 import type {
   ReadinessProbeResult,
@@ -55,6 +55,7 @@ import {
   printInitResult,
   printReadinessRouteSummary,
   printReadyAgentHandoff,
+  readinessRouteStatusLabel,
   printSecretsChecklist,
   printUnexpectedGuidedBackgroundFailure,
   printUnsupportedGuidedInitHandoff,
@@ -97,9 +98,13 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
   let readinessProgress: ReadinessProgress | undefined;
   let sandboxMutationCompleted = false;
   let deferredFailure: ReadinessProbeFailure | undefined;
+  // Providers whose authentication the latest failure implicates; undefined
+  // when the failure does not identify them, so repair covers every route.
+  let authRepairProviders: ReadonlySet<string> | undefined;
 
   firstRun: for (;;) {
     let dotenvSnapshot: CliDotenvSnapshot = { env: {}, fingerprint: "unreadable" };
+    authRepairProviders = undefined;
     let failure: ReadinessProbeResult | undefined = deferredFailure;
     let configurationRecoveryStep: number | undefined;
     let invalidPlanStage: "configuration" | "final_readiness" | undefined;
@@ -245,6 +250,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
             piApiKeyPersistenceByProvider,
             piAuthMethods,
             abortSignal,
+            onResults: (results) => { authRepairProviders = failedProviderSetupProviders(results); },
           })), { keypress: false });
       if (setup === "fatal") return 130;
       if (setup === "interrupted") {
@@ -316,6 +322,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
       });
       readinessProgress = mergeReadinessProgress(readinessProgress, readiness, plan);
       failure = readiness;
+      authRepairProviders = readiness.ok ? undefined : failedReadinessProviders(readiness.routes);
     }
 
     readyAttempt: if (failure.ok) {
@@ -676,10 +683,14 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
     let recoveryFailure: ReadinessProbeFailure = failure;
     recoveryMenu: for (;;) {
       p.log.error(`[${recoveryFailure.kind}] ${recoveryFailure.message}`);
+      const repairModelRefs = authRepairModelRefs(referencedSetupModelRefs(plan), authRepairProviders);
       const recovery = await selectFirstRunRecovery(
         recoveryFailure,
         configurationRecoveryStep,
         invalidPlanStage,
+        repairModelRefs.length < referencedSetupModelRefs(plan).length
+          ? [...providersOfModelRefs(repairModelRefs)]
+          : undefined,
       );
       if (recovery === "cancel") return 1;
       if (recovery === "save") {
@@ -773,7 +784,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
         continue firstRun;
       }
       if (recovery === "auth") {
-        if (referencedSetupModelRefs(plan).some((ref) => ref.startsWith("openai:"))) {
+        if (repairModelRefs.some((ref) => ref.startsWith("openai:"))) {
           const method = await p.select<"oauth" | "api-key">({
             message: "Retry OpenAI authentication with which method? A successful login replaces the stored OpenAI credential.",
             initialValue: piAuthMethods.openai ?? "oauth",
@@ -802,7 +813,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
         // route/config fingerprint. Every route must be proven again.
         readinessProgress = undefined;
         const setupPlan = planProviderSetup({
-          modelRefs: referencedSetupModelRefs(plan),
+          modelRefs: repairModelRefs,
           cwd,
           piAuthPath: resolvedPiAuthPath,
           forceAuthentication: true,
@@ -820,7 +831,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
         providerEnvironmentSecrets = prompted.environmentSecrets;
         readinessProgress = undefined;
         const selectedSetupPlan = planProviderSetup({
-          modelRefs: referencedSetupModelRefs(plan),
+          modelRefs: repairModelRefs,
           cwd,
           piAuthPath: resolvedPiAuthPath,
           forceAuthentication: true,
@@ -846,7 +857,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
         const setup = await withScopedPreflightCancellation((abortSignal) =>
           withExactProcessEnvironment(effectiveEnv, () =>
             runProviderSetupBeforeInit({
-              modelRefs: referencedSetupModelRefs(plan),
+              modelRefs: repairModelRefs,
               cwd,
               auth: true,
               dryRun: false,
@@ -856,6 +867,7 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
               piApiKeyPersistenceByProvider,
               piAuthMethods,
               abortSignal,
+              onResults: (results) => { authRepairProviders = failedProviderSetupProviders(results); },
             })), { keypress: false });
         if (setup === "fatal") return 130;
         if (setup === "interrupted") {
@@ -1350,7 +1362,7 @@ async function runReadinessProbeWithSpinner(options: {
           const ok = route.status === "verified" || route.status === "skipped_verified";
           process.stdout.write(
             `${ok ? ui.badge("ok") : route.status === "interrupted" ? ui.badge("waiting") : ui.badge("error")}` +
-            `Route ${route.index + 1}/${routes.length} ${route.status.replaceAll("_", " ")}\n`,
+            `Route ${route.index + 1}/${routes.length} ${readinessRouteStatusLabel(route.status)}\n`,
           );
         },
       });
@@ -1426,6 +1438,7 @@ async function selectFirstRunRecovery(
   failure: ReadinessProbeFailure,
   configurationRepairStep?: number,
   invalidPlanStage?: "configuration" | "final_readiness",
+  authRepairScope?: readonly string[],
 ): Promise<FirstRunRecovery> {
   type RecoveryOption = { readonly value: FirstRunRecovery; readonly label: string; readonly hint?: string };
   const sharedTail: readonly RecoveryOption[] = [
@@ -1434,6 +1447,13 @@ async function selectFirstRunRecovery(
   ] as const;
   const providerSetupFailed = failure.kind === "provider_failed"
     && /^Provider setup (?:did not complete|still needs attention)\./u.test(failure.message);
+  const repairAuthentication: RecoveryOption = {
+    value: "auth",
+    label: "Repair authentication",
+    ...(authRepairScope === undefined || authRepairScope.length === 0
+      ? {}
+      : { hint: `re-authenticates ${authRepairScope.join(", ")} only` }),
+  };
   const message = failure.kind === "invalid_plan"
     ? invalidPlanStage === "final_readiness"
       ? "Final readiness validation did not pass. What would you like to do?"
@@ -1454,7 +1474,7 @@ async function selectFirstRunRecovery(
       ]
     : providerSetupFailed
       ? [
-          { value: "auth", label: "Repair authentication" },
+          repairAuthentication,
           { value: "retry", label: "Retry provider setup" },
           { value: "model", label: "Edit model routes" },
           ...sharedTail,
@@ -1462,7 +1482,7 @@ async function selectFirstRunRecovery(
       : failure.kind === "provider_failed"
       ? [
           { value: "retry", label: "Retry failed route" },
-          { value: "auth", label: "Repair authentication" },
+          repairAuthentication,
           { value: "model", label: "Edit model routes" },
           ...sharedTail,
         ]
@@ -1556,6 +1576,54 @@ function configuredSecretNames(
     if (nonEmptyEnv(effectiveEnv[secret.envVar])) names.add(secret.envVar);
   }
   return names;
+}
+
+function providerOfModelRef(ref: string): string | undefined {
+  try {
+    return parseMonoRuntimeModelReference(ref).provider;
+  } catch {
+    return undefined;
+  }
+}
+
+function providersOfModelRefs(refs: Iterable<string>): Set<string> {
+  const providers = new Set<string>();
+  for (const ref of refs) {
+    const provider = providerOfModelRef(ref);
+    if (provider !== undefined) providers.add(provider);
+  }
+  return providers;
+}
+
+function failedProviderSetupProviders(results: readonly ProviderSetupResult[]): ReadonlySet<string> | undefined {
+  const providers = providersOfModelRefs(
+    results.filter((result) => result.status === "failed").flatMap((result) => result.action.modelRefs),
+  );
+  return providers.size === 0 ? undefined : providers;
+}
+
+function failedReadinessProviders(routes: readonly ReadinessRouteResult[] | undefined): ReadonlySet<string> | undefined {
+  const providers = providersOfModelRefs(
+    (routes ?? []).filter((route) => route.status === "failed").map((route) => route.model),
+  );
+  return providers.size === 0 ? undefined : providers;
+}
+
+/**
+ * Authentication repair re-runs login only for the providers the failure
+ * implicated. A failure that names no provider, or names none of the current
+ * routes, keeps the conservative path of re-authenticating every route.
+ */
+function authRepairModelRefs(
+  refs: readonly string[],
+  providers: ReadonlySet<string> | undefined,
+): readonly string[] {
+  if (providers === undefined) return refs;
+  const selected = refs.filter((ref) => {
+    const provider = providerOfModelRef(ref);
+    return provider !== undefined && providers.has(provider);
+  });
+  return selected.length === 0 ? refs : selected;
 }
 
 function reasonOf(error: unknown): string {

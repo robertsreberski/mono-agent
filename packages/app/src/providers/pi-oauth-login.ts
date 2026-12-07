@@ -1,12 +1,17 @@
 import { constants as fsConstants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
-import { createInterface } from "node:readline";
+import { createInterface, type Interface } from "node:readline";
 
-import { describePiProviderAuth, loginPiOAuth, type PiOAuthLoginCallbacks } from "@mono-agent/turn/ai";
+import {
+  describePiProviderAuth,
+  loginPiOAuth,
+  type PiOAuthLoginCallbacks,
+  type PiOAuthManualCodePrompt,
+} from "@mono-agent/turn/ai";
 import { getOrCreatePiInstallationId } from "./pi-installation-id.js";
 
 interface PiOAuthLoginIo {
-  readonly ask: (question: string) => Promise<string>;
+  readonly ask: (question: string, options?: { readonly signal?: AbortSignal }) => Promise<string>;
   readonly write: (text: string) => void;
 }
 
@@ -44,16 +49,8 @@ export async function runPiOAuthLogin(
   const deviceId = providerId === "openai"
     ? await getOrCreatePiInstallationId(requireDeviceIdAuthPath(options.deviceIdAuthPath)) : undefined;
 
-  const readline = options.io === undefined
-    ? createInterface({ input: process.stdin, output: process.stdout })
-    : undefined;
-  const io: PiOAuthLoginIo = options.io ?? {
-    ask: async (question) => await new Promise<string>((resolve, reject) => {
-      if (readline === undefined) reject(new Error("OAuth terminal input is unavailable."));
-      else readline.question(question, resolve);
-    }),
-    write: (text) => process.stdout.write(text),
-  };
+  const terminal = options.io === undefined ? createTerminalIo() : undefined;
+  const io: PiOAuthLoginIo = options.io ?? terminal!.io;
 
   try {
     const callbacks: PiOAuthLoginCallbacks = {
@@ -68,11 +65,9 @@ export async function runPiOAuthLogin(
         io.write(`Enter code: ${info.userCode}\n\n`);
       },
       onProgress: (message) => io.write(`${message}\n`),
-      onManualCodeInput: async () => await io.ask(
-        providerId === "openai"
-          ? "If the localhost:1455 callback does not complete (including remote browsers or a busy port), paste the entire final redirect URL from the browser address bar:\n> "
-          : "Paste the final redirect URL or authorization code " +
-            "(its OAuth state will be validated), or wait for the localhost callback:\n> ",
+      onManualCodeInput: async (prompt) => await io.ask(
+        manualCodeQuestion(providerId, prompt),
+        prompt?.signal === undefined ? {} : { signal: prompt.signal },
       ),
       onSelect: async (prompt) => {
         io.write(`\n${prompt.message}\n`);
@@ -98,8 +93,144 @@ export async function runPiOAuthLogin(
     }, null, 2)}\n`);
     io.write(`\nCredentials saved to ${authPath}\n`);
   } finally {
-    readline?.close();
+    terminal?.close();
   }
+}
+
+/**
+ * The browser flows race a loopback callback against a pasted redirect URL,
+ * and say so. Every other manual-code prompt (Anthropic's headless copy-code
+ * flow) has no localhost callback, so it shows the provider's own wording.
+ */
+function manualCodeQuestion(providerId: string, prompt: PiOAuthManualCodePrompt | undefined): string {
+  if (prompt !== undefined && !isLoopbackRedirect(prompt.placeholder)) {
+    return `${prompt.message}\n> `;
+  }
+  return providerId === "openai"
+    ? "If the localhost:1455 callback does not complete (including remote browsers or a busy port), paste the entire final redirect URL from the browser address bar:\n> "
+    : "Paste the final redirect URL or authorization code " +
+      "(its OAuth state will be validated), or wait for the localhost callback:\n> ";
+}
+
+function isLoopbackRedirect(placeholder: string | undefined): boolean {
+  if (placeholder === undefined) return false;
+  try {
+    const url = new URL(placeholder);
+    return (url.protocol === "http:" || url.protocol === "https:")
+      && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Terminal prompts for the helper. A pending question must never be abandoned
+ * silently: readline closes when stdin reaches EOF or (in raw mode) on a typed
+ * Ctrl-D, and without a listener a typed Ctrl-C byte also closes it. Each of
+ * those leaves the login awaiting an answer with an empty event loop, so Node
+ * would exit 0 without having logged in. Reject the pending question instead,
+ * so the helper fails loudly with a non-zero exit.
+ *
+ * @internal Exported with injectable streams for deterministic input tests.
+ */
+export function createTerminalIo(streams: {
+  readonly input: NodeJS.ReadableStream;
+  readonly output: NodeJS.WritableStream;
+  readonly terminal?: boolean;
+} = { input: process.stdin, output: process.stdout }): { readonly io: PiOAuthLoginIo; readonly close: () => void } {
+  const readline: Interface = createInterface({
+    input: streams.input,
+    output: streams.output,
+    ...(streams.terminal === undefined ? {} : { terminal: streams.terminal }),
+  });
+  const pending = new Set<(error: Error) => void>();
+  let closedByLogin = false;
+  let inputError: Error | undefined;
+  const failPending = (error: Error): void => {
+    inputError ??= error;
+    for (const reject of [...pending]) reject(error);
+    pending.clear();
+  };
+  readline.on("SIGINT", () => {
+    failPending(new Error("Login was cancelled from the terminal (Ctrl-C)."));
+    readline.close();
+  });
+  readline.on("close", () => {
+    if (!closedByLogin) {
+      failPending(new Error("Terminal input closed before an answer was entered; login did not complete."));
+    }
+  });
+  return {
+    io: {
+      ask: async (question, options = {}) => await new Promise<string>((resolve, reject) => {
+        if (inputError !== undefined) {
+          reject(inputError);
+          return;
+        }
+        if (options.signal?.aborted === true) return;
+        pending.add(reject);
+        // An aborted question is superseded (for example, the localhost
+        // callback won the race); its promise is intentionally left pending.
+        options.signal?.addEventListener("abort", () => pending.delete(reject), { once: true });
+        readline.question(question, options.signal === undefined ? {} : { signal: options.signal }, (answer) => {
+          pending.delete(reject);
+          resolve(answer);
+        });
+      }),
+      write: (text) => { streams.output.write(text); },
+    },
+    close: () => {
+      closedByLogin = true;
+      readline.close();
+    },
+  };
+}
+
+/** @internal Exit status for the bundled helper: 0 saved, 1 failed, 2 usage. */
+export async function piOAuthLoginExitCode(
+  argv: readonly string[],
+  options: Pick<RunPiOAuthLoginOptions, "authPath" | "io" | "login"> = {},
+): Promise<number> {
+  const [provider, ...extra] = argv;
+  if (provider === undefined || (provider === "openai" ? extra.length !== 1 : extra.length > 0)) {
+    process.stderr.write("Usage: mono-agent-pi-oauth-login <provider> [durable-auth-path-for-openai]\n");
+    return 2;
+  }
+  try {
+    await runPiOAuthLogin(provider, {
+      ...options,
+      ...(provider === "openai" ? { deviceIdAuthPath: extra[0]! } : {}),
+    });
+    return 0;
+  } catch (error) {
+    process.stderr.write(`Pi OAuth login failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+}
+
+/**
+ * Entry point of the bundled helper. Exit explicitly once login settles: a
+ * provider's loopback callback server is closed with `server.close()` only, so
+ * an idle browser connection (a preconnect or speculative socket) would
+ * otherwise keep the event loop, and the waiting setup command, alive
+ * indefinitely after the credential was written. auth.json is fully written and
+ * closed before `runPiOAuthLogin` settles; stdout/stderr are flushed first.
+ */
+export async function runPiOAuthLoginEntry(
+  argv: readonly string[],
+  options: Pick<RunPiOAuthLoginOptions, "authPath" | "io" | "login"> = {},
+): Promise<never> {
+  const code = await piOAuthLoginExitCode(argv, options);
+  await Promise.all([flushOutput(process.stdout), flushOutput(process.stderr)]);
+  process.exit(code);
+}
+
+async function flushOutput(stream: NodeJS.WriteStream): Promise<void> {
+  if (stream.destroyed || !stream.writable) return;
+  await new Promise<void>((resolve) => {
+    // Write callbacks run in order, so this fires after all earlier output.
+    stream.write("", () => resolve());
+  });
 }
 
 function requireDeviceIdAuthPath(path: string | undefined): string {
