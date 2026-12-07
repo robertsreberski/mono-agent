@@ -13,8 +13,8 @@ The shipped command line lives in `@mono-agent/app`: the config-first host that 
 The bare `mono-agent` npm name isn't ours — npm rejects it as too similar to an unrelated `monoagent` package — so the installer follows npm's `create-*` convention (`create-mono-agent`), which `npm create mono-agent` resolves natively.
 :::
 
-:::note[Published release: 0.27.1]
-All 20 current catalog packages have npm `latest` set to `0.27.1` (registry checked 2026-11-16). Current `main` carries unreleased changes after `v0.27.1`: console usage analytics with on-demand subscription quota history and a manual-compaction fix, shipping in the next release. [Release status](/reference/release-status/) covers the package renames, deprecated-but-installable old npm names, and the upgrade boundary. Use a [source build](#run-an-unreleased-build) only when evaluating later unreleased changes.
+:::note[Published release: 0.28.0]
+All 20 current catalog packages have npm `latest` set to `0.28.0` (registry checked 2026-12-07). There is no package-behavior delta after `v0.28.0` at the audited `main` revision. [Release status](/reference/release-status/) covers the package renames, deprecated-but-installable old npm names, and the upgrade boundary. Use a [source build](#run-an-unreleased-build) only when evaluating later unreleased changes.
 :::
 
 ## Prerequisites
@@ -111,7 +111,7 @@ A warning identifies an older `mono-agent` that takes precedence on PATH.
 
 | Option | Behavior |
 | --- | --- |
-| `--version latest` or `--version 0.27.1` | Choose latest (default) or an exact published CLI version. Node remains pinned by the installer. |
+| `--version latest` or `--version 0.28.0` | Choose latest (default) or an exact published CLI version. Node remains pinned by the installer. |
 | `--non-interactive` | Never prompt; installs are already unattended. |
 | `--add-to-path` | Opt in to the marked Bash/Zsh PATH block. |
 | `--uninstall --yes` | Remove the CLI subtree and unchanged marked PATH blocks; refuse if detected service definitions reference it. |
