@@ -1094,7 +1094,7 @@ describe("AssistantMessage grouped parts", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("keeps activity open while completed tool entries arrive in a running message", async () => {
+  it("keeps manually collapsed Activity closed as tools arrive and lets it reopen while running", async () => {
     const runningMessage: WebMessage = {
       ...assistantMessage("running"),
       parts: [
@@ -1114,7 +1114,7 @@ describe("AssistantMessage grouped parts", () => {
     const trigger = screen.getByRole("button", { name: "Activity in progress" });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
 
     rerender(
       <MessageHarness
@@ -1136,10 +1136,15 @@ describe("AssistantMessage grouped parts", () => {
       />,
     );
 
-    expect(await screen.findByRole("button", { name: "Activity in progress" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    // Wait for the new tool to be counted before checking the disclosure state.
+    const updatedTrigger = await waitFor(() => {
+      const button = screen.getByRole("button", { name: "Activity in progress" });
+      expect(button).toHaveTextContent("3 steps");
+      expect(button).toHaveAttribute("aria-expanded", "false");
+      return button;
+    });
+    fireEvent.click(updatedTrigger);
+    expect(updatedTrigger).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("Second completed tool")).toBeVisible();
   });
 
