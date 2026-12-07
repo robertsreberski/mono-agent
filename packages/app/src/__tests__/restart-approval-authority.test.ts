@@ -6,6 +6,14 @@ import { systemdUnitName } from "../service/systemd/systemd.js";
 import type { PreparedSupervisedRestartInputs } from "../service/restart/supervised-restart.js";
 
 const configPath = "/work/example/mono-agent.config.json";
+// The authority allows 1 s for inspection and 7.5 s for input preparation.
+// A fast inspection does not donate its unused time to input preparation.
+const INSPECTION_TIMEOUT_MS = 1_000;
+const INPUT_TIMEOUT_MS = 7_500;
+function inputDeadline(verificationStarted: number, inputsStarted: number): number {
+  return Math.min(verificationStarted + INSPECTION_TIMEOUT_MS + INPUT_TIMEOUT_MS, inputsStarted + INPUT_TIMEOUT_MS);
+}
+
 function fixture(prepareStartupInputs: (signal: AbortSignal) => Promise<PreparedSupervisedRestartInputs>) {
   const latch = createSupervisedRestartLatch();
   const stop = vi.fn(); latch.onStop(stop);
@@ -59,7 +67,7 @@ it("expires abandoned/dead-client preparation without publication", async () => 
   const publish = vi.fn(); const dispose = vi.fn(async () => undefined);
   const { authority, latch } = fixture(async () => ({ supported: true, publish, dispose }));
   const token = await authority.verifyFresh!();
-  await vi.advanceTimersByTimeAsync(1_001);
+  await vi.advanceTimersByTimeAsync(INSPECTION_TIMEOUT_MS + 1);
   expect(dispose).toHaveBeenCalledTimes(1);
   expect(authority.accept(token).kind).toBe("refused");
   expect(publish).not.toHaveBeenCalled(); expect(latch.exitCode).toBe(0);
@@ -74,10 +82,16 @@ it("timed-out late completion can only dispose, never publish", async () => {
     signal = received;
     return new Promise((resolve) => { finish = resolve; });
   });
+  const started = Date.now();
   const pending = authority.verifyFresh!();
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(0);
+  const inputsStarted = Date.now();
+  await vi.advanceTimersByTimeAsync(inputDeadline(started, inputsStarted) - inputsStarted - 1);
+  expect(signal?.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(signal?.aborted).toBe(true);
   const token = await pending;
-  expect(token.reason).toContain("timed out"); expect(signal?.aborted).toBe(true);
+  expect(token.reason).toContain("timed out");
   finish!({ supported: true, publish, dispose });
   await vi.advanceTimersByTimeAsync(0);
   expect(dispose).toHaveBeenCalledTimes(1); expect(publish).not.toHaveBeenCalled();
@@ -115,7 +129,8 @@ it("cannot share a late prepared verdict through dedupe into a later POST's fres
   await vi.advanceTimersByTimeAsync(0);
   // Model an overdue adapter/worker while timer callbacks are delayed. A later
   // POST shares the same promise, not a new origin deadline.
-  vi.setSystemTime(started + 6_501);
+  const deadline = inputDeadline(started, Date.now());
+  vi.setSystemTime(deadline + 1);
   const laterPost = authority.verifyFresh!();
   finish!({ supported: true, publish, dispose });
   const [first, later] = await Promise.all([firstPost, laterPost]);
@@ -132,10 +147,13 @@ it("expires a completed preparation at its input origin deadline even before the
   let finish: ((value: PreparedSupervisedRestartInputs) => void) | undefined;
   const { authority, latch } = fixture(() => new Promise((resolve) => { finish = resolve; }));
   const pending = authority.verifyFresh!(); await vi.advanceTimersByTimeAsync(0);
-  vi.setSystemTime(started + 4_900);
+  const deadline = inputDeadline(started, Date.now());
+  // Complete close enough to the deadline that the nominal handoff window
+  // would extend past it if it were not capped.
+  vi.setSystemTime(deadline - 100);
   finish!({ supported: true, publish, dispose: async () => undefined });
   const token = await pending; expect(token.supported).toBe(true);
-  vi.setSystemTime(started + 5_001);
+  vi.setSystemTime(deadline + 1);
   expect(authority.accept(token).kind).toBe("refused");
   expect(publish).not.toHaveBeenCalled(); expect(latch.exitCode).toBe(0);
 });
