@@ -135,6 +135,7 @@ const APP_TOOL_HINTS: Readonly<Record<string, string>> = {
   DeleteProject: "delete an idle console project while retaining its conversations",
   ListConversations: "list the originating agent's console conversations",
   SearchConversations: "search historical untrusted conversation evidence; optional BuJo owner-web dated matches when enabled",
+  ReadConversation: "read bounded prose from another same-agent web conversation; requires owner-web opt-in",
   CreateConversation: "create an idle console conversation",
   SetConversationProject: "join, move, or leave a project at the turn boundary",
   MemoryJournal: "browse bounded curated memory over an explicit calendar-date range",
@@ -236,7 +237,7 @@ export function piModelSelectOptions(
     {
       value: CUSTOM_PI_MODEL_OPTION,
       label: "Supported Pi provider/model id…",
-      hint: "Anthropic, GitHub Copilot, OpenAI Codex, OpenCode-Go, Ollama, or LM Studio",
+      hint: "Anthropic, GitHub Copilot, Google, OpenAI, OpenAI Codex, OpenCode-Go, Ollama, or LM Studio",
     },
   ];
 }

@@ -243,6 +243,46 @@ the navigation shell, accent controls, browser chrome, and PWA background; text,
 online/degraded state, warnings, and destructive actions keep shared semantic
 colors. Theme choice is explicit rather than inferred from the hostname.
 
+## Console updates
+
+Settings → **Console updates** (or **Console updates** in the command
+palette, which works even when no agent is discovered or selected) opens a
+host-level, read-only view of what the managed console's install offers:
+channel and source, installed build, target, last check, what changed (nightly
+commit subjects or stable release notes, shown as plain text), and the managed
+services grouped as this install / managed elsewhere / unknown. Each service
+shows its running build as matching or differing from the install, and a
+**Needs restart** mark when an owned service runs a build that differs from the
+install. The update icon appears in the dashboard header only when an update is
+available or at least one owned service needs a restart, and opens the same
+view. **Check now** asks the host to refresh; the button is disabled while a
+check runs, including a scheduled check, which the open view follows until it
+settles; if the host has not confirmed the end of its check after about two
+minutes, the view says the status is not confirmed, re-reads slowly and offers
+**Refresh status**. A repeat check within a minute of an outbound check for
+the same channel and settings shows the latest result instead of contacting
+the upstream again; switching channel, or a check that needed no upstream
+request, is never held back. Right after the console starts, while it verifies
+itself and builds its first snapshot, the view shows "Loading" and retries
+shortly; the header icon stays hidden until then.
+
+The console serves cached host state from memory (`GET /api/v1/host/update`,
+no network and no git or launchd calls per request) and only checks on **Check
+now** or on its background schedule: shortly after the managed console starts
+and then about every 6 hours, unless `mono-agent update auto-check disable`
+turned it off. What a check contacts depends on the install and channel:
+nightly on a source checkout fetches from the trusted git upstream; stable on a
+source checkout reads the npm registry and fetches the release tag from the git
+upstream; stable on an npm install reads the npm registry and requests the
+GitHub release notes only when an update is offered; nightly on an npm install
+makes no upstream request. Applying updates is a later CLI feature; channel,
+console-apply and background checks change only with `mono-agent update …` on
+the host. A foreground `web run`, a console on another platform, a console
+started before this version (until one `mono-agent web restart`), or a console
+whose loaded definition no longer matches its service record reports that the
+view is unavailable; an older console server reports that updates are not
+supported. See the [`update` command](/observability/cli-reference/#update).
+
 ## Security boundary: trusted network, no login
 
 The console intentionally has no application authentication or multi-user accounts. Anyone who can reach its HTTP listener can read retained conversations, upload files, cancel turns, send instructions to every discovered agent, and operate provider-authentication flows. Treat the listener as an owner-equivalent operator surface:
@@ -931,6 +971,10 @@ turn receives fresh tags as a compact context line. Stored messages remain
 unchanged. Agents can manage the same tags through the existing
 [Console project tools](/tools/mcp/#console-project-tools).
 
+With `tools.conversationRead.enabled: true`, an agent answering a verified owner
+web turn can look up prose in another ordinary chat it owns, including archived
+chats, without opening the chat in the browser or marking it read. See
+[reading another web conversation](/tools/mcp/#read-another-web-conversation).
 
 One **Dashboard** carries all navigation: a fixed 340-pixel left column on desktop and the entrance screen at 900 pixels and below. Top to bottom it holds the console name and connection state, the selected agent with the notifications, agent-settings and new-conversation controls, a horizontally scrolling strip of auto-discovered trace sources showing their current health, conversation search, a **Running** section, a **Projects** section, the **Recent** listing, and a footer with the data-mode indicator and the archive shelf. There is no rail width to choose and no stored layout preference.
 
@@ -1275,6 +1319,16 @@ bounded route chain, same-model retries, route effort, and Pi's effective thinki
 level. Failed chains name the last attempt without claiming that it answered.
 Raw provider errors and request identifiers remain outside browser payloads.
 
+In **Agent settings → About**, compare the running agent and console server
+builds. The display shows the package version, an abbreviated commit when known,
+and **modified** for a build from dirty sources. The agent shows **Differs from
+console** if the package versions differ, if both commits are known and differ,
+or if both source states are known and one is clean while the other is dirty.
+Managed closure IDs and Node ABIs do not affect the hint. An older or offline
+agent can show **Unknown build** without affecting capability detection or
+stored history. This is independent of the browser service worker's update
+notification; it does not check for or apply updates.
+
 The dashboard header also has a separate **Agent settings** dialog for defaults used
 when the web console creates a new conversation. Model and effort can each
 inherit resolved config or be overridden. **Revert to config** clears both
@@ -1358,10 +1412,13 @@ Type `/` in an empty composer to open the keyboard-friendly command popover for 
 An agent can call `SuggestReplies` to attach 2–8 non-blocking choices directly
 beneath its final answer, including web-bound background/job wake replies.
 The compact buttons wrap on mobile and support keyboard navigation. Clicking
-one sends its label verbatim as an ordinary user message in the same
-conversation; the current agent run never waits for a choice. The choices are
-stored with the answer and survive reload. They remain readable but disabled
-after a click, while a turn is running, or after any later user message.
+one appends its label to the composer on a new line if there's already text.
+You can combine choices and edit the draft before sending it yourself. The
+current agent run never waits for a choice. The choices are stored with the
+answer and survive reload. They remain readable but disabled until the answer
+settles, after any later user message, or when the conversation is no longer
+selected. Settled choices still work during another run if the composer is
+available.
 Use `AskUser` instead when a run must wait for the operator's response.
 See [web-only quick replies](/tools/rich-replies/#web-only-quick-replies) for
 validation, tool policy, and unsupported-destination behavior.

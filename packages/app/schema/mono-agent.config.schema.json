@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/robertsreberski/mono-agent/main/packages/app/schema/mono-agent.config.schema.json",
+  "$id": "https://mono-agent.dev/schema.json",
   "title": "mono-agent.config.json",
   "type": "object",
   "required": [
@@ -1634,6 +1634,20 @@
           "properties": {
             "datedSnippets": {
               "description": "Opt in to dated SearchConversations message evidence on verified owner web turns. Requires local BuJo memory; disabled by default. Telegram and the console UI keep legacy search. No new index or stored history fields.",
+              "examples": [
+                true
+              ],
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "conversationRead": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Opt in to ReadConversation on verified owner web turns. Reads bounded user and assistant prose from other ordinary chats of this agent, including archived chats. Requires tool policy permission; no memory prerequisite. Disabled by default.",
               "examples": [
                 true
               ],

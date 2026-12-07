@@ -9,7 +9,7 @@ import { temporaryRoot } from "./helpers.js";
 
 describe("one-release operator HTTP compatibility", () => {
   it("admits an old console's bearer at a new agent without treating it as authority", async () => {
-    const adapter = await startTuiAdapter({ port: 0, apiKey: "obsolete-inline", responder: { respond: async () => ({ text: "ok" }) } });
+    const adapter = await startTuiAdapter({ port: 0, apiKey: "obsolete-inline", info: { build: { version: "1.2.3", commit: "a".repeat(40) } }, responder: { respond: async () => ({ text: "ok" }) } });
     try {
       for (const authorization of [undefined, "Bearer old-console-key", "Bearer obsolete-inline", "Basic obsolete"]) {
         const response = await fetch(adapter.infoUrl, { headers: authorization === undefined ? {} : { authorization } });
@@ -59,7 +59,9 @@ describe("one-release operator HTTP compatibility", () => {
       expect(JSON.stringify(agents)).not.toMatch(/fictional-unread|fictional-channel-secret|OTHER_SECRET|MONO_AGENT_TELEGRAM_BOT_TOKEN/u);
       expect(process.env.OTHER_SECRET).not.toBe("fictional-unread");
       const client = new OperatorClient({ baseUrl: agents[0]!.baseUrl!, apiKey: agents[0]!.apiKey! });
-      expect(await client.info()).toMatchObject({ schema: 1 });
+      const info = await client.info();
+      expect(info).toMatchObject({ schema: 1 });
+      expect(info).not.toHaveProperty("build");
       expect(seen).toEqual([undefined, "Bearer wrong", "Bearer legacy-durable"]);
     } finally {
       await new Promise<void>((resolve, reject) => oldAgent.close((error) => error === undefined ? resolve() : reject(error)));

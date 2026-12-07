@@ -855,6 +855,14 @@ export const api = {
     },
   ),
 
+  // Validated by host-update-validate before use: an older or newer server may answer another shape.
+  hostUpdate: (signal?: AbortSignal) => request<unknown>("/api/v1/host/update",
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) }),
+
+  checkHostUpdate: (signal?: AbortSignal) => request<unknown>("/api/v1/host/update/check",
+    { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
+      ...(signal === undefined ? {} : { signal }) }),
+
   requestAgentRestart: (sourceId: string, signal?: AbortSignal) => request<RestartOperation>(
     `/api/v1/agents/${encodeURIComponent(sourceId)}/restart`,
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },

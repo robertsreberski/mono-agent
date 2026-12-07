@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { listTraceSources } from "@mono-agent/observability";
-import { startWebServer } from "@mono-agent/web";
+import { startWebServer, type WebBootstrap } from "@mono-agent/web";
 import type { CredentialSnapshot } from "@mono-agent/channel-operator";
 import { startMonoAgentApp } from "../host/app.js";
 import { createTuiChannelDriver, createOpenAIApiChannelDriver } from "../channels/channels.js";
+import { appPackageVersion } from "../host/package-version.js";
 import type { MonoAgentAppController } from "../host/app-controller.js";
 
 it("round-trips console credentials to the selected dotenv without exposing planted values in projections, logs or local traces", async () => {
@@ -28,6 +29,10 @@ it("round-trips console credentials to the selected dotenv without exposing plan
       const baseUrl = (sources[0]?.metadata?.channels as Record<string, { baseUrl?: string }> | undefined)?.tui?.baseUrl;
       return baseUrl ? [{ source: sources[0]!, baseUrl }] : [];
     } }); cleanup.push(() => web.stop());
+    const bootstrap = await (await fetch(`${web.url}api/v1/bootstrap`)).json() as WebBootstrap;
+    const recordedBuild = (await listTraceSources({ registryDir })).sources[0]?.metadata?.build;
+    expect(recordedBuild).toMatchObject({ version: appPackageVersion() });
+    expect(bootstrap.agents[0]?.build).toEqual(recordedBuild);
     const url = `${web.url}api/v1/agents/fictional/credentials`, headers = { Origin: new URL(web.url).origin, "Content-Type": "application/json" };
     const status = await fetch(url, { headers }); expect(status.status).toBe(200);
     const view = await status.json() as CredentialSnapshot;
@@ -47,6 +52,7 @@ it("round-trips console credentials to the selected dotenv without exposing plan
     await app.applyConfigChange("synthetic-refresh");
     const { sources } = await listTraceSources({ registryDir });
     expect(sources[0]?.metadata?.backgroundSnapshot).toEqual(backgroundSnapshot);
+    expect(sources[0]?.metadata?.build).toEqual(recordedBuild);
     expect(JSON.stringify(sources)).not.toContain(plantedValue); expect(JSON.stringify(logs)).not.toContain(plantedValue);
     expect(await readFile(configPath, "utf8")).not.toContain(plantedValue);
     // Disposable next-start activation, with the selected reloadable dotenv (no vendor calls).

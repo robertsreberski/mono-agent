@@ -1,4 +1,4 @@
-import { runtimeProvenanceDetail } from "./runtime-provenance.js";
+import { formatRuntimeProvenance, verifyRuntimeProvenance } from "./runtime-provenance.js";
 
 /** Produces the informational runtime-provenance detail for one validation. */
 export type RuntimeProvenanceSource = () => Promise<string>;
@@ -15,10 +15,8 @@ export type RuntimeProvenanceSource = () => Promise<string>;
  * (`mono-agent validate`) keep calling `runtimeProvenanceDetail()` directly
  * and verify freshly every time.
  */
-export function memoizeRuntimeProvenanceDetail(
-  compute: RuntimeProvenanceSource = () => runtimeProvenanceDetail(),
-): RuntimeProvenanceSource {
-  let memo: Promise<string> | undefined;
+export function memoizeProcessResult<T>(compute: () => Promise<T>): () => Promise<T> {
+  let memo: Promise<T> | undefined;
   return () => {
     memo ??= compute().catch((error: unknown) => {
       memo = undefined;
@@ -29,7 +27,9 @@ export function memoizeRuntimeProvenanceDetail(
 }
 
 /** The one memo shared by every console-originated validation in this process. */
-export const processRuntimeProvenanceDetail: RuntimeProvenanceSource = memoizeRuntimeProvenanceDetail();
+export const processRuntimeProvenance = memoizeProcessResult(verifyRuntimeProvenance);
+export const processRuntimeProvenanceDetail: RuntimeProvenanceSource = async () =>
+  formatRuntimeProvenance(await processRuntimeProvenance());
 
 /**
  * Console validation source: the launch verifier's already-bound detail when

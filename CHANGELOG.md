@@ -2,6 +2,68 @@
 
 ## Unreleased
 
+## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
+
+- **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
+  tool replaces `ConversationHistory`, `SessionHistory` and `RunHistory`, and
+  any `tools.history` config key is now rejected. Update allowlists,
+  denylists and custom souls as described in the "Remove the split
+  conversation-history tool surface" entry below, then run
+  `mono-agent validate` before restarting.
+
+- Let verified owner web turns opt in to `ReadConversation` to read another
+  chat's user and assistant prose in pages, including archived chats of the
+  same agent, without exposing tool results or changing the conversation.
+
+- Fix dependency vulnerabilities in `cross-spawn` and `ws` across the
+  framework and bundled web console dependency graphs.
+
+- Add `mono-agent update status|check|channel|console-apply|auto-check`: a
+  read-only update check that shows the install's channel (nightly by commit,
+  stable by npm release), built version, target, what changed, and which
+  managed services run a build that differs from the install and need a
+  restart. The managed console adds a Console updates view (also in the
+  command palette) and checks in the background about every 6 hours, at most
+  once a minute host-wide (outbound requests to the trusted git upstream, the
+  npm registry, or GitHub release metadata, depending on install and channel;
+  disable with `mono-agent update auto-check disable`). Nothing is installed
+  or restarted yet.
+
+- Keep scheduled agent recovery on its private runtime while a checkout is
+  building, has no valid build marker, or has an update hold. Show holds and
+  loaded helper guard capability in `mono-agent update status` (capability in
+  JSON).
+- Bound console update reads in older browsers and show neutral labels for
+  unfamiliar update status values.
+
+- Show the running agent and console builds in Agent settings, with a hint
+  when package versions, known commits, or known source states differ.
+
+- End Pi turns after successful `SuggestReplies`, `ProposeRestart`, or
+  `PublishReplyFile` batches that contain only those app-owned tools. Deliver
+  the written answer without another model request, or ask for missing reply
+  text once with tools disabled while keeping the attached parts.
+
+- Let web console quick reply buttons append to the composer instead of sending
+  immediately, so you can combine, edit, and send suggestions yourself.
+
+- Recommend WSL2 for Windows in the install docs, tutorial, README and
+  homepage. Native Windows is untested and lacks POSIX-only features such as
+  the Bash tool and background process jobs, so the docs no longer present
+  `npm i -g create-mono-agent` as the Windows route.
+
+- Redesign the mono-agent.dev homepage as "The coworker in a folder": a real,
+  validated example agent folder shown file by file, mixed model routes, the
+  phone console, memory, and a two-command setup, in light and dark. The blog
+  and privacy pages share the new look, and the social card is regenerated
+  from the page.
+
+- Serve the config JSON Schema from `https://mono-agent.dev/schema.json`.
+  `mono-agent init`, setup presets, the schema `$id` and the generated config
+  reference now use that URL, so editors fetch it from the project website.
+  Existing `mono-agent.config.json` files that still point `$schema` at the
+  former raw GitHub URL keep validating and loading unchanged.
+
 - Stop reply-presentation tools from steering how the model writes its answer.
   `SuggestReplies`, `ProposeRestart` and `PublishReplyFile` now return plain
   receipts, and their descriptions share one rule: the user sees only normal
@@ -30,9 +92,14 @@
   compaction in the console without exposing provider text. Ignore stale provider
   usage after a successful cut and hide unpaid automatic no-op markers.
 
-- Add GPT-6.2 Sol and Astra on `openai` and `openai-codex` to model
-  resolution, pickers, guided setup and validation, with long-input pricing
-  and the same effort and `context1M` support as their sibling models.
+- Upgrade the bundled Pi runtime to 1.6.0. Select Gemini 4 Neon on Google AI
+  Studio (`google:gemini-4-neon`, Gemini API key only) or GitHub Copilot
+  (`github-copilot:gemini-4-neon`, subject to account access). Both routes offer
+  low, medium and high effort; Copilot also offers extra high. Google keys can
+  be stored through masked authentication or supplied via `GEMINI_API_KEY`.
+- Use Pi's native GPT-6.2 Sol and Astra entries on `openai` and `openai-codex`
+  in place of the temporary backfill, retaining their pricing, effort and
+  `context1M` support. Pi also adds the models to GitHub Copilot.
 
 - Remove the split conversation-history tool surface.
 

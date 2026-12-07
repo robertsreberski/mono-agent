@@ -157,7 +157,7 @@ describe("wizard prompt builders", () => {
       {
         value: CUSTOM_PI_MODEL_OPTION,
         label: "Supported Pi provider/model id…",
-        hint: "Anthropic, GitHub Copilot, OpenAI Codex, OpenCode-Go, Ollama, or LM Studio",
+        hint: "Anthropic, GitHub Copilot, Google, OpenAI, OpenAI Codex, OpenCode-Go, Ollama, or LM Studio",
       },
     ]);
   });
@@ -235,7 +235,7 @@ describe("wizard prompt builders", () => {
       "SetConversationTitle",
       "SuggestReplies",
       "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule",
-      "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "CreateConversation", "SetConversationProject",
+      "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject",
       "MemoryJournal",
       "PeerAgent",
       "Remember",

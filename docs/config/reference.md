@@ -7,7 +7,7 @@ sidebar:
 
 This page is generated from the same config field registries that power `mono-agent config`, recipe output, and the JSON Schema. Do not edit this table by hand; run `pnpm run generate:config-reference`.
 
-Schema: `https://raw.githubusercontent.com/robertsreberski/mono-agent/main/packages/app/schema/mono-agent.config.schema.json`
+Schema: `https://mono-agent.dev/schema.json`
 
 | JSON key | Type | Env override | Default | Example | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -223,6 +223,7 @@ Schema: `https://raw.githubusercontent.com/robertsreberski/mono-agent/main/packa
 | `tools.computerUse.backend` | `string` | `--` | unset | `cua-driver` | Opt into local desktop control using "cua-driver" (only backend). Absent means disabled; MCP tools bypass built-in allow/deny policy. See Computer use for safety and permission boundaries. |
 | `tools.computerUse.command` | `string` | `--` | unset | `/opt/tools/cua-driver` | Optional executable name or path. Relative paths resolve against the config workspace. Otherwise resolve PATH, then platform installation locations; doctor reports the selected path. |
 | `tools.continuationServers` | `string[]` | `--` | unset | `["example"]` | Configures continuationServers for the tools section. |
+| `tools.conversationRead.enabled` | `boolean` | `--` | false | `true` | Opt in to ReadConversation on verified owner web turns. Reads bounded user and assistant prose from other ordinary chats of this agent, including archived chats. Requires tool policy permission; no memory prerequisite. Disabled by default. |
 | `tools.conversationSearch.datedSnippets` | `boolean` | `--` | false | `true` | Opt in to dated SearchConversations message evidence on verified owner web turns. Requires local BuJo memory; disabled by default. Telegram and the console UI keep legacy search. No new index or stored history fields. |
 | `tools.disallowedTools` | `string[]` | `--` | [] | `["Read","Grep"]` | Configures disallowedTools for the tools section. |
 | `tools.filesystem.readableRoots` | `string[]` | `--` | unset | `["/srv/shared/reference"]` | Extra roots for managed Read, Glob, and Grep while sandbox.mode is off. Access requires lexical and realpath containment; native sandbox roots remain authoritative when sandboxing is enabled. |

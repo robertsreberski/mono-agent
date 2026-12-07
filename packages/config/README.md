@@ -264,6 +264,13 @@ memory. It opts the existing `SearchConversations` tool in to bounded dated
 message matches on owner-authenticated web turns only; Telegram and UI search
 keep legacy behavior. See [console tools](../../docs/tools/mcp.md#console-project-tools).
 
+### Read another web conversation
+
+`tools.conversationRead.enabled` defaults off and is independent of memory and
+`datedSnippets`. When enabled, normal tool policy can grant `ReadConversation`
+to verified owner web turns, for bounded prose from other ordinary same-agent
+chats, including archives. See [reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 ### Managed memory embeddings
 
 Journal and BuJo accept `ollama`, `lmstudio`, or `openai` in

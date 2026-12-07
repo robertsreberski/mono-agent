@@ -16,7 +16,7 @@ import { parseWebLogMaintenanceArguments } from "../service/web/web-log-maintena
 
 const WEB_CONSOLE_NAME_MAX_CHARACTERS = 80 satisfies typeof import("@mono-agent/web").WEB_CONSOLE_NAME_MAX_CHARACTERS;
 
-export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control"] as const;
+export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
 const KNOWN_COMMANDS = [
   ...PUBLIC_COMMANDS,
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
@@ -40,12 +40,13 @@ export const JSON_CAPABLE_COMMANDS = [
   "jobs",
   "web-control",
   "web",
+  "update",
 ] as const;
 
 // Human-facing list for the rejection message: the two subcommand-gated surfaces
 // are qualified so the error points at the exact invocation that accepts `--json`.
 const JSON_CAPABLE_COMMANDS_DISPLAY =
-  "preflight, validate, config, presets, status, sandbox status, install-skill --project --check, runs, memory, continuations, jobs, web-control, web status";
+  "preflight, validate, config, presets, status, sandbox status, install-skill --project --check, runs, memory, continuations, jobs, web-control, web status, update";
 
 // Commands removed outright before the KNOWN_COMMANDS gate. Parsing throws with the
 // replacement, and runCli maps that parse error to exit code 2 (usage-error).
@@ -334,6 +335,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     const parsed = parseHostPreflightArgs(rest);
     return { command: parsed.help ? "help" : "preflight", positionals: parsed.help ? ["preflight"] : [],
       json: parsed.json, port: parsed.port, force: false, foreground: false, follow: false, all: false, dryRun: false, includeMemory: false };
+  }
+  if (command === "update") {
+    // Host-level, config-free command with its own parser (update-command.ts).
+    return { command: "update", positionals: [...rest], force: false, foreground: false, follow: false, all: false, dryRun: false, includeMemory: false };
   }
   // `--help`/`-h` and a bare invocation render the plain grouped summary (no topic).
   if (command === undefined || command === "--help" || command === "-h") {

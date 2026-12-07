@@ -28,6 +28,98 @@ The read/status commands accept `--json` for scripting: `preflight`, `validate`,
 
 `--json` is rejected with a usage error (`2`) on the lifecycle/interactive commands (`init`, `auth`, `start`, `stop`, `restart`, `logs`, `tui`, `web`) and on `sandbox setup`/`sandbox check` and `install-skill` without `--project --check`, rather than being silently ignored.
 
+## Running build identity
+
+`GET {basePath}/v1/info` can include `build` (package `version`, optional full
+Git `commit` and `sourceState`, and optional verified managed runtime `closureId`
+and `nodeAbi`). It also returns `startedAt` with build metadata so a console can
+match the observation to the registry's process generation. The recognized
+build fields are bounded to 512 bytes in total; unrecognized build fields are
+ignored within the existing `/v1/info` body limit. Missing or invalid build
+metadata does not make the agent unavailable. `mono-agent --version` continues
+to print the package version.
+
+## `update`
+
+`mono-agent update` reports which build the install that runs the CLI offers
+and what its update channel targets. It is read-only: nothing is installed,
+built, or restarted, and no service definition changes.
+
+```bash
+mono-agent update status          # local state only: no network, no git fetch
+mono-agent update check           # explicit refresh against the trusted upstream
+mono-agent update channel nightly # or: stable
+mono-agent update console-apply disable
+mono-agent update auto-check enable
+```
+
+- **Install.** Detected from the CLI's own package location: a source checkout
+  (whose `.mono-agent-build.json` provenance marker names the built commit and
+  clean/dirty state) or an npm installation. The managed runtime closure is not
+  an install; run the install's own CLI.
+- **Channels.** `nightly` (default for a checkout) is the trusted
+  `origin/main` tip, compared by commit, so a new commit with the same package
+  version is still reported. `stable` (default for npm) is the npm `latest`
+  release of `@mono-agent/app`; on a checkout its `v<version>` tag must be on
+  the trusted main history and must declare that version, and its notes come
+  from `CHANGELOG.md` at the tag. A downgrade is never offered. Nightly on an
+  npm installation reports that it requires a source checkout.
+- **Trust.** The checkout's `origin` must structurally match the trusted
+  upstream set, and the check fetches that approved endpoint (never the raw
+  origin string) into private `refs/mono-agent-update/*` refs only. HEAD,
+  branches, tags, the index, and the worktree stay unchanged. System and
+  global git config are ignored for these calls, so put any ssh settings the
+  upstream needs in your ssh config. Only the owner-private policy file can
+  override the trusted upstreams or the npm registry.
+- **Services.** On macOS the roster lists each managed agent and the web
+  console as `owned` (controlled by this install's CLI, with the on-disk and
+  loaded launchd definitions agreeing), `managed-elsewhere`, or `unknown`. It
+  also shows each service's running build as matching or differing from the
+  install (a build is only compared by full commit and clean/dirty state when
+  the install or target has a commit) and marks owned services whose running
+  build differs from the install as needing a restart. `loaded` evidence means
+  both the agent and its recovery helper are loaded and agree with the plist on
+  disk. Running builds come only from owner-private trace manifests bound to
+  the loaded PID. A console started before this version shows `unknown` until
+  it is restarted once with `mono-agent web restart`. `update status --json`
+  adds `detail.services[].helperSourceGuard` for owned agents: `true` or
+  `false` when the loaded helper's runtime is verified, or `null` when it
+  cannot be proven.
+- **Update hold.** `update status` reports the checkout's update hold, including
+  whether the file is unreadable or unsafe. In JSON this is `detail.updateHold`.
+  This version does not create or remove holds.
+- **Policy.** `channel`, `console-apply` (recorded for a later console apply,
+  off by default), and `auto-check` write one owner-private policy file under
+  `~/.mono-agent/updates/`. The policy is bound to one install; another install
+  reports a mismatch until it is re-enrolled with `update channel`.
+- **Background checks.** With `auto-check` enabled (the default), the managed
+  web console checks shortly after it starts and then about every 6 hours; a
+  scheduled check re-reads `auto-check` under the check lock, so disabling it
+  stops a queued check too. What a check contacts depends on the install and
+  channel: nightly on a checkout fetches from the trusted git upstream; stable
+  on a checkout reads the npm registry and fetches the release tag from the git
+  upstream; stable on an npm install reads the npm registry and requests the
+  GitHub release notes only when an update is offered; nightly on an npm
+  install makes no upstream request. A failure only marks the last result
+  stale.
+- **Pacing.** Before any upstream request, a check records an owner-private
+  attempt record under the check lock; within 60 seconds of an outbound
+  attempt for the same channel, trust and build inputs, another check (from
+  the CLI or any console, successful or failed) does no upstream work, reports
+  `recently_checked`, and shows the latest result (or says to retry shortly
+  when there is none yet). Switching channel and checks that need no upstream
+  request never hold a check back; an attempt time more than a few seconds in
+  the future (beyond five seconds of clock skew) is ignored. Fetches never prune, never follow tags, ignore configured refmaps,
+  and allow only the approved endpoint's transport (`GIT_ALLOW_PROTOCOL`). Git
+  children run in their own process group. While the leader is running, a
+  deadline, output overflow, cancellation, or Ctrl-C kills the group. A
+  helper process that outlives its leader is not signalled.
+
+`status` exits `0`; `check` exits `1` when the refresh failed (the last known
+result stays visible, marked stale) and `0` for `recently_checked`; usage
+errors exit `2`. `--json` prints
+the same snapshot the console shows plus a CLI-only `detail` with local paths.
+
 ## Console-initiated supervised agent restart
 
 The browser's selected-agent Restart action and an agent's web-only
@@ -91,6 +183,7 @@ command.
 | `install-skill` | Copy the authoring composer to coding harnesses and pair its documentation MCP companion, or check/update managed project-local skills. | `--target claude\|codex\|both`, `--force`, `--no-docs-mcp`, `--project`, `--check`, `--update`, `--json` (with `--project --check`) |
 | `backfill` (removed) | Fails with migration guidance. Use `runs`, `runs audit`, or `runs report` for retained local artifacts; perform any final legacy export before upgrading with the complete version set you already operate. | — |
 | `runs` | Read-only, offline reporting over local run summaries. `report` (default) aggregates status/failure-kind rates, duration percentiles, and cost totals; `audit` reports parse/status/failure-kind/stale-running totals without rewriting anything. | `report`, `audit`; `--artifacts <path>`, `--consumer <path>`, `--since <iso>`, `--until <iso>`, `--by model\|channel\|failureKind`, `--stale-after-ms <n>`, `--include-memory`, `--json`, `--config <path>`, `--env-file <path>` |
+| `update` | Read-only update check for the install that runs this CLI: channel, built commit or version, the channel target, what changed, and each managed service's ownership and running build. Never installs, builds, or restarts anything. | `status`, `check`, `channel <stable\|nightly>`, `console-apply <enable\|disable>`, `auto-check <enable\|disable>`, `--json` |
 | `help` | Print the grouped command summary, a single command's detail (`help <command>`), or the notes block (`help notes`). | `<command>`, `notes` |
 
 Every command is `cli` coverage. `start`, `restart`, `stop`, `status`, and `logs` are the background service commands; `start --foreground` is the cross-platform fallback. `stop`, `logs`, and `start --foreground` are real commands (they were absent from older feature listings).
@@ -245,6 +338,16 @@ before stopping; missing, unsafe, malformed, or mismatched snapshots are
 unknown and receive the same bounded protection as busy workers. A dead or
 unready worker still recovers immediately.
 
+For checkout-based installs, scheduled recovery uses the helper's private
+runtime when the checkout lacks a valid root build marker, a provenance build
+is in progress, or an update hold applies (including unreadable hold state).
+It keeps a healthy worker running when the only change would be an upgrade.
+A complete dirty development build is still eligible; the helper rechecks
+before adopting the staged runtime and does not take the build lock. A controller
+at `packages/app/dist/cli.js` in a possible workspace still requires the guard
+if the root manifest is nameless or unreadable. The macOS system log records one
+reason per skipped checkout tick under the `mono-agent-maintenance` tag.
+
 Busy size checks record `deferred-busy` without waking the helper or increasing
 the request cooldown. Retries reuse the five-minute worker monitor and hourly
 helper schedule; there is no extra helper retry loop. The helper persists a
@@ -289,7 +392,7 @@ Failures and refusals instead persist in bounded owner-private state shown by
 
 Scaffolds a new agent in the current folder. Existing `mono-agent.config.json`, `IDENTITY.md`, and `.mono-agent/` scaffold files are kept, not overwritten. The wizard names `IDENTITY.md` → `## Role` as the one Role destination. Its result distinguishes a created Role from a preserved identity; when preserved, the entered Role was not written anywhere and the summary says to add or edit that heading manually. Generated scaffold targets and their parent chain must remain inside the agent directory and cannot be symbolic links; this write-time check also applies to **Save incomplete**, so recovery cannot bypass staging through a linked capability directory. Guided secret setup is the deliberate exception: after masked entry and review, it may harden/update `.env` and `.gitignore` under the transaction below.
 
-On an interactive terminal with **no flags**, `init` launches the readiness-proven wizard. Pick a preset or custom setup, choose the public display name, enter the exact Role text for `IDENTITY.md` → `## Role`, choose model, effort, and fallback routes, answer the optional-capabilities gate (channels and memory — default **No** for the custom journey; a seeded preset opens it at Yes), and confirm the tool/access and sandbox choices before the concrete creation review. Declining the gate at any point still runs the tool framing, the sandbox choice, and the default-No high-risk confirmation. Escape moves back one logical step; Ctrl-C asks before exiting. Primary and fallback pickers are real autocomplete fields over every bundled model for the guided Pi providers (Anthropic, GitHub Copilot, OpenAI Codex, OpenCode-Go, and local Ollama/LM Studio). Catalog availability, credential detection, and live verification are separate. The bundled Pi catalog entry leads whenever that catalog is readable; the curated static `openai-codex:gpt-5.6-terra` candidate is the offline fallback. That offline entry exposes no guessed effort metadata, so it offers only **Provider default** until catalog or local discovery supplies the model's real effort levels.
+On an interactive terminal with **no flags**, `init` launches the readiness-proven wizard. Pick a preset or custom setup, choose the public display name, enter the exact Role text for `IDENTITY.md` → `## Role`, choose model, effort, and fallback routes, answer the optional-capabilities gate (channels and memory — default **No** for the custom journey; a seeded preset opens it at Yes), and confirm the tool/access and sandbox choices before the concrete creation review. Declining the gate at any point still runs the tool framing, the sandbox choice, and the default-No high-risk confirmation. Escape moves back one logical step; Ctrl-C asks before exiting. Primary and fallback pickers are real autocomplete fields over every bundled model for the guided Pi providers (Anthropic, GitHub Copilot, Google AI Studio, OpenAI, OpenAI Codex, OpenCode-Go, and local Ollama/LM Studio). Catalog availability, credential detection, and live verification are separate. The bundled Pi catalog entry leads whenever that catalog is readable; the curated static `openai-codex:gpt-5.6-terra` candidate is the offline fallback. That offline entry exposes no guessed effort metadata, so it offers only **Provider default** until catalog or local discovery supplies the model's real effort levels.
 
 The default **Allow all tools** choice means every built-in shell/file/web tool and every enabled channel's send/ask tool. The wizard states that scope before confirmation and requires a second explicit confirmation when no enforceable sandbox constrains it. Use Pi when exact mono-agent roots, deny-write globs, or network policy must cover every attempt.
 
@@ -323,7 +426,7 @@ Exact background file bytes use keyed commitments under a stable per-config 256-
 | `--preset <id>` | Seed a blueprint from a saved preset (see [Presets & capability modules](/reference/presets/)). Skips the wizard. |
 | `--with <csv>` | Add channels on top of the preset/default config. Valid values: `telegram`, `slack`, `webhook`, `openaiApi`, `cron`. |
 | `--yes` | Write the default/preset scaffold without prompting. |
-| `--auth` | Opt in to provider setup before writing files: supported Pi OAuth flows (Anthropic, GitHub Copilot, OpenAI Codex), the OpenCode-Go API-key flow, and local-provider preflight. Detected credentials are reused unless repair is forced. Ignored by `--dry-run`. |
+| `--auth` | Opt in to provider setup before writing files: supported Pi OAuth flows (Anthropic, GitHub Copilot, OpenAI Codex), the Google AI Studio and OpenCode-Go API-key flows, and local-provider preflight. Detected credentials are reused unless repair is forced. Ignored by `--dry-run`. |
 | `--dry-run` | Preview the files that would be created without writing or validating. |
 | `--model <ref>` | Seed the primary model reference (default `openai-codex:gpt-5.6-terra`). |
 | `--fallback <ref>` | Add one canonical fallback route; repeat without a product-imposed count limit. |
@@ -331,7 +434,7 @@ Exact background file bytes use keyed commitments under a stable per-config 256-
 | `--effort <level>` | Write primary `runtime.effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`. Reasoning-capable models map `ultra` to LOW; models without reasoning use OFF. `max` degrades to `xhigh` unless the resolved model advertises it. `mono-agent doctor` validates effort against the model's advertised levels and warns, naming the nearest supported level, when a configured value is outside that set. Ranking above `max` only prevents keyword downgrade. |
 | `--memory lite\|journal\|bujo` | Pick the memory tier to scaffold. Any other value errors. |
 
-Init model references look like `<provider>:<model>` (e.g. `openai-codex:gpt-6-astra`, `openai-codex:gpt-5.6-terra`, `openai-codex:gpt-5.6-sol`, `anthropic:claude-sonnet-4-6`, `opencode-go:kimi-k2.6`, `ollama:gemma4:31b`, or `lmstudio:<model>`). The wizard's manual Pi path asks separately for provider id and model id. Its supported ids are `anthropic`, `github-copilot`, `openai-codex`, `opencode-go`, `ollama`, and `lmstudio`; other Pi providers require hand-authored configuration. It does not create a generic `openai:*` shortcut: `openai:gpt-6-astra` remains a valid hand-authored OpenAI API-key route, while `openai-codex:gpt-6-astra` uses the existing guided Codex subscription path. The wizard discovers OpenCode-Go models through a five-second-bounded `opencode models opencode-go --pure` run in disposable private XDG state, accepts only `opencode-go/` entries, and records them as `opencode-go:<model>` for Pi SDK setup.
+Init model references look like `<provider>:<model>` (e.g. `openai-codex:gpt-6-astra`, `openai-codex:gpt-5.6-terra`, `openai-codex:gpt-5.6-sol`, `anthropic:claude-sonnet-4-6`, `opencode-go:kimi-k2.6`, `ollama:gemma4:31b`, or `lmstudio:<model>`). The wizard's manual Pi path asks separately for provider id and model id. Its supported ids are `anthropic`, `github-copilot`, `google`, `openai`, `openai-codex`, `opencode-go`, `ollama`, and `lmstudio`; other Pi providers require hand-authored configuration. For Gemini 4 Neon, choose provider `google` or `github-copilot` and model `gemini-4-neon`.
 
 ```bash
 mono-agent init                              # interactive wizard on a TTY
@@ -363,11 +466,12 @@ The result reports each path as created, updated, unchanged, or planned (dry run
 mono-agent auth login openai-codex
 mono-agent auth login openai --auth-method oauth # ChatGPT subscription
 mono-agent auth login openai --auth-method api-key # OpenAI API key
+mono-agent auth login google                     # masked Gemini API-key prompt
 mono-agent auth login opencode-go                # masked TTY prompt
 printf '%s\n' "$OPENCODE_API_KEY" | mono-agent auth login opencode-go --api-key-stdin
 ```
 
-Supported Pi login targets are `anthropic`, `github-copilot`, and `openai-codex` through their bundled OAuth flows; `openai` supports both ChatGPT OAuth and API-key login (choose with `--auth-method`); and `opencode-go` supports API-key login. Other Pi runtime refs remain hand-authored configuration and are not implied interactive-login targets. Pi path precedence is:
+Supported Pi login targets are `anthropic`, `github-copilot`, and `openai-codex` through their bundled OAuth flows; `openai` supports both ChatGPT OAuth and API-key login (choose with `--auth-method`); and `google` and `opencode-go` support API-key login. Other Pi runtime refs remain hand-authored configuration and are not implied interactive-login targets. Pi path precedence is:
 
 1. `--pi-auth-path`
 2. `providers.piAuthPath`
@@ -375,7 +479,7 @@ Supported Pi login targets are `anthropic`, `github-copilot`, and `openai-codex`
 
 `~` expands to the current user's home directory. Relative values from the flag, environment, or config resolve against the agent/invocation working directory before the Pi OAuth flow is staged, so discovery, login, validation, readiness, and runtime all address the same absolute store. A missing config falls through to env/default resolution; a malformed or unreadable config is an error and never silently falls through.
 
-Pi login never runs an unpinned global Pi command. mono-agent launches an app-owned terminal wrapper around the bundled Pi provider OAuth implementation against a private staged `auth.json`, validates the requested credential and unchanged siblings, then promotes under an owner-only identity-bound lock. Anthropic races its localhost callback against an active terminal prompt: a pasted final redirect URL is passed intact to Pi, which requires its authorization code and validates OAuth state before exchange. OpenCode-Go uses a masked prompt on a TTY; `--api-key-stdin` accepts exactly one explicitly redirected, bounded line for a headless invocation and is rejected for OAuth providers. Ambient `OPENCODE_API_KEY` is never copied implicitly. For ChatGPT OAuth, the fixed localhost callback is `127.0.0.1:1455`: a remote browser or occupied port must use the complete final redirect URL pasted at the terminal prompt (not a code alone). `--api-key-stdin` implies `api-key` for `openai`; it conflicts with `--auth-method oauth`. Headless OpenAI OAuth requires `--auth-method oauth` to avoid unintended interactive login. A successful login replaces only the current provider's stored credential. A pre-existing lock is removed only when its secure record remains identity-stable and the recorded PID is proven absent with `ESRCH`; active, permission-denied, malformed, or racing locks are preserved. Automatic credential persistence refuses Windows and Pi auth paths inside Git worktrees.
+Pi login never runs an unpinned global Pi command. mono-agent launches an app-owned terminal wrapper around the bundled Pi provider OAuth implementation against a private staged `auth.json`, validates the requested credential and unchanged siblings, then promotes under an owner-only identity-bound lock. Anthropic races its localhost callback against an active terminal prompt: a pasted final redirect URL is passed intact to Pi, which requires its authorization code and validates OAuth state before exchange. Google AI Studio and OpenCode-Go use a masked prompt on a TTY; `--api-key-stdin` accepts exactly one explicitly redirected, bounded line for a headless invocation and is rejected for OAuth providers. Ambient `GEMINI_API_KEY` and `OPENCODE_API_KEY` are never copied implicitly. For ChatGPT OAuth, the fixed localhost callback is `127.0.0.1:1455`: a remote browser or occupied port must use the complete final redirect URL pasted at the terminal prompt (not a code alone). `--api-key-stdin` implies `api-key` for `openai`; it conflicts with `--auth-method oauth`. Headless OpenAI OAuth requires `--auth-method oauth` to avoid unintended interactive login. A successful login replaces only the current provider's stored credential. A pre-existing lock is removed only when its secure record remains identity-stable and the recorded PID is proven absent with `ESRCH`; active, permission-denied, malformed, or racing locks are preserved. Automatic credential persistence refuses Windows and Pi auth paths inside Git worktrees.
 
 The web console can expose the same Pi-store authentication boundary in an
 agent's **Agent settings** dialog. GitHub Copilot and OpenAI Codex use Pi's native

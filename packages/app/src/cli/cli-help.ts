@@ -89,7 +89,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "API-key providers prompt securely on a TTY; --api-key-stdin explicitly reads a redirected secret.",
       "Path precedence: --pi-auth-path, providers.piAuthPath, then Pi's default.",
       "OpenAI offers Sign in with ChatGPT or an API key; choose --auth-method when headless (--api-key-stdin implies api-key).",
-      "Supported Pi targets: anthropic, github-copilot, openai, openai-codex, and opencode-go.",
+      "Google AI Studio uses a Gemini API key (stored or GEMINI_API_KEY); no Google OAuth is available.",
+      "Supported Pi targets: anthropic, github-copilot, google, openai, openai-codex, and opencode-go.",
     ],
   },
   {
@@ -348,6 +349,29 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     ],
   },
   {
+    command: "update",
+    group: "Maintain",
+    short: "update [status|check|...]",
+    summary: "Show which build this install offers and what its update channel targets.",
+    json: true,
+    signature: "mono-agent update [status] [--json]\n" +
+      "                  update check [--json]\n" +
+      "                  update channel <stable|nightly> [--json]\n" +
+      "                  update console-apply <enable|disable> [--json]\n" +
+      "                  update auto-check <enable|disable> [--json]",
+    lines: [
+      "Read-only update check for the install that runs this CLI (source checkout or npm package).",
+      "status reads local state only: channel, built commit or version, the last check and the",
+      "launchd services this install controls (others are reported as managed elsewhere).",
+      "check refreshes the target: nightly is the trusted origin/main tip compared by commit;",
+      "stable is the npm `latest` release and its v<version> tag. A downgrade is never offered.",
+      "check only fetches into private refs; it never changes the checkout, builds, installs or restarts.",
+      "channel selects what to check; console-apply records whether the console may later apply updates.",
+      "auto-check (default on) lets the managed console check shortly after start and about every 6 hours.",
+      "status also shows each service's running build and which owned services need a restart.",
+    ],
+  },
+  {
     command: "web-control",
     group: "Maintain",
     short: "web-control status|reset",
@@ -388,7 +412,7 @@ Init model references use <provider>:<model>, for example
 openai-codex:gpt-5.6-terra or anthropic:claude-sonnet-4-6. The init wizard
 selects the live provider-declared default when available and falls back offline to
 openai-codex:gpt-5.6-terra. Guided Pi authentication covers Anthropic,
-GitHub Copilot, OpenAI Codex, and OpenCode-Go.
+GitHub Copilot, Google AI Studio, OpenAI, OpenAI Codex, and OpenCode-Go.
 
 Managed SRT and mono-agent tool policy apply consistently to every configured route.
 

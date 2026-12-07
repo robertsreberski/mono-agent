@@ -3,7 +3,7 @@
 Config-first mono-agent host. Reads one `mono-agent.config.json` in a folder,
 builds the configured responder, and starts every configured communication
 channel plus traceability. Ships the
-`mono-agent` CLI (`init`, `auth`, `sandbox`, `validate`, `memory`, `runs`, `web`, `start`) so an agent folder works without
+`mono-agent` CLI (`init`, `auth`, `sandbox`, `validate`, `memory`, `runs`, `web`, `start`, `update`) so an agent folder works without
 hand-written composition code.
 
 Setup has two deliberate wall-clock paths: flags or non-TTY input use the fast scaffold-only path (unless explicit `--auth` adds provider setup) and never claim readiness. Bare `mono-agent init` on a TTY makes one real no-tool model call per selected route before committing the scaffold, with timeouts of 90s for each cloud route and 240s for each local route.
@@ -520,8 +520,8 @@ configured dimension before readiness. Manual model/dimension entry can author
 the plan when discovery is inconclusive, but cannot fake readiness. Provider
 failures never fall through to the other local service. Searchable
 primary/fallback pickers combine every bundled model
-for the guided Pi providers (Anthropic, GitHub Copilot, OpenAI Codex, and
-OpenCode-Go), Codex's live account catalog, the Claude SDK catalog, and local
+for the guided Pi providers (Anthropic, GitHub Copilot, Google, OpenAI, OpenAI Codex,
+and OpenCode-Go), Codex's live account catalog, the Claude SDK catalog, and local
 discovery. The live Codex provider default leads when available; offline setup
 falls back to curated `openai-codex:gpt-5.6-terra` without guessing effort metadata, so
 only **Provider default** is offered until live `model/list` succeeds. GPT-6
@@ -529,8 +529,8 @@ Astra is selectable as `openai-codex:gpt-6-astra` for Codex subscriptions;
 `openai:gpt-6-astra` is available in guided setup with an explicit choice
 between ChatGPT sign-in and an OpenAI API key; credentials are stored under the
 same provider id, one at a time. Neither method changes default routes. GPT-5.6 Sol remains selectable as `openai-codex:gpt-5.6-sol`.
-OpenCode-Go Pi refs can save `OPENCODE_API_KEY` into
-the Pi auth store or remain environment-provided, and any number of fallback
+Google AI Studio and OpenCode-Go can use keys stored in the Pi auth store or
+provided through `GEMINI_API_KEY` and `OPENCODE_API_KEY`, respectively, and any number of fallback
 models are selected from the same discovered choices one at a time. Each route
 offers only its advertised effort values plus **Provider default**. Standalone
 `mono-agent auth login anthropic` keeps its localhost callback active while
@@ -540,7 +540,7 @@ headless callers select `--auth-method oauth|api-key` (or use `--api-key-stdin`
 for an explicitly redirected key). ChatGPT's fixed localhost:1455 callback
 can be replaced by pasting the full final redirect URL when the browser is
 remote or the port is busy. Its owner-only installation ID is scoped to the
-durable Pi auth directory, not the temporary login store. `mono-agent auth login opencode-go` uses a masked TTY prompt; headless callers
+durable Pi auth directory, not the temporary login store. `mono-agent auth login google` and `mono-agent auth login opencode-go` use a masked TTY prompt; headless callers
 must opt in to one-line redirected input with `--api-key-stdin`. Any flag (or a piped/non-TTY
 invocation) takes the silent default/preset scaffold path instead; add `--auth`
 to run supported provider setup in that non-interactive path. Required selected
@@ -838,6 +838,25 @@ the lease directories themselves.
 
 ### Validation, recovery, and managed logs
 
+The app publishes a bounded running build identity in trace-source metadata,
+operator `/v1/info`, and console bootstrap. A successful workspace build embeds
+its source commit and clean/dirty state in `dist`, so those facts travel with
+packed installs and managed runtimes. A package-only build clears that stamp.
+The identity never consults the current checkout or an npm dist-tag.
+
+`mono-agent update status|check|channel|console-apply|auto-check` is a
+read-only update check (`src/service/update/`). It detects the install from
+the CLI's own package root, compares the provenance-marked build with the
+nightly (`origin/main` by commit) or stable (npm `latest` plus its verified tag)
+target, fetches only into private `refs/mono-agent-update/*` refs of the
+approved upstream, and lists managed launchd services as owned, managed
+elsewhere, or unknown with their running builds (bound to the loaded PID).
+The managed web console injects the same snapshot as a host-update adapter and
+checks in the background about every 6 hours unless `autoCheck` is disabled.
+Nothing is installed, built, or restarted. CLI `update status` also reports
+whether a checkout update hold is present or unreadable; its JSON reports
+whether each owned agent's loaded recovery helper has the source guard.
+
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker
 whose freshly recomputed installed closure and coherent current manifest validate
@@ -955,6 +974,11 @@ before stopping; missing, unsafe, malformed, or mismatched snapshots are
 unknown and receive the same bounded protection as busy workers. A dead or
 unready worker still recovers immediately.
 
+The helper uses its private runtime for recovery when a source checkout lacks
+an owner-private build marker, a provenance build is in progress, or an update
+hold is present for the checkout or unreadable. The helper does not take the
+build lock or upgrade from a checkout whose guard changed during staging.
+
 Busy size checks record `deferred-busy` without waking the helper or increasing
 the request cooldown. Retries reuse the five-minute worker monitor and hourly
 helper schedule; there is no extra helper retry loop. The helper persists a
@@ -1031,10 +1055,10 @@ a status read. Ordinary run evidence is generation-fenced before provider
 execution: a target-store mutation invalidates already-running summaries and
 their failover attempts, including when the surrounding persistence finishes
 after logical cancellation or reports a post-install cleanup failure. Guided Pi
-setup covers Anthropic, GitHub Copilot, OpenAI Codex, and OpenCode-Go; other
+setup covers Anthropic, GitHub Copilot, Google AI Studio, OpenAI, OpenAI Codex, and OpenCode-Go; other
 hand-authored Pi and local-provider configs remain compatible
 without being advertised as guided cloud integrations. Supported OAuth methods and
-the OpenCode-Go key flow come from the bundled upstream catalog;
+the Google and OpenCode-Go key flows come from the bundled upstream catalog;
 stale auth locks are repaired only when the recorded process is securely proven
 gone. The
 wizard keeps **Allow all tools** as its default, disclosing shell/file/web/channel
@@ -1062,7 +1086,7 @@ Codex CLI credentials.
 
 ### Scoped history
 
-`History` is the only app-owned conversation-history tool. Scope is required:
+`History` reads retained evidence in the current conversation. Scope is required:
 `said` retrieves retained text/summaries and permitted tool text; `tools` retrieves
 prior calls/results; `runs` inspects settled outcomes. Use search/get and exact
 `navigation.nextActions`. Runs timeline continuations need only a cursor, not a
@@ -1198,6 +1222,13 @@ IDs on the current or named conversation without replacing other tags. Tag chang
 apply immediately and reach the next turn's context snapshot. The MCP server name
 and policy aliases remain `mono-agent-console-projects`. See [Console project tools](../../docs/tools/mcp.md#console-project-tools).
 
+With `tools.conversationRead.enabled: true` and a tool-policy grant, a verified
+owner web turn can use `ReadConversation` to page another ordinary same-agent
+web chat, including an archived chat. It reads settled prose, including assistant
+wake replies, not the underlying tools, attachments or run evidence. It does
+not require BuJo and is not offered to wakes or channel turns. See
+[reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 With JSON-only `telegram.projects.enabled`, the Telegram channel opens an
 owner-private topic ledger (`.mono-agent/telegram-topics-v1/`), records the
 forum topics its allowlisted chats reveal, and mirrors them one way to the web
@@ -1255,19 +1286,21 @@ title remains the fallback.
 Presentation tools (`SuggestReplies`, `PublishReplyFile`, `ProposeRestart`) attach
 parts beneath the answer. Their descriptions share one fixed contract
 (`REPLY_PRESENTATION_CONTRACT` in `src/mcp/reply-presentation.ts`): the user sees
-only normal assistant text, never reasoning, so write the complete answer as
-normal text before the call. Successful results are factual receipts with no
-composing instructions; a turn that still ends without text gets the runtime's
-empty-reply finalization. This guidance does not guarantee model compliance or
-repair existing history.
+only normal assistant text, never reasoning. Write the complete answer as
+normal text, then call the tools last, putting all parts and files for the reply
+in one final batch. On Pi, a successful app-owned presentation-only batch ends
+the model loop without a request after the receipts. If the reply has no text,
+Pi asks for it once with tools disabled and keeps the attached parts. Successful
+results are factual receipts with no composing instructions.
 
 `SuggestReplies` attaches non-blocking quick-action buttons to a final reply
 on web-console turns, including web-bound background/job wakes. It accepts
 `{ options: string[] }`: 2–8 distinct trimmed single-line labels of 1–75
 characters, rejecting control characters and duplicates. The later call
 replaces the earlier set; one set uses one shared reply-part budget slot.
-Clicking sends the label as a later ordinary user turn. Use `AskUser` when the
-current run must wait. A restrictive `tools.allowedTools` must name
+Clicking appends the label to the web composer so the operator can combine or
+edit choices before sending a message. Use `AskUser` when the current run must
+wait. A restrictive `tools.allowedTools` must name
 `SuggestReplies`; deny wins. Other channels never receive the tool and use the
 existing sanitized unsupported-part fallback if a producer sends the part.
 

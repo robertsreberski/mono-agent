@@ -20,7 +20,7 @@ import type { ParsedCliArgs } from "../cli/cli-args.js";
 const state = vi.hoisted(() => ({ home: "", root: "", packages: "none" }));
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
 vi.mock("../service/managed-runtime/background-runtime.js", async (original) => ({ ...await original<typeof import("../service/managed-runtime/background-runtime.js")>(),
-  verifyManagedRuntimeLaunch: async () => ({ installRoot: state.root, provenanceDetail: "fixture runtime", packageVersion: "0.25.1", cliSha256: "fixture" }),
+  verifyManagedRuntimeLaunch: async () => ({ installRoot: state.root, provenanceDetail: "fixture runtime", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules }),
 }));
 vi.mock("../service/managed-runtime/managed-runtime-packages.js", () => ({ resolveConfiguredManagedRuntimePackages: async () => {
   if (state.packages === "missing") throw new Error("fixture package unavailable");
@@ -69,7 +69,7 @@ for (const file of ["mono-agent.config.json", ".env", "IDENTITY.md", "SOUL.md", 
     const authority = createSupervisedRestartAuthority({ configPath, startedAt: "boot-1", platform: "darwin", pid: 4321,
       getuid: () => 501, launchdRunner: async () => ({ code: 0, stdout: launchctlPrint(4321, configPath, args), stderr: "" }),
       prepareStartupInputs: (signal) => prepareSupervisedRestartInputs({ args, cwd: dir, configPath, env, signal,
-        runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture" },
+        runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules },
         runner: async () => ({ code: 0, stdout: launchctlPrint(4321, configPath, args), stderr: "" }),
         pid: 4321, uid: 501, retainLifecycle: (release) => { releaseLock = release; },
       }),
@@ -96,7 +96,7 @@ it("accepts unchanged launchd inputs and commits a supervised restart", async ()
   const authority = createSupervisedRestartAuthority({ configPath, startedAt: "boot-1", platform: "darwin", pid: 4321,
     getuid: () => 501, launchdRunner: async () => ({ code: 0, stdout: launchctlPrint(4321, configPath, args), stderr: "" }),
     prepareStartupInputs: (signal) => prepareSupervisedRestartInputs({ args, cwd: dir, configPath, env, signal,
-      runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture" },
+      runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules },
       runner: async () => ({ code: 0, stdout: launchctlPrint(4321, configPath, args), stderr: "" }),
       pid: 4321, uid: 501, retainLifecycle: (release) => { releaseLock = release; },
     }),
@@ -156,7 +156,7 @@ async function preparedRequest(edit: () => Promise<void>, afterPrepare?: () => P
     getuid: () => 501, launchdRunner: async () => ({ code: 0, stdout: launchctlPrint(4321, configPath, args), stderr: "" }),
     prepareStartupInputs: async (signal) => {
       const prepared = await prepareSupervisedRestartInputs({ args, cwd: dir, configPath, env, signal,
-      runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture" },
+      runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules },
       runner: async () => ({ code: 0, stdout: launchctlPrint(4321, configPath, args), stderr: "" }), pid: 4321, uid: 501,
       retainLifecycle: (release) => { releaseLock = release; },
       });

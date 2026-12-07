@@ -20,7 +20,12 @@ Catalog responsibility: Serves the always-on browser operator console for persis
 User Stop also marks a running `AskUser` question as interrupted; answer in a new message.
 
 - Discover local agents through the shared trace-source registry and probe their
-  loopback operator endpoints.
+  loopback operator endpoints. Agent settings shows the live generation's
+  build identity alongside the host-injected console server build, when known.
+- Serve the host-level Console updates view: `GET /api/v1/host/update` (cached,
+  read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
+  through a host-injected `WebHostUpdateAdapter`; without one the routes answer
+  an explicit `unsupported` status. The web package never imports the app.
 - Publish a separate sanitized ACP import contract with canonical agent-owned
   workspace and compatibility metadata, never operator credentials or paths.
 - Render the host's `degraded_native_context` runtime warning in the existing
@@ -1043,6 +1048,12 @@ Web turns can use the app-owned console tools described in
 woken by a background process job advertise the same capability;
 cron and webhook channels do not.
 
+The separately opted-in `ReadConversation` tool is only for verified live owner
+web turns. It reads settled user and assistant prose (including wake replies)
+from another ordinary chat of the same agent, including archived chats, in
+bounded pages. This does not mark the target read or expose raw non-prose parts.
+See [reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 Schema 38 adds channel conversations for
 [Telegram forum topics as projects](../../docs/channels/telegram.md#forum-topics-as-projects):
 the owning agent process reports what it observed over the owner-private
@@ -1172,11 +1183,12 @@ checks still apply.
 
 Assistant `reply_options` parts persist in existing message JSON without a new
 table or migration. The webapp renders a compact wrapping chip row directly
-below the final answer. Clicking a label uses the normal user-message send
-path in that conversation; transcript state disables old choices after any
-later user message or while a turn runs, with a local double-click guard.
-Web-bound background/job wakes retain the part. Choices survive reload and
-other devices; no separate durable click state or cross-device lock is added.
+below the final answer. Clicking a choice appends its label to the composer
+on a new line if there is already text. The operator can combine or edit
+choices before sending a message. Choices are disabled until the answer is
+settled, after any later user message, or when the conversation is no longer
+selected. Web-bound background/job wakes retain the part. Choices survive
+reload and other devices; drafts stay local to the browser.
 The app-owned `SuggestReplies` tool validates 2–8 distinct trimmed single-line
 labels (1–75 characters), obeys tool policy, and never blocks the current run.
 
@@ -1555,6 +1567,10 @@ WebExternalConversationChannel
 WebExternalConversationState
 WebExternalObservationInput
 WebExternalTurn
+WebHostUpdate
+WebHostUpdateAdapter
+WebHostUpdateError
+WebHostUpdateStatus
 WebJobActivity
 WebLiveInputReceipt
 WebMessage
