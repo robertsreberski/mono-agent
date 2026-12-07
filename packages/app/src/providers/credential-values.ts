@@ -58,6 +58,20 @@ export function assertOAuthCredential(value: unknown, provider: string): void {
   }
 }
 
+/**
+ * The helper runs against a staged copy of the configured store, so a helper
+ * that exited 0 without logging in leaves the copied credential in place.
+ * Success requires a credential this login actually produced: fresh logins
+ * always mint new tokens, so a byte-identical entry means no login happened.
+ */
+export function assertNewOAuthCredential(original: unknown, staged: unknown, provider: string): void {
+  if (original !== undefined && isDeepStrictEqual(original, staged)) {
+    throw new Error(
+      `Bundled Pi login for ${provider} did not complete: it exited without saving a new credential; the configured store was not changed.`,
+    );
+  }
+}
+
 export function assertUnchangedSiblingCredentials(
   original: Readonly<Record<string, unknown>>,
   staged: Readonly<Record<string, unknown>>,

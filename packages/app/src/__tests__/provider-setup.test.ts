@@ -898,6 +898,45 @@ describe("Pi provider setup safety", () => {
     expect(await readFile(authPath, "utf8")).toBe(original);
   });
 
+  it("fails a child that exits 0 without replacing the staged credential and leaves the store untouched", async () => {
+    const dir = await tempDir();
+    const authPath = join(dir, "auth.json");
+    const original = `${JSON.stringify({
+      "openai-codex": { type: "oauth", access: "stale-access", refresh: "stale-refresh", expires: 1 },
+      anthropic: { type: "api_key", key: "sibling-fake" },
+    }, null, 2)}\n`;
+    await writeFile(authPath, original, { mode: 0o600 });
+    // The helper exits 0 without logging in: the staged copy keeps the stale,
+    // otherwise well-formed credential that was copied in before spawning.
+    const spawn = spawned(async () => undefined);
+
+    const [result] = await executeProviderSetupPlan(oauthPlan(dir, authPath), { spawn: spawn as never });
+
+    expect(result?.status).toBe("failed");
+    expect(result?.failureKind).toBeUndefined();
+    expect(result?.detail).toMatch(/did not complete.*the configured store was not changed/u);
+    expect(await readFile(authPath, "utf8")).toBe(original);
+    expect((await readdir(dir)).filter((name) => name.startsWith(".mono-agent-pi-auth-"))).toEqual([]);
+  });
+
+  it("accepts a replaced credential for a provider that already had one", async () => {
+    const dir = await tempDir();
+    const authPath = join(dir, "auth.json");
+    await writeFile(authPath, `${JSON.stringify({
+      "openai-codex": { type: "oauth", access: "stale-access", refresh: "stale-refresh", expires: 1 },
+    }, null, 2)}\n`, { mode: 0o600 });
+    const spawn = spawned(async (cwd) => {
+      await writeFile(join(cwd, "auth.json"), JSON.stringify({
+        "openai-codex": { type: "oauth", access: "fresh-access", refresh: "fresh-refresh", expires: 2 },
+      }));
+    });
+
+    const [result] = await executeProviderSetupPlan(oauthPlan(dir, authPath), { spawn: spawn as never });
+
+    expect(result?.status).toBe("ok");
+    expect(JSON.parse(await readFile(authPath, "utf8"))["openai-codex"]).toMatchObject({ access: "fresh-access" });
+  });
+
   it("rejects a child that changes sibling providers", async () => {
     const dir = await tempDir();
     const authPath = join(dir, "auth.json");
