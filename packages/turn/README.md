@@ -18,6 +18,38 @@ Catalog responsibility: Owns the Pi model-run loop, native journals/storage and 
 
 Implements the Pi runtime and its typed host integration. The `./host` entrypoint constructs a protected runtime behind host contracts. Pi-owned stdio children enforce optional mono-agent sandbox policy through an injectable `RuntimeSandbox` seam (a fail-closed passthrough by default; `@mono-agent/turn/host` injects the real implementation). Every route in a fallback chain is Pi-native and shares one contract; no route silently drops required capabilities.
 
+A cold seed is the host's initial replay into a fresh native session. It can
+carry one `retained_summary_admitted` quotation receipt after conversion/headroom
+checks, or a distinct `reseed_predecessor_admitted` carry when the authenticated
+whole source is not quoted (including pack-disabled/prepared cold replay), after
+seed persistence and admission under the host's exclusive canonical turn claim.
+The receipt is synced before dispatch; copied text or digest-shaped labels alone
+confer no protection. Invalid pre-write candidates keep legacy context.
+The carry requires a real persisted seed anchor and the actual canonical
+owner/epoch, independent of pack text; true warm resumes never acquire it.
+Retained-only predecessors that cannot fit destination summary input or reused
+output envelopes are omitted whole, along with their generated protection frame,
+before dispatch. This content-free `retained_summary_legacy_fallback` warning uses
+reason `destination_headroom`; the cut gets no retained coverage. Legacy input
+keeps its existing failure behavior if it also cannot fit.
+
+Until a native checkpoint on the active branch covers that receipt, source,
+resolver or optional owner loss emits `retained_summary_legacy_fallback` and runs
+without the protected cold predecessor. A covering checkpoint is the durable
+successor summary that records the admission ID; it ends source resolution on
+that branch. Rewind before it reactivates source resolution, with the same legacy
+fallback if unavailable. Native checkpoints take precedence over cold evidence.
+
+Integrity failures detected during retained-summary resolution refuse with
+`native_retained_summary_unavailable`. Journal validation errors, including
+malformed receipts and mismatched native journal IDs, refuse earlier with
+`native_journal_unreadable`. Both preserve evidence for inspection and
+explicitly approved reconstruction; neither automatically retries a cold turn.
+No new pins, text copies, retry budgets or context limits are introduced.
+Journals without admission stay readable and byte-identical. Older readers reject
+journals containing the new record kind: do not downgrade them without approved
+reconstruction. See [the native engine contract](./ENGINE.md) for record details.
+
 Continuity upkeep can preflight model identity and credential presence without a
 completion, then bind a sessionless no-fallback call. Configured hosts use the
 selected runtime's auth/pricing defaults and the answer router's first-attempt
@@ -29,6 +61,93 @@ requires matching receipt model and budget operation identity.
 Codex has no wire output cap; selecting it via a conversation switch also selects
 that extraction behavior unless an override or `requireRequestCap` prevents it.
 See [ledger bounds](../../docs/runtime/continuity-ledger.md).
+
+Compaction asks for historical events/corrections and pending items as compact
+predecessor/current-state tuples, alongside continuation context. This is
+prompt-mediated first extraction, never renewed permission. Native incremental
+cuts additionally protect historical tuple blocks from `previousSummary`. Named,
+JSON-escaped untrusted input precedes task instructions; protected tuples are
+immutable, with resolutions recorded as NEW top-level events. Comparison trims
+only per-line trailing whitespace. Heading case/bold/colon variants are accepted;
+ordinary horizontal rules remain content, while existing split framing ends a
+section. Bold-opened sections also stop at the next bold-only heading or known
+template heading. Empty/placeholder-only sections mean zero tuples without a
+warning; unclosed fences or unparsed non-placeholder history produce content-free
+`protectionUnavailable` diagnostics.
+
+Protected requests use an 85% margin for their text targets. Warm production
+proactive, threshold and manual cuts treat `summaryMaxTokens` as guidance, not
+an acceptance limit. They still enforce the 1-MiB record limit, model context
+window and existing savings checks. If a draft omits protected occurrences,
+they can try one revision of newly generated history. It sees only the draft
+and missing occurrences, never the transcript, and asks for terse prose within
+about 80% of the remaining estimated room when the request cap and protected-text
+floor allow. The host selects a safe, complete revision only if it restores more
+exact occurrences; it never appends missing tuples itself. If the revision does
+not improve preservation, the original draft remains eligible. A cut that
+keeps a longer-than-target, lossy, or nonempty truncated summary reports a
+successful compaction with a degradation reason, not a skipped compaction.
+
+Authenticated cold admission and strict continuity recording use the unchanged
+validator and composed budget. The public `compact`/`compactWithRequest` helpers
+remain strict by default and can return `CompactionError.code: summary_refused`.
+Cold reseed carriage admits an authenticated predecessor as input, not as an
+output repair. Inherited-prefix and reactive-overflow cuts do not use warm
+revision or acceptance. Threshold retries retain assistant-progress/growth vetoes.
+Idle and mid-run proactive share a strict-path paid-refusal baseline, requiring
+`max(8192, ceil(previousTokens * 0.1))` transcript growth or changed protected
+blocks/model or preservation-affecting summary policy (`summaryMaxTokens`,
+`keepRecentTokens`, `effort`, `compactionMinSavingsTokens`). Other policy changes,
+advancing a split cut, changing controller or fixed overhead cannot repay an
+unchanged refusal.
+Outside the warm acceptance path, manual/overflow and inherited-prefix recovery bypass protection,
+issuing `historical_preservation_bypassed`: missing/oversized output is reused;
+protected truncation retries only that part once with legacy caps (at most one
+extra request). Zero-tuple and post-bypass legacy-cap truncation still fails and
+is cached by provider failureGuard, unchanged; only protecting truncation is a
+non-cached refusal. Unfitting protection bypasses before dispatch on every trigger;
+emergency/inherited history requests also reserve at least half the cap for the
+other template sections. Protected-input headroom failures drop only the named
+frame before dispatch and use legacy caps. Inherited cuts reach idle proactive or
+threshold, both reported as `proactive`; ready admission cannot add a protection
+veto. Raise `summaryMaxTokens` or start a new session to restore protection;
+manual compaction can recover from automatic refusal.
+
+Content-free `accounting.preservation` diagnostics (present for protected or
+unavailable history and degraded warm cuts) record sizes/counts, missing tuples, refusal/bypass reason and
+final-summary size separately from provider usage, cost and
+`generatedSummaryTokens`, which account for the bounded truncation retry or
+revision. A revision has its own request row with the triggering `recoveryReason`.
+The `context_compaction` event reports revision acceptance or a content-free
+rejection under `accounting.preservation.revision`, independently of the terminal
+cut reason. The missing count in the revision result describes the rejected
+replacement; the outer count describes the selected candidate. Codex receives visible-size guidance, not an enforced wire output limit. Recovered
+cuts keep native `usage` defined: known parts are summed, with `usage.partial: true`
+when any part is missing. Numeric subtotals are not complete billing:
+`accounting.requests` rows retain nullable cost/usage fields such as `costUsd`.
+Aggregate runtime `usage.compaction` and folded `usage` instead mark unknown
+billing with `cost_partial: true` and `cost_usd: null`, exposing `known_cost_usd`
+when a known subtotal exists. No new durable carrier or archive transform is added.
+Shipping `SUMMARY_FOCUS` v5 requires standalone literal copies with unchanged
+boundaries, occurrence counts, list markers, indentation, blockquotes and code
+fences, including repeated provenance and quotation blocks. Protected tuples
+remain immutable; new events are separate. `generateSummaryWithRequest` adds the named protected frame
+when supplied admissible history and returns an error Result with
+`CompactionError.code === "output_truncated"` for protected truncation, rather than
+throwing for that outcome. `protectHistory:false` is the unprotected request seam. Cold
+reseeds without authenticated admission supply ordinary sanitized retained user
+text, not protected `previousSummary`; an admitted quotation or independent carry
+can instead supply the sanitized protected predecessor. Separately generated
+handoffs are unchanged.
+Initial, incremental and split-prefix requests include a whole-entry-bounded
+4-KiB chronology table: request-local message positions, original roles, recorded
+message times when available and exact serialized UTF-8 frame ranges. It adds
+input overhead but changes no cuts, summary caps, accounting or journal format.
+Managed-switch inherited-prefix admission counts this overhead and may truthfully
+return `budget_failure` where older instructions fit; dedicated handoff generation
+is unchanged. Existing summaries need no migration. The continuity ledger remains
+opt-in. See [summary qualification](../../docs/runtime/summary-retention-trial.md)
+for the frozen fictional offline/paid trial, not a universal retention guarantee.
 
 ## Install / Usage
 
@@ -118,9 +237,14 @@ messages call only `SuggestReplies`, `PublishReplyFile`, or `ProposeRestart`
 is not promoted. If that chain has no text, the existing whole-run streamed-text
 fallback still applies. This reply selection is shared by all channels.
 
-If a normally settled session turn has no reply text, the runtime requests the
-user-facing reply once more in the same session with all tools disabled. Thinking
-is never used as reply text. Cancelled, failed, max-turn-limited, silent,
+A successful batch of only app-owned reply-presentation tools ends Pi's model
+loop after all results settle. Mixed and failed batches, structured-output turns,
+and queued steering still follow their usual continuation rules.
+
+If a normally settled session turn has no reply text, including after a
+successful presentation batch, the runtime requests the user-facing reply once
+more in the same session with all tools disabled. Existing reply parts are
+preserved. Thinking is never used as reply text. Cancelled, failed, max-turn-limited, silent,
 AskParent-pending, and structured-output turns are excluded. A second empty reply
 still follows the host's existing `empty_response` path. Runtime warnings named
 `empty_reply_retry` report attempt 1 and its outcome (`started`, then `text`,
@@ -1130,6 +1254,14 @@ defensively cloned built-in chat model snapshots; `getPiBuiltinModel(providerId,
 snapshot or `undefined`; and
 `reasoningLevelsForPiModel(model)` translates a Pi model into mono-agent's
 reasoning vocabulary, including `none` rather than Pi's `off`.
+Pi 1.6.0 supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
+`openai-codex` and `github-copilot`. The existing OpenAI and Codex references
+retain their pricing, effort ladders and `context1M` eligibility.
+`google:gemini-4-neon` uses Google AI Studio's Gemini API (`GEMINI_API_KEY` or a
+stored key); `github-copilot:gemini-4-neon` uses Copilot's account or token access.
+The native Google adapter accepts `low`, `medium`, and `high`; Copilot also
+accepts `xhigh`. Both use Pi's 1,048,576-token context and 65,536-token output cap.
+
 Pi 0.87.0 exposes GPT-6 Astra on `openai` and `openai-codex`, and
 Pi 0.87.1 adds Opus 5.5 and GPT-6 Sol/Luna. Pi 0.99.1 also ships Sonnet 5.5
 natively (low through max adaptive effort; disabled thinking is unavailable)
@@ -1628,7 +1760,8 @@ answer-room adjustment. Low adaptive effort is not a hard hidden-token cap.
 Unchanged paid summary failures are suppressed for `failureCooldownMs` (default
 900,000; zero disables). A 10% input increase (at least 8,192 tokens), summary
 policy/model change, successful compaction or new session permits another attempt.
-Manual actions bypass suppression. The bounded process-local cache clears on
+Manual actions and the single reactive attempt per overflowing run bypass
+suppression. The bounded process-local cache clears on
 restart; one suppression warning explains why automatic compaction was skipped.
 Overflow remains a real failure and may continue through the fallback chain.
 
@@ -1636,6 +1769,10 @@ A summary that cannot retain a useful answer after context/model and reasoning
 reserves is rejected **before invoking the provider**, with
 `insufficient_summary_headroom` accounting and a runtime warning. The useful
 minimum is Pi's 1024 tokens, or the intentionally smaller split/text budget.
+An overrunning split history cannot shrink the prefix request below that planned
+minimum. A request cap is not a projected text estimate: the protected composed
+summary still has to fit `summaryMaxTokens`, and an already oversized history is
+rejected before paying for a prefix.
 Known local non-dispatch has zero cost; missing provider usage remains unknown.
 Cheap headroom failures also enter suppression until growth, cooldown or policy/
 model-ceiling changes permit retry.
@@ -1692,6 +1829,11 @@ persistence. If a turn still overflows, guarded reactive recovery compacts and
 re-prompts at most once, only after a preview proves positive reduction. A fresh
 compaction suppresses recovery, but meaningful transcript growth after a mid-run
 compaction makes recovery eligible again.
+
+Pre-turn and checkpoint estimates ignore provider usage recorded before the
+latest checkpoint, including usage on assistant messages in its retained tail.
+Until a new assistant reports usage, the trigger uses the raw projected transcript
+size plus applicable fixed request overhead.
 
 The context window auto-tracks the model actually serving the request
 (`harness.getModel()`). Numeric provider limits become learned ceilings; generic
@@ -1844,8 +1986,11 @@ detached router attempt. With explicit ledger upkeep enabled, the host may perfo
 one bounded completion under the exclusive conversation hold (up to 60 seconds
 of extra first-token latency), outside the owner transaction; default behavior
 is still local deterministic evidence. It runs only at actual cold seed decisions. Its allowance
-uses the resolved target window, tool/instruction overhead, input and output
-reserve. Returned messages persist with the seed and count toward ordinary
+is `min(16000, min(window, trigger) − instructions/tools − input − max(4096,
+model.maxTokens) − 4096)`, floored at zero, and below 500 tokens the host is
+offered 0. The fixed 16,000-token ceiling matches the conversation renderer's
+clamp. Converted evidence estimated above the offered allowance is omitted with
+a `continuity_pack_degraded`/`headroom` warning. Returned messages persist with the seed and count toward ordinary
 provider input usage; true native resumes skip the supplier. Router detached
 attempts retain the supplier and reuse the conversation-owned source snapshot.
 It does not change native model-switch handoff preparation.

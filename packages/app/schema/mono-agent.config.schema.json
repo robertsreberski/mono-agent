@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/robertsreberski/mono-agent/main/packages/app/schema/mono-agent.config.schema.json",
+  "$id": "https://mono-agent.dev/schema.json",
   "title": "mono-agent.config.json",
   "type": "object",
   "required": [
@@ -480,7 +480,7 @@
               "additionalProperties": false,
               "properties": {
                 "enabled": {
-                  "description": "Default-on durable conversation evidence and ConversationHistory retrieval in the current logical conversation. No memory backend is required. Retains sanitized user/assistant text, portable summaries and permitted tool text in the existing sidecar, at most 1 MiB per record within its shared 256 MiB payload budget. Pins never silently expire; capacity exhaustion reports degraded continuity. Disabled capture does not upgrade a v2 sidecar; existing v3 evidence stays on disk for doctor, stats and purge, but ConversationHistory is not registered while disabled. Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or restart --clear-sessions. That evidence is never served while a purge is pending. Enabling upgrades the tool-history sidecar to v3 in place; older binaries refuse it, so rollback requires a pre-upgrade backup. Set runtime.session.continuity.enabled=false to opt out with legacy capture/storage behavior. This does not add a ledger, paid upkeep or tool-result clearing; deterministic cold packs are controlled separately by packEnabled.",
+                  "description": "Default-on durable conversation evidence and History (said scope) retrieval in the current logical conversation. No memory backend is required. Retains sanitized user/assistant text, portable summaries and permitted tool text in the existing sidecar, at most 1 MiB per record within its shared 256 MiB payload budget. Pins never silently expire; capacity exhaustion reports degraded continuity. Disabled capture does not upgrade a v2 sidecar; existing v3 evidence stays on disk for doctor, stats and purge, but History (said scope) is not registered while disabled. Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or restart --clear-sessions. That evidence is never served while a purge is pending. Enabling upgrades the tool-history sidecar to v3 in place; older binaries refuse it, so rollback requires a pre-upgrade backup. Set runtime.session.continuity.enabled=false to opt out with legacy capture/storage behavior. This does not add a ledger, paid upkeep or tool-result clearing; deterministic cold packs are controlled separately by packEnabled.",
                   "examples": [
                     true
                   ],
@@ -488,7 +488,7 @@
                   "default": true
                 },
                 "packEnabled": {
-                  "description": "Default-on deterministic continuity evidence at cold canonical-history rebuilds. No model call. At most 8000 estimated tokens, further limited by target headroom; whole owner quotations, finalized tool evidence, latest summary and coverage/omission marker. Subordinate historical requests are not fresh approval. False keeps B1 recording and retrieval but injects no pack; continuity.enabled=false takes precedence. True native resumes get no additional pack. Per-message replay pays pack input tokens each turn. Legacy canonical messages lack exact record identities, so uncertain overlap is retained and reported. Native model-switch handoffs and subagents are unchanged.",
+                  "description": "Default-on deterministic continuity evidence at cold canonical-history rebuilds. No model call. At most 16000 estimated tokens, further limited by target headroom; whole owner quotations, finalized tool evidence, latest summary and coverage/omission marker. Subordinate historical requests are not fresh approval. False keeps B1 recording and retrieval but injects no pack; continuity.enabled=false takes precedence. True native resumes get no additional pack. Per-message replay pays pack input tokens each turn. Legacy canonical messages lack exact record identities, so uncertain overlap is retained and reported. Native model-switch handoffs and subagents are unchanged.",
                   "examples": [
                     true
                   ],
@@ -1634,6 +1634,20 @@
           "properties": {
             "datedSnippets": {
               "description": "Opt in to dated SearchConversations message evidence on verified owner web turns. Requires local BuJo memory; disabled by default. Telegram and the console UI keep legacy search. No new index or stored history fields.",
+              "examples": [
+                true
+              ],
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "conversationRead": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Opt in to ReadConversation on verified owner web turns. Reads bounded user and assistant prose from other ordinary chats of this agent, including archived chats. Requires tool policy permission; no memory prerequisite. Disabled by default.",
               "examples": [
                 true
               ],
@@ -2911,7 +2925,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": {
-              "description": "Allows API-key-authenticated, explicitly confirmed run-now and runtime enable/disable actions. Defaults off and never rewrites cron config sources.",
+              "description": "Allows explicitly confirmed run-now and runtime enable/disable actions through the agent operator endpoint. Defaults off and never rewrites cron config sources.",
               "examples": [
                 true
               ],
@@ -3904,13 +3918,6 @@
           "type": "boolean",
           "default": false
         },
-        "apiKey": {
-          "description": "Secret value for tui.apiKey; prefer the env override.",
-          "examples": [
-            "example"
-          ],
-          "type": "string"
-        },
         "requestToolEnvironment": {
           "type": "object",
           "additionalProperties": false,
@@ -3938,6 +3945,10 @@
               "default": false
             }
           }
+        },
+        "apiKey": {
+          "deprecated": true,
+          "description": "Deprecated and ignored. Operator endpoints no longer use an API key."
         }
       }
     },

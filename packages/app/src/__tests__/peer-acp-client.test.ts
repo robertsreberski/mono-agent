@@ -127,7 +127,7 @@ async function fixture(answer = "ok", askUser: boolean | "sensitive" | "long" = 
     ...(expectedKey === undefined ? {} : { configPath }),
     metadata: { channels: { tui: { kind: "running", baseUrl: `http://127.0.0.1:${address.port}/gui`,
       acpBridge: { schema: "mono-agent.acp-source.v1", bridgeVersion: 1, protocolVersion: 1,
-        installedVersion: "0.26.0", workspacePath: root } } },
+        installedVersion: "0.28.0", workspacePath: root } } },
     ...(expectedKey === undefined ? {} : { backgroundSnapshot: {
       schema: "mono-agent.background-snapshot.v1", configPath, configFingerprint: "config-proof",
       dotenvPath, dotenvFingerprint: "dotenv-proof",
@@ -157,7 +157,7 @@ describe("peer ACP client over a real spawned bridge", () => {
     const f = await fixture("ok", false, false, false, undefined, true);
     const error = await f.turn().catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(/operator API key was rejected for source "peer-test" \(agent_unauthorized\); no prompt was replayed/u);
+    expect((error as Error).message).toMatch(/operator endpoint rejected the connection for source "peer-test" \(agent_unauthorized\); no prompt was replayed/u);
     expect((error as Error).message).not.toContain("private-response-detail-must-not-surface");
     expect(f.turns).toHaveLength(0);
   }, 30_000);

@@ -795,7 +795,7 @@ describe("WebService", () => {
     }
   });
 
-  it.each(["timeout", "unreachable", "server", "invalid", "agent_failure"] as const)(
+  it.each(["timeout", "unreachable", "server", "invalid", "agent_failure", "busy"] as const)(
     "persists a %s compaction outcome after the running hint clears", async (failure) => {
       const fallback = operatorFetch();
       const service = await createService({ fetchImpl: (async (input, init) => {
@@ -807,6 +807,7 @@ describe("WebService", () => {
         if (failure === "timeout") throw new DOMException("expired", "TimeoutError");
         if (failure === "unreachable") throw new TypeError("unreachable");
         if (failure === "server") return Response.json({ error: { code: "internal_error" } }, { status: 503 });
+        if (failure === "busy") return Response.json({ error: { code: "compaction_busy", message: "Busy." } }, { status: 409 });
         if (failure === "agent_failure") return Response.json({ error: { code: "compaction_failed", message: "Context compaction failed." } }, { status: 500 });
         return Response.json({ malformed: true });
       }) as typeof fetch });
@@ -820,7 +821,7 @@ describe("WebService", () => {
         const marker = service.store.getThreadDetail(thread.id)?.messages.find((message) =>
           message.parts[0]?.type === "conversation-marker" && message.parts[0].kind === "compaction");
         expect(marker?.parts[0]).toMatchObject({ status: "failed", trigger: "manual",
-          ...(failure === "agent_failure" ? {} : { reason: "outcome_unknown" }) });
+          reason: failure === "agent_failure" ? "provider_error" : failure === "busy" ? "busy" : "outcome_unknown" });
         const next = service.store.beginTurn({ threadId: thread.id, text: "next", attachmentIds: [] });
         expect(service.store.conversationMarkersForTurn(next.turnId)).toEqual(expect.arrayContaining([
           expect.objectContaining({ kind: "compaction", status: "failed" }),
@@ -828,6 +829,25 @@ describe("WebService", () => {
       } finally { await service.stop(); }
     },
   );
+
+  it.each([
+    ["failed", "provider_overloaded", 529], ["failed", "timeout", undefined], ["failed", "cancelled", undefined],
+    ["skipped", "nothing_to_compact", undefined], ["skipped", "model_changed", undefined],
+  ] as const)("persists a typed %s/%s result without provider prose", async (status, reason, httpStatus) => {
+    const service = await createService({ fetchImpl: operatorFetch({ supportsManualCompaction: true,
+      onCompact: async () => ({ status, reason, httpStatus, trigger: "manual", operationId: "fictional-safe",
+        detail: "PRIVATE PROVIDER TEXT" }),
+    }) });
+    try {
+      await service.refreshAgents();
+      const thread = service.createThread("agent-one");
+      await expect(service.compactThread(thread.id)).resolves.toMatchObject({ status, reason });
+      const detail = service.store.getThreadDetail(thread.id);
+      const marker = detail?.messages.find(message => message.parts[0]?.type === "conversation-marker" && message.parts[0].kind === "compaction");
+      expect(marker?.parts[0]).toMatchObject({ status, reason, ...(httpStatus ? { httpStatus } : {}) });
+      expect(JSON.stringify(detail)).not.toContain("PRIVATE PROVIDER TEXT");
+    } finally { await service.stop(); }
+  });
 
   it("holds queued follow-ups and process-job wakes until compaction settles and sends the thread's model", async () => {
     let release!: () => void;
@@ -932,6 +952,30 @@ describe("WebService", () => {
       expect(service.store.getThreadDetail(thread.id)).toBeUndefined();
     } finally { await service.stop(); }
   });
+
+  it.each(["busy", "agent_offline", "compaction_unsupported"] as const)(
+    "does not add transcript markers for repeated %s precondition rejections", async rejection => {
+      let online = true;
+      const service = await createService({
+        discoverImpl: async () => online ? [fakeDiscoveredAgent()] : [],
+        fetchImpl: operatorFetch({ supportsManualCompaction: rejection !== "compaction_unsupported" }),
+      });
+      try {
+        await service.refreshAgents();
+        const thread = service.createThread("agent-one");
+        if (rejection === "busy") service.store.beginTurn({ threadId: thread.id, text: "Fictional running turn", attachmentIds: [] });
+        if (rejection === "agent_offline") {
+          online = false;
+          for (let i = 0; i < PROBE_FAILURE_TOLERANCE; i++) await service.refreshAgents();
+        }
+        const before = service.store.getThreadDetail(thread.id)?.messages;
+        for (let i = 0; i < 2; i++) await expect(service.compactThread(thread.id)).rejects.toMatchObject({
+          code: rejection === "busy" ? "compaction_busy" : rejection,
+        });
+        expect(service.store.getThreadDetail(thread.id)?.messages).toEqual(before);
+      } finally { await service.stop(); }
+    },
+  );
 
   it("rejects an older agent without manual compaction and an unknown thread", async () => {
     const service = await createService();
@@ -3687,7 +3731,7 @@ describe("WebService", () => {
       {
         op: "set",
         index: 0,
-        part: { type: "error", code: "agent_connection_lost", message: "Agent is unreachable (upstream exploded)." },
+        part: { type: "error", code: "agent_connection_lost", message: "Agent is unreachable." },
       },
     ]);
     await service.stop();
@@ -7628,6 +7672,57 @@ describe("authenticated console wake callback", () => {
 });
 
 describe("authenticated console project callback", () => {
+  it("round-trips an owner search anchor through prose pages without granting the old token or mutating the target", async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const service = await createService({ fetchImpl: operatorFetch({
+      turns: () => new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+    }) });
+    const ingress = await startWebNotificationIngress(service);
+    try {
+      const target = service.createThread("agent-one");
+      const previous = service.store.beginTurn({ threadId: target.id, text: "How should the tiles fit?", attachmentIds: [] });
+      service.store.completeTurn(previous.turnId, "Use a mosaic border.");
+      const next = service.store.beginTurn({ threadId: target.id, text: "Which color?", attachmentIds: [] });
+      service.store.completeTurn(next.turnId, "Blue.");
+      service.store.patchThread(target.id, { archived: true });
+      const before = service.store.getThread(target.id);
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "Find the earlier decision" });
+      await waitFor(() => stream !== undefined);
+      const scope = { sourceId: "agent-one", threadId: thread.id, turnId: service.store.activeTurn(thread.id)!.id };
+      const options = { stateDir: service.store.paths.root };
+      const legacy = await createWebConsoleToolClient(scope, options);
+      const call = await createWebConsoleToolClient({ ...scope, readConversation: true }, options);
+      const search = { operationId: randomUUID(), tool: "SearchConversations" as const, args: { query: "mosaic" } };
+      const baseline = await legacy(search);
+      const found = await call(search);
+      const hits = found.conversations as { id: string; readAnchorMessageId: string }[];
+      expect(hits).toHaveLength(1);
+      const { id, readAnchorMessageId } = hits[0]!;
+      expect(id).toBe(target.id);
+      expect(readAnchorMessageId).toBe(previous.assistantMessageId);
+      expect((baseline.conversations as Record<string, unknown>[])[0]).not.toHaveProperty("readAnchorMessageId");
+      const operation = { operationId: randomUUID(), tool: "ReadConversation" as const,
+        args: { conversationId: id, anchorMessageId: readAnchorMessageId, limit: 1 } };
+      await expect(legacy(operation)).rejects.toMatchObject({ code: "console_tool_unavailable" });
+      await expect(createWebConsoleToolClient({ ...scope, sourceId: "agent-two", readConversation: true }, options))
+        .rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(call({ ...operation, args: { ...operation.args, readConversation: true } })).rejects.toMatchObject({ code: "invalid_console_tool" });
+      const anchor = await call(operation);
+      expect(anchor).toMatchObject({ messages: [{ role: "assistant", text: "Use a mosaic border." }], untrusted: true });
+      await expect(call({ ...operation, args: { conversationId: id, cursor: anchor.olderCursor } }))
+        .resolves.toMatchObject({ messages: [{ text: "How should the tiles fit?" }] });
+      await expect(call({ ...operation, args: { conversationId: id, cursor: anchor.newerCursor } }))
+        .resolves.toMatchObject({ messages: [{ text: "Which color?" }] });
+      expect(service.store.getThread(target.id)).toEqual(before);
+      const database = new DatabaseSync(service.store.paths.database, { readOnly: true });
+      try { expect(database.prepare("SELECT count(*) AS n FROM console_tool_operations").get()).toEqual({ n: 0 }); }
+      finally { database.close(); }
+      await service.cancelTurn(thread.id);
+      await expect(call(operation)).rejects.toMatchObject({ code: "console_tool_revoked" });
+    } finally { try { stream?.close(); } catch { /* already settled */ } await ingress.stop(); await service.stop(); }
+  });
+
   it("binds dated search opt-in to the owner-issued web capability and revokes it at settlement", async () => {
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
     const service = await createService({ fetchImpl: operatorFetch({
@@ -7766,6 +7861,10 @@ describe("authenticated console project callback", () => {
       );
       await expect(createWebConsoleToolClient({ sourceId: "agent-one", threadId: thread.id, turnId, datedSnippets: true },
         { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(createWebConsoleToolClient({ sourceId: "agent-one", threadId: thread.id, turnId, readConversation: true },
+        { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(call({ operationId: randomUUID(), tool: "ReadConversation", args: { conversationId: thread.id } }))
+        .rejects.toMatchObject({ code: "console_tool_unavailable" });
       const created = await call({ operationId: randomUUID(), tool: "CreateProject", args: { name: "Woken by a job", attachCurrentConversation: true } });
       expect(created).toMatchObject({ projectId: expect.any(String), attachment: { conversationId: thread.id, disposition: "pending" } });
 

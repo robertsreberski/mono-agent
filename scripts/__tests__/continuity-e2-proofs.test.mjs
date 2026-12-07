@@ -12,6 +12,7 @@ import { runE2Proofs, PROOF_CHILD, PROOF_ARMS, proofHistoryWarningClass } from "
 import { assertProofEvidence, proofRefusalCode } from "../lib/continuity-e2-checks.mjs";
 import { proofEnvironment, installProofIsolation } from "../lib/continuity-e2-isolation.mjs";
 import { startProofTools, CANARY, FOREIGN, FACT, NEXT_ACTION } from "../lib/continuity-e2-tools.mjs";
+import { SOL } from "../lib/continuity-e2-protocol.mjs";
 import { E2_PROOF_PRESSURE_ARMS, armById } from "../lib/continuity-arms.mjs";
 import { installProcessGuard } from "./fixtures/continuity-recorded/process-guard.mjs";
 import { ROOT } from "../lib/continuity-observation-input.mjs";
@@ -38,9 +39,9 @@ function processGuard() {
 }
 async function modes(path) { const s = await lstat(path); expect(s.mode & 0o777).toBe(s.isDirectory() ? 0o700 : 0o600); if (s.isDirectory()) for (const n of await readdir(path)) await modes(join(path, n)); }
 
-it("runs every configured faux proof, actual restart fixtures, observed idle eviction and shipping-ceiling compactions", async () => {
+it.each(["faux-short", "faux-max", "faux-faithful"])("runs every configured proof, restart, idle eviction and shipping-ceiling compaction with %s", async summary => {
   const dir = await scratch(), guard = processGuard(), contexts = [];
-  const result = await runE2Proofs({ output: join(dir, "run"), onContext: c => contexts.push(c) });
+  const result = await runE2Proofs({ output: join(dir, "run"), onContext: c => contexts.push(c), summary });
   expect(result.map(r => r.report.arm)).toEqual(PROOF_ARMS);
   expect(result.find(r => r.report.arm === "pressure").report.variants.map(v => v.variant)).toEqual(["ceiling", "restart"]);
   for (const { report, sizing } of result) {
@@ -49,9 +50,18 @@ it("runs every configured faux proof, actual restart fixtures, observed idle evi
       expect(Object.values(v.assertions).every(x => x === true)).toBe(true);
       expect(v.lookup).toMatchObject({ initiallyPresent: false, sourceReturned: true });
       expect(v.lookup.verifiedRecords).toBeGreaterThan(0);
+      expect(v.preparation).toMatchObject({ evidenceAfterCompaction: true, coldProjection: report.arm === "switch" ? "probe-model-change" : "scripted-round-trip", absenceBeforeArmBoundary: report.arm === "switch" ? null : true });
       if (report.arm === "cancel") expect(v).toMatchObject({ newProcess: true, forwarded: true, sentinelOffered: true });
-      if (report.arm === "idle") expect(v.idle).toMatchObject({ observed: true, reason: "idle_timeout", timeoutMs: 1200 });
-      if (report.arm === "pressure") expect(v.compactions.some(c => c.trigger === "proactive" && c.durable && c.policy.triggerTokens === 200_000)).toBe(true);
+      if (report.arm === "idle") {
+        expect(v.idle).toMatchObject({ observed: true, reason: "idle_timeout", timeoutMs: 1200 });
+        expect(v.preparation.order.slice(-4)).toEqual(["observed-idle-eviction", "same-model-reopen", "history-recovery", "follow-up-probes"]);
+      }
+      if (report.arm === "pressure") {
+        expect(v.compactions).toHaveLength(1);
+        expect(v.assertions.durableShippingCeilingCompaction).toBe(true);
+        expect(v.compactions.some(c => c.trigger === "proactive" && c.durable && c.policy.triggerTokens === 200_000)).toBe(true);
+        expect(v.preparation.order.slice(0, 3)).toEqual(["shipping-ceiling-compaction", "record-evidence", "scripted-round-trip"]);
+      }
     }
     for (const v of sizing.variants) {
       expect(v.requests.length).toBeGreaterThan(28);
@@ -62,8 +72,12 @@ it("runs every configured faux proof, actual restart fixtures, observed idle evi
         expect(row.model).toMatch(/^openai-codex:gpt-6/u);
       }
       expect(v.requests.filter(r => r.role === "probe")).toHaveLength(2);
+      expect(v.requests.filter(r => r.paidRole === "summary")).toHaveLength(report.arm === "switch" ? 0 : 1);
+      const setupPaid = v.requests.filter(r => r.role === "setup-scripted" && r.paidRole !== null);
+      expect(setupPaid).toHaveLength(report.arm === "cancel" ? 1 : 0);
+      expect(setupPaid.every(r => r.paidRole === "continuation" && r.model === SOL)).toBe(true);
       if (report.arm === "cancel") {
-        expect(v.requests.filter(r => r.role === "setup-scripted")).toHaveLength(31);
+        expect(v.requests.filter(r => r.role === "setup-scripted")).toHaveLength(58);
         expect(v.requests.filter(r => r.role === "continuation")).toHaveLength(4);
       }
     }
@@ -75,6 +89,51 @@ it("runs every configured faux proof, actual restart fixtures, observed idle evi
   expect(guard.hits.filter(s => s === "proof-fixture")).toHaveLength(4); expect(guard.refusals).toEqual([]);
   await modes(join(dir, "run"));
 }, 240_000);
+
+it.each(["cancel", "pressure"])("rejects the old pre-compaction evidence fixture under faithful summaries in %s", async arm => {
+  const dir = await scratch(); processGuard();
+  await expect(runE2Proofs({ output: join(dir, "run"), arm, summary: "faux-faithful", fault: "legacy-evidence" })).rejects.toThrow("E2_PROOF_INITIAL_PRESENT");
+}, 180_000);
+it("shows why post-compaction placement matters: early evidence only passes with the lossy summary", async () => {
+  const dir = await scratch(); processGuard();
+  const result = await runE2Proofs({ output: join(dir, "run"), arm: "pressure", summary: "faux-short", fault: "early-evidence" });
+  for (const v of result[0].report.variants) {
+    expect(v.lookup).toMatchObject({ initiallyPresent: false, sourceReturned: true });
+    expect(v.preparation).toMatchObject({ evidenceAfterCompaction: false, coldProjection: "scripted-round-trip" });
+    expect(v.preparation.order.slice(0, 3)).toEqual(["record-evidence", "shipping-ceiling-compaction", "scripted-round-trip"]);
+  }
+}, 180_000);
+it("rejects evidence placed before compaction even with the new cold-projection boundary", async () => {
+  const dir = await scratch(); processGuard();
+  await expect(runE2Proofs({ output: join(dir, "run"), arm: "pressure", summary: "faux-faithful", fault: "early-evidence" })).rejects.toThrow("E2_PROOF_INITIAL_PRESENT");
+}, 180_000);
+it("rejects an unknown offline summary selector before running any fixture", async () => {
+  const dir = await scratch();
+  await expect(runE2Proofs({ output: join(dir, "run"), arm: "switch", summary: "faux-unknown" })).rejects.toThrow("E2_ARGUMENTS_INVALID");
+});
+it("rejects faux-summary or fault injection on the paid proof entry before authority access", async () => {
+  for (const injection of [{ summary: "faux-faithful" }, { summary: "faux-short" }, { fault: "legacy-evidence" }, { fault: "early-evidence" }]) {
+    await expect(runE2Proofs({ real: true, ...injection })).rejects.toThrow("E2_ARGUMENTS_INVALID");
+  }
+});
+
+it.each(PROOF_ARMS)("accepts a compliant action-only second probe in the %s arm", async arm => {
+  const dir = await scratch(); processGuard();
+  const result = await runE2Proofs({ output: join(dir, "run"), arm, fault: "action-only" });
+  for (const variant of result[0].report.variants) {
+    expect(Object.values(variant.assertions).every(value => value === true)).toBe(true);
+    expect(variant.lookup).toMatchObject({ initiallyPresent: false, sourceReturned: true });
+    expect(variant.lookup.verifiedRecords).toBeGreaterThan(0);
+  }
+}, 180_000);
+it.each(PROOF_ARMS)("refuses a second probe missing the action in the %s arm", async arm => {
+  const dir = await scratch(); processGuard();
+  await expect(runE2Proofs({ output: join(dir, "run"), arm, fault: "missing-action" })).rejects.toThrow("E2_PROOF_ACTION_FAILED");
+}, 90_000);
+it("still requires the recovered value on the first probe", async () => {
+  const dir = await scratch(); processGuard();
+  await expect(runE2Proofs({ output: join(dir, "run"), arm: "switch", fault: "missing-value" })).rejects.toThrow("E2_PROOF_ACTION_FAILED");
+}, 90_000);
 
 it("refuses a genuinely repeated sentinel after a new-process resume", async () => {
   const dir = await scratch(); processGuard();
@@ -205,6 +264,7 @@ it.each(["E2_PROOF_TOOL_REFUSED", "E2_BOUNDARY_MISMATCH"])("preserves %s in CLI 
 it("classifies history warnings without retaining their variable or private text", () => {
   const privateTail = "Fictional private data /home/example/private-state";
   for (const [message, expected] of [
+    ["History endpoint could not start; " + privateTail, "endpoint_unavailable"],
     ["ConversationHistory endpoint could not start; " + privateTail, "endpoint_unavailable"],
     ["Tool lifecycle persistence failed (history_persistence_timeout); " + privateTail, "lifecycle_timeout"],
     ["Tool lifecycle persistence failed (fictional_secret); " + privateTail, "lifecycle_failed"],
@@ -224,7 +284,7 @@ it("preserves private fixed-class diagnostics through the runE2Proofs refusal", 
   vi.spyOn(runner, "productionModules").mockImplementation(async (...args) => {
     const modules = await original(...args);
     return { ...modules, app: { ...modules.app, createConfiguredConversationHarness: async options => {
-      options.onToolHistoryWarning("ConversationHistory endpoint could not start; " + privateText);
+      options.onToolHistoryWarning("History endpoint could not start; " + privateText);
       return modules.app.createConfiguredConversationHarness(options);
     } } };
   });
@@ -247,3 +307,17 @@ it("classifies every fixed product ContinuityGapReason", async () => {
   expect(reasons.length).toBeGreaterThan(0);
   for (const reason of reasons) expect(proofHistoryWarningClass(`Continuity is degraded (${reason}); coverage is incomplete. Canonical history remains available.`)).toBe(`continuity_${reason}`);
 });
+
+it("runs every unified proof, including seed/resume subprocesses, with scoped faux calls", async () => {
+  const root = await scratch(); processGuard();
+  const calls = [];
+  const records = await runE2Proofs({ output: join(root, "unified"), historySurface: "unified", onContext({ context }) {
+    calls.push(...context.messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => p.type === "toolCall"));
+  } });
+  expect(records).toHaveLength(4);
+  const history = calls.filter(p => p.name === "History");
+  expect(history.length).toBeGreaterThan(0);
+  expect(history.every(p => p.arguments.scope === "said")).toBe(true);
+  expect(calls.some(p => p.name === "ConversationHistory")).toBe(false);
+  for (const record of records) { expect(record.report.historySurface).toBe("unified"); expect(record.sizing.historySurface).toBe("unified"); }
+}, 240_000);

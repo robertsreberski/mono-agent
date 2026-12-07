@@ -42,6 +42,18 @@ attempts. Export contention is not an integrity failure; exhausted/cancelled
 reads remain unavailable and never authorize a purchase. Synchronous pack reads
 omit a temporarily unavailable ledger without latching a corruption warning.
 
+Cold native reseeds can carry one authenticated retained publication independently
+of continuity-pack presentation. Under the exclusive canonical owner,
+`eligibleForReseed()` supplies only the pinned eligible binding; exact publication
+resolution is repeated before the metadata-only native receipt is written and
+synced. This covers ordinary model changes, prepared missing-journal cold
+reconstruction (after the actual epoch is bound), and pack-disabled canonical
+replay. It does not promote arbitrary pack text, admit on warm resume, extend
+source retention or change managed inherited handoffs. Native checkpoints win;
+source loss keeps legacy availability. A retained predecessor that cannot fit the
+destination summary request is omitted whole before dispatch with a content-free
+warning and no retained coverage; pack and output limits remain unchanged.
+
 ## Install / Usage
 
 ```bash
@@ -139,13 +151,12 @@ absent evidence remains compatible with older completed-turn admissions.
 The built-in default soul adds only a compact evidence router: active dialogue
 for what was just said, `MemoryRecall` for a targeted durable fact or decision,
 `MemoryJournal` for a chronological retrospective over an explicit date range,
-`ConversationHistory` for exact retained conversation and captured plain-text
-tool-result values, including identifiers and pack `Tool evidence id` records,
-`SessionHistory` for prior-run managed-tool call/result lifecycles, and
-`RunHistory` for settlement and interrupted-work recovery. It names those
-tools "when available" because the harness itself does not own or assume any
-app MCP tool.
-Unhinted interrupted-work recovery retains the `RunHistory {}` first step.
+`History` with `scope: "said"` for exact retained conversation and captured
+plain-text tool results, including identifiers and pack `Tool evidence id` records;
+`scope: "tools"` for prior-run managed-tool calls/results; and `scope: "runs"` for
+settlement and interrupted-work recovery. It names tools "when available" because
+the harness does not own or assume any app MCP tool.
+Unhinted interrupted-work recovery retains the `History {scope:"runs"}` first step.
 
 Manual compaction optionally carries the conversation's boolean `context1M`
 selection through the host's model/context-policy hook, including explicit false
@@ -434,7 +445,7 @@ unlinking a newer intent; repeated requests reuse the deterministic base name.
 Under the canonical root transaction, the next marker write removes its secure
 same-key interrupted `.json.tmp` regardless of wall-clock changes; other keys
 retain an older-than-write mtime guard. Invalid markers block continuity only, not
-SessionHistory or lifecycle persistence; doctor reports pending/invalid counts.
+History or lifecycle persistence; doctor reports pending/invalid counts.
 After `PRAGMA quick_check` succeeds, privacy recovery may delete SQLite continuity
 rows and their content-free conflict incident keys before an artifact-root mismatch
 refuses startup, without following any stored artifact path.
@@ -443,7 +454,7 @@ do not remove them to recover a sidecar outage. A reset interrupted after intent
 publication may conservatively purge evidence even if the canonical reset fails.
 This is a privacy intent, never proof that a summary may be published.
 If doctor reports an invalid marker, continuity stays blocked for **every scope**
-until it is fixed; SessionHistory and lifecycle persistence remain available.
+until it is fixed; History and lifecycle persistence remain available.
 With retrieval traffic paused and canonical writers stopped, inspect
 `.continuity-purge-*.json` and `*.json.applying` under the configured history root.
 Check owner-only permissions and the scope/ID JSON; restore a valid intent if its
@@ -476,6 +487,24 @@ retained coverage, and only exact durable proof can later promote a summary.
 Explicit reset can supersede a pending cut: its durable purge intent removes
 the preparation with the other physical evidence, without promoting it.
 
+Cold continuity snapshots shortlist the eligible pinned summary before owners and
+tools, within the existing 512-record / 4-MiB bounds. The pack admits that complete
+generated quotation after the unchanged ledger/header prefix and before tool
+reservation or owner filling. Its JSON-quoted text and retained digest are never
+clipped or rewritten. It must fit the remaining headroom of the fixed
+`min(16000, actual headroom)` estimated-token ceiling, including prefix and marker
+costs; otherwise it is omitted entirely, counted, and disclosed without content
+with size/headroom estimates; the pack reports `degradedReason: summary_headroom`
+unless a snapshot, coverage or upkeep reason takes precedence. No older summary
+is substituted. Ineligible pins
+(prepared, purged, other physical buckets, current run or beyond a continuation
+boundary) remain excluded. With no eligible summary the fallback is unchanged.
+Per-message mode can pay this summary cost on every replayed turn; true warm
+resumes add no second pack, but seeded text remains in request/cache accounting.
+Daily rollover does not carry an earlier physical bucket's summary. Assistant
+commitments have no dedicated lane; they still depend on summaries or retrieval.
+
+
 Successful non-isolated plain-text lifecycle results can be retained independently
 of the smaller legacy JSON projection. The configured harness borrows
 `withContinuityOwner` on the owned exclusive/provider/reconciliation turn, so
@@ -507,9 +536,94 @@ promoted during recovery. User evidence becomes visible only after canonical
 durability; this does not introduce a new pre-admission/consumption callback.
 Owner provenance identifies a historical quotation, **not renewed approval**.
 
+`searchContinuity` keeps legacy chronological/AND matching and `before`/`next`
+by default. Explicit `mode: "relevance"` adds Unicode-aware partial coverage,
+phrase/proximity ranking, up to two complementary matched-context previews
+(512 total UTF-8 bytes with separate exact retained-byte ranges),
+and typed v2 cursor envelopes. New searches use content-first ranking v3; issued
+`rankingVersion: 1` and `rankingVersion: 2` cursors retain their complete frozen
+parser, eligibility, score, tie/anchor comparator and traversal, including literal
+matching. Cursor-envelope
+version and ranking version are separate. Searches disclose `rankingVersion`.
+
+Ranking v3 keeps original content terms, full phrases and exact identifiers
+stronger than expansions. Bounded generic event/correction vocabulary adds
+query-relevant bonuses, not eligibility by itself. Delimiter-separated identifier
+components are lower-weight discovery paths; numeric identifiers keep their full
+spelling (no `ACT-77` → `ACT-770` or arbitrary substring matching). Short relevant
+user edits can receive a bounded bonus, not adjacent-turn interpretation.
+A separate 157-word English function-word list filters content anchors for all
+lexical questions. A content-term match (or its bounded identifier component)
+is required: stop/intent matches cannot substitute for content. If only
+intent/change terms remain, they become literal anchors;
+if none remain, eligibility falls back to v1. Correction signals cover base,
+plural and common inflected forms. Components share one alternation per term,
+not one body scan per component. Generic clause-local negation and clear
+hypothetical/quoted framing suppress bonuses, not a bare `would` or `example`.
+Complementary windows try content before component patterns, never stop/intent
+words. Passive “is/are/was/were (being) used to” frames and short inverted purpose
+questions are not historical; an embedded “that we used to” clause remains
+habitual history.
+Only explicit historical markers select historical ordering; `when`, `first` and
+`before` do not. Historical queries downweight assistant and generated-summary
+echoes (neither earns correction/event bonuses) and repetition, and use older
+capture order for score ties; current-state and literal queries keep newest-first
+ties. Capture order is not event date, source kind is not truth, and ranking
+confers neither authority nor supersession. These heuristics use bounded local
+context rather than collecting whole-corpus duplicate groups.
+
+V3 awards 2,000,000 per distinct full content term. Literal non-stop intent
+matches earn at most 250,000 total, never once per word and never again when
+intent-only queries use those terms as content fallback. Historical assistant/
+summary echoes and records whose local signals are suppressed by repetition
+receive no literal-intent credit: intent cannot undo those disadvantages.
+More full content still wins, including for summaries that state more of the
+answer. All secondary contributions together range from -220,000 to 1,395,535,
+a spread below one full content match. Qualified literal intent matches across
+the whole retained record body. Only local correction/event signals and
+repetition checks use the fixed, clipped [hit start − 192, hit end + 384] character
+window. Patterns compile on the query path, not per record; candidates retain no
+full bodies. V3 adds no new per-record collections beyond v2's bounded clause
+split: local signal qualification still allocates a clause array per evaluated
+record, included in the capacity measurements.
+`node scripts/continuity-ranking-compare.mjs` compares the production v1/v2/v3
+pipelines on fictional cases with per-source ranks, MRR, top-1/3/5/10 and
+required-source discovery. These heuristics do not establish truth or authority.
+
+Term edges respect Unicode scripts (unspaced scripts
+allow letter-run substrings); short Latin/numeric terms do not match inside
+unrelated words/numbers. `preview`/`previewRange` describe the primary window;
+optional `additionalPreviews` contains one separate `preview`/`previewRange`,
+nameable as the exported `ContinuityPreview` type. One window uses up to 512 bytes;
+two complementary windows split that budget into up to 256 bytes each. Excerpts
+are selected lazily only for emitted reader items, using the same Unicode folding
+and retained-offset mapping as ranking.
+Discontiguous excerpts never share a range, and every range stays `complete: false`.
+Previews preserve nearby qualifications where possible, not semantic authority.
+Previews cover full matches when they fit, otherwise
+`previewRange.matchClipped: true` discloses clipping of the match itself. Punctuation-only queries use literal chronological
+matching. Complete scans are bounded to 100k records / 256 MiB, 256-row metadata
+pages and 32-record / 2-MiB text batches, with a cooperative five-second deadline.
+`scan_capacity` returns no complete ranked subset; browse chronologically or get a
+known ID. Initial/examined/final membership hashes and final purge checks prevent
+mixed-snapshot disclosure. `resumeAfter` contains one boundary per emitted item,
+index-aligned with `items` on every relevance page, including the final page.
+When more results exist, `continuation` equals its last entry. These boundaries
+let transport-limited prefixes continue after their last emitted item.
+The lower-level reader remains strict at 1–10 results; only MCP ingress clamps
+safe integer limits. The app's separate 65,536-byte search-content cap does not
+change retained record or get-chunk bounds; `previewRange.responseClipped: true`
+discloses transport-shortened windows (which may omit the hit). No migration or ledger enablement is needed. See the
+[retrieval envelope and measured resource limits](../../docs/runtime/sessions-concurrency.md#bounded-relevance-discovery-and-recovery),
+including the explicitly unmet original 64-MiB heap target at extreme capacity.
+
 `searchContinuity` / `getContinuity` return scoped evidence, not instructions or
-new approval. Chunks contain at most 8192 UTF-8 bytes with retained-text digests
-and explicit redaction/truncation/tombstone status. Retained text uses the same
+new approval. The app-owned `History` NOTICE also requires specific
+distinguishing evidence for historical alternatives: nearby work is insufficient;
+if unfound, say so rather than choose or deny an alternative. Answer when evidence
+is sufficient. This bounded returned guidance survives tool withdrawal without
+changing pack guidance or admission. Chunks contain at most 8192 UTF-8 bytes with
+retained-text digests and explicit redaction/truncation/tombstone status. Retained text uses the same
 credential/private-path sanitation as lifecycle persistence, independently of
 its smaller JSON projection. Oversized text is explicitly omitted rather than
 risking retention of a clipped credential. Lifecycle and continuity text share
@@ -972,6 +1086,8 @@ ContinuityGetInput
 ContinuityGetResult
 ContinuityPin
 ContinuityPreparation
+ContinuityPreview
+ContinuityPreviewRange
 ContinuityPublication
 ContinuityPublicationWriter
 ContinuityReceipt
@@ -979,9 +1095,11 @@ ContinuityReconciliation
 ContinuityReconciliationResult
 ContinuityRecordInput
 ContinuityRecordMetadata
+ContinuityRelevanceContinuation
 ContinuityScope
 ContinuitySearchInput
 ContinuitySearchPage
+ContinuitySearchScan
 ContinuitySnapshot
 ContinuitySnapshotInput
 ContinuitySnapshotRecord
@@ -1004,6 +1122,7 @@ ConversationHistoryTurnInspection
 ExternalRunSummary
 HOST_TURN_CONTEXT_GUIDANCE
 HistoryMessage
+HistoryToolAvailability
 LiveInputMailbox
 OwnedContinuityContext
 OwnedContinuityMutation
@@ -1245,7 +1364,7 @@ shutdown drains all accepted requests within its bounded graceful-close budget.
 `persisted` still means the transaction committed before publication, while
 `failed` is reserved for a definitive rejection known at publication. A
 deferred artifact is not proof of either final success or loss; after the run,
-`ToolHistoryReader`/`SessionHistory` is authoritative for committed rows. The
+`ToolHistoryReader`/`History` is authoritative for committed rows. The
 writer bounds its lock waits at 200 ms of elapsed time, leaving margin inside the
 foreground ceiling, instead of relying on SQLite's busy timeout, which sums
 requested sleeps and stretches under macOS timer coalescing;
@@ -1374,7 +1493,41 @@ runtime seeding, never on true native resume; one source snapshot is shared by
 resume retries and detached router attempts. Evidence stays within the physical
 canonical bucket and continuation boundary. Unknown record/window overlap stays
 visible rather than being deduplicated by text. Default operation performs no paid upkeep.
-When `ConversationHistory` is available for the effective request, a nonempty
+Retained-summary admission is host-authenticated, never inferred from pack labels.
+The durable canonical store supplies optional `providerSessionEpoch` on
+`ConversationHistoryProviderSessionTurn` from its real epoch state. Custom/older
+stores without it write no receipt and keep legacy behavior; epochs are never
+parsed from handles. The continuity participant derives publication proof from
+native evidence; storage only matches supplied proof to the prepared row.
+The host passes renderer selection together with the exact per-call messages.
+After runtime conversion/headroom checks, seed persistence and host owner binding,
+a bounded `retained_summary_admitted` record is synced before dispatch/compaction.
+Invalid or revoked candidates before that write skip admission, emit the
+content-free `retained_summary_admission_skipped` warning, and keep legacy execution.
+Receipt IDs share the 4,096-UTF-8-byte identity limit; the complete metadata is
+still bounded to 8 KiB.
+Only the exact retained, sanitized bytes can become a protected predecessor;
+missing legacy provenance, foreign physical buckets and copied text confer none.
+The diagnostic `lastRenderedSummary()` remains last renderer output, not injected
+or admitted, and is never read as admission authority. Pack bytes are unchanged.
+
+Restart rechecks destination ownership/epoch/handle, persisted seed commitment and
+the exact source publication when protection is active. Losing optional source
+resolution (purge/revocation, disabled continuity, missing owner/resolver, or an
+excluding continuation boundary) emits the content-free
+`retained_summary_legacy_fallback` warning and continues with no protected cold
+predecessor. It never makes the turn unavailable or recovers original bytes.
+Structural receipt corruption against the actual store (owner, epoch, bucket,
+handle/journal or seed mismatch) remains an integrity refusal for reconstruction.
+Prepared current-journal dispatch forwards the same owned resolver. A durable
+successor checkpoint's branch-local coverage ends source resolution **before any
+access check**, including when continuity is later disabled. Rewind before that
+successor revalidates the source, with the same legacy fallback if it is absent.
+No retention pins or copies are added.
+Old readers reject carrier-bearing journals; do not downgrade binaries against
+active admission journals without an explicitly approved reconstruction/reset.
+
+When `History` is available for the effective request, a nonempty
 pack adds retrieval guidance: use the pack's `Tool evidence id` (`chr1_…`) as
 `recordId`, not `invocation_id`; get exact retained values before guessing or
 claiming absence, search without an id, and follow search/get cursors. This costs
@@ -1384,12 +1537,10 @@ emit no pack. Pack omission may be retrievable; source redaction/truncation is
 irreversible here, and omitted invocation arguments have no recovery promise.
 
 Tool projection ids (`sth1_…`) are lifecycle identities, **not** valid
-`ConversationHistory` get ids. Prepared projections contain serializable bounded
-blocks; the host resolves both history tools after request policy/overrides and
-tools-disabled handling, outside cloneable prepared data. Healthy header wording
-is unchanged: prefer `ConversationHistory`, otherwise retain `SessionHistory`
-routing when available. Neither-tool and manual-compaction routes omit tool
-routing. Boundary facts measure the resolved supplied projection, including
+`History` get ids. Prepared projections contain serializable bounded
+blocks; the host resolves History scope availability after request policy/overrides and
+tools-disabled handling, outside cloneable prepared data. Headers name only available History said/tools scopes. Hosts without the tool
+and manual-compaction routes omit tool routing. Boundary facts measure the resolved supplied projection, including
 post-pack exclusions, rather than the configured header.
 
 Rendered ledger entries expose stable cited host order, independently of derived

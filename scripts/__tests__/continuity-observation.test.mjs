@@ -46,7 +46,7 @@ function assertObserverSourceSafe(source) {
   const blocked = new Set(["fetch", "require", "createRequire", "getBuiltinModule", "eval", "Function"]);
   function visit(node) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
-      if (!ts.isStringLiteral(node.moduleSpecifier) || !/^(node:(fs|path|url|crypto|sqlite)|\.\/(?:lib\/)?continuity-observation-[a-z-]+\.mjs)$/.test(node.moduleSpecifier.text)) throw new Error("FORBIDDEN_OBSERVER_IMPORT");
+      if (!ts.isStringLiteral(node.moduleSpecifier) || !/^(node:(fs|path|url|crypto|sqlite)|\.\/(?:lib\/)?continuity-(?:observation-[a-z-]+|e2-history)\.mjs)$/.test(node.moduleSpecifier.text)) throw new Error("FORBIDDEN_OBSERVER_IMPORT");
     }
     if (ts.isImportEqualsDeclaration(node) || (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
       || (ts.isIdentifier(node) && blocked.has(node.text))
@@ -132,7 +132,7 @@ describe("read-only continuity observation", () => {
     const f = fixture(temp(), { parts: i => i === 1 ? [boundary(),
       tool({ toolCallId: "failure", status: "error", structuredResult: undefined }),
       tool({ toolCallId: "unavailable", structuredResult: { status: "unavailable", error: { code: "history_unavailable", message: CANARY } } }),
-      tool({ toolCallId: "get", args: { recordId: CANARY }, structuredResult: { status: "tombstoned" } }),
+      tool({ toolCallId: "get", args: { scope: "said", recordId: CANARY }, structuredResult: { status: "tombstoned" } }),
       tool({ toolCallId: "unknown", result: `success unavailable ${CANARY}`, structuredResult: undefined }),
     ] : [] });
     const m = (await run(f)).metrics.strata[0].retrieval;
@@ -148,16 +148,31 @@ describe("read-only continuity observation", () => {
       const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
       return new Function(...Object.keys(bindings), `${js}; return ${name};`)(...Object.values(bindings));
     }
-    const source = fs.readFileSync(join(ROOT, "packages/app/src/request-tools/conversation-history.ts"), "utf8");
+    const source = fs.readFileSync(join(ROOT, "packages/app/src/request-tools/history-said.ts"), "utf8");
     expect(JSON.parse(source.match(/^const NOTICE = (".*");$/m)[1])).toBe(HISTORY_NOTICE);
     const splitSource = fs.readFileSync(join(ROOT, "packages/app/src/mcp/request-scoped-mcp.ts"), "utf8");
     const sectionLimit = Number(splitSource.match(/const REQUEST_SCOPED_MCP_MODEL_TEXT_MAX_CHARS = ([\d_]+);/)[1].replaceAll("_", ""));
     const split = pureFunction("packages/app/src/mcp/request-scoped-mcp.ts", "splitRequestScopedModelText", { REQUEST_SCOPED_MCP_MODEL_TEXT_MAX_CHARS: sectionLimit });
-    const format = pureFunction("packages/app/src/request-tools/conversation-history.ts", "response", { NOTICE: HISTORY_NOTICE, splitRequestScopedModelText: split });
+    const format = pureFunction("packages/app/src/request-tools/history-said.ts", "response", { NOTICE: HISTORY_NOTICE, splitRequestScopedModelText: split });
     const joinText = pureFunction("packages/turn/src/providers/pi/messages.ts", "toolResultContent");
+    // Both navigation and evidence can acquire a new continued-section block.
+    // Bound the total serialized growth, not just three raw notice copies.
+    const oldNotice = HISTORY_NOTICE.slice(0, HISTORY_NOTICE.indexOf(" Historical alternatives"));
+    const oldFormat = pureFunction("packages/app/src/request-tools/history-said.ts", "response", { NOTICE: oldNotice, splitRequestScopedModelText: split });
+    const scopedFormat = pureFunction("packages/app/src/request-tools/history-presentation.ts", "presentHistoryResult", { splitRequestScopedModelText: split });
+    const scoped = result => scopedFormat(result, { scope: "said", scopes: ["said", "tools", "runs"] });
+    const emptyNavigation = ["History navigation (scope: said; tool-authored guidance):", oldNotice, "", "No follow-up History call is available."].join("\n");
+    const boundary = historyBody({ navigation: { guidance: "x".repeat(sectionLimit - emptyNavigation.length), nextActions: [] }, padding: "" });
+    const oldSection = `${oldNotice}\n${JSON.stringify(scoped(oldFormat(boundary)).structuredContent)}`;
+    boundary.padding = "x".repeat(19800 - oldSection.length);
+    const before = scoped(oldFormat(boundary)), after = scoped(format(boundary));
+    expect(before.content).toHaveLength(3); expect(after.content).toHaveLength(5);
+    expect(Buffer.byteLength(JSON.stringify(after.content)) - Buffer.byteLength(JSON.stringify(before.content))).toBeLessThanOrEqual(640);
+
     for (const body of [historyBody(), historyBody({ items: [{ text: CANARY.repeat(900) }] }), historyBody({ status: "unavailable", error: { code: "history_unavailable" }, navigation: { guidance: "Unavailable.", nextActions: [] } })]) {
-      expect(historyResponse(body)).toEqual(format(body)); expect(historyText(body)).toBe(joinText(format(body)));
-      expect(parseConversationHistoryText(historyText(body))).toEqual(format(body).structuredContent);
+      expect(parseConversationHistoryText(historyText(body))).toEqual(historyResponse(body).structuredContent);
+      const unified = scoped(format(body));
+      expect(parseConversationHistoryText(joinText(unified))).toEqual(unified.structuredContent);
     }
   });
 
@@ -183,7 +198,11 @@ describe("read-only continuity observation", () => {
   it("pins the reason allowlist to source-defined pack and snapshot reasons", () => {
     const contracts = fs.readFileSync(join(ROOT, "packages/conversation/src/tool-history/continuity-contracts.ts"), "utf8");
     const packSource = fs.readFileSync(join(ROOT, "packages/conversation/src/continuity/pack.ts"), "utf8");
-    const snapshotReasons = [...contracts.match(/readonly degradedReason\?: (.*);/)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
+    // Search pages also have degradedReason, but are not pack observations.
+    // Pin the actual snapshot union, not the first similarly named field.
+    const snapshotContract = contracts.match(/export interface ContinuitySnapshot \{([\s\S]*?)^\}/m)?.[1];
+    expect(snapshotContract).toBeDefined();
+    const snapshotReasons = [...snapshotContract.match(/readonly degradedReason\?: (.*);/)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
     const packReasons = [...packSource.matchAll(/degradedReason: "([^"]+)"/g)].map(m => m[1]);
     const implicit = ["none", "empty", "overflow", "coverage_gap", "upkeep_gap"];
     for (const reason of implicit) expect(packSource).toContain(`"${reason}"`);
@@ -370,7 +389,7 @@ describe("read-only continuity observation", () => {
     const f = fixture(temp(), { sidecar: true, journal: true });
     expect(await main(["--manifest", f.manifest, "--output", join(temp(), "exports")])).toBe(0);
     for (const spy of forbidden) expect(spy).not.toHaveBeenCalled();
-    const toolFiles = ["continuity-observe.mjs", ...fs.readdirSync(join(ROOT, "scripts/lib")).filter(n => /^continuity-observation-.*\.mjs$/.test(n)).map(n => `lib/${n}`)];
+    const toolFiles = ["continuity-observe.mjs", "lib/continuity-e2-history.mjs", ...fs.readdirSync(join(ROOT, "scripts/lib")).filter(n => /^continuity-observation-.*\.mjs$/.test(n)).map(n => `lib/${n}`)];
     expect(toolFiles.length).toBeGreaterThan(1);
     for (const file of toolFiles) assertObserverSourceSafe(fs.readFileSync(resolve(ROOT, "scripts", file), "utf8"));
   });
@@ -425,6 +444,7 @@ describe("read-only continuity observation", () => {
     expect(() => assertAllowed(mutated, EXPORT_ALLOWLIST.metrics)).toThrow("INVALID_EXPORT");
   });
 
+  // This exhaustive subprocess batch exceeded 30s under full root-gate contention.
   it("does not leak canary substitutions from any JSON source field", async () => {
     const base = [boundary(), compaction(), pack(), tool()];
     function leaves(v, path = []) {
@@ -437,7 +457,7 @@ describe("read-only continuity observation", () => {
       const f = fixture(temp(), { parts: i => i === 1 ? parts : [] }), out = join(temp(), "exports");
       assertExports(out, await run(f, { output: out }));
     }
-  });
+  }, 120000);
 
   it("classifies NULL parts as invalid but not oversized", async () => {
     const f = fixture(temp()); editDb(f, db => db.prepare("UPDATE messages SET parts_json=NULL WHERE id=?").run(`${CANARY}_turn_2_assistant`));

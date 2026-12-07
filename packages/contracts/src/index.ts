@@ -1,3 +1,4 @@
+export { syncDirectory } from "./sync-directory.js";
 
 
 export { createLogRedactor, isSafePrototypeInstance, readSafeDataProperty } from "./log-redaction.js";
@@ -193,7 +194,8 @@ export { bearerTokensEqual, generateBearerToken, readAuthorizationBearer } from 
 
 export { sanitizeInboundHttpHeaders } from "./http-headers.js";
 
-export { readSettingsJson, SettingsJsonError, writeSettingsJson } from "./json-source.js";
+export { readSettingsJson, SettingsJsonError, mergeSettingsJsonPatch, writeSettingsJson } from "./json-source.js";
+export { privateTemp } from "./settings-json-files.js";
 
 export type { SettingsJson, SettingsJsonValue } from "./types.js";
 
@@ -309,7 +311,10 @@ export {
 export type { AgentAttachment } from "./attachments.js";
 
 export {
+  type BuildIdentity,
   MAX_INFO_BODY_BYTES,
+  MAX_INFO_BUILD_BYTES,
+  parseBuildIdentity,
   MAX_INFO_PROVIDER_ID_BYTES,
   MAX_INFO_PROVIDER_ITEMS,
   MAX_INFO_PROVIDER_LABEL_BYTES,
@@ -357,3 +362,9 @@ export type { AgentUpkeepAccounting } from "./upkeep-accounting.js";
 
 export { deriveUpkeepAccounting, forwardUpkeepAccounting, parseForwardedUpkeepAccounting, mergeForwardedUpkeepAccounting } from "./upkeep-accounting.js";
 export type { ForwardedUpkeepAccounting } from "./upkeep-accounting.js";
+
+export type { GuardedSettingsJsonWrite, SettingsJsonBackup, SettingsJsonBackupRead } from "./guarded-json-source.js";
+export { readSettingsJsonBackup, restoreGuardedSettingsJson } from "./guarded-json-source.js";
+
+export { manualCompactionReasons, isManualCompactionReason, manualCompactionDiagnostic } from "./manual-compaction.js";
+export type { AgentManualCompactionReason, AgentManualCompactionDiagnostic } from "./manual-compaction.js";

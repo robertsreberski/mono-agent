@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 
+// mono-agent-runtime-update-capabilities: source-guard-1
+// This declaration must stay in the emitted entrypoint: its exact bytes are
+// authenticated by the loaded helper's managed runtime launch proof.
+
 import { basename, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";

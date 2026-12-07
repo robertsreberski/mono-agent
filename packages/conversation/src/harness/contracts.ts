@@ -9,6 +9,7 @@ import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 
 import type { BuiltAgentContext } from "../context/index.js";
 import type { SkillsCache } from "../skills/index.js";
+import type { HistoryToolAvailability } from "../tool-history/nested-history.js";
 import type { ToolHistoryReader } from "../tool-history/reader.js";
 import type { ToolHistoryWriter } from "../tool-history/writer.js";
 import type { ToolPolicy } from "../tool-policy/index.js";
@@ -80,6 +81,7 @@ export interface ConversationHarnessResponse {
 }
 
 export interface ConversationHarness {
+  /** Admission can reject; accepted operations resolve typed failed/cancelled outcomes. */
   compactConversation?(
     conversationId: string,
     options?: import("@mono-agent/contracts").AgentManualCompactionOptions,
@@ -502,14 +504,10 @@ export interface ConversationHarnessToolHistoryOptions {
     readonly bind?: (model: RuntimeModelReference | undefined, signal: AbortSignal, requestInference?: Pick<import("@mono-agent/turn/host/types").MonoRuntimeHostOptions, "resolvePiApiKey" | "resolveCustomPricing">) => Promise<ContinuityUpkeepBinding | undefined> };
   readonly mutateUpkeep?: (input: UpkeepMutation) => Promise<UpkeepAdmission | null>;
   readonly publishLedger?: (generation: LedgerGeneration, reservation?: UpkeepReservation) => Promise<void>;
-  readonly conversationHistoryAvailable?: boolean;
-  /** Legacy custom hosts retain SessionHistory routing unless explicitly false. */
-  readonly sessionHistoryAvailable?: boolean;
-  /** Host-owned predicate evaluated after all runtime policy layers. Never cloned into prepared context. */
-  readonly historyToolAvailabilityForRuntime?: (runtimeOptions: Readonly<Record<string, unknown>>) => {
-    readonly conversationHistory: boolean;
-    readonly sessionHistory: boolean;
-  };
+  /** Positive app ownership, independent of which scopes this request offers. */
+  readonly appOwnedHistory?: boolean;
+  /** Evaluated after every runtime policy layer; absent means no History tool. */
+  readonly historyToolAvailabilityForRuntime?: (runtimeOptions: Readonly<Record<string, unknown>>) => HistoryToolAvailability;
   readonly writer: Pick<ToolHistoryWriter, "createSink" | "finishRun" | "resetConversation">;
   readonly reader: ToolHistoryReader;
   /** Collapse a physical rollover bucket into its current logical session. */

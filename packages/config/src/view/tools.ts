@@ -46,6 +46,12 @@ export function buildToolsSection(input: BuildMonoAgentConfigViewInput): ConfigV
         value: String(tools.conversationSearch.datedSnippets),
         jsonPresent: json.tools?.conversationSearch?.datedSnippets !== undefined,
       })]),
+      ...(tools.conversationRead === undefined ? [] : [toField({
+        id: "tools.conversationRead.enabled",
+        label: "Read other web conversations",
+        value: String(tools.conversationRead.enabled),
+        jsonPresent: json.tools?.conversationRead?.enabled !== undefined,
+      })]),
       toField({
         id: "tools.computerUse.backend",
         label: "Computer-use backend",

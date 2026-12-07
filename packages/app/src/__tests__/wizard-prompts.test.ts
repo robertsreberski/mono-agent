@@ -157,7 +157,7 @@ describe("wizard prompt builders", () => {
       {
         value: CUSTOM_PI_MODEL_OPTION,
         label: "Supported Pi provider/model id…",
-        hint: "Anthropic, GitHub Copilot, OpenAI Codex, OpenCode-Go, Ollama, or LM Studio",
+        hint: "Anthropic, GitHub Copilot, Google, OpenAI, OpenAI Codex, OpenCode-Go, Ollama, or LM Studio",
       },
     ]);
   });
@@ -231,13 +231,11 @@ describe("wizard prompt builders", () => {
     expect(values).not.toContain("AskParent");
     expect(values.slice(0, parentBuiltins.length)).toEqual(parentBuiltins);
     expect(values.slice(parentBuiltins.length)).toEqual([
-      "RunHistory",
-      "SessionHistory",
-      "ConversationHistory",
+      "History",
       "SetConversationTitle",
       "SuggestReplies",
       "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule",
-      "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "CreateConversation", "SetConversationProject",
+      "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject",
       "MemoryJournal",
       "PeerAgent",
       "Remember",
@@ -248,9 +246,8 @@ describe("wizard prompt builders", () => {
     expect(ask?.hint).toContain("web, Slack, or Telegram");
     const send = options.find((option) => option.value === "TelegramSendMessage");
     expect(send?.hint).toBe("proactive send (Telegram)");
-    expect(options.find((option) => option.value === "RunHistory")?.hint).toContain("prior runs");
-    expect(options.find((option) => option.value === "SessionHistory")?.hint).toContain("tool calls");
-    expect(options.find((option) => option.value === "ConversationHistory")?.hint).toContain("default on");
+    const historyHint = options.find((option) => option.value === "History")?.hint;
+    for (const scope of ["said", "tools", "runs"]) expect(historyHint).toContain(`(${scope})`);
     expect(options.find((option) => option.value === "SetConversationTitle")?.hint).toContain("web conversations");
     expect(options.find((option) => option.value === "MemoryJournal")?.hint).toContain("calendar-date range");
     expect(options.find((option) => option.value === "Remember")?.hint).toContain("durably save");
@@ -523,7 +520,7 @@ describe("wizard model discovery", () => {
     expect(values).toContain("openai-codex:gpt-5.6-terra");
     expect(values).toContain("openai-codex:gpt-5.6-sol");
     expect(values.indexOf("openai-codex:gpt-5.6-terra"))
-      .toBeLessThan(values.indexOf("openai-codex:gpt-5.3-codex-spark"));
+      .toBeLessThan(values.indexOf("openai-codex:gpt-6.1-terra"));
     expect(result.statuses[0]).toMatchObject({ provider: "Pi", status: "detected" });
   });
 

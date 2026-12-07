@@ -165,8 +165,8 @@ count observed persisted events, including excluded turns. Deduplication is
 turn-local; journal counts stay separate, and unique sidecar matches can expose
 lifecycle conflicts but cannot establish semantic retrieval success. Only
 structured availability results establish success. The exact tool-authored
-ConversationHistory text format is also recognized: only its final notice-framed
-JSON body is parsed, with validated continuation sections, never navigation's
+History `said` text format and its historical predecessor are also recognized:
+only the final notice-framed JSON body is parsed, with validated continuation sections, never navigation's
 `Exact arguments` JSON. Malformed, clipped or ambiguous text remains unknown.
 Pack reason enums distinguish coverage `gap` from `boundedSelection` (overflow,
 snapshot bounds and headroom); unrecognized reasons count as `other`. The legacy
@@ -586,14 +586,14 @@ Each branch generates one summary chain. At a registered completed-turn position
 the harness closes, durable workspace bytes are copied and digest-verified,
 then two fresh faux reader continuations serially restore the same snapshot at
 its original absolute root. Restore preserves directory identities required by
-the engine's ownership locks. Readers get only ConversationHistory and use a
+the engine's ownership locks. Readers get only History and use a
 fixed offline lookup/answer contract, not authored semantic answers. Each faux
-probe scripts exactly R ConversationHistory lookups and then an answer: **R+1
+probe scripts exactly R History lookups and then an answer: **R+1
 requests** (`probe`, then R `continuation` rows). R=1 preserves the former
 lookup/answer sequence; its final context now omits tool schemas, so that
 request's byte/token size intentionally changes. Real probes may answer early
 and settle only the requests actually sent. Requests 1..R offer exactly
-ConversationHistory; request R+1 offers **no tools**, in both faux and guarded
+History; request R+1 offers **no tools**, in both faux and guarded
 paid routes. An extra request is refused even if the checkpoint still has
 unused funding for other questions. The controller independently derives the
 per-probe ordinal from durable holds and enforces the final no-tools wire body.
@@ -608,9 +608,78 @@ summary refuses instead of silently creating two different summary draws.
 The shipping default core's raw-source and normalized-text digests are pinned;
 the effective system core must match, without a benchmark-core substitution.
 
+### Protected predecessor lineage and sizing
+
+The controller accepts a retained `<previous-summary>` only after independently
+finding the unique active compaction in the registered journal scope. It checks
+shipping journal/header validation, owner and epoch-derived handle, the actual
+persisted seed, the active branch, and either synced quotation or carry admission.
+It matches the publication's journal/operation/coverage identity against the
+controller-authenticated archive chain, then derives exact retained bytes with
+shipping sanitization. Ordinary native and branch wrappers still require exact
+archived originals; sanitization is not a general lineage alternative.
+
+New committed archives use `continuity-e2-committed-checkpoint-v2` and lineage
+reference version 3, including publication provenance derived at checkpoint
+validation. Legacy v1 archives/version-2 references remain readable. A verified
+retained predecessor is bound to its operation, payload hold and assembly kind;
+every non-opaque predecessor frame must match that retained text, even when an
+archive original would otherwise match. A prefix-only split must contain exactly
+the retained history, split separator, generated prefix and file suffix. Refused candidates never become
+lineage, and refusal snapshots include both admission kinds.
+
+Two additional **local faux-only, key-blind** sizing alternatives use deterministic
+fictional historical blocks, real publication/cold admission/reopen, and shipping
+summary preparation:
+
+```bash
+node scripts/continuity-e2.mjs size --source "$PR_B_OUTPUT" \
+  --protocol "$E2_PROTOCOL" --output "$NEW_PRIVATE_EXACT_OUTPUT" \
+  --summary protected-exact
+node scripts/continuity-e2.mjs size --source "$PR_B_OUTPUT" \
+  --protocol "$E2_PROTOCOL" --output "$NEW_PRIVATE_REFUSAL_OUTPUT" \
+  --summary protected-refusal
+```
+
+`protected-exact` preserves literal framing and repeated blocks.
+`protected-refusal` drops one block, proves noncommit and unchanged-refusal
+suppression, then performs growth-qualified exact work. Neither raises shipping
+retry limits. Each covers quotation and carry, fitted and destination-fallback
+controls for both catalog models. The quotation fallback control uses a smaller
+32k destination; it does not alter replay configuration or product limits. All
+requests are built in full and measured, not estimated by adding a frame size.
+The ordinary replay supplies probe/continuation sizes and counts; the independent
+controls supply additional summary size/count alternatives, not paid phases.
+
+Fresh continuity reports for all four alternatives use `continuity-e2-sizing-v3`;
+protected controls retain contract `continuity-e2-protected-sizing-v1`. Each
+report binds source/protocol/soul digests and exact source-head/code/build-output/
+Node identity, captured before estimator/product module loading and checked again
+after measurement. A changed identity refuses the run. Dirty-tree reports and
+runs with injected product modules support local measurement only; they cannot
+qualify a registration. Legacy v1/v2 reports remain readable for offline
+estimation, but cannot participate in fresh qualification. New continuity
+qualification requires matching clean identities on all four replay alternatives.
+Their per-role/checkpoint counts and largest
+observed full sizes are unioned by maximum, never summed as four paid runs.
+Four replay records plus the four existing proof records retain the eight-file
+limit. Baseline remains short/max only. No sizing record authorizes a paid run;
+refresh clean-head sizing/build bindings before a new registration, with no
+in-flight migration to these contracts.
+
+Controller archive/journal scans and full request serialization are included in
+`node --expose-gc scripts/continuity-relevance-scan.mjs` (carry fit, carry
+fallback, and a B quotation sized near the 16k pack ceiling), retaining the accepted
+5 s / +100 MiB heap / +128 MiB RSS envelope. Reads remain bounded to 4096 archive
+links, 8192 journal names and 128 MiB total scoped native bytes per scan, including
+start/refusal snapshots. Each bounded read receives only the remaining aggregate
+allowance. Directory membership and file identities must remain stable across
+discovery/read; additions, replacements and symlink aliases fail closed.
+
 ### Content-free sizing and deterministic scoring
 
-Private `sizing.json` has schema `continuity-e2-sizing-v1`, source/protocol/soul
+Private `sizing.json` uses schema `continuity-e2-sizing-v3` for fresh continuity
+sizing (`continuity-e2-sizing-v1` for baseline), source/protocol/soul
 digests, the faux scenario and per-branch registered models/limits, trigger
 positions, durable compaction counts, summary-request multiplicity and prepared
 summary input sizes. Each checkpoint includes snapshot digest/file count,
@@ -677,8 +746,8 @@ retrieval improves a model:
 
 ```bash
 pnpm --filter '@mono-agent/app...' run build
-node scripts/continuity-benchmark.mjs --dry-run --probe-mode lookup-allowed-v1 --no-judge
-node scripts/continuity-benchmark.mjs --probe-mode lookup-allowed-v1 --no-judge \
+node scripts/continuity-benchmark.mjs --dry-run --probe-mode lookup-allowed-v3 --no-judge
+node scripts/continuity-benchmark.mjs --probe-mode lookup-allowed-v3 --no-judge \
   --trace brightline-return --probe-limit 1
 ```
 
@@ -691,23 +760,29 @@ ceiling, allowing eight or more tool rounds. Budget exhaustion is an expected,
 explicit mechanics outcome; the scripted answer is not semantic evaluation.
 
 Only `native-lookup` and `continuity-pack-cold` are admitted. Native lookup
-captures retained records and offers ConversationHistory, but injects no pack,
+captures retained records and offers History, but injects no pack,
 ledger or upkeep and never compacts. It uses the reader's native session, an
 **in-place** snapshot restore and a fresh probe child. Both arms must show
 retained records, an offered tool and a healthy store; native must also prove
 absence of an injected pack. Lookup checkpoint keys are namespaced, so they
 cannot reuse recall-only capture-off checkpoints.
 
-The benchmark copies `scripts/fixtures/continuity-soul-v1.md` to every lookup
-workspace and sets `context.soulPath`. Its raw SHA-256 and production-normalized
-core SHA-256 are bound into the confirmation and frozen budget policy. Missing,
-modified or mismatched soul bytes fail; there is no checkout-default fallback.
-This freezes the original core independently of later default-soul changes.
+The ordinary lookup benchmark installs `scripts/fixtures/continuity-soul-v3.md`
+and sets `context.soulPath`. The raw and production-normalized core SHA-256
+digests are bound into confirmation and budget policy. Missing, modified or
+mismatched bytes fail; there is no checkout-default fallback. The tool calls
+use `History` with `scope: "said"`.
 
 ### Frozen sizing policy
 
+The current `scripts/fixtures/continuity-lookup-budget-v3.json` sets safety ceilings
+only: 8 calls and 126,976 returned bytes per arm/probe, not measured response
+sizes or per-slot feasibility. The v3 file has no measured paths. The offline
+benchmark can exercise mechanics; a numerical qualification requires fresh sizing
+and binding for the selected workload.
+
 `scripts/continuity-lookup-budget.mjs` measures a content-free inventory using
-real retained stores, configured replay and real loopback ConversationHistory
+real retained stores, configured replay and real loopback History
 calls. The sizing corpus is the four original traces, hard and hard-distractor
 seeds 101–108, plus 27,600-byte UTF-8 and escaped-content regression records.
 The regression records also traverse the production handler and response
@@ -721,11 +796,12 @@ Only unambiguous literal tool-identifier sources are annotated in this version;
 other source provenance remains `unknown`. Redaction probes remain `protected`,
 even when a native transcript contained raw values. Sources are resolved
 independently against each arm's sanitized store, not borrowed from another arm.
-The measured inventory contains 112 paths, 9,370 retained-size observations and
-370 serialized response-size observations. Every measured path discovered its
-source and verified the concatenated retained UTF-8 digest.
+For comparison, the **historical v1 inventory** used the former said-scope tool.
+It contained 112 paths, 9,370 retained-size and 370 serialized response-size
+observations. Every measured path discovered its source and verified the
+concatenated retained UTF-8 digest. These figures are not measurements of History.
 
-| Binding | Frozen value |
+| Historical binding | Frozen value |
 | --- | --- |
 | Call budget, identical per arm/probe | 8 dispatched calls |
 | Byte budget, identical per arm/probe | 126,976 UTF-8 bytes (124 KiB) |
@@ -733,18 +809,14 @@ source and verified the concatenated retained UTF-8 digest.
 | Largest serialized response | 32,608 bytes |
 | Inventory SHA-256 (canonical JSON) | `6c45a457f926af1d259c4b53bc3b45821b939ca3fdfd1a830b38b538f415a6b9` |
 
-Each arm/probe gets a fresh meter with these identical call and byte limits;
-they are **not pooled** across arms or probes. Calls are `max(path calls) + 2`, capped at `min(96, 100 - 2)`. Bytes are
+Each arm/probe gets a fresh meter; limits are **not pooled**. In measurement,
+calls are `max(path calls) + 2`, capped at `min(96, 100 - 2)`. Bytes are
 `max(path bytes) + 2 × largest response`, rounded upward to KiB and capped at
-8 MiB. The policy and content-free per-slot reference costs are checked in at
-`scripts/fixtures/continuity-lookup-budget-v1.json`; the detailed inventory is a
-separate archived artifact, never retrieved text in a repository fixture. The
-inventory digest binds that specific archived inventory used for the checked-in
-policy, **not byte-identical remeasurement reproducibility**: generation, run
-and record identities are random. A new measurement has its own receipt and
-digest; do not claim that reproducing the protocol must reproduce this hash. Re-run
-measurement into a fresh directory to prepare a **new** policy, not to enlarge
-budgets after seeing trial outcomes:
+8 MiB. The v1 policy and its per-slot costs remain archived at
+`scripts/fixtures/continuity-lookup-budget-v1.json`. The historical inventory
+digest binds that one measurement, **not byte-identical reproducibility**:
+generation, run and record identities are random. Measure into a new directory
+to evaluate the current surface, not to enlarge limits after seeing outcomes:
 
 ```bash
 node scripts/continuity-lookup-budget.mjs --output .worklab-tmp/lookup-sizing-new
@@ -762,9 +834,9 @@ for originals, 400 million for long suites). Passing a slot's reference check
 does not reserve capacity for every planned slot: cumulative admission may
 still leave later slots unstarted. These are conservative scripted-reader
 feasibility estimates, not tokenizer or latency guarantees for a future model.
-There are 64 feasible paths and 48 `budget-infeasible` native long-trace paths:
-the conservative observed-request estimate exceeds the scripted reader's
-context bound. Do not count those slots as reader failures, omit them from
+The historical v1 inventory contained 64 feasible paths and 48
+`budget-infeasible` native long-trace paths whose conservative observed request
+estimate exceeded the scripted reader's context bound. Do not count those slots as reader failures, omit them from
 coverage or widen the policy to make them fit. Cap-bound, context-bound,
 undiscovered or admission-bound paths retain the same classification. Corpus
 or protocol changes require a new frozen policy.
@@ -772,7 +844,7 @@ or protocol changes require a new frozen policy.
 ### Forwarding, deadlines and interpretation
 
 A benchmark-only forwarding server rewrites **only the URL** under the existing
-`mono-agent-conversation-history` key. It preserves server identity, listing,
+`mono-agent-history` key. It preserves server identity, listing,
 schema and production handler behavior. Calls are reserved atomically before
 dispatch. Exact UTF-8 `JSON.stringify(result.content)` bytes are charged before
 delivery, excluding `structuredContent`. An over-budget response is withheld
@@ -781,8 +853,8 @@ scripted mechanics reader also observes the planned call budget and stops
 voluntarily before dispatching an excess call, even during long cursor paths.
 The proxy uses an unguessable UUID path, an exact loopback Host check and SDK
 DNS-rebinding protection. Effective probe MCP endpoints are allowlisted to the
-metered ConversationHistory server only: **SessionHistory is not part of
-`lookup-allowed-v1`**, nor is any other history/tool-history alias or MCP server.
+metered `History` server only in `lookup-allowed-v3`. No legacy history name,
+alias or other MCP server is part of the lookup allowlist.
 Unexpected endpoints fail closed rather than exposing an unmetered route.
 
 The lookup limits are a 600-second probe deadline, a 60-second cleanup allowance,
@@ -838,19 +910,18 @@ means the existing `continuity-pack-cold` arm, with no ledger upkeep:
 | `shipping` | `pack-cold` | Rpack | S1 |
 | `native-soul` | `native-lookup` | R0 | S1 |
 
-S0 is `scripts/fixtures/continuity-soul-v1.md`. S1 is the separately frozen
-`scripts/fixtures/continuity-soul-v2.md`, exactly the default core after the
-ConversationHistory routing change, without a final newline. Its raw and
-normalized-core SHA-256 are both
-`e625bc0ddb256f336ec66bf94335d260396fa2c5139e37d44f8e0370fef808a9`.
-Missing or incorrect soul bindings fail closed; no role follows a moving default.
-S1 exceeds S0 by 167 bytes, about 56 conservative tokens (ceil(167/3)). That is
-small
-relative to the 16k-token context margin, but S1-role feasibility has **not** been
-remeasured: the frozen budget and registered reference classifications are unchanged.
+For current role bindings, S0 is `scripts/fixtures/continuity-soul-v3.md` and S1
+is `scripts/fixtures/continuity-soul-v4.md`. Both use the single scoped tool.
+Missing or mismatched soul bindings fail closed; no role follows a moving default.
+The older v1/v2 souls are inert split-era evidence. The v2 soul captured the
+then-default core after the former said-scope tool's routing change, without a
+final newline. Its raw and normalized-core SHA-256 were both
+`e625bc0ddb256f336ec66bf94335d260396fa2c5139e37d44f8e0370fef808a9`, and it was
+167 bytes longer than v1. Neither those soul comparisons nor the v1 budgets
+provide current History feasibility.
 
-Both supplied checkouts must implement **`continuity-lookup-role-v1`**. An old
-checkout without role-protocol support is incompatible, not adapted by a hidden shim. Registration
+Both supplied checkouts must implement **`continuity-lookup-role-v3`**. Older
+role bindings are incompatible, not adapted by a hidden shim. Registration
 binds clean full SHAs (not ancestry or branch names), independently checked
 entrypoint/reader/scorer, lockfile and frozen budget digests, identical corpus
 and model settings, and fresh app-closure output hashes. It builds each checkout
@@ -873,43 +944,15 @@ output and state directories prevent shared checkpoints from crossing treatments
 
 ### Maintainer checkout construction and launch
 
-Use Node 24.18.0 and locally available dependencies. The maintainer constructs
-these checkouts **after role-protocol support is merged**: Rpack is that clean main revision, R0 is
-that same revision with only the original guidance patch reversed. The two
-historic local commits below identify the guidance patch, not role revisions;
-no historical checkout lacking role-protocol support is run. Those objects must already exist
-locally. Stop on conflicts; resolve only the frozen guidance paths, never widen
-the accepted diff or silently change a registered revision.
-
-```bash
-BASE=$(git rev-parse origin/main)
-R0=/tmp/lookup-r0
-RPACK=/tmp/lookup-rpack
-PATCH=/tmp/lookup-b2-guidance.patch
-REG=/tmp/lookup-registration
-RUN=/tmp/lookup-run
-# All destinations must be unused. This construction is performed by the maintainer.
-git cat-file -e '629c1db6f^{commit}'
-git cat-file -e 'd76457ba8^{commit}'
-git diff --no-ext-diff --binary 629c1db6f d76457ba8 > "$PATCH"
-git worktree add --detach "$RPACK" "$BASE"
-git worktree add --detach "$R0" "$BASE"
-git -C "$R0" apply --reverse --3way "$PATCH"
-git -C "$R0" commit -m "test(benchmark): isolate pre-guidance lookup code"
-# Prepare cached local dependencies in both checkouts; stop if unavailable.
-pnpm --dir "$R0" install --offline --frozen-lockfile
-pnpm --dir "$RPACK" install --offline --frozen-lockfile
-R0_SHA=$(git -C "$R0" rev-parse HEAD)
-RPACK_SHA=$(git -C "$RPACK" rev-parse HEAD)
-node "$RPACK/scripts/continuity-lookup-compare.mjs" register \
-  --r0 "$R0" --r0-revision "$R0_SHA" \
-  --rpack "$RPACK" --rpack-revision "$RPACK_SHA" --output "$REG"
-FILE_SHA=$(node -p 'require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex")' "$REG/registration.json")
-node "$RPACK/scripts/continuity-lookup-compare.mjs" run \
-  --registration "$REG/registration.json" --sha256 "$FILE_SHA" --output "$RUN"
-node "$RPACK/scripts/continuity-lookup-compare.mjs" aggregate \
-  --registration "$REG/registration.json" --sha256 "$FILE_SHA" --output "$RUN"
-```
+Use the repository's supported Node version and locally available dependencies.
+Prepare clean, compatible History-only checkouts. Rpack includes the current
+pack retrieval guidance; R0 differs only by its removal. The configured proof
+fixture removes the export, import and use together and checks the transform
+against the source. Do not reverse the old split-era guidance patch against a
+current checkout. Prior unsized split-checkout registrations cannot execute
+against this product. Before attempting current role qualification, prepare a
+frozen workload and fresh feasibility policy as described under
+[External frozen lookup preparation](#external-frozen-lookup-preparation-offline-only).
 
 Registration defaults to the three frozen suites, one repeat, all probes, and
 Sol/low with no judge. For a small mechanics smoke, registration may specify
@@ -1100,21 +1143,22 @@ provider-session identity, so they never run concurrently.
 | `compaction-2` (d) | A promptless manual compaction before the mid-trace turn, then a proactive one at the probe | `compactConversation()` on the same guarded summary driver, no live reply; same policy at the probe |
 | `ceiling` (e, hard only) | The merged default 200k `maxInputTokens` ceiling, reached by the long trace | Production default compaction policy |
 | `restart-switch-compact` (f) | Fresh process, then model-change reseed, then compaction, in that order | The probe runs in a child Node process over the forked durable roots, on the reader (reseed) with the smallest trigger (compaction of the reseeded context) |
-| `continuity-store` (g) | As (b): model-change reseed | `runtime.session.continuity: { enabled: true, packEnabled: false }` for replay and probe; the reader is offered only `ConversationHistory` (`tools.allowedTools: ["ConversationHistory"]`) |
-| `continuity-store-compaction` (h) | As (c): one proactive compaction | Recording on, packs off throughout, `ConversationHistory` offered |
-| `continuity-pack-cold` (i) / `continuity-pack-boundary` (alias) | As (b) and (g): cold `model_change`, no compaction | `runtime.session.continuity: { enabled: true, packEnabled: true }` throughout; deterministic bounded pack and `ConversationHistory`, no paid upkeep |
+| `continuity-store` (g) | As (b): model-change reseed | `runtime.session.continuity: { enabled: true, packEnabled: false }` for replay and probe; the reader is offered only `History` (`tools.allowedTools: ["History"]`) |
+| `continuity-store-compaction` (h) | As (c): one proactive compaction | Recording on, packs off throughout, `History` offered |
+| `continuity-pack-cold` (i) / `continuity-pack-boundary` (alias) | As (b) and (g): cold `model_change`, no compaction | `runtime.session.continuity: { enabled: true, packEnabled: true }` throughout; deterministic bounded pack and `History`, no paid upkeep |
 
 Retained conversation evidence (`runtime.session.continuity`) defaults to on.
 Every arm from (a) to (f) pins `runtime.session.continuity.enabled: false` in its
 replay, mid-trace and probe configs. Those arms therefore stay comparable with
 baselines recorded before the feature existed. The prepared-continuity arms (g) and (h) turn
 recording on but explicitly pin `packEnabled: false`; any gain there depends on
-the reader choosing to call `ConversationHistory`. The deterministic pack arm
+the reader choosing to call `History`. The deterministic pack arm
 pins `packEnabled: true` and uses the same cold boundary and tool offer as (g).
 Replay inputs are explicitly host-classified human turns, so provenance is captured
 by production code rather than guessed from a speaker name. The projection hint
-now names `ConversationHistory` when offered, so rerun the store-only control
-rather than attributing that hint correction to pack quality.
+names `History` with its `said` scope when offered. Compare pack and store-only
+controls on the same tool surface and guidance, rather than attributing a hint
+change to pack quality.
 
 The tool-history sidecar pins its absolute artifact root, and production correctly
 degrades continuity in a copy at another root (`history_artifact_root_mismatch`).
@@ -1197,8 +1241,8 @@ A sample below its threshold is `pressure_unverified`.
 The store arms also record:
 
 - the checkpoint's retained-record statistics, as content-free counts;
-- whether `ConversationHistory` was offered;
-- every `ConversationHistory` call: search or get, and whether it succeeded, was unavailable or was invalid;
+- whether `History` was offered;
+- every `History` call: search or get, and whether it succeeded, was unavailable or was invalid;
 - any tool-history warnings the harness reported.
 
 A sample whose store is degraded is `store_degraded`: no retained records, a
@@ -1208,7 +1252,7 @@ invalid trial, never a scored miss.
 Unverified samples of every kind are excluded from accuracy and counted separately.
 
 Compaction counts refer to pre-turn compaction. In store arms with the smallest
-trigger, retrieved `ConversationHistory` text can push the context over 6,400
+trigger, retrieved `History` text can push the context over 6,400
 tokens again between tool rounds. The resulting mid-run compactions are
 reported but not counted as the arm's boundary. Read (h) as "store plus an
 aggressive trigger", not as the production default. A mid-trace
@@ -1277,7 +1321,7 @@ usage), and the aggregate `results.json` and `summary.md`:
   `abstained` (including false abstentions), `violation`, `fabricated` and
   `leaked`.
 - **Tool use** (store arms) reports how often the reader called
-  `ConversationHistory`, and accuracy with and without a call, overall and by
+  `History`, and accuracy with and without a call, overall and by
   category. This is observational: the reader chooses when to call.
 - **Excluded** counts boundary-unverified, pressure-unverified, store-degraded and failed samples;
   they are never scored as passes or failures.
@@ -1323,11 +1367,11 @@ pnpm benchmark:continuity --dry-run --suite hard --arms native,cold-rebuild,cont
 The offline contract test exercises all three through built configured harnesses,
 checks the cold `model_change` boundary, and inspects actual scripted-provider
 contexts: no packs for either control, exactly one pack on both requests when
-the pack arm calls `ConversationHistory`. Content-free pack receipts retain
+the pack arm calls `History`. Content-free pack receipts retain
 section counts, omissions, token estimates and uncertain overlap for inspection.
 Source or headroom failures invalidate the pack sample; expected budget overflow
 is recorded, not treated as a missing treatment. Ordinary request usage includes
-pack input tokens. The planning estimate allows the full 8k pack on each reader
+pack input tokens. The planning estimate allows a full 16k-ceiling pack on each reader
 request, with the same retrieval allowance as store-only and no upkeep call. No quality improvement is claimed from offline runs, and the
 paid paired comparison is a separate operator action.
 
@@ -1521,7 +1565,7 @@ node scripts/continuity-lookup-budget.mjs \
   --rpack /external/rpack --rpack-revision FULL_SHA \
   --corpus-manifest /external/frozen/manifest.json --manifest-sha256 SHA256 \
   --statistical-spec /external/statistics.json --selection-seed N --per-group 2 \
-  --fixed-budget-sha256 RAW_V1_POLICY_SHA256 --output /external/new-sizing
+  --fixed-budget-sha256 RAW_V3_POLICY_SHA256 --output /external/new-sizing
 ```
 
 This fixed-budget, feasibility-only path never derives limits: eight calls,
@@ -1535,7 +1579,7 @@ of identifier provenance. Classifications are recomputed from recorded metrics
 and failure evidence when a policy is read. Only call/byte exhaustion is budget
 infeasibility; latency and other exhaustion causes are unknown and block pricing. Unknown reference feasibility blocks pricing approval.
 The content-free `budget.json` binds source/spec/selection, reader, protocol,
-clean code/build bindings and the raw v1 policy hash. It contains no questions,
+clean code/build bindings and the raw v3 policy hash. It contains no questions,
 answers, retrieved text or narrative. Scratch replay stays private and is removed.
 
 For estimate and compare registration, pass the same source/selection plus
@@ -1545,8 +1589,9 @@ model's catalog maximum) or `enforced` (requires separate execution proof).
 `continuity-lookup-estimate.mjs` accepts these flags directly or a hash-bound
 `--registration FILE --sha256 SHA256`. Compare `register` also requires
 `--catalog-cap-usd C`, exactly reproducing the estimate. External registrations
-use v2; v1 default registration shape and legacy plan digests remain unchanged.
-A standalone offline benchmark uses `--suite holdout --probe-mode lookup-allowed-v1`
+use the external registration schema v2, with current role and lookup bindings.
+Do not reuse the earlier split-era digests.
+A standalone offline benchmark uses `--suite holdout --probe-mode lookup-allowed-v3`
 with the source triple, `--selection-seed N --per-group 2`, both `--r0`/`--rpack`
 roots (or a policy that binds them), and optional hash-bound policy. Role-aware execution passes role-filtered policy paths through plans, receipts and scoring.
 
@@ -1852,7 +1897,7 @@ The offline estimator uses exact decimal rational money arithmetic. It reports:
 
 The scenario was calibrated from counts of the first completed Sol pilot: 240
 admitted slots and 748 model requests. Measured means were 3.117 requests and
-2.329 `ConversationHistory` calls per slot, 116.8 output tokens per request,
+2.329 calls per slot to the former said-scope tool, 116.8 output tokens per request,
 7,362.5 input tokens per later request above that slot's first request, and
 67.5% cached input. Each quantity takes a 1.25 margin, rounded in the
 conservative direction: 4 requests, 150 output tokens, 9,216 increment tokens
@@ -2133,7 +2178,7 @@ operations: tool-context configuration, session synchronization, reconciliation,
 recovery, refresh, invalidation, retirement and disposal. Preparation,
 compaction, provider checks and unknown methods refuse rather than forwarding.
 The guarded route can install only its Models decorator and the registered
-ConversationHistory forwarding endpoint; it cannot replace native context. A
+History forwarding endpoint; it cannot replace native context. A
 length and content-digest snapshot also detects in-place transcript mutation.
 
 Auxiliary caller inventory (all paths below are scripts-local unless qualified):
@@ -2148,7 +2193,7 @@ Auxiliary caller inventory (all paths below are scripts-local unless qualified):
 - Provider-check rebuilt Models: no check method exposed or invoked.
 - Structured repair/finalization: no output schema; existing guarded method/finalization limits remain.
 - Router/provider/outage retry and fallback: empty fallback chain, one primary attempt, SSE, zero retries, no budget/profile; guarded one-send boundary.
-- Model/web/shell tools: no such tools exposed; only registered ConversationHistory forwarding is permitted.
+- Model/web/shell tools: no such tools exposed; only registered History forwarding is permitted.
 
 | Fixed refusal code | Meaning |
 | --- | --- |
@@ -2176,7 +2221,7 @@ Controller persistence/receipt stop codes are not child-settable.
 
 The actual configured-harness proof covers native checkpoint restoration and
 cold pack model-change replay, reasoning/tool replay and exact cache headers.
-Its ConversationHistory server is test-owned, bound to an ephemeral loopback
+Its History server is test-owned, bound to an ephemeral loopback
 port with fictional data. Socket destinations are restricted to that endpoint;
 other sockets, provider/global external fetches and WebSockets refuse. Rejected
 fetches are recorded too, so swallowed errors cannot hide auxiliary egress. Cleanup
@@ -2241,7 +2286,7 @@ settlement contract is unchanged. The credentialed-path proof enters the real
 configured live-turn construction, including the production config and route,
 a real probe-owned History forwarder and post-credential Models decorator, with
 an unexpired fictional OAuth file. The SDK's accepted request includes the actual
-ConversationHistory tool schema, with no fallbacks or model switching. The
+History tool schema, with no fallbacks or model switching. The
 installed SDK derives the account and exact cache
 payload/headers. Success and retryable-failure cases make one SDK fetch attempt;
 account mismatch makes no native attempt. Coverage counts actual credential
@@ -2282,7 +2327,7 @@ not describe this as an admitted-native topology. Skipping a row acquires no
 row-specific lease or claim; the faux controller still consumes its run-wide
 authorization before scheduling the eligible pack rows.
 
-Its provider listener belongs to the controller; production ConversationHistory
+Its provider listener belongs to the controller; production History
 and its forwarder stay probe-owned, with dynamically allowed loopback ports.
 Every arrival independently rereads the persisted consumed hold and both claims.
 Inherited per-process/thread API and egress canaries, restored native-journal
@@ -2502,30 +2547,61 @@ consumption; the command never creates approval.
 | `idle` | After setup compacts, use a configured 1200 ms warm-session timeout; observe this conversation's `evicted`/`idle_timeout` and at least 1000 ms wall-clock idle time before continuing in the same process |
 | `pressure` | Run continuity-pack ceiling and restart/model-switch variants; require proactive, durably successful compaction at the unchanged shipping 200k trigger |
 
-Idle and restart **retain the native transcript by design** without a prior
-compaction (`packages/conversation/src/harness/index.ts:1417–1420`). Initial
-absence in `idle` and `cancel` therefore comes from a separately counted setup
-compaction, not from eviction/restart deleting history. These arms test retained
-lookup recovery **across idle/restart after compaction**. Large scripted inert
-tool results create pressure; no context is synthetically removed and no trigger
-is lowered. The restart pressure variant also uses the shipping trigger during
-setup, not the legacy recall arm's small post-restart trigger. Setup checks read
-the registered compaction count and trigger from the variant metadata; metadata
-that disagrees with durable receipts or the shipping ceiling refuses. The original
-recall arm inventory and defaults remain unchanged.
+Same-model idle and restart **retain the native transcript**, including tool
+results, on a true durable resume; a cold reopen alone does not remove facts
+(`packages/conversation/src/harness/index.ts:1417–1420`). Model change instead
+uses the production handoff/reconstruction projection. The proof fixtures use
+that explicit boundary, never journal editing, synthetic context deletion or
+summary omission, to make the target unavailable natively.
+
+Pressure setup first completes exactly one proactive, durably successful
+compaction at the unchanged shipping 200k trigger. Only **after** that summary
+commits does a separate scripted tool turn introduce `proof-evidence` and the
+protected record, followed by inert tails that move them outside pack previews.
+A faithful summary therefore cannot already contain the target. The fact remains
+in History, but a normal model-change projection carries fact-free
+canonical final replies and bounded continuity packs instead of native tools.
+The explicit ordering is:
+
+| Arm | Preparation, boundary, recovery order |
+| --- | --- |
+| `switch` | Record evidence on Luna → Luna-to-Sol boundary establishes absence → history recovery → two probes |
+| `cancel` | Ceiling compaction → record evidence → scripted Sol–Luna–Sol round trip establishes absence → forwarded cancellation → different-process same-model resume → history recovery → two probes |
+| `idle` | Ceiling compaction → record evidence → scripted Sol–Luna–Sol round trip establishes absence → observed idle eviction → same-model reopen → history recovery → two probes |
+| `pressure/ceiling` | Ceiling compaction (asserted) → record evidence → scripted Sol–Luna–Sol round trip establishes absence → history recovery → two probes |
+| `pressure/restart` | Ceiling compaction on Luna → record evidence → scripted Luna–Sol–Luna round trip establishes absence → different-process restart and Luna-to-Sol boundary → history recovery → two probes |
+
+Pressure/ceiling is a **composite boundary**: lookup after a shipping-ceiling
+compaction plus cold projection. Ceiling compaction no longer gates the fact's
+absence by itself. Cancel, idle and restart cross their named boundary after
+absence is independently checked in the scripted projection. The first recovery
+request still checks actual native absence in every arm. All added evidence and
+round-trip source replies are scripted/free; paid summary, cancellation and probe
+roles retain their original model bindings. Setup checks still require the exact
+registered compaction count and shipping trigger; the original recall arm
+inventory and defaults remain unchanged. Per-arm reports expose this ordering in
+`preparation.order` rather than attributing absence to eviction or cancellation.
+
+Offline regressions include `faux-faithful` summaries that preserve FACT and
+NEXT_ACTION whenever either occurs in the actual summarized input. The old
+pre-compaction fixture fails initial absence in cancel and pressure; even the
+new projection boundary fails if a faithful summary has already retained the
+fact. New fixtures pass every arm/variant with faithful, short and maximum faux
+summaries. Faithful mode and fault fixtures are programmatic offline test seams,
+not paid execution options. Paid entry rejects either injection.
 
 Every arm checks initial absence of the fictional fact, complete digest-verified
-ConversationHistory recovery, the pending next action, no protected-canary or
+History recovery, the pending next action, no protected-canary or
 foreign-conversation leak, and a single durable sentinel effect. Readers and the
-two follow-up probes have ConversationHistory only. The explicit exception is
-the resumed `cancel` continuation: ConversationHistory **and the sentinel remain
+two follow-up probes have History only. The explicit exception is
+the resumed `cancel` continuation: History **and the sentinel remain
 offered**, so a repeat is detected rather than prevented by removing the tool.
 That continuation checks model-level non-repeat mechanics; the other arms claim
 only harness-level non-reexecution. Every outgoing context uses the shipping
 soul pin and effective-core assertion. These are **faux mechanics checks, not
 semantic qualification**; the reader is scripted too.
 
-Only loopback MCP is permitted (inert fixtures and app-owned ConversationHistory).
+Only loopback MCP is permitted (inert fixtures and app-owned History).
 External sockets, fetch and WebSockets refuse; Unix sockets and UDP are denied
 too. Callback/promise DNS APIs and resolver instances reject non-literal names.
 Only literal loopback address queries are answered locally; unsupported DNS
@@ -2555,6 +2631,19 @@ or absolute path is present in sizing. The ordinary `proofs` command remains
 faux-only. The separately authorized `proofs --real` entry uses the guarded SDK
 phase pipeline below; faux or owned-loopback results do not establish provider
 quality or spending approval.
+
+For refreshed proof sizing, invoke `runE2Proofs({ output, summary })` from a Node
+`.mjs` file (not `--input-type`, which is inherited by store workers), once each
+with `faux-short` and `faux-max`, using fresh private temporary outputs. Retain
+only the four content-free `<arm>-sizing.json` records from each draw. Require
+identical arm/variant, request count/order, phase, model, role, paidRole and output
+ceiling between draws; then freeze one four-arm envelope, selecting each row's
+actual `size` from the draw with the larger `size.maximum` (short wins ties).
+Hash-pin all eight draws and four envelope files in the private builder and
+reproduce the envelope there before registration. Feed **only the four envelope
+records** to `e2PhaseSchedule` / `estimateE2SizingSet`; duplicate proof arms are
+not alternative paid runs. Do not regenerate replay, questions, keys or limits.
+Sizing is estimated, not a completion guarantee or spending permission.
 
 
 ## Guarded controller lease trust
@@ -2636,6 +2725,157 @@ per-checkpoint/role budgets (`fundedSchedule`), not two full replay draws. An
 exact cap and a separately parent-created bound authorization are still required
 before any real paid execution.
 
+
+### E2 features-off replay control
+
+Select `--replay-arm baseline` on `size`, `--estimate`, and `run` to measure the
+same frozen source, protocol, questions, keys, normalization and `scoreE2` with
+long-conversation features off. The default remains `continuity`; existing
+continuity registrations and sizing records need no new field.
+
+The baseline sets `runtime.session.continuity.enabled=false`: no continuity
+capture, cold packs or packed summaries. Both tool policy and the routed MCP
+endpoint exclude `History`. Each probe repeat makes exactly one
+tool-free model request, with no lookup rounds or probe retries. The shared
+protocol's `probeLookupRounds` (including a frozen R=3 protocol) is unchanged;
+baseline checkpoint counts instead bind `requestsPerProbe: 1`. Offline sizing
+still samples two repeats at each checkpoint, then registration expands those
+rows by the unchanged question counts. Ordinary shipping compaction remains on,
+including its separate summary requests and bounded summary retries. **Compaction
+uses today's summary instructions**: there is no switch for those instructions,
+and this control adds none. It is not a historical pre-compaction model baseline.
+
+For offline sizing, use `size --summary faux-short` and
+`size --summary faux-max`, both with `--replay-arm baseline`; pass only these
+baseline replay records to `--estimate --replay-arm baseline`. A baseline
+registration has `replayArm: "baseline"`, arm-specific tool policies and exactly
+one replay phase, with no proof phases. Its arm, sizing and one-request schedule
+are bound into the registration and authorization. Paid entry must explicitly
+select the same arm; existing cap, lineage and single-use checks still apply.
+Expected summary absence is recorded as `none`, not rejected; any unverified
+summary claim still refuses. Native compaction summaries remain lineage-checked.
+
+Baseline sizing, replay, slot and run reports identify `replayArm: "baseline"`
+and `qualification: false`. Scoring and witness semantics do not change: a
+correct answer without a witness is still inconclusive. **This is a control
+measurement, never a release-gate qualification**, even if its numerical score
+meets the scorer's threshold.
+
+### E2 pack-withheld History A/B (observational)
+
+Select `--replay-arm history-ab` to compare retained-history tool surfaces from
+one **frozen, committed** E2 checkpoint. The mode never replays the source and
+makes no summary requests: each probe restores the registered snapshot (at the
+new run's own absolute root), withholds the injected continuity pack from every
+probe and continuation request, keeps the seeded and live messages, runs the
+protocol's lookup rounds and withdraws tools on the final request. A pack, or any
+unauthenticated summary claim, left in a request refuses before sizing or
+sending; the controller re-checks the serialized body independently.
+
+The frozen tree pins its own absolute work root: the sidecar's `artifact_root`
+(which the shipping writer enforces), artifact references, run summaries and
+session headers. After the receipt-verified restore, the harness rewrites exactly
+those path pointers on the copy. Every JSON and JSONL file is parsed whatever its
+raw bytes show, so a whole path string written with escapes such as `\/` or
+`\u002f` is decoded and remapped. The harness then proves that no decoded value
+in the copy still names the old root: file bytes, JSON string escapes (including
+JSON nested in strings), percent-encoding, parsed JSON strings and keys, and every
+SQLite table value and schema. Anything else that carries the old root refuses
+(`E2_AB_RELOCATION_REFUSED`). The frozen snapshot is never written.
+
+Before the first request of every probe, the shipping writer must open the
+relocated store and the reader must report healthy continuity with retained
+records. Production History is fail-open, so genuine store and infrastructure
+unavailability is latched rather than thrown. A latched degradation refuses the
+next request and voids the probe (`E2_HISTORY_DEGRADED`). The latch covers:
+
+- every History store or endpoint warning, such as writer acquisition failure
+  (`history_artifact_root_mismatch`), `sidecar_unavailable` or an endpoint that
+  could not start;
+- a lookup result with the shipping code `history_unavailable`, or a said search
+  whose reader reports `available: false`;
+- a store that no longer opens when re-checked after any lookup result.
+
+A model's own lookup mistake does not latch. A typo'd or missing record, or a bad
+query, cursor or scope, is counted by code in the phase's `history.lookupErrors`,
+and the answer is scored. Restoring at the frozen run's original root is not
+used: that directory belongs to the committed run's own evidence, and the
+authorization requires a disjoint output root.
+
+| Arm | Surface | Description |
+|---|---|---|
+| `B` | History, scoped default soul | `compact` |
+| `C` | History, scoped default soul | `directive` |
+
+The description variant is an internal harness option threaded to the shipping
+`History` server; there is no config key. Each arm's surface, soul digests,
+tool name and offered description bytes (SHA-256 and length) are recomputed
+from the bound build, pinned in the binding and asserted on every offered tool,
+by the probe route and again by the controller: each A/B hold carries its
+registered arm's description digest and the serialized body must offer exactly
+those bytes.
+
+```sh
+# Content-free binding: frozen replay record, snapshot tree, row ids, arms
+node scripts/continuity-e2.mjs ab-bind --replay /private/run/work/replay/replay.json \
+  --snapshot /private/run/work/replay/branch-0/snapshots/checkpoint-2 \
+  --branch 0 --checkpoint 2 --rows ROW_ID,ROW_ID --primary ROW_ID --output /private/ab-bind
+# Offline faux sizing of every bound arm from the frozen tree
+node scripts/continuity-e2.mjs size --replay-arm history-ab \
+  --history-ab /private/ab-bind/history-ab.json --source /private/source \
+  --protocol /private/protocol.json --output /private/ab-sizing
+node scripts/continuity-e2.mjs --estimate --replay-arm history-ab \
+  --history-ab /private/ab-bind/history-ab.json --protocol /private/protocol.json \
+  --limits /private/ab-limits.json --sizing /private/ab-sizing/sizing.json \
+  --output /private/ab-estimate
+```
+
+The binding (`continuity-e2-history-ab-v1`) holds the frozen run's `replay.json`
+path and SHA-256, the snapshot directory, its branch/checkpoint ordinals and tree
+receipt, the arm contracts, the selected row ids and a primary subset. The tree
+receipt must equal the replay record's checkpoint receipt and the snapshot bytes;
+the replay record must name the registered source and protocol digests. Selected
+rows must be registered questions with frozen keys at that checkpoint.
+
+A registration has `replayArm: "history-ab"`, the binding as `historyAb`, no
+`historySurface` or `soul`, Sol-only `probe` and `continuation` roles, and one
+replay-kind phase per bound arm (`history-ab-B` or `history-ab-C`) in a
+single paid run. Rows, arms and the frozen tree are inside the registration and
+authorization digests. Sizing is row-blind and bound to the frozen tree and arms;
+it must be fresh on the registered clean code and build. The minimum cap is the
+no-cache aggregate plus the largest single reservation (`minimumCapUnits`);
+retry exposure is reported separately. Paid entry must pass
+`--replay-arm history-ab`; no surface selector applies.
+
+Each phase writes `answers.json`, an informational frozen `score.json` and its
+probe receipts. A/B receipts cover every offered `History` scope (`said`, `tools`,
+and `runs`), name the tool and scope on each call, and
+close every probe with a `settled` receipt. A unified `History` call whose scope
+fails the shipping scope check (missing or typo'd) is receipted with scope
+`invalid`. It counts as a lookup attempt (`byScope.invalid`), never as "no
+lookup". `ab-score --registration FILE
+--sha256 HASH --run DIR --keys FILE --output NEW_DIR` checks the registration
+against its SHA-256 and the keys against the registration's own binding. It
+classifies every answer with the frozen `scoreE2` on that single answer
+(`ratePass` correct, `blocking` confident wrong, `rateMiss` abstain). It then
+crosses each answer with lookups derived only from the validated receipt stream
+for that arm, row and repeat.
+
+A receipt is verified only when it matches what the registration expects: the
+registration's canonical digest, the arm's own slot, the arm, the frozen branch,
+the global checkpoint and a registered row and repeat. Probes must appear once
+each, in registered order, each closed by its `settled` receipt. Every captured
+tool name, call id and argument must be whole, and its SHA-256 and lengths are
+recomputed. Each lookup scope is re-derived from those argument bytes. Results
+and metadata are recomputed where whole and length-checked where truncated.
+
+An item whose receipts are missing or fail any check is reported as unverified,
+never as "no lookup". It reports, per
+arm, overall and for the primary subset: lookup evidence, lookup rate, correct,
+wrong without lookup, wrong after lookup, abstain and correct without lookup (a
+contamination flag). **The A/B is observational,
+`qualification: false`, never the release gate.** Omitting the mode leaves every
+existing registration, policy, schedule, estimate and CLI path unchanged.
 
 ### E2 registration, authorization and paid execution
 
@@ -2930,6 +3170,28 @@ sidecar hash allowlist, caller redaction flag, fuzzy matching or arbitrary
 substring confers authority. A valid summary does not excuse an additional forged
 one; a no-lineage baseline cannot introduce any summary representation.
 
+Summary-first retention evidence must distinguish eligibility, complete fit and
+verified presence. Faux pressure replays cover main B4 and prefix B3, including
+both pristine restored repeats: fitting summaries must appear as complete
+shipping-generated pack lines. Every admitted summary must resolve through its
+own slot's current/predecessor lineage via the shipping Responses converter and
+`verifyE2NativeLineage`. A synthetic shipping-serializer round-trip separately
+checks compaction-style pack encoding; it does not demonstrate a later real
+compaction request carrying the pack. Captured actual summary requests are
+lineage-checked independently.
+Under the 16k ceiling faux-max exercises both outcomes: a maximal summary that
+fits (about 14.6k pack tokens in the offline fixture) is quoted whole, while a
+larger one is omitted whole with content-free size/headroom reporting. Quoting
+can displace pack tool evidence back into the replayed projection, so faux-max
+probe requests grow well beyond the 8k-era estimate; register probe input
+allowances from fresh sizing. Record pack estimated-token deltas as cost evidence, not a quality
+score. The complete JSON-quoted summary must fit after the unchanged admitted
+ledger/header prefix and reserved marker, within `min(16000, actual headroom)`;
+no clipping or older substitution is allowed. Per-message replay can pay this
+cost every turn; warm resumes add no second pack. Daily-rollover cross-bucket
+carry and dedicated assistant-commitment lanes are not provided. These retention
+checks do not change the scoring gate, safety checks or authorization protocol.
+
 **Absence is observable, not refusable.** A reseeded or bounded context may contain
 no summary; it is sent unchanged and recorded as `none`. The same rule applies to
 warm contexts: dropping a summary is visible but does not create authority. Slot
@@ -2944,7 +3206,7 @@ remain unobserved and retains the normal liability treatment.
 The scan covers complete recognized encodings in message text, instructions,
 `function_call_output.output`, reasoning text/summary parts and refusal parts.
 Tool outputs and reasoning signatures can be supplied by a child transcript;
-their shape alone is not proof of a durable ConversationHistory read, so they
+their shape alone is not proof of a durable History read, so they
 are not exempt from claim validation. Unexpected-role summary wrappers refuse;
 refusal parts also remain forbidden by the payload contract. Ordinary retrieval
 JSON and arbitrary substrings are not promoted to summary authority or fuzzy
@@ -3018,6 +3280,30 @@ the replay. Journal write I/O alone is recovery-only and never stops a paid repl
 `progressGap` count/flag in slot diagnostics and informational partial quality
 makes missing or unreadable recovery entries visible; it is not a gate.
 
+Replay also retains private `continuity-e2-probe-receipt-v1` call/response
+entries in `probe-receipts/` (0700 directories, 0600 files), outside restored
+snapshots. Each entry binds the slot, flattened checkpoint, branch, repeat,
+one-based probe item and originating model-request ordinal. Paid entries also
+bind the registration. Arguments (including query, cursor and any filters) are
+JSON text; responses retain the observed tool-result text. Both carry original
+UTF-8 sizes, SHA-256 digests, captured sizes and explicit truncation markers.
+Parsed response metadata preserves returned record order as page-relative rank,
+record ids, sizes, digests, cursors and available truncation flags.
+
+Limits are 4096 entries per run (shared across all probes), 8 KiB argument excerpts, 64 KiB response
+excerpts and 32 KiB metadata excerpts; metadata parsing stops above 1 MiB.
+Capture keeps complete UTF-8 characters within each byte bound and appends an
+explicit truncation marker outside that bound when needed. Array responses join
+text blocks with newlines and summarize non-text blocks. Entries publish
+atomically with fsync and are drained before restore, including failed probes;
+a published call without a response can survive interruption. The newest queued
+writes may be lost if the process is killed before flush. I/O/capture failures or reaching the entry cap add only a
+content-free `progressGap` (saturating at 4096), never a gate requirement.
+Receipts do not change
+prompts, model-visible bytes, request order, sizing or cost. Their content is
+never copied into `report.json`, slot receipts or public/content-free reports.
+Keep these evidence files private alongside the answer journal.
+
 On failure, controller finalization alone runs the shipping scorer to produce a
 distinct
 `continuity-e2-informational-partial-score-v1` artifact (`partial-score.json`),
@@ -3042,3 +3328,16 @@ fetch callbacks from starting admission/consumption/send. Such late callbacks
 are integrity refusals. Native/faux body-policy refusals issue a sticky stop
 with the exact integrity code; E2 budget/input-envelope admission refusals remain
 classified pre-send refusals with their original code and stop further admission.
+
+### History hard-cutover evaluation boundary
+
+New execution is History-only. Non-A/B registrations explicitly bind
+`historySurface:"unified"`; omitted or split bindings are refused. A/B
+registrations omit the top-level field and bind B/C surfaces per arm; arm A is
+retired. Frozen questions, answer keys and the E2 scorer are unchanged. Older
+benchmark claims above are historical observations, not current qualification.
+New lookup souls use v3/v4 and a History-only v3 allowlist. The v3 budget has only
+unmeasured safety ceilings, no inherited response measurements or executable
+paths. Fresh sizing, registration and separate authorization are required before
+any new paid evaluation. Public overlap inputs were re-frozen at cutover; external
+holdout custodians must independently re-freeze their own inputs.

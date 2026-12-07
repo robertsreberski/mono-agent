@@ -1,0 +1,435 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { createConsoleHostUpdate, HostUpdateNotReady, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
+import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor } from "../service/update/host-update.js";
+import type { HostUpdateEnvironment } from "../service/update/host-update.js";
+import type { HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
+import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
+import type { FakeMetadataCalls, UpdateFixture } from "./fixtures/update-check-fixture.js";
+
+const fixtures: UpdateFixture[] = [];
+function fixture(): UpdateFixture {
+  const created = createUpdateFixture();
+  fixtures.push(created);
+  return created;
+}
+afterEach(() => {
+  for (const created of fixtures.splice(0)) created.cleanup();
+});
+
+function npmInstall(f: UpdateFixture): string {
+  const packageRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+  mkdirSync(join(packageRoot, "dist"), { recursive: true });
+  writeFileSync(join(packageRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: "0.27.1" })}\n`);
+  writeFileSync(join(packageRoot, "dist", "cli.js"), "");
+  return packageRoot;
+}
+
+const service = (patch: Partial<UpdateServiceEntry>): UpdateServiceEntry => ({
+  id: "svc_0000000000000001", kind: "agent", displayName: "atlas", ownership: "owned", ownershipEvidence: "loaded",
+  ownershipReason: "controlled by this install's CLI", loaded: true, needsRestart: false,
+  runningBuild: { state: "unknown", reason: "build_identity_unavailable" }, ...patch,
+});
+const running = (commit: string, sourceState: "clean" | "dirty" = "clean", version = "0.27.1") =>
+  ({ state: "known", version, commit, sourceState, matchesInstall: null, matchesTarget: null }) as const;
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+const checkout: InstallSummary = {
+  sourceKind: "existing-checkout", packageVersion: "0.27.1",
+  build: { state: "attested", commit: B, sourceState: "clean", completedAt: "2026-11-28T10:00:00.000Z" },
+};
+
+describe("running builds and rollout", () => {
+  it("compares by commit and source state, never treating dirty as clean", () => {
+    const target = { channel: "nightly" as const, ref: "main", commit: B };
+    expect(compareRunning(service({ runningBuild: running(B) }), checkout, target))
+      .toMatchObject({ needsRestart: false, runningBuild: { matchesInstall: true, matchesTarget: true } });
+    expect(compareRunning(service({ runningBuild: running(A) }), checkout, target))
+      .toMatchObject({ needsRestart: true, runningBuild: { matchesInstall: false, matchesTarget: false } });
+    expect(compareRunning(service({ runningBuild: running(B, "dirty") }), checkout, target))
+      .toMatchObject({ needsRestart: true, runningBuild: { matchesInstall: false, matchesTarget: false } });
+    // Managed elsewhere: shown, never marked for restart by this install.
+    expect(compareRunning(service({ ownership: "managed-elsewhere", runningBuild: running(A) }), checkout, target).needsRestart).toBe(false);
+    // Version-only comparison for npm installs and stable targets.
+    const npm: InstallSummary = { sourceKind: "npm-install", packageVersion: "0.28.0", build: { state: "not-applicable" } };
+    const stable = { channel: "stable" as const, ref: "v0.28.0", version: "0.28.0" };
+    expect(compareRunning(service({ runningBuild: { state: "known", version: "0.27.1", matchesInstall: null, matchesTarget: null } }), npm, stable))
+      .toMatchObject({ needsRestart: true, runningBuild: { matchesInstall: false, matchesTarget: false } });
+    expect(compareRunning(service({ runningBuild: { state: "known", version: "0.28.0", matchesInstall: null, matchesTarget: null } }), npm, stable))
+      .toMatchObject({ needsRestart: false, runningBuild: { matchesInstall: true, matchesTarget: true } });
+  });
+
+  it("never matches a source target or build on version-only evidence", () => {
+    const versionOnly = { state: "known", version: "0.27.1", matchesInstall: null, matchesTarget: null } as const;
+    const nightly = { channel: "nightly" as const, ref: "main", commit: B };
+    const stableAtTag = { channel: "stable" as const, ref: "v0.27.1", commit: B, version: "0.27.1" };
+    for (const target of [nightly, stableAtTag]) {
+      expect(compareRunning(service({ runningBuild: versionOnly }), checkout, target))
+        .toMatchObject({ needsRestart: false, runningBuild: { matchesInstall: null, matchesTarget: null } });
+    }
+    // Same commit without a recorded source state is not enough either; a different commit is a definite mismatch.
+    const noState = { state: "known", version: "0.27.1", commit: B, matchesInstall: null, matchesTarget: null } as const;
+    expect(compareRunning(service({ runningBuild: noState }), checkout, nightly).runningBuild).toMatchObject({ matchesInstall: null, matchesTarget: null });
+    const other = { ...noState, commit: A };
+    expect(compareRunning(service({ runningBuild: other }), checkout, nightly)).toMatchObject({
+      needsRestart: true, runningBuild: { matchesInstall: false, matchesTarget: false },
+    });
+    expect(rolloutFor(true, [compareRunning(service({ runningBuild: versionOnly }), checkout, nightly)]).restart.state).toBe("unknown");
+  });
+
+  it("distinguishes target not built, restart pending and on target", () => {
+    const target = { channel: "nightly" as const, ref: "main", commit: B };
+    const stale = compareRunning(service({ runningBuild: running(A) }), checkout, target);
+    const current = compareRunning(service({ id: "svc_2", runningBuild: running(B) }), checkout, target);
+    const unknown = service({ id: "svc_3" });
+    const elsewhere = compareRunning(service({ id: "svc_4", ownership: "managed-elsewhere", runningBuild: running(A) }), checkout, target);
+    expect(rolloutFor(false, [stale]).restart.state).toBe("target_not_built");
+    expect(rolloutFor(null, [stale]).restart.state).toBe("no_target");
+    expect(rolloutFor(true, [stale, current, elsewhere]).restart).toEqual({ state: "restart_pending", ownedRunning: 2, onTarget: 1, needsRestart: 1, unknown: 0 });
+    expect(rolloutFor(true, [current, unknown]).restart).toMatchObject({ state: "unknown", unknown: 1 });
+    expect(rolloutFor(true, [current, elsewhere]).restart).toMatchObject({ state: "on_target", ownedRunning: 1, onTarget: 1 });
+  });
+});
+
+describe("console host-update adapter", () => {
+  function timers() {
+    const scheduled: { readonly ms: number; readonly run: () => void }[] = [];
+    return { scheduled, setTimer: (run: () => void, ms: number) => { scheduled.push({ ms, run }); return { cancel: () => undefined }; } };
+  }
+  function deferred() {
+    const queue: (() => void)[] = [];
+    return { queue, defer: (callback: () => void) => { queue.push(callback); }, flush: () => { for (const run of queue.splice(0)) run(); } };
+  }
+  /** Spy on every git spawn and every launchctl print the adapter's environment makes. */
+  function spied(env: HostUpdateEnvironment) {
+    const spawns: string[] = [];
+    return {
+      spawns,
+      env: {
+        ...env,
+        platform: "darwin" as const,
+        git: async (args: readonly string[], options: Parameters<NonNullable<HostUpdateEnvironment["git"]>>[1]) => {
+          spawns.push(`git ${args[0] ?? ""}`);
+          return await env.git!(args, options);
+        },
+        launchctl: async (args: readonly string[]) => {
+          spawns.push(`launchctl ${args[0] ?? ""}`);
+          return { code: 113, stdout: "", stderr: "" };
+        },
+        inventory: { listDirectory: async () => ["com.mono-agent-web.plist"], webRecord: async () => undefined, traceSources: async () => [] },
+      },
+    };
+  }
+  const ready = (env: HostUpdateEnvironment) => async () => ({ kind: "ready" as const, env });
+  /** Create, start, and wait until the background initialization answered. */
+  async function started(options: Parameters<typeof createConsoleHostUpdate>[0]) {
+    const adapter = createConsoleHostUpdate(options);
+    adapter.start();
+    await expect.poll(async () => { try { await adapter.status(); return true; } catch { return false; } }).toBe(true);
+    return adapter;
+  }
+
+  it("reports an unrecorded or unverified controller as unsupported and never schedules", async () => {
+    for (const reason of ["controller_unrecorded", "controller_unverified"] as const) {
+      const clock = timers();
+      const adapter = await started({
+        environment: async () => ({ kind: "unsupported", reason }), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      });
+      adapter.start();
+      expect(await adapter.status()).toEqual({ state: "unsupported", reason });
+      expect(await adapter.check()).toEqual({ update: { state: "unsupported", reason }, checkError: null });
+      expect(clock.scheduled).toEqual([]);
+    }
+  });
+
+  it("serves cold and expired reads from memory with zero spawns in the request path", async () => {
+    const f = fixture();
+    const spy = spied(f.env({ packageRoot: npmInstall(f) }));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(spy.env), consoleProcess: { pid: 1, build: undefined }, clock: () => now, statusTtlMs: 1_000, defer: queue.defer,
+    });
+    // Built at adapter start.
+    const atStart = spy.spawns.length;
+    expect(atStart).toBeGreaterThan(0);
+    expect(await adapter.status()).toMatchObject({ state: "ready", status: { staleReason: "never_checked" } });
+    expect(spy.spawns.length).toBe(atStart);
+    // Expired: still answered from memory; one coalesced refresh is queued out of the request path.
+    now = 5_000;
+    await Promise.all([adapter.status(), adapter.status(), adapter.status()]);
+    expect(spy.spawns.length).toBe(atStart);
+    expect(queue.queue).toHaveLength(1);
+    queue.flush();
+    await expect.poll(() => spy.spawns.length).toBeGreaterThan(atStart);
+    adapter.stop();
+  });
+
+  it("never lets an older refresh replace a newer check result", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const real = await readHostUpdateStatus(env);
+    const withState = (staleReason: "never_checked" | null) => ({ ...real, status: { ...real.status, staleReason } });
+    const reads: ((value: ReturnType<typeof withState>) => void)[] = [];
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, clock: () => now, statusTtlMs: 1_000, defer: queue.defer,
+      engine: {
+        read: async () => reads.length === 0 ? (reads.push(() => undefined), withState("never_checked"))
+          : await new Promise((resolve) => { reads.push(resolve as never); }),
+        check: async () => ({ report: withState(null), error: null, errorDetail: null }),
+      },
+    });
+    now = 5_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => reads.length).toBe(2);
+    // The check starts after the (still pending) refresh and finishes first.
+    const checked = await adapter.check();
+    expect(checked.update).toMatchObject({ status: { staleReason: null } });
+    // The older refresh resolves late with older data: it must not replace the check's result.
+    reads[1]!(withState("never_checked"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await adapter.status()).toMatchObject({ status: { staleReason: null } });
+    adapter.stop();
+  });
+
+  it("single-flights manual and scheduled checks and reports in-flight state", async () => {
+    const f = fixture();
+    const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const env = f.env({ packageRoot: npmInstall(f), metadata: fakeMetadata({ latest: async () => { await gate; return "0.28.0"; }, notes: "n", calls }) });
+    const clock = timers();
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 0.5 });
+    const first = adapter.check();
+    const second = adapter.check();
+    expect(adapter.checking()).toBe(true);
+    release();
+    const [one, two] = await Promise.all([first, second]);
+    expect(calls.latest).toBe(1);
+    expect(one).toEqual(two);
+    expect(adapter.checking()).toBe(false);
+    expect(one.update).toMatchObject({ state: "ready", status: { availability: { state: "available" }, target: { version: "0.28.0" } } });
+    expect(JSON.stringify(one)).not.toContain(f.root);
+  });
+
+  it("schedules a check shortly after start and every 6 hours with jitter, gated by autoCheck", async () => {
+    const f = fixture();
+    const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
+    const env = f.env({ packageRoot: npmInstall(f), metadata: fakeMetadata({ latest: "0.28.0", notes: "n", calls }) });
+    const clock = timers();
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, random: () => 1 });
+    expect(await adapter.status()).toMatchObject({ state: "ready", status: { staleReason: "never_checked" } });
+    expect(calls.latest).toBe(0);
+    adapter.start();
+    adapter.start();
+    // About 2 minutes after start (±30 s), then every 6 hours ±30 minutes.
+    expect(clock.scheduled.map((entry) => entry.ms)).toEqual([2 * 60_000 + 30_000]);
+    clock.scheduled[0]!.run();
+    await expect.poll(() => clock.scheduled.length).toBe(2);
+    expect(calls.latest).toBe(1);
+    expect(clock.scheduled[1]!.ms).toBe(6 * 60 * 60_000 + 30 * 60_000);
+
+    await changeUpdatePolicy(env, { autoCheck: false });
+    const policy = JSON.parse(readFileSync(join(f.home, ".mono-agent", "updates", "policy.json"), "utf8")) as { autoCheck?: boolean };
+    expect(policy.autoCheck).toBe(false);
+    clock.scheduled[1]!.run();
+    await expect.poll(() => clock.scheduled.length).toBe(3);
+    expect(calls.latest).toBe(1);
+    expect((await adapter.check()).update).toMatchObject({ state: "ready", status: { autoCheck: false } });
+    expect(calls.latest).toBe(2);
+    adapter.stop();
+  });
+
+  it("a tick awaiting its gate never starts a check after stop, and stop aborts a running check", async () => {
+    const f = fixture();
+    const calls: FakeMetadataCalls = { latest: 0, notes: 0 };
+    let fetchStarted!: () => void;
+    const fetching = new Promise<void>((resolve) => { fetchStarted = resolve; });
+    const env = f.env({
+      packageRoot: npmInstall(f),
+      metadata: fakeMetadata({
+        latest: async () => { fetchStarted(); await new Promise((resolve) => setTimeout(resolve, 200)); return "0.28.0"; },
+        calls,
+      }),
+    });
+    const clock = timers();
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    adapter.start();
+    clock.scheduled[0]!.run();
+    adapter.stop();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls.latest).toBe(0);
+    expect(clock.scheduled).toHaveLength(1);
+
+    const second = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    const running = second.check();
+    await fetching;
+    second.stop();
+    await expect(running).rejects.toThrow();
+    // Nothing was published to the cache after stop.
+    expect((await readHostUpdateStatus(env)).status.staleReason).toBe("never_checked");
+  });
+
+  it("a failing scheduled check only marks the cached result stale", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    let latest: unknown = "0.28.0";
+    const env = f.env({ packageRoot, metadata: fakeMetadata({ latest: async () => { if (latest === undefined) throw new Error("offline"); return latest; }, notes: "n" }) });
+    const clock = timers();
+    const adapter = await started({ environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    await adapter.check();
+    latest = undefined;
+    adapter.start();
+    clock.scheduled[0]!.run();
+    await expect.poll(() => clock.scheduled.length).toBe(2);
+    expect(await adapter.status()).toMatchObject({
+      state: "ready",
+      status: { stale: true, staleReason: "check_failed", target: { version: "0.28.0" }, error: { code: "registry_failed", message: "The npm registry could not be read." } },
+    });
+  });
+
+  it("answers not-ready until the background start finishes and retries a failed first attempt", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const clock = timers();
+    let resolveFirst!: (value: { kind: "retry" }) => void;
+    const attempts: number[] = [];
+    const adapter = createConsoleHostUpdate({
+      consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer, retryDelaysMs: [1_000, 5_000],
+      environment: async () => {
+        attempts.push(attempts.length);
+        if (attempts.length === 1) return await new Promise((resolve) => { resolveFirst = resolve; });
+        if (attempts.length === 2) throw new Error("launchctl timed out");
+        return { kind: "ready", env };
+      },
+    });
+    // Construction did no I/O; nothing runs before start().
+    expect(attempts).toEqual([]);
+    adapter.start();
+    await expect(adapter.status()).rejects.toBeInstanceOf(HostUpdateNotReady);
+    await expect(adapter.check()).rejects.toBeInstanceOf(HostUpdateNotReady);
+    resolveFirst({ kind: "retry" });
+    await expect.poll(() => clock.scheduled.length).toBe(1);
+    expect(clock.scheduled[0]!.ms).toBe(1_000);
+    clock.scheduled[0]!.run();
+    await expect.poll(() => clock.scheduled.length).toBe(2);
+    expect(clock.scheduled[1]!.ms).toBe(5_000);
+    clock.scheduled[1]!.run();
+    await expect.poll(async () => { try { return (await adapter.status()).state; } catch { return "loading"; } }).toBe("ready");
+    expect(attempts).toHaveLength(3);
+    // The check schedule starts only after the first snapshot.
+    expect(clock.scheduled).toHaveLength(3);
+    adapter.stop();
+  });
+
+  it("keeps a definite mismatch unsupported without retrying", async () => {
+    const clock = timers();
+    let calls = 0;
+    const adapter = createConsoleHostUpdate({
+      consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      environment: async () => { calls += 1; return { kind: "unsupported", reason: "controller_unverified" }; },
+    });
+    adapter.start();
+    await expect.poll(async () => { try { return (await adapter.status()).state; } catch { return "loading"; } }).toBe("unsupported");
+    expect(calls).toBe(1);
+    expect(clock.scheduled).toEqual([]);
+  });
+
+  it("gives a manual check its own run instead of joining a scheduled run that skips", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    let releaseScheduled!: () => void;
+    const scheduledGate = new Promise<void>((resolve) => { releaseScheduled = resolve; });
+    const triggers: string[] = [];
+    const real = await readHostUpdateStatus(env);
+    const clock = timers();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      engine: {
+        read: async () => real,
+        check: async (_env, options) => {
+          triggers.push(options?.trigger ?? "manual");
+          if (options?.trigger === "scheduled") {
+            await scheduledGate;
+            return { report: real, error: null, errorDetail: null, skipped: "auto_check_disabled" as const };
+          }
+          return { report: real, error: { code: "fetch_failed", message: "m", at: "2026-11-28T10:00:00.000Z" }, errorDetail: null };
+        },
+      },
+    });
+    clock.scheduled[0]!.run();
+    await expect.poll(() => triggers).toEqual(["scheduled"]);
+    expect(adapter.checking()).toBe(true);
+    // The manual caller gets a manual run (here its own failure), never the scheduled run's skip.
+    const manual = await adapter.check();
+    expect(triggers).toEqual(["scheduled", "manual"]);
+    expect(manual.checkError?.code).toBe("fetch_failed");
+    releaseScheduled();
+    adapter.stop();
+  });
+
+  it("never lets an earlier check's late report replace a later check's snapshot", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const real = await readHostUpdateStatus(env);
+    const report = (channel: "stable" | "nightly") => ({ ...real, status: { ...real.status, channel } });
+    let releaseScheduled!: () => void;
+    const scheduledGate = new Promise<void>((resolve) => { releaseScheduled = resolve; });
+    const clock = timers();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer,
+      engine: {
+        read: async () => report("stable"),
+        check: async (_env, options) => {
+          if (options?.trigger === "scheduled") {
+            // Stalls after its own work, then reports the old channel.
+            await scheduledGate;
+            return { report: report("nightly"), error: null, errorDetail: null };
+          }
+          return { report: report("stable"), error: null, errorDetail: null };
+        },
+      },
+    });
+    clock.scheduled[0]!.run();
+    await expect.poll(() => adapter.checking()).toBe(true);
+    const manual = await adapter.check();
+    expect(manual.update).toMatchObject({ status: { channel: "stable" } });
+    releaseScheduled();
+    await expect.poll(() => adapter.checking()).toBe(false);
+    expect(await adapter.status()).toMatchObject({ status: { channel: "stable" } });
+    adapter.stop();
+  });
+
+  it("maps every nested level through an explicit allowlist", () => {
+    const extra = { leaked: "/home/example/secret" };
+    const status = {
+      schema: "mono-agent.host-update-status.v1", generatedAt: "2026-11-28T10:00:00.000Z", ...extra,
+      channel: "nightly", channelSource: "default", enrollment: "default",
+      install: { sourceKind: "existing-checkout", packageVersion: "0.27.1", ...extra,
+        build: { state: "attested", commit: B, sourceState: "clean", completedAt: "2026-11-28T10:00:00.000Z", ...extra } },
+      target: { channel: "nightly", ref: "main", commit: A, ...extra },
+      relation: "behind",
+      availability: { state: "available", ...extra },
+      changes: { kind: "commits", from: B, to: A, total: 1, truncated: false, ...extra, commits: [{ commit: A, subject: "feat: x", ...extra }] },
+      rollout: { targetBuilt: false, ...extra, restart: { state: "target_not_built", ownedRunning: 1, onTarget: 0, needsRestart: 1, unknown: 0, ...extra } },
+      inventory: "launchd",
+      services: [{ ...service({ runningBuild: { ...running(B), ...extra } as never }), ...extra }],
+      lastCheckedAt: null, lastAttemptAt: null, stale: false, staleReason: null,
+      error: { code: "fetch_failed", message: "m", at: "2026-11-28T10:00:00.000Z", ...extra },
+      autoCheck: true, allowConsoleApply: false,
+      apply: { available: false, ...extra, reasons: [{ code: "apply_unavailable", message: "m", ...extra }] },
+    } as unknown as HostUpdateStatus;
+    const mapped = toWebHostUpdateStatus(status);
+    expect(JSON.stringify(mapped)).not.toContain("leaked");
+    expect(JSON.stringify(mapped)).not.toContain("schema");
+    const notes = toWebHostUpdateStatus({ ...status, changes: { kind: "release-notes", version: "0.28.0", source: "github-release", text: "t", truncated: false, ...extra } } as never);
+    const unavailable = toWebHostUpdateStatus({ ...status, changes: { kind: "unavailable", code: "not_offered", reason: "r", ...extra },
+      availability: { state: "not-available", reason: "diverged", message: "m", ...extra } } as never);
+    for (const value of [notes, unavailable]) expect(JSON.stringify(value)).not.toContain("leaked");
+  });
+});

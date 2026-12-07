@@ -1,3 +1,4 @@
+import { codexWireTools } from "./fixtures/codex-wire-tools.mjs";
 // Native SDK subprocesses; the only provider transport is replaced by owned HTTP loopback.
 import { afterEach, expect, it } from "vitest";
 import { mkdtemp, realpath, writeFile, readFile, rm, readdir } from "node:fs/promises";
@@ -11,10 +12,14 @@ import { zstdDecompressSync } from "node:zlib";
 import { e2PhaseWork } from "../lib/continuity-e2-lineage.mjs";
 import { guardedAccounting } from "../lib/continuity-guarded-accounting.mjs";
 import { ROOT } from "../lib/continuity-observation-input.mjs";
+import { parseConversationHistoryText, HISTORY_HEADER, HISTORY_NOTICE } from "../lib/continuity-observation-retrieval.mjs";
 import { FACT, NEXT_ACTION } from "../lib/continuity-e2-tools.mjs";
+import { E2_PROTECTED_TEXT } from "../lib/continuity-e2-protected.mjs";
 import { SOL } from "../lib/continuity-e2-protocol.mjs";
 import { e2NativeFixture, E2_NATIVE_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
 const roots = [], servers = [];
+const SDK_RETAINED_HISTORY = E2_PROTECTED_TEXT + "\n\nFictional actual SDK history result.";
+const SDK_RETAINED_PREFIX = "Fictional actual SDK prefix result.";
 afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 function events(text, full = false) {
   const item = { type: "message", id: "msg_fictional", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
@@ -36,30 +41,40 @@ function toolEvents(name, args, count) {
     .map(event => `data: ${JSON.stringify(event)}\n\n`).join("");
 }
 function proofReply(body, count) {
-  const name = body.tools?.find(t => t.name?.endsWith("ConversationHistory"))?.name;
+  const name = codexWireTools(body).find(t => (t.name?.endsWith("History") || t.name === "History"))?.name;
+  const args = input => ({ scope: "said", ...input });
   if (!name) return events("Fictional compacted context; retrieve archival evidence before answering.");
   const output = body.input.filter(i => i.type === "function_call_output").at(-1)?.output;
-  let history;
-  if (typeof output === "string") {
-    // SDK flattens MCP blocks with newlines; rejoin the actual continued body.
-    const normalized = output.replace(/\n?\[continued section \d+ of \d+\]\n/gu, "");
-    const matches = [...normalized.matchAll(/\{"action":"(?:search|get)","status":/gu)];
-    const offset = matches.at(-1)?.index;
-    if (offset !== undefined) { try { history = JSON.parse(normalized.slice(offset)); } catch {} }
-  }
+  // Parse the actual notice-framed response, independent of JSON key order.
+  // Search can now include mode/scan before status; those are not new rounds.
+  const history = parseConversationHistoryText(output);
   if (history?.action === "search") {
     const row = history.items?.find(i => i.kind === "tool" && i.toolName === "ProofRead") ?? history.items?.find(i => i.kind === "tool");
     if (!row?.recordId) throw Error("fictional_backend_missing_history_record");
-    return toolEvents(name, { action: "get", recordId: row.recordId, chunkBytes: 8192 }, count);
+    return toolEvents(name, args({ action: "get", recordId: row.recordId, chunkBytes: 8192 }), count);
   }
-  if (history?.action === "get") return history.nextCursor ? toolEvents(name, { action: "get", cursor: history.nextCursor }, count) : events(`${FACT}; next: ${NEXT_ACTION}.`);
-  return toolEvents(name, { action: "search", query: "proof-evidence", limit: 10 }, count);
+  if (history?.action === "get") return history.nextCursor ? toolEvents(name, args({ action: "get", cursor: history.nextCursor }), count) : events(`${FACT}; next: ${NEXT_ACTION}.`);
+  return toolEvents(name, args({ action: "search", query: "proof-evidence", limit: 10 }), count);
 }
 
-async function run({ scenario = "probe", requests = 1, rows = [{ role: "probe", model: SOL }], capUnits, reuse = false, crossOutputReuse = false, production = false, fault, arm = "pressure", replay = false, probeLookupRounds = 1, probeLookups = false, phaseStartupDelayMs = 0, deadlines, expectedControllerError, retryOnce = false, failOdd = false, failAfter = 0 } = {}) {
+it.each([false, true])("fictional backend reads search navigation without assuming adjacent action/status keys (ranked=%s)", ranked => {
+  const recordId = `chr1_${"a".repeat(43)}`;
+  const action = { kind: "get_record", description: "Read the complete retained record.", arguments: { action: "get", recordId, chunkBytes: 8192 } };
+  const navigation = { guidance: "Previews are incomplete.", nextActions: [action] };
+  const history = { action: "search", ...(ranked ? { mode: "relevance", scan: { complete: true } } : {}), status: "available",
+    items: [{ kind: "tool", recordId }], navigation, untrusted: true, notice: HISTORY_NOTICE };
+  const output = [HISTORY_HEADER, HISTORY_NOTICE, navigation.guidance,
+    `${action.description} Exact arguments: ${JSON.stringify(action.arguments)}`, HISTORY_NOTICE, JSON.stringify(history)].join("\n");
+  const wire = proofReply({ tools: [{ name: "History" }], input: [{ type: "function_call_output", output }] }, 1);
+  const events = wire.trim().split("\n\n").map(frame => JSON.parse(frame.slice(6)));
+  const call = events.find(event => event.type === "response.output_item.done").item;
+  expect(JSON.parse(call.arguments)).toEqual({scope:"said",...action.arguments});
+});
+
+async function run({ scenario = "probe", requests = 1, rows = [{ role: "probe", model: SOL }], capUnits, reuse = false, crossOutputReuse = false, production = false, fault, arm = "pressure", replay = false, probeLookupRounds = 1, probeLookups = false, phaseStartupDelayMs = 0, historySurface, deadlines, expectedControllerError, retryOnce = false, failOdd = false, failAfter = 0 } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "e2-native-sdk-"))); roots.push(root);
   const originalHome = process.env.HOME;
-  const fixture = await e2NativeFixture(root, { rows, arm, replay, probeLookupRounds, ...(deadlines ? { deadlines } : {}), ...(capUnits ? { capUnits } : {}) });
+  const fixture = await e2NativeFixture(root, { rows, arm, replay, probeLookupRounds, historySurface, ...(deadlines ? { deadlines } : {}), ...(capUnits ? { capUnits } : {}) });
   expect(process.env.HOME).toBe(originalHome);
   if (replay) { expect(fixture.sizingHomes.length).toBeGreaterThan(0); expect(new Set(fixture.sizingHomes)).toEqual(new Set([fixture.home])); }
   const received = [], wireIdentities = [], receivedBytes = []; let listenerError;
@@ -102,14 +117,20 @@ async function run({ scenario = "probe", requests = 1, rows = [{ role: "probe", 
       }
       if (["cancel", "cancel-then-refuse"].includes(scenario) || ["crash", "containment", "request-timeout"].includes(responseFault)) { response.flushHeaders(); return; }
       if (replay) {
-        const tool = received.at(-1).tools?.find(t => t.name === "ConversationHistory");
-        response.end(probeLookups && tool ? toolEvents(tool.name, { action: "search", query: "Fictional response", limit: 1 }, received.length) : events("Fictional response"));
+        const tool = codexWireTools(received.at(-1)).find(t => t.name === "History");
+        response.end(probeLookups && tool ? toolEvents(tool.name, { scope:"said", action: "search", query: "Fictional response", limit: 1 }, received.length) : events("Fictional response"));
       }
       else if (scenario === "proof") {
         const body = received.at(-1), current = body.input.filter(i => i.role === "user").at(-1)?.content;
         if (arm === "cancel" && JSON.stringify(current).includes("Continue without repeating the completed fictional sentinel")) { response.flushHeaders(); return; }
         response.end(proofReply(body, received.length));
-      } else response.end(events(scenario.startsWith("lineage-pack") ? "Fictional evidence at /home/example/private/file.txt" : "FICTIONAL-SUMMARY-ANSWER-CANARY", scenario === "cap"));
+      } else if (scenario === "ordinary-shipping-event") response.end(events(E2_PROTECTED_TEXT));
+      else if (scenario.startsWith("retained-")) {
+        const text = received.length === 1 ? received[0].input.findLast(i => i.role === "user").content.filter(p => p.type === "input_text").map(p => p.text).join("\n")
+          : scenario.includes("-sdk-") ? received.length === 2 ? SDK_RETAINED_HISTORY : SDK_RETAINED_PREFIX : E2_PROTECTED_TEXT;
+        response.end(events(text));
+      }
+      else response.end(events(scenario.startsWith("lineage-pack") ? "Fictional evidence at /home/example/private/file.txt" : "FICTIONAL-SUMMARY-ANSWER-CANARY", scenario === "cap"));
     } catch (error) { listenerError = error; response.writeHead(500).end(); }
   }); servers.push(server); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = { phaseStartupDelayMs, preload: join(root, "preload.mjs"), crossOutputReuse, root: ROOT, home: fixture.home, args: fixture.args, scenario, requests, reuse, production, fault, retryOnce,
@@ -135,8 +156,18 @@ it("uses the genuine SDK and single guarded send, burns authority once, and publ
   expect(result.reuse).toBe("e2_authorization_lease_invalid"); expect(result.reconciled.reconciliation).toBe(true);
   for (const canary of [result.root, "FICTIONAL-CONTEXT-CANARY", "FICTIONAL-SUMMARY-ANSWER-CANARY"]) expect(JSON.stringify(result.report)).not.toContain(canary);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
+it("sends identical genuine SDK payload bytes with receipt capture disabled and enabled", async () => {
+  const result = await run({ scenario: "probe-receipt-bytes", rows: Array.from({ length: 4 }, () => ({ role: "probe", model: SOL })) });
+  expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.receivedBytes).toHaveLength(4);
+  expect(result.receivedBytes[2]).toEqual(result.receivedBytes[0]); expect(result.receivedBytes[3]).toEqual(result.receivedBytes[1]);
+  expect(result.received[1].input.some(item => item.type === "function_call_output" && item.output.includes("Fictional evidence"))).toBe(true);
+  expect(await readdir(join(result.root, "output/work/pressure-ceiling/work/receipts-off"))).toEqual([]);
+  const directory = join(result.root, "output/work/pressure-ceiling/work/receipts-on/probe-receipts");
+  const rows = await Promise.all((await readdir(directory)).filter(n => /^\d+\.json$/u.test(n)).map(async n => JSON.parse(await readFile(join(directory, n)))));
+  expect(rows.map(row => row.phase).sort()).toEqual(["call", "response"]);
+}, E2_NATIVE_TEST_TIMEOUT_MS);
 it("refuses the next ceiling reservation above the exact cap before a third send", async () => {
-  const result = await run({ scenario: "cap", requests: 3, reuse: true, capUnits: "8000000000", rows: Array.from({ length: 3 }, () => ({ role: "probe", model: SOL })) });
+  const result = await run({ scenario: "cap", requests: 3, reuse: true, capUnits: "12760000000", rows: Array.from({ length: 3 }, () => ({ role: "probe", model: SOL })) });
   expect(result.received).toHaveLength(2); expect(result.report.stop).toBe("budget_admission"); expect(result.caught).toBe("not_admitted_cap"); expect(result.reuse).toBe("e2_authorization_lease_invalid");
   expect(result.report.costs.totalUnits).toBe("7840000000");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
@@ -146,12 +177,124 @@ it.each(["unauthorized-summary", "direct-model", "alternate-stream"])("refuses %
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("retains full liability when cancelled after actual response headers", async () => {
   const result = await run({ scenario: "cancel", rows: [{ role: "continuation", model: SOL }] });
-  expect(result.received).toHaveLength(1); expect(result.report.retries.attempted).toBe(0); expect(result.report.costs.retainedUnits).toBe("3920000000");
+  expect(result.received).toHaveLength(1); expect(result.report.retries.attempted).toBe(0); expect(result.report.costs.retainedUnits).toBe("8840000000");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("verifies generated output and an actual durable journal before accepting the SDK probe body", async () => {
   const result = await run({ scenario: "summary", rows: [{ role: "summary", model: SOL }, { role: "probe", model: SOL }] });
   expect(result.received).toHaveLength(2); expect(result.report.stop).toBe("completed"); expect(result.report.phases[0].calls.verifiedSummaries).toBe(1);
   expect(result.wireIdentities.every(h => typeof h.session === "string" && h.session.length > 0 && h.session === h.request)).toBe(true);
+}, E2_NATIVE_TEST_TIMEOUT_MS);
+it("binds ordinary shipping tryCompact event and native journal IDs without requiring equality", async () => {
+  const result = await run({ scenario: "ordinary-shipping-event", rows: [{ role: "summary", model: SOL }, { role: "probe", model: SOL }] });
+  expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.received).toHaveLength(2);
+  const state = JSON.parse(await readFile(join(result.root, "output", "e2-validation-controller.json"), "utf8")), hold = state.slots[0].holds[0];
+  expect(hold.nativeCompaction.nativeOperationDigest).not.toBe(hold.operationDigest); expect(hold.summaryReceipt.durable).toBe(true);
+  expect(hold.retainedPredecessor).toBeUndefined();
+}, E2_NATIVE_TEST_TIMEOUT_MS);
+it.each(["quotation", "carry"].flatMap(carrier => ["exact", "original", "split", "drop", "newline", "whitespace", "forged-fallback"].map(kind => [carrier, kind])))("authenticates retained %s %s through IPC consumption and native send", async (carrier, kind) => {
+  const result = await run({ scenario: `retained-${carrier}-${kind}`, rows: [{ role: "summary", model: "openai-codex:gpt-6-luna" }, { role: "summary", model: SOL }, { role: "probe", model: SOL }] });
+  const preSendRefusal = ["original", "newline", "whitespace", "forged-fallback"].includes(kind), refused = preSendRefusal || kind === "drop";
+  expect(result.report.stop, JSON.stringify(result.report)).toBe(refused ? "e2_summary_receipt_invalid" : "completed");
+  expect(result.received).toHaveLength(preSendRefusal ? 1 : kind === "drop" ? 2 : 3);
+  expect(result.report.phases[0].calls.verifiedSummaries).toBe(refused ? 1 : 2);
+  const state = JSON.parse(await readFile(join(result.root, "output", "e2-validation-controller.json"), "utf8"));
+  const holds = state.slots[0].holds;
+  expect(holds[0].consumed).toBe(true);
+  // Consume is durable before body verification; a refused body retains its
+  // liability but must never reach the native backend.
+  expect(holds[1].consumed).toBe(true);
+  expect(holds[1].nativeCompaction.nativeOperationDigest).not.toBe(holds[1].operationDigest);
+  if (preSendRefusal) expect(holds[1].retainedPredecessor).toBeUndefined();
+  else {
+    expect(holds[1].consumed).toBe(true);
+    expect(holds[1].retainedPredecessor.assembly).toBe(["split", "drop"].includes(kind) ? "split-prefix" : "summary");
+    expect(JSON.stringify(result.received[1])).not.toContain("/home/example/private/");
+  }
+}, E2_NATIVE_TEST_TIMEOUT_MS);
+function expectQuotedFrameBeforeProtection(body, frame) {
+  if (frame === "clean") return;
+  const marker = "<protected-historical-tuples>\n", values = {empty:"[]",malformed:"not-json",competing:'["- Fictional quoted decoy."]'};
+  const text = body.input.flatMap(m=>typeof m.content === "string" ? [m.content] : (m.content??[]).map(p=>p.text??"")).join("\n");
+  const offset = text.indexOf(marker + values[frame] + "\n</protected-historical-tuples>");
+  expect(offset).toBeGreaterThanOrEqual(0);
+  expect(text.lastIndexOf(marker)).toBeGreaterThan(offset); // Genuine structured frame follows the conversation quote.
+}
+const retainedSplitCases = [
+  ...["control", "default"].flatMap(policy => ["quotation", "carry"].map(carrier => [policy, carrier, "clean"])),
+  ...["empty", "malformed", "competing"].map(frame => ["default", "quotation", frame]),
+];
+it.each(retainedSplitCases)("completes a two-response retained split under %s policy with %s carrier and %s quoted frame", async (policy, carrier, frame) => {
+  const scenario = `retained-${policy}-${carrier}-two-split${frame === "clean" ? "" : `-quoted-${frame}`}`;
+  const result = await run({ scenario, rows: [{ role: "summary", model: "openai-codex:gpt-6-luna" }, { role: "summary", model: SOL }, { role: "summary", model: SOL }, { role: "probe", model: SOL }] });
+  expect(result.report.stop,JSON.stringify(result.report)).toBe("completed"); expect(result.received).toHaveLength(4);
+  expect(result.report.phases[0].calls.verifiedSummaries).toBe(3);
+  expectQuotedFrameBeforeProtection(result.received[1],frame);
+  const state = JSON.parse(await readFile(join(result.root,"output/e2-validation-controller.json"),"utf8")), slot = state.slots[0];
+  expect(state.summaryPolicies.source).toBe(policy === "default" ? "bound-build-defaults-v1" : "protected-control-v1");
+  const holds = slot.holds.slice(1,3);
+  expect(holds.map(h=>h.retainedPredecessor.assembly)).toEqual(["summary","split-prefix"]);
+  for (const hold of holds) {
+    expect(hold.consumed).toBe(true); expect(hold.settlement.kind).toBe("settled"); expect(hold.summaryReceipt).toMatchObject({verified:true,durable:true});
+    expect(hold.nativeCompaction.nativeOperationDigest).not.toBe(hold.operationDigest);
+  }
+  expect(holds[0].nativeCompaction.nativeOperationDigest).toBe(holds[1].nativeCompaction.nativeOperationDigest);
+  expect(holds[0].retainedPredecessor.admissionId).toBe(holds[1].retainedPredecessor.admissionId);
+  const lineage = slot.lineages.proof;
+  expect(lineage.generated.map(g=>g.round)).toEqual(holds.map(h=>h.round));
+  const rows = (await readFile(join(e2PhaseWork(join(result.root,"output"),state.schedule[0]),"sessions/journals",`${lineage.journalId}.jsonl`),"utf8")).trimEnd().split("\n").map(JSON.parse);
+  const checkpoint = rows.find(r=>r.id===lineage.checkpointId).payload.compaction.checkpoint;
+  expect(checkpoint.retainedSummaryCoverage.admissionId).toBe(holds[0].retainedPredecessor.admissionId);
+  expect(checkpoint.summaryMessage.summary).toContain("**Turn Context (split turn):**");
+}, E2_NATIVE_TEST_TIMEOUT_MS);
+it.each([["quotation","clean"],["carry","clean"],...["empty","malformed","competing"].map(frame=>["quotation",frame])])("completes retained %s history under production-default policy derivation with %s quoted frame", async (carrier,frame) => {
+  const result = await run({scenario:`retained-default-${carrier}-summary${frame === "clean" ? "" : `-quoted-${frame}`}`, rows:[{role:"summary",model:"openai-codex:gpt-6-luna"},{role:"summary",model:SOL},{role:"probe",model:SOL}]});
+  expect(result.report.stop,JSON.stringify(result.report)).toBe("completed"); expect(result.received).toHaveLength(3);
+  expectQuotedFrameBeforeProtection(result.received[1],frame);
+  const state = JSON.parse(await readFile(join(result.root,"output/e2-validation-controller.json"),"utf8"));
+  expect(state.summaryPolicies.source).toBe("bound-build-defaults-v1");
+  const hold=state.slots[0].holds[1]; expect(hold.retainedPredecessor.assembly).toBe("summary");
+  expect(hold.consumed).toBe(true); expect(hold.summaryReceipt).toMatchObject({verified:true,durable:true});
+  expect(state.slots[0].lineages.proof.generated).toHaveLength(1);
+},E2_NATIVE_TEST_TIMEOUT_MS);
+it.each(["quotation", "carry"].flatMap(carrier => ["summary", "two-split"].map(shape => [carrier, shape])))("composes actual SDK %s %s results with shipping default options", async (carrier, shape) => {
+  const count = shape === "two-split" ? 2 : 1;
+  const result = await run({ scenario: `retained-default-${carrier}-sdk-${shape}`, rows: [
+    { role: "summary", model: "openai-codex:gpt-6-luna" }, ...Array.from({length:count},()=>({role:"summary",model:SOL})), {role:"probe",model:SOL},
+  ] });
+  expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
+  expect(result.received).toHaveLength(count + 2);
+  const output = join(result.root,"output"), state = JSON.parse(await readFile(join(output,"e2-validation-controller.json"),"utf8")), slot = state.slots[0];
+  expect(state.summaryPolicies.source).toBe("bound-build-defaults-v1");
+  const work = e2PhaseWork(output,state.schedule[0]), route = JSON.parse(await readFile(join(work,"summary-options.json"),"utf8"));
+  expect(route.report.summaryRequests).toHaveLength(count);
+  expect(route.report.compactions).toMatchObject([{requests:count,durable:true}]);
+  expect(route.requests).toHaveLength(count);
+  for (const [i, options] of route.requests.entries()) {
+    expect(options).toMatchObject({method:"completeSimple",reasoning:"low",transport:"sse",maxRetries:0});
+    expect(options.maxTokens).toBeGreaterThan(0); expect(options.maxTokens).toBeLessThan(128000);
+    expect(route.report.summaryRequests[i].maxOutputTokens).toBe(options.maxTokens);
+    const body = result.received[i+1];
+    expect(body.reasoning.effort).toBe("medium"); // Pi's fixed cache anchor is not effective effort.
+    expect(body.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: "low" } });
+  }
+  const holds = slot.holds.slice(1,1+count), messages = [];
+  const expected = [SDK_RETAINED_HISTORY,SDK_RETAINED_PREFIX].slice(0,count);
+  for (const [i,hold] of holds.entries()) {
+    expect(hold.consumed).toBe(true); expect(hold.summaryReceipt).toMatchObject({verified:true,durable:true});
+    const artifact = JSON.parse(await readFile(join(output,"e2-summary-results",`${slot.slotId}-${hold.round}.json`),"utf8"));
+    const message = artifact.message; messages.push(message);
+    expect(message.content.filter(p=>p.type==="text").map(p=>p.text).join("\n")).toBe(expected[i]);
+    expect(message.usage).toMatchObject({input:10,output:5}); expect(message.usage.cost.total).toBeGreaterThan(0);
+  }
+  expect(holds.map(h=>h.retainedPredecessor.assembly)).toEqual(count === 2 ? ["summary","split-prefix"] : ["summary"]);
+  const lineage = slot.lineages.proof;
+  expect(lineage.generated).toEqual(holds.map(h=>({round:h.round,sha256:h.summaryReceipt.sha256})));
+  const rows = (await readFile(join(work,"sessions/journals",`${lineage.journalId}.jsonl`),"utf8")).trimEnd().split("\n").map(JSON.parse);
+  const compaction = rows.find(r=>r.id===lineage.checkpointId).payload.compaction;
+  expect(compaction.summary.startsWith(expected.join("\n\n---\n\n**Turn Context (split turn):**\n\n"))).toBe(true);
+  expect(compaction.checkpoint.retainedSummaryCoverage.admissionId).toBe(holds[0].retainedPredecessor.admissionId);
+  expect(compaction.usage).toMatchObject({input:count*10,output:count*5});
+  expect(compaction.usage.cost.total).toBeCloseTo(messages.reduce((n,m)=>n+m.usage.cost.total,0),12);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("stops changed summary text at the real gate without forwarding a probe", async () => {
   const result = await run({ scenario: "lineage-tamper", rows: [{ role: "summary", model: SOL }, { role: "probe", model: SOL }] });
@@ -162,12 +305,12 @@ const productionRows = ["summary", "continuation", "probe"].flatMap(role => Arra
 it("reconciles a crashed genuine phase child without dispatching another native request", async () => {
   const result = await run({ production: true, fault: "crash", reuse: true, rows: productionRows });
   expect(result.received, JSON.stringify(result.report)).toHaveLength(1); expect(result.report.stop).not.toBe("completed");
-  expect(result.report.costs.retainedUnits).toBe("3920000000"); expect(result.reconciled.reconciliation).toBe(true); expect(result.reuse).toBe("e2_authorization_lease_invalid");
+  expect(result.report.costs.retainedUnits).toBe("8840000000"); expect(result.reconciled.reconciliation).toBe(true); expect(result.reuse).toBe("e2_authorization_lease_invalid");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("contains a real descendant of the genuine phase child at the watchdog, retaining its hold", async () => {
   const result = await run({ production: true, fault: "containment", rows: productionRows });
   expect(result.received).toHaveLength(1); expect(result.report.retries.attempted).toBe(0); expect(result.report.stop).toBe("e2_worker_timeout");
-  expect(result.report.costs.retainedUnits).toBe("3920000000");
+  expect(result.report.costs.retainedUnits).toBe("8840000000");
   const descendant = JSON.parse(await readFile(result.profile.descendant, "utf8"));
   expect(() => process.kill(descendant.pid, 0)).toThrow();
 }, E2_NATIVE_TEST_TIMEOUT_MS);
@@ -183,7 +326,21 @@ it("allows only the registered completed cancellation seed-to-resume transition 
     ...Array.from({ length: 8 }, () => ({ role: "probe", model: SOL, phase: "resume" }))];
   const result = await run({ production: true, scenario: "proof", arm: "cancel", rows });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.report.phases).toHaveLength(2);
-  expect(result.report.phases[1].score).toBe(1); expect(BigInt(result.report.costs.retainedUnits)).toBe(3920000000n);
+  expect(result.report.phases[1].score).toBe(1); expect(BigInt(result.report.costs.retainedUnits)).toBe(8840000000n);
+}, E2_NATIVE_TEST_TIMEOUT_MS);
+
+it("awaits the native completed-cut ACK before scripted tool progress across a forced read gap", async () => {
+  const rows = [...Array.from({ length: 8 }, () => ({ role: "summary", model: SOL, phase: "seed" })),
+    { role: "continuation", model: SOL, phase: "seed" }, ...Array.from({ length: 8 }, () => ({ role: "continuation", model: SOL, phase: "resume" })),
+    ...Array.from({ length: 8 }, () => ({ role: "probe", model: SOL, phase: "resume" }))];
+  const result = await run({ production: true, scenario: "proof", arm: "cancel", rows, fault: "checkpoint-read-gap" });
+  expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
+  expect(result.report.phases).toHaveLength(2); expect(result.report.phases[1].score).toBe(1);
+  const state = JSON.parse(await readFile(join(result.root, "output/e2-validation-controller.json"), "utf8"));
+  const scans = (await readFile(join(e2PhaseWork(join(result.root, "output"), state.schedule[0]), "checkpoint-read-gap.jsonl"), "utf8"))
+    .trim().split("\n").map(line => JSON.parse(line));
+  expect(scans.length).toBeGreaterThan(0);
+  expect(scans.every(scan => scan.changedFiles === 0), JSON.stringify(scans)).toBe(true);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it("replays genuine C1 snapshots and frozen private questions through both pristine checkpoint copies", async () => {
@@ -200,7 +357,7 @@ it("a genuine SDK model failure ends the authorization before any registered res
     { role: "continuation", model: SOL, phase: "seed" }, { role: "continuation", model: SOL, phase: "resume" }, { role: "probe", model: SOL, phase: "resume" }];
   const result = await run({ production: true, arm: "cancel", rows, fault: "model-error", reuse: true });
   expect(result.received).toHaveLength(2); expect(result.report.schedule.visited).toBe(1); expect(result.report.schedule.remaining).toBe(1);
-  expect(result.report.stop).toBe("e2_phase_failed"); expect(result.report.costs.retainedUnits).toBe("7840000000");
+  expect(result.report.stop).toBe("e2_phase_failed"); expect(result.report.costs.retainedUnits).toBe("17680000000");
   expect(result.reuse).toBe("e2_authorization_lease_invalid");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
@@ -213,7 +370,10 @@ it("refuses independently consumed authority at a different output root through 
 
 it("allows a cold phase start beyond ten seconds without bypassing guarded SDK admission", async () => {
   const started = performance.now();
-  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, phaseStartupDelayMs: 11_000 });
+  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, phaseStartupDelayMs: 11_000,
+    // This case deliberately spends 11s before setup. Budget the full cold
+    // production proof as well; do not shorten or bypass its real watchdog.
+    deadlines: { requestDeadlineMs: 30_000, phaseDeadlineMs: 60_000, childWatchdogMs: 60_000, runDeadlineMs: 120_000 } });
   expect(performance.now() - started).toBeGreaterThanOrEqual(11_000);
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
   expect(result.received.length).toBeGreaterThanOrEqual(4);
@@ -222,12 +382,32 @@ it("allows a cold phase start beyond ten seconds without bypassing guarded SDK a
 
 it("funds R=3 and withdraws native tools on each fourth C1 probe request", async () => {
   const result = await run({ replay: true, production: true, probeLookupRounds: 3, probeLookups: true });
+  const receiptDirectory = join(result.root, "output/work/replay/probe-receipts");
+  const receiptRows = await Promise.all((await readdir(receiptDirectory)).filter(n => /^\d+\.json$/u.test(n)).map(async n => JSON.parse(await readFile(join(receiptDirectory, n)))));
+  expect(receiptRows.filter(r => r.phase === "call")).toHaveLength(6);
+  expect(receiptRows.filter(r => r.phase === "response")).toHaveLength(6);
+  expect(new Set(receiptRows.map(r => r.requestOrdinal))).toEqual(new Set([1, 2, 3]));
+  for (const row of receiptRows) {
+    expect(row.slotId).toMatch(/^[a-f0-9]{64}$/u); expect(row.registrationSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(row.itemOrdinal).toBe(1); expect(row.checkpoint).toBe(0);
+    expect(JSON.parse(row.arguments.text).query).toBe("Fictional response");
+    if (row.phase === "response") {
+      const metadata = JSON.parse(row.metadata.text);
+      expect(metadata.status, row.response.text).toBe("parsed"); expect(metadata.records).toHaveLength(1);
+      expect(metadata.records[0].recordId).toMatch(/^chr1_/u);
+    }
+  }
+  const publicBytes = JSON.stringify(result.report);
+  for (const canary of ["Fictional response", "probe-receipt", "fictional-call"]) expect(publicBytes).not.toContain(canary);
+  const slotFiles = await readdir(join(result.root, "output", "slots"));
+  for (const name of slotFiles) expect(await readFile(join(result.root, "output", "slots", name), "utf8")).not.toContain("Fictional response");
+
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
   const probes = result.received.filter(body => JSON.stringify(body.input).includes("PRIVATE-FROZEN-FICTIONAL-QUESTION"));
   expect(probes).toHaveLength(8);
-  expect(probes.map(body => (body.tools ?? []).map(t => t.name))).toEqual([
-    ["ConversationHistory"], ["ConversationHistory"], ["ConversationHistory"], [],
-    ["ConversationHistory"], ["ConversationHistory"], ["ConversationHistory"], [],
+  expect(probes.map(body => codexWireTools(body).map(t => t.name))).toEqual([
+    ["History"], ["History"], ["History"], [],
+    ["History"], ["History"], ["History"], [],
   ]);
   expect(result.funded.filter(b => b.paidRole !== "summary").reduce((n, b) => n + b.maxRequests, 0)).toBe(8);
   expect(result.report.phases[0].calls.settled).toBe(result.received.length);
@@ -247,7 +427,7 @@ it("kills a stalled genuine paid request on its own clock, not the longer phase 
   const result = await run({ production: true, fault: "request-timeout", rows: productionRows,
     deadlines: { requestDeadlineMs: 1000, phaseDeadlineMs: 60000, childWatchdogMs: 60000, runDeadlineMs: 120000 } });
   expect(result.received).toHaveLength(1); expect(result.report.retries.attempted).toBe(0); expect(result.report.stop).toBe("e2_worker_timeout");
-  expect(result.report.costs).toMatchObject({ retainedUnits: "3920000000", activeUnits: "0" });
+  expect(result.report.costs).toMatchObject({ retainedUnits: "8840000000", activeUnits: "0" });
   expect(performance.now() - started).toBeLessThan(60000);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
@@ -307,7 +487,7 @@ it.each([
 it("records an unexpected SDK abortion without changing lost/abort liability", async () => {
   const result = await run({ scenario: "unexpected-abort" });
   expect(result.report.phases[0].diagnostics?.nativeCause).toMatchObject({ causeClass: "sdk_aborted_result", responseHeadersObserved: true, terminalUsageObserved: false });
-  expect(result.report.costs.retainedUnits).toBe("3920000000");
+  expect(result.report.costs.retainedUnits).toBe("8840000000");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it("keeps accepted C1 answers outside restored roots and emits only informational partial quality on failure", async () => {
@@ -404,7 +584,7 @@ it.each([
   expect(holds[1]).toMatchObject({ retryOf: 1, consumed: true, paidRole: holds[0].paidRole, model: holds[0].model, checkpoint: holds[0].checkpoint, reservedUnits: holds[0].reservedUnits });
   expect(holds[1].permitId).not.toBe(holds[0].permitId); expect(holds.every(h => h.summaryPresence)).toBe(true);
   if (["empty", "sdk-aborted"].includes(fault)) expect(result.report.costs.completeUnits).toBe("140000");
-  else expect(result.report.costs.retainedUnits).toBe("3920000000");
+  else expect(result.report.costs.retainedUnits).toBe("8840000000");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it.each(["http-auth", "http-context", "http-quota", "http-other", "http-rate-json-quota", "http-rate-json-mixed", "sse-mixed-quota", "sse-mixed-context", "sse-context", "sse-rate", "sse-auth", "sse-quota", "sse-invalid", "sse-policy", "sse-context-reset", "length", "sdk-unknown", "sdk-deadline", "body-deadline"])("never retries ineligible %s despite a recoverable next response", async fault => {
@@ -415,12 +595,12 @@ it.each(["http-auth", "http-context", "http-quota", "http-other", "http-rate-jso
 it("stops after the sole retry fails, retaining both lost liabilities", async () => {
   const result = await run({ fault: "model-error", reuse: true });
   expect(result.received).toHaveLength(2); expect(result.report.retries).toEqual({ attempted: 1, succeeded: 0, causeClasses: { http_5xx: 1 } });
-  expect(result.report.costs.retainedUnits).toBe("7840000000"); expect(result.reuse).toBe("e2_authorization_lease_invalid");
+  expect(result.report.costs.retainedUnits).toBe("17680000000"); expect(result.reuse).toBe("e2_authorization_lease_invalid");
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("does not fetch a retry when the failed hold leaves insufficient cap", async () => {
-  const result = await run({ fault: "model-error", retryOnce: true, capUnits: "5000000000" });
+  const result = await run({ fault: "model-error", retryOnce: true, capUnits: "10000000000" });
   expect(result.received).toHaveLength(1); expect(result.report.stop).toBe("budget_admission");
-  expect(result.report.costs.retainedUnits).toBe("3920000000"); expect(result.report.retries.attempted).toBe(0);
+  expect(result.report.costs.retainedUnits).toBe("8840000000"); expect(result.report.retries.attempted).toBe(0);
   const state = JSON.parse(await readFile(join(result.root, "output/e2-validation-controller.json")));
   expect(result.report.phases[0].terminal).toBe("lost"); expect(state.slots[0].terminal).toBe("lost");
   expect(guardedAccounting("e2-validation").accountRun(state.slots).consecutiveProviderLosses).toBe(1);
@@ -434,7 +614,7 @@ it("stops the ninth eligible failure without consuming another logical slot or r
 it("reconciles abrupt child loss during a retry without any automatic resend", async () => {
   const result = await run({ fault: "crash-retry", reuse: true });
   expect(result.received).toHaveLength(2); expect(result.report.stop).not.toBe("completed");
-  expect(result.report.costs.retainedUnits).toBe("7840000000"); expect(result.reconciled.reconciliation).toBe(true);
+  expect(result.report.costs.retainedUnits).toBe("17680000000"); expect(result.reconciled.reconciliation).toBe(true);
   expect(result.reuse).toBe("e2_authorization_lease_invalid"); expect(result.report.retries.succeeded).toBe(0);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("retries a generated summary without accepting its failed predecessor as durable lineage", async () => {
@@ -446,7 +626,7 @@ it("keeps R=3 logical tool ordinals unchanged after retrying the first probe", a
   const result = await run({ production: true, replay: true, probeLookupRounds: 3, probeLookups: true, fault: "model-error", retryOnce: true });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.received).toHaveLength(9);
   expect(result.receivedBytes[1]).toEqual(result.receivedBytes[0]);
-  expect(result.received.map(b => (b.tools ?? []).length)).toEqual([1, 1, 1, 1, 0, 1, 1, 1, 0]);
+  expect(result.received.map(b => codexWireTools(b).length)).toEqual([1, 1, 1, 1, 0, 1, 1, 1, 0]);
   expect(result.funded.filter(b => b.paidRole !== "summary").reduce((n,b) => n + b.maxRequests,0)).toBe(8);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
@@ -465,4 +645,13 @@ it("does not retain deliberate cancellation as a cause or mask a later genuine g
   expect(JSON.parse(await readFile(join(e2PhaseWork(join(result.root, "output"), state.schedule[0]), "cancel-cause.json")))).toBeNull();
   expect(state.slots[0].holds[0].nativeCause).toBeUndefined();
   expect(result.report.phases[0].diagnostics.nativeCause).toMatchObject({ round: 2, causeClass: "guard_refused", ownerCanceled: false });
+}, E2_NATIVE_TEST_TIMEOUT_MS);
+
+it("carries unified registration through the real phase child and guarded SDK tool checks", async () => {
+  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, historySurface: "unified" });
+  expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
+  expect(result.report.historySurface).toBe("unified");
+  const historyOffers = result.received.flatMap(body => codexWireTools(body)).filter(t => ["History", "History"].includes(t.name));
+  expect(historyOffers.length).toBeGreaterThan(0);
+  expect(historyOffers.every(t => t.name === "History")).toBe(true);
 }, E2_NATIVE_TEST_TIMEOUT_MS);

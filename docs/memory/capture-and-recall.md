@@ -89,10 +89,9 @@ does not infer, provision, or configure an external service. The optional
 not a label extracted from text or `metadata.source`: `human-turn`, `trigger`, or
 `unknown` (the default for legacy and direct callers). An external store must
 preserve the distinction without silently upgrading unknown/trigger assertions
-into first-party evidence. Owner-authorized operator turns, including keyless
-loopback-only clients, are treated as the human owner; automation using that
-interface is consequently attributed as the owner. A keyless non-loopback
-operator endpoint is not trusted for human attribution. Channel adapters must
+into first-party evidence. All admitted operator turns are treated as `human-turn`, regardless of bind;
+automation using that interface is consequently attributed as the human owner.
+Payload provenance does not override this host stamp. Channel adapters must
 verify the sender before setting `human-turn`; a copied payload field is not
 verification. This provenance contract does not itself produce typed graph facts.
 
@@ -310,7 +309,7 @@ explicit-period question belongs to `MemoryJournal` when available.
 
 Interrupted-run recovery is also not a durable-memory query. For a request to
 pick up, continue, or recover interrupted work, the model-facing tool contract
-routes to `RunHistory {}` first when available. An empty `MemoryRecall` response
+routes to `History {scope:"runs"}` first when available. An empty `MemoryRecall` response
 repeats that conditional exact handoff so the agent does not keep rephrasing
 memory searches for evidence owned by run history.
 
@@ -399,7 +398,7 @@ Recall fuses two retrievers and re-ranks the result:
 - With embeddings, ranking is **embedding-first**: every candidate from either retriever is scored by its stored vector's cosine similarity (below `0.5` counts as no semantic evidence). Shared words add nothing by themselves; only exact names, numbers and dates earn a bounded bonus: each query anchor carries an equal share of up to `0.15` for numbers and dates and `0.08` for names. The embedding already reflects a name, so the smaller name bonus keeps records that only share a name from being lifted as far. A query word is such an anchor when it is a whole number, date or numeric identifier (`1988-11-02` never matches `1988-12-02`), or a word of at least three letters in the name of an entity associated with a candidate record; there is no question-word or stop-word list; matching normalizes Unicode and ignores case and accents (`Zoe` matches `Zoë`). A small **Reciprocal Rank Fusion (RRF)** rank hint breaks ties; salience/insight are small tie-breakers. `lastAccessedAt` and access counts are telemetry only and never affect ranking.
 - Without embeddings (Lite, or a temporary embedding outage), and for a record still waiting for its vector, evidence remains lexical term overlap as before.
 
-On web turns, recall and capture use the model-visible owner's unprefixed text rather than the host's project, tag, or conversation-marker envelope. Recall also uses the extracted attachment text, while capture keeps only redacted attachment metadata. The model still receives that envelope, and canonical history retains the dispatched text. This applies to bound live follow-ups too; other hosts use their existing message text. An authenticated direct adapter client can supply a matching trailing owner text that omits earlier model-visible context from capture; the web console always sends the whole owner message.
+On web turns, recall and capture use the model-visible owner's unprefixed text rather than the host's project, tag, or conversation-marker envelope. Recall also uses the extracted attachment text, while capture keeps only redacted attachment metadata. The model still receives that envelope, and canonical history retains the dispatched text. This applies to bound live follow-ups too; other hosts use their existing message text. A direct operator adapter client can supply a matching trailing owner text that omits earlier model-visible context from capture; the web console always sends the whole owner message.
 
 Automatic recall at the start of a turn shows a small **possibly relevant** block. The main agent model decides what matters; the block never claims to answer:
 
@@ -455,7 +454,7 @@ Only an explicit `MemoryRecall` call uses the graph, and expansion is determinis
 `MemoryJournal` answers broad retrospectives over explicit calendar dates from
 the curated local index. It complements `MemoryRecall`; it is not another
 search index, does not copy or auto-inject journals, and is not exact execution
-evidence. Use `RunHistory`/`SessionHistory` to substantiate exact tool inputs,
+evidence. Use `History`/`History` to substantiate exact tool inputs,
 results, failures, or interrupted execution.
 
 The first call requires all three range fields:

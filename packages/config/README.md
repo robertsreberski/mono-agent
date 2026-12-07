@@ -43,6 +43,18 @@ Core settings resolve from `mono-agent.config.json`, then built-in defaults.
 file contributes an empty JSON source. Duplicate object keys are returned as
 `duplicateKeyPaths` by `readMonoAgentConfigJson`; loading warns and retains JSON's
 last-value-wins result. App's validate/doctor treats these as errors.
+`writeMonoAgentConfigJson` keeps existing sparse-patch behavior by default. Its
+optional `guarded` mode requires an expected sha256 version and a whole-candidate
+validator, uses unique same-directory private temps and a guarded rename, and
+keeps one private ignored `.bak` envelope (exact prior bytes plus intended hash).
+The slot is replaced, not accumulated as history. Unsafe destinations and
+duplicate keys are refused; tracked backups and effective ignore rules are
+checked when Git is available in a repository. Missing Git skips only that check,
+not owner-only file permissions. Official writes queue locally and use an atomic
+try-lock across processes: complete PID/start metadata permits dead-owner
+recovery, with up to 1.5 seconds of bounded waiting for live holders. Unknown
+ownership fails closed rather than being reclaimed by age.
+App owns action eligibility, environment-shadow checks and full validators.
 
 Continuity upkeep and ledger reading remain opt-in. The extraction model view
 shows `conversation model` unless `runtime.session.continuity.upkeep.extractionModel`
@@ -237,12 +249,12 @@ request.
 ### Retained conversation evidence
 
 `runtime.session.continuity.enabled` defaults to true. It gives the configured
-host sanitized retained conversation evidence and policy-gated `ConversationHistory`,
+host sanitized retained conversation evidence and policy-gated `History`,
 independent of memory and provider-session persistence. Set it to false to opt
 out: no participant, continuity sidecar probe or v3 upgrade occurs. Enabling
 upgrades v2 sidecars to v3 in place; older binaries refuse v3. Back up and stop
 older writers before the first enabled start; rollback needs that pre-upgrade
-backup. Disabling capture does not downgrade existing evidence: doctor, stats and purge still inspect it, but ConversationHistory is not registered.
+backup. Disabling capture does not downgrade existing evidence: doctor, stats and purge still inspect it, but the History said scope is unavailable.
 See [retained evidence](../../docs/runtime/sessions-concurrency.md#retained-conversation-evidence-default-on).
 
 ### Dated conversation evidence
@@ -251,6 +263,13 @@ See [retained evidence](../../docs/runtime/sessions-concurrency.md#retained-conv
 memory. It opts the existing `SearchConversations` tool in to bounded dated
 message matches on owner-authenticated web turns only; Telegram and UI search
 keep legacy behavior. See [console tools](../../docs/tools/mcp.md#console-project-tools).
+
+### Read another web conversation
+
+`tools.conversationRead.enabled` defaults off and is independent of memory and
+`datedSnippets`. When enabled, normal tool policy can grant `ReadConversation`
+to verified owner web turns, for bounded prose from other ordinary same-agent
+chats, including archives. See [reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
 
 ### Managed memory embeddings
 
@@ -498,7 +517,7 @@ pnpm --filter @mono-agent/config run test
 Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or `restart --clear-sessions`. That evidence is never served while a purge is pending.
 
 `runtime.session.continuity.packEnabled` also defaults to true: deterministic
-historical evidence accompanies cold canonical replay, within 8000 estimated
+historical evidence accompanies cold canonical replay, within 16000 estimated
 tokens and actual target headroom, with no model call. False keeps capture and
 retrieval without injection; `enabled: false` takes precedence. True native
 resumes do not accumulate packs. Per-message replay pays pack input tokens each

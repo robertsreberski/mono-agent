@@ -455,7 +455,7 @@ async function promptManualPiModelRef(): Promise<string> {
       validate: (v) => {
         const value = (v ?? "").trim();
         if (value.length === 0) {
-          return "Enter a supported Pi provider id (anthropic, github-copilot, openai, openai-codex, opencode-go, ollama, or lmstudio)";
+          return "Enter a supported Pi provider id (anthropic, github-copilot, google, openai, openai-codex, opencode-go, ollama, or lmstudio)";
         }
         if (value.includes(":")) return "Provider id cannot contain ':'.";
         return guidedPiProviderProblem(value);
@@ -1248,7 +1248,7 @@ function toolSituationFraming(draft: DraftAnswers, alwaysOn: readonly string[]):
       ? `Always on (auto-provisioned, not affected by this choice): ${alwaysOnDisplay(alwaysOn).join(", ")}.`
       : "Always on (auto-provisioned): none for this setup.",
     "Built-ins: files (Read/Write/Edit/Glob/Grep), shell (Bash), JavaScript (NodeRepl), web (WebFetch/WebSearch).",
-    "App tools: MemoryJournal (bounded curated chronology), Remember (durable requested facts), RunHistory (settled-run recovery evidence, including cancelled/interrupted work), SessionHistory (bounded retained tool calls/results from prior runs), and ConversationHistory (retained conversation text and portable summaries; continuity is on by default).",
+    "App tools: MemoryJournal (bounded curated chronology), Remember (durable requested facts), and History (retained text, prior tools and run outcomes via required scopes; said continuity is on by default).",
     channelLine,
     '"Allow all" lets the model run shell commands or JavaScript, read/change files, access the web, and send through enabled channels. These actions can modify data or contact people; you can turn specific tools off later via tools.disallowedTools.',
   ].join("\n");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatProviderUsageLead, parseProviderUsageSnapshot, projectProviderUsage, projectProviderUsageWindow, PROVIDER_USAGE_SCHEMA } from "../provider-usage.js";
+import { formatProviderUsageLead, parseProviderUsageSnapshot, projectProviderUsage, projectProviderUsageWindow, sameProviderUsageResetPeriod, PROVIDER_USAGE_SCHEMA } from "../provider-usage.js";
 const good = { schema: PROVIDER_USAGE_SCHEMA, providers: [{ providerId: "anthropic", label: "Claude", fetchedAt: "2026-09-14T12:00:00.000Z", stale: false, windows: [{ kind: "session", label: "Session", usedPercent: 38, periodMs: 18000000 }] }] };
 describe("provider usage wire projection", () => {
   it("accepts valid snapshots and returns fresh copies", () => {
@@ -49,6 +49,35 @@ const weekly = (usedPercent: number, fetchedAt: string = halfWeek, resetsAt?: st
   kind: "weekly" as const, label: "Weekly" as const, usedPercent, periodMs: weekMs,
   ...(resetsAt === null ? {} : { resetsAt: resetsAt ?? weekReset }),
 });
+describe("provider reset periods", () => {
+  const session = {
+    kind: "session", label: "Session", usedPercent: 43,
+    periodMs: 18_000_000, resetsAt: "2032-06-01T12:00:00.000Z",
+  } as const;
+  it("matches jittered reset instants even if the percentage drops", () => {
+    expect(sameProviderUsageResetPeriod(session, {
+      ...session, usedPercent: 39, resetsAt: "2032-06-01T11:59:58.900Z",
+    })).toBe(true);
+    expect(sameProviderUsageResetPeriod(session, { ...session, kind: "weekly", label: "Weekly" })).toBe(false);
+  });
+  it("uses inclusive tolerance capped at ten minutes and at 5% of the period", () => {
+    expect(sameProviderUsageResetPeriod(session, { ...session, resetsAt: "2032-06-01T12:10:00.000Z" })).toBe(true);
+    expect(sameProviderUsageResetPeriod(session, { ...session, resetsAt: "2032-06-01T12:10:00.001Z" })).toBe(false);
+    expect(sameProviderUsageResetPeriod(session, { ...session, resetsAt: "2032-06-01T17:00:00.000Z" })).toBe(false);
+    const shorter = { ...session, periodMs: 3_600_000 };
+    expect(sameProviderUsageResetPeriod(shorter, { ...shorter, resetsAt: "2032-06-01T12:03:00.000Z" })).toBe(true);
+    expect(sameProviderUsageResetPeriod(shorter, { ...shorter, resetsAt: "2032-06-01T12:03:00.001Z" })).toBe(false);
+  });
+  it("falls back to usage when either reset is missing", () => {
+    const { resetsAt, ...undated } = session;
+    expect(sameProviderUsageResetPeriod(session, undated)).toBe(true);
+    expect(sameProviderUsageResetPeriod(undated, { ...session, usedPercent: 46 })).toBe(true);
+    expect(sameProviderUsageResetPeriod(undated, { ...session, usedPercent: 41 })).toBe(false);
+    expect(sameProviderUsageResetPeriod(session, { ...undated, usedPercent: 41 })).toBe(false);
+    expect(sameProviderUsageResetPeriod(undated, { ...undated, usedPercent: 41 })).toBe(false);
+  });
+});
+
 describe("provider usage burn projection", () => {
   it("reports on-track burn below 1x pace without a run-out", () => {
     expect(projectProviderUsageWindow(weekly(25), halfWeek)).toEqual({ pace: 0.5, elapsedFraction: 0.5, severity: "ok", confidence: "normal", projectedUnusedPercent: 50 });
@@ -146,5 +175,35 @@ describe("provider usage burn projection", () => {
       windows: [weekly(96), { kind: "session", label: "Session", usedPercent: 10, periodMs: 18000000 }] });
     expect(projected.map((entry) => entry.kind)).toEqual(["weekly"]);
     expect(projected[0]?.projection.severity).toBe("unsustainable");
+  });
+});
+
+describe("usage history ranges", () => {
+  it("uses DST-correct local days and UTC hours", async () => {
+    const { parseUsageHistoryRange, usageHistoryBucket } = await import("../provider-usage.js");
+    const range = parseUsageHistoryRange({ from: "2026-10-24T00:00:00Z", to: "2026-10-27T00:00:00Z", bucket: "day", timeZone: "Europe/Berlin" });
+    const fall = usageHistoryBucket(Date.parse("2026-10-25T12:00:00Z"), range);
+    expect(new Date(fall.start).toISOString()).toBe("2026-10-24T22:00:00.000Z");
+    expect(fall.end - fall.start).toBe(25 * 3_600_000);
+    const spring = usageHistoryBucket(Date.parse("2026-03-29T12:00:00Z"), range);
+    expect(spring.end - spring.start).toBe(23 * 3_600_000);
+    expect(usageHistoryBucket(Date.parse("2026-10-25T01:30:00Z"), { ...range, bucket: "hour" })).toEqual({ start: Date.parse("2026-10-25T01:00:00Z"), end: Date.parse("2026-10-25T02:00:00Z") });
+  });
+  it("rejects invalid ranges, zones and extra fields", async () => {
+    const { parseProviderUsageHistoryQuery } = await import("../provider-usage.js");
+    const q = { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", bucket: "day" };
+    expect(parseProviderUsageHistoryQuery(q).timeZone).toBe("UTC");
+    for (const patch of [{ timeZone: "fictional/not-a-zone" }, { from: q.to }, { bucket: "week" }, { to: "2027-01-01T00:00:00Z" }, { accountId: "fictional-account" }, { provider: "other" }]) {
+      expect(() => parseProviderUsageHistoryQuery({ ...q, ...patch })).toThrow();
+    }
+  });
+  it("closes history envelopes and reuses window validation", async () => {
+    const { parseProviderUsageHistory } = await import("../provider-usage.js");
+    const h = { schema: "mono-agent.provider-usage-history.v1", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", bucket: "day", timeZone: "UTC", retentionDays: 90, storage: "ready", providers: [{ providerId: "anthropic", label: "Claude", samples: [], accountChanges: [], downsampled: false }] };
+    expect(parseProviderUsageHistory(h).providers).toHaveLength(1);
+    expect(() => parseProviderUsageHistory({ ...h, fingerprint: "fictional-secret" })).toThrow();
+    expect(() => parseProviderUsageHistory({ ...h, providers: [{ ...h.providers[0], fingerprint: "fictional-secret" }] })).toThrow();
+    const sample = { fetchedAt: "2026-01-01T12:00:00Z", observedThrough: "2026-01-01T12:00:00Z", observations: 1, maxGapMs: 0, windows: [{ kind: "session", label: "Session", usedPercent: 101, periodMs: 18000000 }] };
+    expect(() => parseProviderUsageHistory({ ...h, providers: [{ ...h.providers[0], samples: [sample] }] })).toThrow();
   });
 });

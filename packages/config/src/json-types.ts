@@ -257,6 +257,7 @@ export interface MonoAgentConfigJson extends SettingsJson {
     };
     /** Default-off BuJo owner-web conversation evidence. */
     readonly conversationSearch?: { readonly datedSnippets?: boolean };
+    readonly conversationRead?: { readonly enabled?: boolean };
     /** Opt-in local desktop control via the separately installed cua-driver. */
     readonly computerUse?: {
       readonly backend: "cua-driver";

@@ -1,4 +1,9 @@
-import type { ProviderUsageOperator } from "@mono-agent/contracts";
+import { createCredentialSetupService } from "../setup/credential-setup.js";
+import { createCapabilityActionsService } from "../setup/capability-actions.js";
+import { isAgentToolAllowed } from "../tools/known-tools.js";
+import { createCapabilityStatusService } from "../setup/capability-status.js";
+import { consoleRuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
+import type { BuildIdentity, ProviderUsageOperator } from "@mono-agent/contracts";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import type { AgentResponder, NotifyDeliveryContext } from "@mono-agent/contracts";
@@ -31,6 +36,8 @@ export interface ChannelsControllerPort {
   readonly env: Record<string, string | undefined>;
   readonly cwd: string;
   readonly configReadPath: string;
+  readonly configPath: string;
+  readonly dotenvPath?: string | undefined;
   readonly privateRuntimePaths?: import("../composition/app-config.js").PrivateBackgroundRuntimePaths | undefined;
   readonly logger: MonoAgentAppLogger | undefined;
   readonly drivers: readonly ChannelDriver[];
@@ -46,7 +53,9 @@ export interface ChannelsControllerPort {
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
   readonly providerAuthObservations?: ProviderAuthObservationTracker;
   readonly restartAuthority?: TuiRestartAuthority | undefined;
-  restartToolKeyed?: boolean;
+  /** Launch-verified managed-runtime provenance; absent means the lazy process memo. */
+  readonly verifiedRuntimeProvenanceDetail?: string | undefined;
+  readonly buildIdentity?: BuildIdentity | undefined;
   providerUsageFor?(config: MonoAgentConfig): ProviderUsageOperator;
   setStatus(id: ChannelId, status: ChannelStatus): ChannelStatus;
   rememberSelectedSkills(coreConfig: MonoAgentConfig): void;
@@ -195,7 +204,6 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         }
         controller.channelStartGenerations.delete(driver.id);
         controller.running.delete(driver.id);
-        if (driver.id === "tui") controller.restartToolKeyed = false;
         controller.setStatus(driver.id, { kind: "failed", reason: failureReason });
         controller.logger?.error?.(`${driver.label} channel stopped with an error.`, { reason: failureReason });
         // The running-channel entry (which holds the stop/reload dispose handle)
@@ -272,6 +280,8 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
       input,
       observations: controller.providerAuthObservations ?? createProviderAuthObservationTracker(),
     }) : undefined;
+    // Console validations never re-verify the runtime closure per call.
+    const runtimeProvenanceDetail = consoleRuntimeProvenanceSource(controller.verifiedRuntimeProvenanceDetail);
     const appOwnedTuiStart = startAppOwnedTuiChannel(
       driver,
       channelStartInput,
@@ -279,6 +289,31 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
       providerAuth,
       controller.providerUsageFor?.(coreConfig),
       controller.restartAuthority,
+      driver.id === "tui" ? createCapabilityStatusService({ ...input, drivers: controller.drivers }, { runtimeProvenanceDetail }) : undefined,
+      driver.id === "tui" ? createCapabilityActionsService({
+        cwd: controller.cwd,
+        configPath: controller.configPath,
+        env: controller.env,
+        drivers: controller.drivers,
+      }, {
+        loadedState: () => ({
+          memory: coreConfig.memory?.mode === "lite",
+          cron: controller.statuses.get("cron")?.kind === "running"
+            && controller.running.get("cron")?.summary.operatorActionsEnabled === true,
+          subagents: coreConfig.subagents?.enabled === true
+            && isAgentToolAllowed(coreConfig.tools.allowedTools, coreConfig.tools.disallowedTools),
+        }),
+        log: (message) => {
+          if (controller.logger?.info) controller.logger.info(message);
+          else console.info(message);
+        },
+        runtimeProvenanceDetail,
+      }) : undefined,
+      driver.id === "tui" ? createCredentialSetupService({
+        cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
+        ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
+      }, { runtimeProvenanceDetail }) : undefined,
+      controller.buildIdentity,
     );
     const runningChannel = await (appOwnedTuiStart ?? driver.start(channelStartInput));
     if (!isCurrentGeneration()) {
@@ -314,12 +349,6 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
               ...protectionSummary,
               processJobsDegraded: controller.processJobsDegradation,
             };
-    if (driver.id === "tui") {
-      controller.restartToolKeyed = appOwnedTuiStart !== undefined
-        && typeof (channelStartInput.config as { readonly apiKey?: unknown }).apiKey === "string"
-        && (channelStartInput.config as { readonly apiKey: string }).apiKey.length > 0
-        && controller.restartAuthority !== undefined;
-    }
     controller.running.set(driver.id, {
       ...runningChannel,
       summary,
@@ -339,7 +368,6 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     );
     return status;
   } catch (error) {
-    if (driver.id === "tui") controller.restartToolKeyed = false;
     if (disposeResponder !== undefined) {
       await disposeChannelResponder(controller, driver, disposeResponder, `${reason}:start-failure`);
     }
@@ -353,7 +381,6 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
 export async function stopChannel(controller: ChannelsControllerPort, id: ChannelId, reason: string): Promise<void> {
   const startInFlight = controller.startsInFlight.get(id);
   controller.channelStartGenerations.delete(id);
-  if (id === "tui") controller.restartToolKeyed = false;
   const driver = controller.driversById.get(id);
   const runningChannel = controller.running.get(id);
   if (driver !== undefined && runningChannel !== undefined) {

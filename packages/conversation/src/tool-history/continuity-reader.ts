@@ -1,15 +1,18 @@
+import { searchRelevantContinuity } from "./relevance-scan.js";
 import { readProgress, offeredKeys } from "../continuity/progress.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  CONTINUITY_CHUNK_MAX_BYTES,
+  CONTINUITY_CHUNK_MAX_BYTES, CONTINUITY_RECORD_MAX_BYTES,
+  type RetainedSummaryBinding, type RetainedSummaryProof,
   type ContinuityGetInput, type ContinuityGetResult, type ContinuityRecordMetadata,
   type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage,
   type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuitySnapshotRecord,
 } from "./continuity-contracts.js";
-import { hasContinuitySchema } from "./continuity-storage.js";
+import { continuityRecordId, hasContinuitySchema } from "./continuity-storage.js";
 import { normalizeId } from "./paths.js";
 import { utf8Prefix } from "./payload.js";
+import { continuityRecordColumns, sqliteText } from "./sqlite-text.js";
 
 type Row = Record<string, unknown>;
 // A pending purge suppresses the old physical owner's evidence even across an
@@ -23,28 +26,39 @@ export function searchContinuity(database: DatabaseSync, input: ContinuitySearch
   if (!hasContinuitySchema(database)) return { available: false, items: [] };
   const limit = input.limit ?? 5;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10) throw new TypeError("Continuity search limit must be 1 through 10.");
+  if (input.mode !== undefined && input.mode !== "relevance" && input.mode !== "chronological") throw new TypeError("Invalid search mode.");
+  if (input.mode === "relevance") {
+    if (input.query === undefined || input.query.trim().length === 0 || Buffer.byteLength(input.query) > 512 || input.before !== undefined) throw new TypeError("Relevance requires a bounded query, not before.");
+    return searchRelevantContinuity(database, input, { metadata, text });
+  }
+  if (input.continuation !== undefined) throw new TypeError("Relevance continuation requires relevance mode.");
   const clauses = [VISIBLE, "r.retained_text IS NOT NULL"];
   const values: (string | number)[] = [input.logicalConversationId];
   if (input.query !== undefined) {
     if (input.query.trim().length === 0 || Buffer.byteLength(input.query) > 512) throw new TypeError("Continuity query must be 1 through 512 bytes.");
     // SQLite's built-in lower() folds ASCII only. Match the query's Unicode
     // lowercasing without a second retained-text copy or schema migration.
-    database.function("continuity_lower", { deterministic: true }, (value) => typeof value === "string" ? value.toLowerCase() : "");
+    // BLOB arguments keep text after an embedded NUL visible on Node 24.15.
+    database.function("continuity_lower", { deterministic: true }, (value) => { const decoded = sqliteText(value); return typeof decoded === "string" ? decoded.toLowerCase() : ""; });
     for (const term of [...new Set(input.query.toLowerCase().trim().split(/\s+/u))].slice(0, 16)) {
-      clauses.push("instr(continuity_lower(r.retained_text),?)>0"); values.push(term);
+      clauses.push("instr(continuity_lower(CAST(r.retained_text AS BLOB)),?)>0"); values.push(term);
     }
   }
   if (input.before !== undefined) {
     if (!Number.isSafeInteger(input.before) || input.before < 1) throw new TypeError("Invalid continuity search offset.");
     clauses.push("r.ordinal<?"); values.push(input.before);
   }
-  const rows = database.prepare(`SELECT r.*,g.conversation_id FROM continuity_records r
+  const rows = database.prepare(`SELECT ${continuityRecordColumns()},g.conversation_id FROM continuity_records r
     JOIN continuity_generations g USING(generation_id) WHERE ${clauses.join(" AND ")}
     ORDER BY r.ordinal DESC LIMIT ?`).all(...values, limit + 1) as Row[];
   const selected = rows.slice(0, limit);
   return {
     available: true,
-    items: selected.map((row) => ({ ...metadata(row), preview: utf8Prefix(text(row), 512) })),
+    items: selected.map((row) => {
+      const retained = text(row), preview = utf8Prefix(retained, 512), end = Buffer.byteLength(preview);
+      return { ...metadata(row), preview, previewRange: { start: 0, end, clippedBefore: false,
+        clippedAfter: end < Buffer.byteLength(retained), complete: false as const } };
+    }),
     ...(rows.length > limit ? { next: Number(selected.at(-1)!.ordinal) } : {}),
   };
 }
@@ -53,7 +67,7 @@ export function getContinuity(database: DatabaseSync, input: ContinuityGetInput)
   validateScope(input);
   if (!hasContinuitySchema(database)) return { status: "unavailable", untrusted: true };
   if (!/^chr1_[A-Za-z0-9_-]{43}$/u.test(input.recordId)) return { status: "unavailable", untrusted: true };
-  const row = database.prepare(`SELECT r.*,g.conversation_id FROM continuity_records r
+  const row = database.prepare(`SELECT ${continuityRecordColumns()},g.conversation_id FROM continuity_records r
     JOIN continuity_generations g USING(generation_id) WHERE ${VISIBLE} AND r.record_id=?`)
     .get(input.logicalConversationId, input.recordId) as Row | undefined;
   if (!row) return { status: "unavailable", untrusted: true };
@@ -90,6 +104,74 @@ function latestSummaryRow(database: DatabaseSync, scope: ContinuityScope, column
     .get(scope.logicalConversationId, scope.logicalConversationId) as Row | undefined;
 }
 
+/** Admission eligibility follows the current summary pin. It deliberately does
+ * not fall back to an older summary when the pinned publication lacks proof. */
+export function eligibleRetainedSummary(database: DatabaseSync, input: ContinuitySnapshotInput): RetainedSummaryProof | undefined {
+  validateScope(input);
+  if (!hasContinuitySchema(database)) return undefined;
+  const row = latestSummaryRow(database, input, "r.record_id");
+  return row ? retainedSummary(database, input, row.record_id as string) : undefined;
+}
+
+/** Restart resolves the exact binding, independently of the current summary pin.
+ * Committed checkpoint state relies on the trusted continuity participant, which
+ * derives publication proof from native evidence. Storage only matches the supplied
+ * proof to the prepared row; it does not verify the native journal. Ordinary
+ * committed publish rows with summary labels do not qualify. */
+export function resolveRetainedSummary(database: DatabaseSync, input: ContinuitySnapshotInput, binding: RetainedSummaryBinding): RetainedSummaryProof | undefined {
+  validateScope(input);
+  if (!hasContinuitySchema(database) || !binding || binding.version !== 1) return undefined;
+  const proof = retainedSummary(database, input, binding.recordId);
+  if (!proof) return undefined;
+  const actual = proof.binding;
+  return actual.logicalConversationId === binding.logicalConversationId && actual.conversationId === binding.conversationId
+    && actual.generationId === binding.generationId && actual.recordId === binding.recordId
+    && actual.sha256 === binding.sha256 && actual.retainedBytes === binding.retainedBytes
+    && actual.sourceEpoch === binding.sourceEpoch && actual.sourceRevision === binding.sourceRevision
+    && actual.publication.journalId === binding.publication?.journalId && actual.publication.operationId === binding.publication?.operationId
+    && actual.publication.sourceDigest === binding.publication?.sourceDigest && actual.publication.summaryDigest === binding.publication?.summaryDigest
+    ? proof : undefined;
+}
+
+/** One physical-bucket ordinal boundary for rendering and admission. Undefined
+ * means unrestricted; null means the requested canonical boundary is absent. */
+function historyBoundaryOrdinal(database: DatabaseSync, input: ContinuitySnapshotInput): number | null | undefined {
+  if (input.historyBoundary === undefined) return undefined;
+  const boundary = database.prepare(`SELECT max(r.ordinal) ordinal FROM continuity_records r
+    JOIN continuity_generations g USING(generation_id) WHERE ${VISIBLE} AND g.conversation_id=?
+    AND r.run_id=? AND r.kind IN ('owner','user','other-user','imported','assistant')`)
+    .get(input.logicalConversationId, input.currentConversationId, input.historyBoundary) as Row;
+  return boundary.ordinal === null ? null : Number(boundary.ordinal);
+}
+
+function retainedSummary(database: DatabaseSync, input: ContinuitySnapshotInput, recordId: string): RetainedSummaryProof | undefined {
+  if (typeof recordId !== "string" || !/^chr1_[A-Za-z0-9_-]{43}$/u.test(recordId)) return undefined;
+  const row = database.prepare(`SELECT ${continuityRecordColumns()},g.conversation_id FROM continuity_records r
+    JOIN continuity_generations g USING(generation_id) WHERE ${VISIBLE} AND g.conversation_id=? AND r.run_id<>?
+    AND g.action='checkpoint' AND g.committed_at_ms IS NOT NULL AND g.before_digest IS g.after_digest
+    AND g.latest_summary_record_id=r.record_id
+    AND r.kind='summary' AND r.provenance='generated' AND r.truncated=0 AND r.record_id=?
+    AND r.retained_text IS NOT NULL AND length(CAST(r.retained_text AS BLOB))<=?`)
+    .get(input.logicalConversationId, input.currentConversationId, input.currentRunId, recordId, CONTINUITY_RECORD_MAX_BYTES) as Row | undefined;
+  if (!row) return undefined;
+  const boundary = historyBoundaryOrdinal(database, input);
+  if (boundary === null || boundary !== undefined && Number(row.ordinal) > boundary) return undefined;
+  try {
+    const record = metadata(row), retained = text(row), source = record.source, summary = record.summary;
+    // Legacy summaries without source identity remain ordinary pack evidence.
+    if (!source || typeof source.epoch !== "string" || !source.epoch || !Number.isSafeInteger(source.revision) || source.revision! < 0
+      || typeof source.journalId !== "string" || !source.journalId || typeof source.operationId !== "string" || !source.operationId
+      || !summary || summary.operationId !== source.operationId || !/^[a-f0-9]{64}$/u.test(summary.coverage?.sourceDigest)
+      || record.recordId !== continuityRecordId(record.conversationId, `summary:${source.journalId}:${source.operationId}`)
+      || Buffer.byteLength(retained) !== record.retainedBytes) return undefined;
+    return { text: retained, binding: { version: 1, logicalConversationId: input.logicalConversationId,
+      conversationId: record.conversationId, generationId: record.generationId, recordId: record.recordId,
+      sha256: record.sha256, retainedBytes: record.retainedBytes, sourceEpoch: source.epoch, sourceRevision: source.revision!,
+      publication: { journalId: source.journalId, operationId: source.operationId,
+        sourceDigest: summary.coverage.sourceDigest, summaryDigest: record.sha256 } } };
+  } catch { return undefined; } // Damaged/missing provenance cannot confer authority.
+}
+
 /** One bounded visibility query; immutable record identities/digests must all survive. */
 export function continuitySnapshotVisible(database: DatabaseSync, scope: ContinuitySnapshotInput, snapshot: ContinuitySnapshot): boolean {
   validateScope(scope);
@@ -105,10 +187,11 @@ export function continuitySnapshotVisible(database: DatabaseSync, scope: Continu
 }
 
 function text(row: Row): string {
-  if (typeof row.retained_text !== "string" || createHash("sha256").update(row.retained_text).digest("hex") !== row.text_sha256) {
+  const retained = sqliteText(row.retained_text);
+  if (typeof retained !== "string" || createHash("sha256").update(retained).digest("hex") !== row.text_sha256) {
     throw new TypeError("Retained continuity digest mismatch.");
   }
-  return row.retained_text;
+  return retained;
 }
 function metadata(row: Row): ContinuityRecordMetadata {
   return {
@@ -128,8 +211,9 @@ function validateScope(scope: ContinuityScope): void {
 }
 function isContinuation(byte: number | undefined): boolean { return byte !== undefined && (byte & 0xc0) === 0x80; }
 
-/** Oldest evidence wins. Both materialization and total bytes are bounded; counts
- * disclose everything not selected. The caller holds a SQLite read transaction. */
+/** Pinned summary first, then oldest evidence by existing priority. Materialization
+ * and total bytes are bounded; counts disclose everything not selected.
+ * The caller holds a SQLite read transaction. */
 export function snapshotContinuity(database: DatabaseSync, input: ContinuitySnapshotInput): ContinuitySnapshot {
   validateScope(input);
   if (!hasContinuitySchema(database)) return { records: [], omitted: 0, gaps: 0, degradedReason: "unavailable" };
@@ -137,13 +221,10 @@ export function snapshotContinuity(database: DatabaseSync, input: ContinuitySnap
   const values: (string | number)[] = [input.logicalConversationId, input.currentConversationId, input.currentRunId];
   // Rollover deliberately does not inherit yesterday's pack: canonical replay
   // is physical-bucket scoped, even though explicit retrieval is logical scoped.
-  if (input.historyBoundary !== undefined) {
-    const boundary = database.prepare(`SELECT max(r.ordinal) ordinal FROM continuity_records r
-      JOIN continuity_generations g USING(generation_id) WHERE ${VISIBLE} AND g.conversation_id=?
-      AND r.run_id=? AND r.kind IN ('owner','user','other-user','imported','assistant')`)
-      .get(input.logicalConversationId, input.currentConversationId, input.historyBoundary) as Row;
-    if (boundary.ordinal === null) return { records: [], omitted: 0, gaps: 1, degradedReason: "boundary_unavailable" };
-    clauses.push("r.ordinal<=?"); values.push(Number(boundary.ordinal));
+  const boundary = historyBoundaryOrdinal(database, input);
+  if (boundary !== undefined) {
+    if (boundary === null) return { records: [], omitted: 0, gaps: 1, degradedReason: "boundary_unavailable" };
+    clauses.push("r.ordinal<=?"); values.push(boundary);
   }
   const watermark = input.selection === "upkeep" ? Number((database.prepare(`SELECT coalesce(max(r.ordinal),0) n FROM continuity_records r JOIN continuity_generations g USING(generation_id) WHERE ${clauses.join(" AND ")}`).get(...values) as Row).n) : 0;
   const progress = input.selection === "upkeep" ? readProgress(database, input.logicalConversationId, input.currentConversationId, watermark) : undefined;
@@ -161,7 +242,7 @@ export function snapshotContinuity(database: DatabaseSync, input: ContinuitySnap
   const candidates = database.prepare(`SELECT r.record_id,length(CAST(r.retained_text AS BLOB)) snapshot_bytes,r.kind,r.ordinal FROM continuity_records r
     JOIN continuity_generations g USING(generation_id) WHERE ${where} AND r.retained_text IS NOT NULL
     AND (r.kind IN ('owner','user','other-user','imported','tool') OR r.record_id=?)
-    ORDER BY ${progress ? "r.ordinal" : "CASE WHEN r.kind='owner' AND r.provenance='host-owner' THEN 0 WHEN r.kind='tool' THEN 1 WHEN r.kind='summary' THEN 2 ELSE 3 END"}, r.ordinal ASC LIMIT 513`).all(...values, pinnedSummaryId ?? '') as Row[];
+    ORDER BY ${progress ? "r.ordinal" : "CASE WHEN r.kind='summary' THEN 0 WHEN r.kind='owner' AND r.provenance='host-owner' THEN 1 WHEN r.kind='tool' THEN 2 ELSE 3 END"}, r.ordinal ASC LIMIT 513`).all(...values, pinnedSummaryId ?? '') as Row[];
   const records: ContinuitySnapshotRecord[] = [];
   let bytes = 0, bounded = candidates.length > 512, unavailable = false;
   for (const candidate of candidates.slice(0, 512)) {
@@ -169,7 +250,7 @@ export function snapshotContinuity(database: DatabaseSync, input: ContinuitySnap
     if (bytes + size > 4 * 1024 * 1024) { bounded = true; if (progress) break; continue; }
     bytes += size;
     try {
-      const row = database.prepare(`SELECT r.*,g.conversation_id FROM continuity_records r
+      const row = database.prepare(`SELECT ${continuityRecordColumns()},g.conversation_id FROM continuity_records r
         JOIN continuity_generations g USING(generation_id) WHERE r.record_id=?`).get(candidate.record_id as string) as Row;
       const record = { ...metadata(row), text: text(row) };
       if (record.kind === "tool") {

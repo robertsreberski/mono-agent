@@ -1,3 +1,4 @@
+import { e2HistorySurface, assertHistorySurfaceBinding } from "./continuity-e2-history.mjs";
 // Explicit registration, never inference from private prose or source size.
 import { fail, keys, object } from "./continuity-observation-input.mjs";
 import { digest, validateSource } from "./continuity-recorded-schema.mjs";
@@ -7,6 +8,48 @@ export const PROTOCOL_SCHEMA = "continuity-e2-protocol-v1";
 export function assertE2ProbeLookupRounds(rounds) {
   if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 4) fail("E2_PROBE_LOOKUP_ROUNDS_INVALID");
   return rounds;
+}
+// Omitted metadata is the legacy continuity arm; never encode baseline as R=0.
+// "history-ab" is the explicit pack-withheld, probe-only observational A/B mode.
+export function e2ReplayArm(arm = "continuity") {
+  if (!["continuity", "baseline", "history-ab"].includes(arm)) fail("E2_ARGUMENTS_INVALID");
+  return arm;
+}
+export function e2ProbeRequestCount(protocol, arm) {
+  assertE2ProbeLookupRounds(protocol?.probeLookupRounds);
+  return e2ReplayArm(arm) === "baseline" ? 1 : protocol.probeLookupRounds + 1;
+}
+export function assertE2ReplayBinding(registration, report) {
+  assertHistorySurfaceBinding(registration, report);
+  if (e2ReplayArm(registration.replayArm) !== e2ReplayArm(report.replayArm)
+    || ["baseline", "history-ab"].includes(report.replayArm) && report.qualification !== false) fail("e2_authorization_binding_mismatch");
+}
+// Shipping packs are injected as historical user messages, not arbitrary prose.
+// Share the replay witness's role/position detector with baseline validation.
+const messageText = message => typeof message.content === "string" ? message.content : (message.content ?? [])
+    .filter(p => ["text", "input_text", "output_text"].includes(p.type)).map(p => p.text).join("\n");
+export function e2ContinuityPackMessage(message, index, lastUser) {
+  const text = messageText(message);
+  return message.role === "user" && index !== lastUser
+    && text.startsWith("### Conversation continuity pack (historical evidence)\n");
+}
+export function assertE2BaselineContext(context, { kind = "probe", sourceTools, historySurface } = {}) {
+  const messages = context.messages ?? context.input ?? [];
+  const tools = [...(context.tools ?? []), ...messages.flatMap(m => m.toolsAdded ?? [])];
+  if (kind !== "source" && tools.length) fail("E2_PROBE_TOOLS_REFUSED");
+  const servers = ["mono-agent-conversation-history","mono-agent-session-history","mono-agent-run-history","mono-agent-history"];
+  // Retirement safety boundary: both historical and current names are forbidden.
+  const history = name => /^(?:(?:mcp__[^_]+__)?)?(?:ConversationHistory|SessionHistory|RunHistory|conversation_history|session_history|run_history|History)$/u.test(name ?? "") || servers.includes(name);
+  if (tools.some(t => history(t.name) || history(t.serverName))
+    || servers.some(name => Object.hasOwn(context.mcpServers ?? {}, name))
+    || messages.some(m => history(m.toolName) || m.type === "function_call" && history(m.name)
+      || Array.isArray(m.content) && m.content.some(p => p.type === "toolCall" && history(p.name)))) fail("E2_PROBE_TOOLS_REFUSED");
+  if (kind === "source" && sourceTools) {
+    const offered = new Set(tools.map(t => t.name)), expected = new Set(sourceTools);
+    if (offered.size !== expected.size || [...offered].some(name => !expected.has(name))) fail("E2_PROBE_TOOLS_REFUSED");
+  }
+  const lastUser = messages.findLastIndex(m => m.role === "user");
+  if (messages.some((m, i) => e2ContinuityPackMessage(m, i, lastUser))) fail("e2_payload_forbidden");
 }
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 const label = s => typeof s === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(s);

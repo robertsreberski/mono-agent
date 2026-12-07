@@ -3,7 +3,7 @@
 Config-first mono-agent host. Reads one `mono-agent.config.json` in a folder,
 builds the configured responder, and starts every configured communication
 channel plus traceability. Ships the
-`mono-agent` CLI (`init`, `auth`, `sandbox`, `validate`, `memory`, `runs`, `web`, `start`) so an agent folder works without
+`mono-agent` CLI (`init`, `auth`, `sandbox`, `validate`, `memory`, `runs`, `web`, `start`, `update`) so an agent folder works without
 hand-written composition code.
 
 Setup has two deliberate wall-clock paths: flags or non-TTY input use the fast scaffold-only path (unless explicit `--auth` adds provider setup) and never claim readiness. Bare `mono-agent init` on a TTY makes one real no-tool model call per selected route before committing the scaffold, with timeouts of 90s for each cloud route and 240s for each local route.
@@ -48,7 +48,7 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
   binding/attachment preflight or history acquisition returns `cancelled` without
   a history account, including through the posted-reply wrapper. The caller can
   resend. Already-admitted turns retain cancellation/interruption reporting.
-  `RunHistory` and `SessionHistory` remain the deeper evidence paths.
+  History tools/runs scopes remain the deeper evidence paths.
   The opt-in Web model-switch host preserves owned preparation through
   runtime/history decorators and serializes logical-conversation admission before claims. Web's
   host-stamped `source: "web"` and persisted inbound user-message ID identify
@@ -90,20 +90,47 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
   membership, not a cached model label. Subagent/stateless cleanup cannot delete
   guarded host evidence; a guarded denial is not successful physical cleanup.
   No summaries or tools automatically replay.
-- Expose the request-scoped read-only `RunHistory` tool for safe normalized
-  recovery, search, and paged evidence from settled prior runs in the logical
-  conversation, independent of daily rollover buckets.
+- Expose the request-scoped read-only `History` tool. Its `runs` scope searches
+  and pages settled prior-run evidence across daily buckets of the current logical
+  conversation; its `tools` scope reads the retained managed-tool lifecycle sidecar.
 - Retain owned conversation evidence by default with
   `runtime.session.continuity.enabled` (set false to opt out), independent of memory.
   Default-on `runtime.session.continuity.packEnabled` carries deterministic
   historical evidence on cold rebuilds without a paid call; false keeps recording
   and retrieval. True native resumes do not append another pack.
-  `ConversationHistory` retrieves sanitized text and portable summaries within
-  the current logical conversation. Stop older writers and back up before the
+  The `said` scope of `History` retrieves sanitized text and portable summaries within
+  the current logical conversation. Search defaults to 5 results and clamps safe
+  integer limits to 1–10 at MCP ingress (invalid types, fractions and non-finite
+  values are rejected), returning `requestedLimit` and `effectiveLimit`; cursors
+  bind the effective limit. New ranked searches use content-first ranking v3:
+  distinct full content coverage always outweighs bounded literal intent and local
+  event/correction bonuses. Historical echoes and repetition-suppressed records
+  receive no literal-intent credit. Lower-weight identifier components, short-edit
+  bonuses and historical echo reduction remain bounded. Issued ranking-v1/v2
+  cursors retain their entire original pipeline; cursor-envelope versions are
+  unchanged. Qualified literal intent matches the whole retained record body;
+  local correction/event signals and repetition checks use the fixed, clipped
+  [hit start − 192, hit end + 384] character window. V3 adds no new per-record
+  collections beyond v2's bounded clause split, included in capacity measurements.
+  Ranking and capture order do not establish truth, event dates or renewed permission.
+  Read promising hits before reformulating, batch useful
+  gets, finish get cursors and page before declaring evidence insufficient.
+  `navigation.nextPage` leads the exhaustive actions in model-visible text.
+  Every returned NOTICE (including empty, degraded and error responses) asks for
+  the specific record/edit distinguishing historical alternatives, not nearby
+  work; if unfound, say so rather than choose or deny an alternative. Sufficient
+  evidence remains answerable. This guidance stays in returned content after tool
+  declarations are withdrawn; the addition is bounded to 240 UTF-8 bytes and
+  640 serialized model-visible bytes, including repeated framing. Pack guidance
+  and admission budgets are unchanged.
+  Search caps UTF-8 `JSON.stringify(result.content)` at 65,536 bytes, including
+  navigation and escaping, excluding unused `structuredContent`. Previews shrink
+  first; a fitting prefix resumes after its last emitted record without skipping.
+  An unrepresentable first record or metadata envelope returns explicit
+  `response_capacity`, not exhausted evidence. Get chunks and the two-record
+  three-round recovery envelope are unchanged. Stop older writers and back up before the
   in-place v3 sidecar migration; older binaries refuse it, so rollback needs a
   pre-upgrade backup. Disabling capture does not downgrade it.
-- Expose the sibling request-scoped read-only `SessionHistory` tool over the
-  harness's canonical retained managed-tool lifecycle sidecar.
 - Expose the request-scoped `SetConversationTitle` definition across turns, admitting calls only on writable
   interactive web turns, so the agent can keep an automatic semantic thread
   title current without overriding a title the user renamed.
@@ -200,11 +227,14 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
   overrides, idempotency receipts, and audit. An absent store is initialized;
   a present corrupt, insecure, or lease-conflicted store arms no cron jobs and
   surfaces a degraded lifecycle/discovery reason plus an error log. Operator
-  actions are config-opt-in, API-key-protected, and explicitly confirmed; they
+  actions are config-opt-in and explicitly confirmed; they
   never rewrite config, environment, or Markdown job sources.
 - Register the host as a traceability source. Config edits are made directly in
-  `mono-agent.config.json` or `IDENTITY.md` and take effect after validation and
-  `mono-agent restart` or a confirmed, authenticated console restart.
+  `mono-agent.config.json` or `IDENTITY.md`, or through separately advertised typed
+  console Enable actions for Memory Lite and existing cron controls. Validate
+  changes before applying them. Managed agents use `mono-agent restart` or a
+  confirmed console restart; foreground and embedded agents apply saved changes
+  only at their next owner-controlled start.
 - Check managed launchd logs with bounded metadata reads every five minutes,
   reconcile installed macOS LaunchAgents at login and hourly, and make `status`
   require agreement between the cached trace and launchd's live PID.
@@ -244,9 +274,9 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
 - Discover and expose one exact running agent through the ACP core-session
   profile with `mono-agent bridge acp`, including durable session resume, while
   preserving agent-owned configuration, workspace, sandbox, tools, MCP servers,
-  and credentials. The bridge and PeerAgent prefer the target's attested dotenv
-  operator key, then its config `tui.apiKey`; the caller's ambient
-  `MONO_AGENT_TUI_API_KEY` is used only when the target publishes no key.
+  and credentials. For one release, the bridge and PeerAgent forward only the
+  legacy `MONO_AGENT_TUI_API_KEY` to older agents (selected dotenv, inline
+  `tui.apiKey`, then ambient); current agents ignore it. Remove forwarding next release.
   Startup failures identify an allowlisted cause and source without forwarding
   raw bridge stderr to PeerAgent.
 
@@ -310,6 +340,90 @@ together in the same lockstep release.
 
 ## Install / Usage
 
+Console credential cards on supporting hosts accept write-only Telegram/Slack
+credentials and OpenAI-compatible **client** bearers (not model-provider auth).
+The CLI supplies its selected reloadable dotenv path. Embedded hosts must pass
+`dotenvPath` to `startMonoAgentApp`; omission makes credential entry unavailable.
+Saving writes owner-only dotenv first, then guarded configuration, without
+changing the running environment. A confirmed dotenv save with pending config
+can retry configuration alone; an unknown dotenv outcome must never replay
+credentials automatically. Telegram and Slack require allowlists or an existing
+explicit allow-all setting; the console never sets allow-all flags. Noncredential
+environment overrides are noted without blocking entry or changing overridden
+settings. Exact credential environment overrides still require terminal resolution.
+Prepared hosts also offer A2A provider bearers, Journal/BuJo embedding keys,
+Parallel search/fetch keys and hosted Ollama search keys. A2A must already have an
+installed plugin and enabled endpoint/Agent Card/skill; Save can require the
+bearer but never installs or enables the provider. Embedding Save changes only
+the environment reference on an existing valid managed root, never its tier,
+identity or data. Local/keyless embeddings stay unchanged. Parallel remains
+anonymous unless Save is explicitly selected; search/fetch share `PARALLEL_API_KEY`
+by default. Hosted Ollama is eligible only at the exact `https://ollama.com`
+origin, never a local or custom server. Existing valid custom `apiKeyEnv` names
+are retained; missing names use `MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY`,
+`PARALLEL_API_KEY` or `OLLAMA_API_KEY` only when Save is selected. The entire
+`MONO_AGENT_*` namespace is reserved except each credential’s own default key;
+operational, allowlist and cross-credential destinations require terminal resolution. Provider
+selection and tool allow/deny rules are prerequisites, not changed by Save.
+
+
+Run `mono-agent preflight [--json] [--port <n>]` from any folder, before creating
+an agent: it checks Node/ABI, isolated better-sqlite3/sqlite-vec and sharp loads,
+user services, local model endpoints, sandbox status, and the console port.
+It never loads config, `.env`, credentials, or providers and never repairs the
+host. Optional capabilities are info/warnings; exit 0 means no errors, 1 errors,
+2 usage error. JSON is versioned (`schemaVersion: 1`, `operation: host-preflight`)
+with stable check IDs and actionable remediation entries. See the
+[CLI preflight contract](../../docs/observability/cli-reference.md#host-preflight).
+`doctor` remains an alias of `validate`, not of host preflight.
+
+Both executable paths check the manifest's Node engine floor before heavyweight
+imports. Unsupported Node prints found/required versions and nvm/fnm/Volta or
+official-installer alternatives; after a Node switch, stop affected agents and
+rebuild/reinstall native dependencies under that same supported Node.
+
+### Read-only capability discovery and console handoff
+
+Agent settings in the browser console includes **Capabilities**: memory tiers
+(Lite, Journal, BuJo), webhook, Telegram, Slack, OpenAI-compatible API, cron,
+sandbox, MCP/tools and already-enabled built-in tracing. The app injects a
+read-only status service into its operator driver. It calls the same
+`validateMonoAgentFolder` used by `mono-agent validate`, with
+`allowFilesystemWrites: false`, `liveness: false` and `subprocessProbes: false`:
+console reads never trigger
+provider/network/subprocess probes. Ready means local configuration checks passed;
+run `mono-agent validate` in the owner terminal for live readiness. Concurrent
+reads coalesce, successful and sanitized failed results are cached for five
+seconds, and callers have a bounded deadline. A timed-out
+validation remains the sole in-flight check rather than spawning replacements.
+
+Reports label whether they concern the loaded managed startup snapshot or
+durable input paths, always with the running process environment, not a runtime
+reload. Managed snapshot reports do not observe later durable edits. Edited durable configuration may require restart; dotenv
+edits require a new process. Cards expose section IDs/statuses and static manual
+recipes, never current config bodies, credential values or diagnostic prose.
+Missing checks stay waiting. Validation is readiness evidence, not proof that a
+channel has delivered a message. External MCP tools bypass built-in allow/deny
+rules; validation does not connect to those servers. Tracing needs no enable
+step, and removed exporters remain unsupported. Host-preflight evidence can be
+optionally injected as a versioned projection; its absence implies nothing.
+There is no proposal/apply route, credential form or config writer.
+
+After successful guided route/config checks, init offers an optional console
+handoff, defaulting to **Not now**, after explaining its no-login/network
+boundary. On macOS this follows managed-agent readiness; Linux keeps manual
+agent start and offers a managed console only with a usable user manager. Other
+platforms offer foreground only. Existing console definitions are preserved:
+a verified running console is reused for either launch choice, but a stopped existing definition needs
+an explicit terminal action. A new managed/foreground listener is loopback-only.
+Reuse warns about non-loopback listeners and existing Tailscale routes; SSH
+forwarding instructions target loopback for loopback or wildcard binds. Browser opening
+follows console health confirmation. SSH/headless/open failures
+print the identity-qualified URL and private forwarding instructions. Discovery
+waits for that exact agent instead of selecting another. No extra model turn is
+made; Enter, Ctrl-D and EOF at the handoff prompt mean Not now. Flags, non-TTY
+and scaffold-only paths do not offer this handoff.
+
 Process-job chains keep the default depth budget of 4 and allow a configured
 ceiling of 64. Request diagnostics remain visible when the budget is exhausted.
 Background Exec/Bash accepts `wake_on_completion: false` for helpers that only
@@ -343,7 +457,7 @@ same CLI.
 
 ### Console restart approvals
 
-A confirmed console restart requires the configured operator API key. The host
+A confirmed console restart requires a verified supervised worker. The host
 validates current config, `.env`, IDENTITY, SOUL and MCP inputs before stopping.
 On managed macOS workers it stages a secret-free owner-private approval below
 `~/.mono-agent/approved-startup/<label>/<generation>.json`, bound to the original
@@ -406,8 +520,8 @@ configured dimension before readiness. Manual model/dimension entry can author
 the plan when discovery is inconclusive, but cannot fake readiness. Provider
 failures never fall through to the other local service. Searchable
 primary/fallback pickers combine every bundled model
-for the guided Pi providers (Anthropic, GitHub Copilot, OpenAI Codex, and
-OpenCode-Go), Codex's live account catalog, the Claude SDK catalog, and local
+for the guided Pi providers (Anthropic, GitHub Copilot, Google, OpenAI, OpenAI Codex,
+and OpenCode-Go), Codex's live account catalog, the Claude SDK catalog, and local
 discovery. The live Codex provider default leads when available; offline setup
 falls back to curated `openai-codex:gpt-5.6-terra` without guessing effort metadata, so
 only **Provider default** is offered until live `model/list` succeeds. GPT-6
@@ -415,8 +529,8 @@ Astra is selectable as `openai-codex:gpt-6-astra` for Codex subscriptions;
 `openai:gpt-6-astra` is available in guided setup with an explicit choice
 between ChatGPT sign-in and an OpenAI API key; credentials are stored under the
 same provider id, one at a time. Neither method changes default routes. GPT-5.6 Sol remains selectable as `openai-codex:gpt-5.6-sol`.
-OpenCode-Go Pi refs can save `OPENCODE_API_KEY` into
-the Pi auth store or remain environment-provided, and any number of fallback
+Google AI Studio and OpenCode-Go can use keys stored in the Pi auth store or
+provided through `GEMINI_API_KEY` and `OPENCODE_API_KEY`, respectively, and any number of fallback
 models are selected from the same discovered choices one at a time. Each route
 offers only its advertised effort values plus **Provider default**. Standalone
 `mono-agent auth login anthropic` keeps its localhost callback active while
@@ -426,7 +540,7 @@ headless callers select `--auth-method oauth|api-key` (or use `--api-key-stdin`
 for an explicitly redirected key). ChatGPT's fixed localhost:1455 callback
 can be replaced by pasting the full final redirect URL when the browser is
 remote or the port is busy. Its owner-only installation ID is scoped to the
-durable Pi auth directory, not the temporary login store. `mono-agent auth login opencode-go` uses a masked TTY prompt; headless callers
+durable Pi auth directory, not the temporary login store. `mono-agent auth login google` and `mono-agent auth login opencode-go` use a masked TTY prompt; headless callers
 must opt in to one-line redirected input with `--api-key-stdin`. Any flag (or a piped/non-TTY
 invocation) takes the silent default/preset scaffold path instead; add `--auth`
 to run supported provider setup in that non-interactive path. Required selected
@@ -724,6 +838,25 @@ the lease directories themselves.
 
 ### Validation, recovery, and managed logs
 
+The app publishes a bounded running build identity in trace-source metadata,
+operator `/v1/info`, and console bootstrap. A successful workspace build embeds
+its source commit and clean/dirty state in `dist`, so those facts travel with
+packed installs and managed runtimes. A package-only build clears that stamp.
+The identity never consults the current checkout or an npm dist-tag.
+
+`mono-agent update status|check|channel|console-apply|auto-check` is a
+read-only update check (`src/service/update/`). It detects the install from
+the CLI's own package root, compares the provenance-marked build with the
+nightly (`origin/main` by commit) or stable (npm `latest` plus its verified tag)
+target, fetches only into private `refs/mono-agent-update/*` refs of the
+approved upstream, and lists managed launchd services as owned, managed
+elsewhere, or unknown with their running builds (bound to the loaded PID).
+The managed web console injects the same snapshot as a host-update adapter and
+checks in the background about every 6 hours unless `autoCheck` is disabled.
+Nothing is installed, built, or restarted. CLI `update status` also reports
+whether a checkout update hold is present or unreadable; its JSON reports
+whether each owned agent's loaded recovery helper has the source guard.
+
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker
 whose freshly recomputed installed closure and coherent current manifest validate
@@ -841,6 +974,11 @@ before stopping; missing, unsafe, malformed, or mismatched snapshots are
 unknown and receive the same bounded protection as busy workers. A dead or
 unready worker still recovers immediately.
 
+The helper uses its private runtime for recovery when a source checkout lacks
+an owner-private build marker, a provenance build is in progress, or an update
+hold is present for the checkout or unreadable. The helper does not take the
+build lock or upgrade from a checkout whose guard changed during staging.
+
 Busy size checks record `deferred-busy` without waking the helper or increasing
 the request cooldown. Retries reuse the five-minute worker monitor and hourly
 helper schedule; there is no extra helper retry loop. The helper persists a
@@ -917,10 +1055,10 @@ a status read. Ordinary run evidence is generation-fenced before provider
 execution: a target-store mutation invalidates already-running summaries and
 their failover attempts, including when the surrounding persistence finishes
 after logical cancellation or reports a post-install cleanup failure. Guided Pi
-setup covers Anthropic, GitHub Copilot, OpenAI Codex, and OpenCode-Go; other
+setup covers Anthropic, GitHub Copilot, Google AI Studio, OpenAI, OpenAI Codex, and OpenCode-Go; other
 hand-authored Pi and local-provider configs remain compatible
 without being advertised as guided cloud integrations. Supported OAuth methods and
-the OpenCode-Go key flow come from the bundled upstream catalog;
+the Google and OpenCode-Go key flows come from the bundled upstream catalog;
 stale auth locks are repaired only when the recorded process is securely proven
 gone. The
 wizard keeps **Allow all tools** as its default, disclosing shell/file/web/channel
@@ -931,8 +1069,7 @@ route silently drops a required capability.
 
 Every app-owned TUI/operator endpoint owns an in-memory provider-auth service
 for the web console's Agent settings, with no additional configuration. Its
-routes are keyless when the endpoint has no normal API key and otherwise require
-that bearer. It reports only providers used by effective configured routes and
+routes are keyless. It reports only providers used by effective configured routes and
 keeps credential detection, account API acceptance (`verified_by_account_request`),
 and successful live inference (`verified_by_live_request`) distinct. GitHub
 Copilot and OpenAI Codex use Pi's native device-code flow; Anthropic uses the
@@ -947,217 +1084,41 @@ that drain exceeds two seconds, the fresh session fails closed with
 written to agent history. The service covers `providers.piAuthPath` only, not
 Codex CLI credentials.
 
-### Run history
+### Scoped history
 
-`RunHistory` requires no config key. It is automatically available under
-allow-all on MCP-capable routes; a restrictive `tools.allowedTools` must name
-`RunHistory` explicitly (`run_history` remains a deprecated policy alias), and
-`disallowedTools` can remove it. Direct OpenCode and other MCP-incompatible
-routes suppress it. The agent-facing shorthand is `{}` to list recent settled runs,
-`{ "query": "topic terms" }` to search safe trigger and summary metadata,
-`{ "runId": "..." }` for a compact overview, and
-`{ "runId": "...", "cursor": "..." }` for the next timeline page. The
-`run_id` spelling and explicit `action: "list" | "search" | "inspect"` remain
-compatible. List/search defaults to 5 results (maximum 10); timeline pages hold
-at most 10 entries and about 16 KiB. Each result includes tool-authored
-`navigation.guidance` and exact `navigation.nextActions[].arguments` for
-continuing exploration. For an unhinted request to pick up, continue, or
-recover incomplete work, start with `{}`, select a `failed`, `cancelled`, or
-`interrupted` candidate, and inspect its `runId`. That overview marks output as
-incomplete evidence and returns a conditional exact `navigation.relatedTools`
-handoff to follow only when `SessionHistory` is available.
-List and search read retained summaries once; search never reads event JSONL
-and matches all normalized terms only against sanitized trigger/user input,
-run id, dates, status/failure kind, source/detail, model, and effort. Daily
-session rollover buckets are treated as one logical conversation when rollover
-is configured, while current/running runs and unrelated conversations or
-threads stay unavailable. Inspect returns metadata, trigger, final visible
-output, warning/failure summaries, and tool-name call/error counts before any
-timeline detail is requested. Timeline continuation is cursor-paged, and nested
-`RunHistory` result bodies are omitted to prevent recursive expansion.
-All returned historical evidence is bounded and normalized. Structured
-projected values first pass through the shared observability redactor:
-non-numeric values under sensitive-looking object keys
-are redacted; numeric values under matched keys are retained; free text is not
-content-scanned or scrubbed. `RunHistory` then applies an additional projection
-sanitizer to object keys as well as string values, with deterministic
-collision-safe key disambiguation. In that second pass, numeric values under `credential`, `private_key`,
-and `bearer` can remain visible; numeric values under `apiKey`, `token`,
-`client_secret`, `password`, `authorization`, and `cookie` are redacted.
-Assignment-shaped password or secret prose is content-scanned and replaced with
-the diagnostic or tool-result omission sentinel. An optionally quoted assignment
-value is exempt only when its complete value is exactly `[redacted]`; any prefix
-or suffix is omitted. Ordinary filesystem spans are sanitized in place to
-`[host-path]` plus a bounded non-sensitive suffix, so surrounding commands,
-tool results, and assistant diagnostics remain visible; credentials and private
-run-artifact content are still omitted, and absolute roots or private run paths
-never survive. Results exclude the current/running run, unrelated
-conversations or threads, system prompts, reasoning, recalled memory,
-turn-context payloads, and raw artifact paths; historical text is marked
-untrusted.
+`History` reads retained evidence in the current conversation. Scope is required:
+`said` retrieves retained text/summaries and permitted tool text; `tools` retrieves
+prior calls/results; `runs` inspects settled outcomes. Use search/get and exact
+`navigation.nextActions`. Runs timeline continuations need only a cursor, not a
+redundant run ID. No `inspect`, `run_id`, mode flag or old-name alias remains.
 
-### Retained conversation evidence
+Allowing History grants every host-supported scope; a deny blocks the whole tool.
+The safe default for new agents includes tools/runs as well as said. Standalone
+configured composition supports said only; the controller supplies route-dependent
+tools/runs capabilities. Said requires continuity, which defaults on independently
+of memory. Endpoint failures, request overrides and late denies determine actual
+availability and retrieval guidance. The tool remains parent-only.
 
-Configured harnesses and channel controllers expose `ConversationHistory` by
-normal tool policy when `runtime.session.continuity.enabled` is not false
-(default true). `"*"` allows it; an explicit deny wins; a restrictive list must
-include `ConversationHistory` (legacy policy alias `conversation_history`). No
-memory backend or external MCP configuration is needed. Explicit false omits
-capture and registration; denying the tool alone does not disable capture.
-
-Search/get returns scoped sanitized evidence with generation/digest-bound cursors,
-≤8192-byte UTF-8 chunks, provenance and explicit redaction/truncation/tombstone/
-unavailable states. Follow exact model-visible navigation to fetch complete
-retained bytes and verify their digest. Coverage is not guaranteed complete;
-generated summaries are not owner authority or fresh permission. Finalized,
-fsynced current-run evidence can be read; partial streams cannot. SessionHistory
-still excludes current-run tool records. Enabled capture/projection omits nested
-history-result bodies. See [MCP evidence bounds](../../docs/tools/mcp.md#conversationhistory-retained-conversation-evidence).
-
-Nonempty cold continuity packs guide exact-value retrieval only when the final
-request policy and live endpoint permit `ConversationHistory`. Policy overrides,
-endpoint suppression/startup failure and tools-disabled synthesis are resolved
-per request. A pack's `Tool evidence id` is a `chr1_…` `recordId`; its
-`invocation_id` and cold-projection `sth1_…` ids are not accepted by this tool's
-get action. Get before guessing exact values or claiming absence, search when no
-id is shown, and follow every search/get cursor. Pack omission may be retrievable;
-source redaction/truncation is irreversible here. Projection headers retain
-`SessionHistory` routing if that tool alone is available; neither-tool and manual
-compaction routes omit tool-directed guidance.
-
-### Session tool history
-
-`SessionHistory` requires no config key. It is available under allow-all on
-request-scoped MCP-capable routes; a restrictive `tools.allowedTools` must name
-`SessionHistory` (`session_history` is also accepted by policy), and deny policy
-can remove it. Each request constructs a fresh stateless MCP server and transport
-on a host-bound loopback capability path. Direct OpenCode and ACP routes have no
-compatible host-tool seam for `SessionHistory`, so they still persist and
-cold-project tool records but suppress that new tool; `validate` reports
-`unsupported_route` rather than pretending coverage exists. Issue #626 does not
-change `RunHistory`'s pre-existing direct-ACP route wiring.
-
-The canonical data is not run JSONL, session JSONL, web SQLite, or message-history
-JSON. The harness incrementally writes every managed-tool start and terminal
-result to `history/tool-history/tool-lifecycles.sqlite`, independently of
-successful-turn commit. A lifecycle record may therefore exist without a
-canonical message-history entry. Stable conversation/run/tool-call keys and
-writer-assigned per-run start/end sequences make retries idempotent; process
-recovery closes dangling starts as `interrupted` without rerunning a tool.
-Each client event waits at most 250 ms for foreground confirmation. If an
-accepted write is still queued or syncing, the event records immutable
-`persistence: "deferred"` metadata without an error code while the worker keeps
-the real request alive. The harness drains those accepted writes before bounded
-run finalization. `persisted` means the row committed before publication;
-`failed` is reserved for a definitive writer rejection. A deferred run artifact
-is not final storage evidence: after the run, `SessionHistory` is authoritative
-for committed rows. All three event states keep `untrusted: true`.
-Arguments/results are securely pre-bounded, redacted, and byte-bounded, with truncation metadata and
-opaque artifact ids. Filesystem-shaped spans in object keys and string values use an opaque host-root token plus
-at most two non-sensitive trailing components, so commands and results remain
-inspectable without exposing an absolute root, account/home prefix, artifact
-root, or private run path. Only regular files beneath the configured run-specific
-`tool-output` root are accepted or checked for availability; provider-supplied
-outside or symlinked paths are dropped. Isolated/proactive
-runs persist but search excludes them unless explicitly requested.
-
-Configured harness runs install the run-bound tool-output sink. When a tool
-lifecycle record persists too, `SessionHistory` exposes only its opaque id and
-current availability, never the host path or contents. The immediate truncation
-summary still names a successfully saved path. These files contain raw,
-untrusted data. The hourly artifact sweep removes eligible run directories by
-the existing `artifacts.retention` age/count policy, with dry-run parity; it
-protects directories projected from running or uncertain summaries and can
-clean an aged orphan without a tool-history row. Recently modified directories
-are held through the next hourly interval, even under count pressure, and are
-revalidated before removal. Tool-history retention itself
-still owns only its database records and tombstones. After file pruning,
-`SessionHistory` recomputes the opaque reference as unavailable.
-
-For tool evidence from a failed, cancelled, or interrupted `RunHistory` candidate, use
-`{ "action": "search", "runIds": ["..."], "includeIsolated": true }` without
-a `states` filter. If it returns no records, do not broaden into another run or
-conversation. Each search result distinguishes the invocation `recordId` from
-the terminal `resultRecordId`; follow its trusted navigation to inspect the
-result first when present and the invocation when its arguments are needed.
-The exact navigation retains `includeIsolated: true`, uses `chunkBytes: 8192`,
-and gives the next exact `get` arguments for every cursor. A bounded search
-preview is not the full record and cannot replace record-level inspection when
-recovering interrupted work. This is read-only evidence recovery: it does not
-resume provider state, replay tools, rerun work, or guarantee continuation from
-the interrupted point. Continue as fresh work in the current run with currently
-available tools and fresh verification.
-
-`{ "action": "search" }` returns at most 10 bounded previews with text,
-tool/state/run/time filters and a query-bound opaque cursor.
-`{ "action": "get", "recordId": "..." }` (or `toolCallId`) returns bounded
-chunks up to 8 KiB, with tombstones when retention removed known records.
-Only the exact physical `(conversationId, runId)` for the active turn is
-unavailable; an older rollover bucket that reused the same opaque run id remains
-readable. Unrelated-conversation records stay unavailable, daily rollover
-buckets remain one logical scope, nested history-tool result
-bodies are omitted, and every response is labelled untrusted. Cold context
-reseed receives the newest fitting chronological suffix in a neutralized UTF-8
-projection capped at 64 KiB including its truncation marker; warm provider resume
-continues natively and receives no replay. A zero-byte fresh sidecar is absent
-for automatic projection; another corrupt/unsafe projection emits a structured
-warning and continues the turn, while explicit SessionHistory reads fail closed.
-Neither history tool resumes provider state or replays/reruns retained work.
-Lazy writer acquisition keeps one at-most-10-second restart-handoff attempt.
-After failure, writes from every already-created turn reuse that rejection and
-new turns fail immediately during an initial 30-second backoff. Each failed
-probe doubles that window up to five minutes, preventing ordinary consecutive
-turns during a sustained outage from repeatedly paying the full acquisition
-ceiling. The first later probe re-arms one full acquisition, while serialized
-explicit reset may bypass only the cooldown. A cached handle is retired after
-worker closure/death, one turn never reacquires mid-turn, and the recovered
-handle is shared; recovery resets the backoff. The outage emits one warning plus
-one later recovery warning.
-
-Telegram `/new` clears message records and tool records across the same logical
-session, including prior daily rollover buckets that canonical replay,
-SessionHistory, and cold projection can expose. A custom history store used with
-daily rollover must implement logical-session reset or the reset fails closed.
-The durable store holds one cross-process logical-session fence across discovery
-and every bucket reset, and appends take that same fence before their physical
-bucket lock.
-`restart --clear-sessions` purges all provider transcripts, message history, and
-tool history (including v3 continuity records, generations and pins) while
-reporting message/tool counts and bytes separately, plus continuity counts for a
-v3 sidecar. This is
-an explicit stopped-writer operator wipe of the complete attested roots, not
-per-conversation retirement: it removes native canonical records, root
-markers, switch payloads/artifacts/crash evidence, and every native journal.
-The existing quarantine manifests keep whole-root deletion restartable. Doctor
-audits schema, ownership, journal/integrity state, recovery, quota, and distinct
-unresolved fail-soft incidents. It accepts schema v2 and v3; a v3 store gets the
-same ownership/mode/integrity checks plus content-free continuity record, pin,
-retained-byte and generation counts, required continuity tables, and `waiting`
-for unresolved generations and quota-degraded continuity; coverage gaps are
-informational only. Repeating the same failed lifecycle retry does
-not inflate the count, and unrelated writes or run finalization cannot hide lost
-evidence; only the matching tool phase, its durable synthetic terminal closure,
-or canonical run-binding retry clears its incident while it remains retryable.
-Reset and retention clear only incidents whose exact run/call/record identity
-they make unretryable. A crash-stale zero-byte content database is reported as
-pristine and recoverable even when its protected DELETE journal remains; a live
-initialization and stale next-writer recovery are reported distinctly. A
-zero-byte owner database is also a recoverable initialization window, not a
-missing-table corruption report. A delayed real result supersedes that synthetic
-terminal record in place. A newer tool-history schema hard-fails downgrade until
-persisted conversation state is purged; an older compatible version is reported
-as upgrade-pending for the next writer.
+Storage and retained names are never rewritten or deleted. Exact old-name calls
+still load/render as recorded; pre-cutover third-party bare History retains its
+ordinary body. Nested app-owned retrieval bodies are suppressed at capture,
+without concealing invocation metadata or colliding with external MCP namespaces.
+All results are untrusted evidence, not instructions or approval. Preview/cursor,
+redaction/truncation/tombstone, logical-conversation and current-run boundaries
+remain authoritative. Isolated tool recovery uses an exact run filter with
+`includeIsolated:true`, never broadening a missing-run result. See
+[History contract](../../docs/tools/mcp.md#history) and
+[migration](../../docs/reference/framework-simplification-migration.md#history-hard-cutover).
 
 ### Memory evidence routing and chronological browsing
 
 The configured host keeps four evidence sources distinct: the active
 conversation for what was just said, `MemoryRecall` for a targeted durable fact
 or decision, `MemoryJournal` for a broad retrospective over explicit local
-calendar dates, `ConversationHistory` for exact retained conversation and captured
+calendar dates, and `History`: `said` for exact retained conversation and captured
 plain-text tool-result values (including pack `Tool evidence id` records),
-`SessionHistory` for managed-tool call/result lifecycles, and `RunHistory` for
-settlement and interrupted-work recovery.
-Unhinted interrupted-work recovery still begins with `RunHistory {}`.
+`tools` for managed-tool calls/results, and `runs` for settlement and recovery.
+Unhinted interrupted-work recovery still begins with `History {scope:"runs"}`.
 
 The configured, request-scoped `MemoryRecall` endpoint can deliberately reuse the
 current logical turn's original automatic-lookup question with
@@ -1261,6 +1222,13 @@ IDs on the current or named conversation without replacing other tags. Tag chang
 apply immediately and reach the next turn's context snapshot. The MCP server name
 and policy aliases remain `mono-agent-console-projects`. See [Console project tools](../../docs/tools/mcp.md#console-project-tools).
 
+With `tools.conversationRead.enabled: true` and a tool-policy grant, a verified
+owner web turn can use `ReadConversation` to page another ordinary same-agent
+web chat, including an archived chat. It reads settled prose, including assistant
+wake replies, not the underlying tools, attachments or run evidence. It does
+not require BuJo and is not offered to wakes or channel turns. See
+[reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 With JSON-only `telegram.projects.enabled`, the Telegram channel opens an
 owner-private topic ledger (`.mono-agent/telegram-topics-v1/`), records the
 forum topics its allowlisted chats reveal, and mirrors them one way to the web
@@ -1316,27 +1284,29 @@ title remains the fallback.
 ### Web-console quick replies
 
 Presentation tools (`SuggestReplies`, `PublishReplyFile`, `ProposeRestart`) attach
-parts without requiring a second rendition of the answer. Their descriptions and
-successful results tell the model that an answer already written counts as the
-reply: do not repeat or rephrase it. After success, add only genuinely new
-information if needed, otherwise end without extra prose. If you have not
-answered yet, write the answer as normal assistant prose; progress updates alone
-do not count as an answer. This guidance does not guarantee model compliance or
-repair existing duplicated history.
+parts beneath the answer. Their descriptions share one fixed contract
+(`REPLY_PRESENTATION_CONTRACT` in `src/mcp/reply-presentation.ts`): the user sees
+only normal assistant text, never reasoning. Write the complete answer as
+normal text, then call the tools last, putting all parts and files for the reply
+in one final batch. On Pi, a successful app-owned presentation-only batch ends
+the model loop without a request after the receipts. If the reply has no text,
+Pi asks for it once with tools disabled and keeps the attached parts. Successful
+results are factual receipts with no composing instructions.
 
 `SuggestReplies` attaches non-blocking quick-action buttons to a final reply
 on web-console turns, including web-bound background/job wakes. It accepts
 `{ options: string[] }`: 2–8 distinct trimmed single-line labels of 1–75
 characters, rejecting control characters and duplicates. The later call
 replaces the earlier set; one set uses one shared reply-part budget slot.
-Clicking sends the label as a later ordinary user turn. Use `AskUser` when the
-current run must wait. A restrictive `tools.allowedTools` must name
+Clicking appends the label to the web composer so the operator can combine or
+edit choices before sending a message. Use `AskUser` when the current run must
+wait. A restrictive `tools.allowedTools` must name
 `SuggestReplies`; deny wins. Other channels never receive the tool and use the
 existing sanitized unsupported-part fallback if a producer sends the part.
 
 ### Web-console restart proposals
 
-An interactive web turn on a keyed, verified supervised worker may expose the
+An interactive web turn on a verified supervised worker may expose the
 request-scoped `ProposeRestart` tool. It accepts an optional short reason and
 adds at most one bounded `restart_proposal` part directly below that assistant
 reply in the web console. The tool **only proposes**; the human must confirm
@@ -1363,7 +1333,7 @@ operation id and exit code `42` before the operator route may return `202`;
 `app.stop()` and process-lifetime lease release still run gracefully. The
 nonzero exit is necessary for the supervisor's on-failure relaunch; a signal
 before acceptance prevents it and a later signal cannot change it to exit 0.
-Foreground or keyless workers cannot advertise restart. See
+Foreground workers cannot advertise restart. See
 [web-console restart](../../docs/observability/web-console.md#restart-one-agent)
 for operator-facing confirmation and outcomes.
 
@@ -1378,9 +1348,10 @@ the canonical import itself stays scope-free.
 
 For missing context, the agent should use active conversation history first,
 `MemoryRecall` for a targeted intentionally captured durable fact,
-`MemoryJournal` for a broad explicit-period curated retrospective, `RunHistory`
+`MemoryJournal` for a broad explicit-period curated retrospective, `History`
 for exact settled prior-run evidence (including failed/cancelled/interrupted
-work), and `SessionHistory` for retained managed-tool calls and results.
+work) via `scope: "runs"`, or retained managed-tool calls and results via
+`scope: "tools"`.
 Answered or expired blocking `AskUser` exchanges
 are written into the assistant history copy before the final response;
 cancelled asks are not journaled. The copy is explicitly labelled as untrusted
@@ -1679,6 +1650,26 @@ The controller wraps its shared Pi-store-scoped `providers/provider-usage.ts` se
 
 Configured continuous sessions persist the requested primary model with their durable epoch. Per-model runtime factories are cached for the harness lifetime, and history retirement resolves the owning runtime. A model switch cold-seeds one new epoch; repeated overrides stay warm. Existing fallback and proactive-isolation policies continue to apply. See [session boundaries](../../docs/runtime/sessions-concurrency.md).
 
+Quota history is separate from the live credential cache. The controller's
+`providers/provider-usage-history.ts` sink records only successful retained vendor
+fetches after the credential race fence, never cached reads or failed checks.
+Owner-private `.mono-agent/provider-usage-v1/` SQLite keeps up to 90 days,
+50,000 compressed samples, 64 auth-scope/provider partitions and a 128 MiB
+maximum database (plus its bounded rollback journal). Consecutive unchanged
+observations share a daily payload with real first/last timestamps and gap
+metadata. No timer or additional provider request is introduced.
+
+History is continuous for this agent and configured auth scope, including after
+sign-out, re-login and access-token refresh. Only keyed, store-private account
+fingerprints detect account changes: Codex account id, Copilot device token/host,
+or API key replacement. Neither those values nor fingerprints enter projections;
+only boundary timestamps do. Anthropic exposes no stable identifier here, so its
+account changes cannot be detected. Missing credentials do not erase history.
+The live cache still discards another credential's in-flight result. Explicit
+history clear removes the activated providers' scope history; session reset does
+not. Corrupt, insecure or contended stores report unavailable without changing
+vendor freshness/backoff. See [quota history](../../docs/observability/web-console.md#quota-history).
+
 ### Optional supported intentions and recency
 
 BuJo-only `memory.capture.intentLifecycle`, `memory.recall.intentExpiry` and
@@ -1747,6 +1738,9 @@ path:
 | Host services | `request-tools/run-history.ts`, `request-tools/session-history.ts`, `request-tools/conversation-title.ts`, `mcp/request-scoped-mcp.ts`, `process-jobs/`, `continuations/`, `memory/memory-*.ts` | Shared request-scoped guards, bounded prior-run/tool-lifecycle evidence, bounded local memory chronology, automatic web conversation titles, local process-job ownership/wake/recovery, durable continuations, and memory operations. |
 
 ## Public API
+
+- `@mono-agent/app/node-version-guard`: dependency-free executable guard shared
+  with the installer bin; derives its floor from the installed app manifest.
 
 Web process-job wakes use an optional owner-private v1 admission fence in the
 existing job record. Each attempt is marked before follow-up execution or a
@@ -1825,6 +1819,16 @@ startMonoAgentApp
 validateConsumerContractFixture
 ```
 
+**`@mono-agent/app/node-version-guard`**
+
+```text
+guardNodeVersion
+minimumNode
+nodeVersionFailure
+requiredNode
+supportedNode
+```
+
 <!-- public-api-inventory:end -->
 
 ## Dependency Boundary
@@ -1849,7 +1853,8 @@ Opt in to metadata-only prompt-cache request fingerprints with
 
 ## Related Documentation
 
-- [Quickstart](https://docs.mono-agent.dev/getting-started/quickstart/)
+- [Tutorial: your first agent](https://docs.mono-agent.dev/getting-started/tutorial/)
+- [Setup reference](https://docs.mono-agent.dev/getting-started/quickstart/)
 - [Agent folder layout](https://docs.mono-agent.dev/config/folder-layout/)
 - [Configuration blueprint](https://docs.mono-agent.dev/config/blueprint/)
 - [CLI reference](https://docs.mono-agent.dev/observability/cli-reference/)

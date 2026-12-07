@@ -1,3 +1,4 @@
+import { e2HistorySurface, historyToolName, historyServerName, assertHistorySurfaceBinding, lookupToolAllowlist, E2_AB_REPLAY_ARM, e2AbArmOfSlot, e2SlotHistorySurface } from "./continuity-e2-history.mjs";
 // One phase actor: real paid requests use the shared guard and its sole send.
 // Scripted setup is handled separately by createE2Models and never reaches here.
 import { readdir, writeFile } from "node:fs/promises";
@@ -13,6 +14,9 @@ import { digest as canonicalDigest } from "./continuity-dataset.mjs";
 import { e2PhaseWork, e2PhaseBase, validateE2Checkpoint } from "./continuity-e2-lineage.mjs";
 import { e2FailureCause, e2ProviderCause, e2CandidateCause, E2_NONRETRY_PROVIDER_CLASSES, registerE2CauseObserver } from "./continuity-e2-cause.mjs";
 import { effectiveE2Summaries, E2_RETRY_POLICY } from "./continuity-e2-retry.mjs";
+import { e2ReplayArm, e2ProbeRequestCount, assertE2ReplayBinding } from "./continuity-e2-protocol.mjs";
+import { readE2Journal } from "./continuity-e2-journals.mjs";
+import { isE2ProtectionRefusal } from "./continuity-e2-compaction.mjs";
 const need = (ok, code = "e2_permit_invalid") => { if (!ok) throw Object.assign(Error(code), { code }); };
 const core = () => guardedState("e2-validation"), artifacts = () => guardedAuthorization("e2-validation");
 export async function createE2PaidModels(a, safety) {
@@ -21,7 +25,11 @@ export async function createE2PaidModels(a, safety) {
   need(credential?.type === "oauth" && typeof credential.access === "string", "e2_account_mismatch");
   const protocolBytes = await artifacts().readArtifact(a.pilot.registration.protocol.path, "e2_registration_invalid");
   need(digest(protocolBytes) === a.pilot.registration.protocol.sha256, "e2_registration_invalid");
-  const protocol = JSON.parse(protocolBytes);
+  const protocol = JSON.parse(protocolBytes), baseline = e2ReplayArm(a.pilot.registration.replayArm) === "baseline";
+  // A/B slots take their arm's surface; every other slot keeps the registration's.
+  const abArm = a.slot.kind === "replay" ? e2AbArmOfSlot(a.slot.arm) : undefined;
+  need((e2ReplayArm(a.pilot.registration.replayArm) === E2_AB_REPLAY_ARM) === (abArm !== undefined), "e2_registration_invalid");
+  const historySurface = e2HistorySurface(e2SlotHistorySurface(a.pilot.registration, a.slot)), historyTool = historyToolName(historySurface);
   let send, native, config, position, active = false, probeRequests = 0, stopped = null, lifecycle = null, barrier = Promise.resolve();
   let failureCause = null, currentCall = null;
   registerE2CauseObserver(safety, value => {
@@ -78,10 +86,10 @@ export async function createE2PaidModels(a, safety) {
     const state = await core().readPrivate(core().statePath(a.outputRoot)), slot = state.slots[a.index];
     const branch = a.slot.kind === "replay" ? receipt.position.branch : undefined, work = e2PhaseWork(a.outputRoot, a.slot, branch);
     const names = await readdir(join(work, "sessions", "journals")); need(names.length <= 8192, "e2_summary_receipt_invalid");
-    const summaries = effectiveE2Summaries(slot.holds).filter(h => h.operationDigest === receipt.operationDigest), candidates = [];
+    const summaries = effectiveE2Summaries(slot.holds).filter(h => h.operationDigest === receipt.operationDigest), candidates = [], budget = { bytes: 0 };
     for (const name of names.filter(n => /^[A-Za-z0-9_-]+\.jsonl$/u.test(n))) {
-      const bytes = await artifacts().readArtifact(join(work, "sessions", "journals", name), "e2_summary_receipt_invalid", 128 * 1024 * 1024);
-      const rows = bytes.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line)), record = rows.filter(r => r.kind === "compaction").at(-1);
+      const { records } = await readE2Journal(work, name.slice(0, -6), artifacts().readArtifact, budget);
+      const record = records.filter(r => r.kind === "compaction").at(-1);
       if (!record) continue;
       const reference = { journalId: name.slice(0, -6), checkpointId: record.id, checkpoint: receipt.checkpoint };
       try {
@@ -100,7 +108,7 @@ export async function createE2PaidModels(a, safety) {
         && value.runtime?.session?.continuity?.ledgerEnabled !== true && value.runtime?.outputSchema == null && value.outputSchema == null,
         "e2_auxiliary_callers_forbidden");
       const workspaces = a.slot.kind === "replay" ? [0, 1].map(branch => e2PhaseWork(a.outputRoot, a.slot, branch)) : [e2PhaseWork(a.outputRoot, a.slot)];
-      need(workspaces.includes(value.runtime.workspace) && (value.tools?.allowedTools ?? []).every(name => ["ConversationHistory", "ProofSentinel"].includes(name))
+      need(workspaces.includes(value.runtime.workspace) && (value.tools?.allowedTools ?? []).every(name => (name === "ProofSentinel" || name === historyTool && lookupToolAllowlist(historySurface).tools.includes(name)))
         && !value.tools?.mcpConfigPath, "e2_preparation_invalid");
       need((value.runtime.fallbacks ?? []).length === 0 && (value.runtime.retry?.primaryAttempts ?? 1) === 1
         && value.providers?.piNative?.transport === "sse" && value.providers.piNative.piMaxRetries === 0
@@ -108,6 +116,9 @@ export async function createE2PaidModels(a, safety) {
         && !Object.keys(value.providers.local ?? {}).length, "e2_route_mismatch");
       for (const part of [value.runtime, value.runtime.retry ?? {}, value.providers.piNative]) for (const key of ["piRequestRetryBudgetMs", "retryBudgetMs", "retryProfile", "outageRetryProfile"])
         need(!Object.hasOwn(part, key), "e2_retry_profile_forbidden");
+      if (baseline) need(a.slot.kind === "replay" && a.slot.arm === "baseline" && value.runtime.session.continuity.enabled === false
+        && value.runtime.compaction?.enabled === true && (value.tools?.allowedTools ?? []).length === 0, "e2_preparation_invalid");
+      need(!Object.hasOwn(value.tools ?? {}, "history"), "e2_preparation_invalid");
       config = value;
     },
     assertCurrentConfig() { if (send) { need(config, "e2_auxiliary_callers_forbidden"); actor.assertConfig(config); } },
@@ -126,7 +137,30 @@ export async function createE2PaidModels(a, safety) {
             "e2_native_identity_forbidden");
           need(change && Object.keys(change).every(name => ["piModelsDecorator", "mcpServers", "observers", "allowedTools", "skills"].includes(name))
             && isE2PaidDecorator(change.piModelsDecorator) && change.skills?.length === 0, "e2_unguarded_dispatch");
-          return target.run(prompt, { ...options, ...change });
+          need((change.allowedTools ?? []).every(name => [historyTool, "ProofRead", "ProofSentinel"].includes(name)), "e2_preparation_invalid");
+          need(!["mono-agent-conversation-history","mono-agent-session-history","mono-agent-run-history"].some(name => Object.hasOwn(change.mcpServers ?? {},name)), "e2_preparation_invalid");
+          if (baseline) need(change.allowedTools?.length === 0 && !Object.hasOwn(change.mcpServers ?? {}, "mono-agent-history"), "e2_preparation_invalid");
+          // The conversation harness owns this recorder. With its preparation
+          // callback present, native compaction_end awaits it before resuming an
+          // already-produced tool batch (not merely the next paid model call).
+          const recorder = options.onCompactionRecorded, preparing = options.onCompactionPreparing;
+          need(baseline || typeof recorder === "function" && typeof preparing === "function", "e2_preparation_invalid");
+          const recordingAbort = new AbortController();
+          return target.run(prompt, { ...options, ...change, ...(baseline ? {} : {
+            abortSignal: AbortSignal.any([options.abortSignal, recordingAbort.signal]),
+            onCompactionRecorded: async record => {
+              try {
+                await recorder(record);
+                await barrier; // Completed-cut ACK, including controller authentication.
+                if (stopped) fail(stopped);
+              } catch (error) {
+                // Shipping recorders fail open as warnings. Abort this E2 run so
+                // a rejected ACK cannot release the waiting tool/context work.
+                recordingAbort.abort(error);
+                fail(error?.code ?? "e2_compaction_invalid");
+              }
+            },
+          }) });
         };
         if (typeof key === "symbol" || ["then", "toJSON"].includes(key)) return undefined;
         need(["sessionTurnReconciliation", "configureTools", "disposeAllSessions", "disposeSession", "invalidateSession", "retireDurableSession", "syncSession", "refreshSession", "recoverSession", "reconcileSessionTurn", "compact"].includes(key), "e2_method_forbidden");
@@ -140,14 +174,24 @@ export async function createE2PaidModels(a, safety) {
     setPosition(value) { if (stopped) fail(stopped); position = { ...value }; probeRequests = 0; },
     observe(event) {
       if (event?.type !== "context_compaction") return;
-      if (event.status === "running") {
-        need(!lifecycle && typeof event.operationId === "string" && position, "e2_compaction_invalid");
-        lifecycle = { position: { ...position }, checkpoint: checkpoint(position), operationDigest: digest(event.operationId), begun: false };
-      } else {
-        const receipt = lifecycle; need(receipt && receipt.operationDigest === digest(event.operationId), "e2_compaction_invalid"); lifecycle = null;
-        if (!receipt.begun && event.status === "skipped") return;
-        enqueue(async () => { need(event.status === "succeeded" && receipt.begun, "e2_compaction_invalid"); await committed(receipt); });
-      }
+      // Runtime observer fan-out swallows exceptions. Persist failure before
+      // throwing so neither a corrected event nor flush can erase it.
+      try {
+        if (stopped) fail(stopped);
+        if (event.status === "running") {
+          need(!lifecycle && typeof event.operationId === "string" && position, "e2_compaction_invalid");
+          lifecycle = { position: { ...position }, checkpoint: checkpoint(position), operationDigest: digest(event.operationId), begun: false };
+        } else {
+          const receipt = lifecycle; need(receipt && receipt.operationDigest === digest(event.operationId) && !active, "e2_compaction_invalid"); lifecycle = null;
+          if (!receipt.begun && event.status === "skipped") return;
+          enqueue(async () => {
+            need(receipt.begun, "e2_compaction_invalid");
+            if (isE2ProtectionRefusal(event)) {
+              await native.permit.compaction({ kind: "rejected", operationDigest: receipt.operationDigest, checkpoint: receipt.checkpoint, reason: event.reason });
+            } else { need(event.status === "succeeded", "e2_compaction_invalid"); await committed(receipt); }
+          });
+        }
+      } catch { fail("e2_compaction_invalid"); }
     },
     stream(target, model, context, options, role) {
       if (stopped) fail(stopped); need(!active, "e2_concurrent_request"); need(position && ["summary", "probe", "continuation"].includes(role), "e2_method_forbidden");
@@ -155,7 +199,7 @@ export async function createE2PaidModels(a, safety) {
       let frozenPayload, measuredSize; const buffered = [];
       const attempt = async retrying => {
         await barrier; if (stopped) fail(stopped);
-        if (probeRequest !== undefined) need(probeRequest <= protocol.probeLookupRounds + 1 && role === (probeRequest === 1 ? "probe" : "continuation"), "e2_request_limit");
+        if (probeRequest !== undefined) need(probeRequest <= e2ProbeRequestCount(protocol, a.pilot.registration.replayArm) && role === (probeRequest === 1 ? "probe" : "continuation"), "e2_request_limit");
         if (!native) { need(send); send.decorator(target); }
         if (role === "summary") {
           need(receipt && receipt === lifecycle, "e2_summary_not_authorized");
@@ -241,17 +285,31 @@ export async function createE2PaidModels(a, safety) {
     async flush() { await barrier; need(!active && !lifecycle, "e2_compaction_invalid"); if (stopped) fail(stopped); },
     async stop(code) { await stop(code); },
     async assertReplay(values) {
+      need(abArm === undefined, "e2_preparation_invalid");
+      assertE2ReplayBinding(a.pilot.registration, { historySurface: values.historySurface, replayArm: values.replayArm, qualification: baseline ? false : undefined });
+      if (values.report) assertE2ReplayBinding(a.pilot.registration, values.report);
       need(a.slot.kind === "replay" && values.output === e2PhaseBase(a.outputRoot, a.slot), "e2_preparation_invalid");
       for (const [key, binding] of [["source", a.pilot.registration.source], ["protocol", a.pilot.registration.protocol], ["questions", a.pilot.registration.probes], ["evaluator", a.pilot.registration.keys]]) {
         const bytes = await artifacts().readArtifact(binding.path, "e2_registration_invalid", key === "source" ? 128 * 1024 * 1024 : 4 * 1024 * 1024);
         need(digest(bytes) === binding.sha256 && canonicalDigest(JSON.parse(bytes)) === canonicalDigest(values[key]), "e2_registration_invalid");
       }
     },
-    assertProof({ base, arm, phase, variant }) {
+    async assertHistoryAb(values) {
+      const r = a.pilot.registration;
+      need(abArm !== undefined && values.arm === abArm && values.output === e2PhaseBase(a.outputRoot, a.slot)
+        && canonicalDigest(values.historyAb) === canonicalDigest(r.historyAb), "e2_preparation_invalid");
+      for (const [key, binding] of [["source", r.source], ["protocol", r.protocol], ["questions", r.probes], ["evaluator", r.keys], ["frozen", r.historyAb.frozen.replay]]) {
+        const bytes = await artifacts().readArtifact(binding.path, "e2_registration_invalid", key === "source" ? 128 * 1024 * 1024 : 4 * 1024 * 1024);
+        need(digest(bytes) === binding.sha256 && canonicalDigest(JSON.parse(bytes)) === canonicalDigest(values[key]), "e2_registration_invalid");
+      }
+    },
+    assertProof({ base, arm, phase, variant, historySurface }) {
+      assertHistorySurfaceBinding(a.pilot.registration, { historySurface });
       need(a.slot.kind === "proof" && base === e2PhaseBase(a.outputRoot, a.slot) && arm === a.slot.arm && phase === a.slot.phase && variant === a.slot.variant, "e2_preparation_invalid");
     },
     failureCause: () => failureCause && structuredClone(failureCause),
-    noteProgressGap() { counts.progressGap++; },
+    noteProgressGap() { return counts.progressGap = Math.min(4096, counts.progressGap + 1); },
+    probeReceiptBinding: () => ({ registrationSha256: canonicalDigest(a.pilot), slotId: a.slotId }),
     async answerBinding() {
       const state = await core().readPrivate(core().statePath(a.outputRoot)), h = state.slots[a.index].holds.at(-1);
       need(h?.consumed && h.settlement?.kind === "settled" && ["probe", "continuation"].includes(h.paidRole), "e2_progress_binding_invalid");

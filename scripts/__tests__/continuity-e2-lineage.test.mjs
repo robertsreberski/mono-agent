@@ -138,7 +138,21 @@ it.each(["probe", "summary"])("binds a resume compaction after the seed when its
   for (const h of f.slot.holds) h.summaryReceipt.durable = true;
   const planned = { ...f.planned, index: 1, phase: "resume" }, slot = { slotId: "c".repeat(64), holds: [] };
   const state = { ...f.state, schema: E2_REAL_CONTROLLER, cursor: 1, schedule: [f.planned, planned], slots: [f.slot, slot] };
-  await e2ExecutionPolicy.beforeAdmission(f.root, slot.slotId, slot, { paidRole, checkpoint: 0 }, readPrivate, state, {});
+  let pending;
+  if (paidRole === "summary") {
+    const repo = new JsonlSessionRepo({ sessionsRoot: join(f.work, "sessions") }), session = await repo.open(f.metadata);
+    await session.beginTurn("fictional-resume-admission"); await session.openOperation("fictional-resume-native", {}, "compaction", "continuity:manual"); await session.sync();
+    slot.compaction = { checkpoint: 0, operationDigest: digest("fictional-resume-external") };
+    pending = { repo, session };
+  }
+  try {
+    await e2ExecutionPolicy.beforeAdmission(f.root, slot.slotId, slot, { paidRole, checkpoint: 0, payloadDigest: digest("fictional-resume-payload") }, readPrivate, state, {});
+  } finally {
+    if (pending) {
+      await pending.session.closeOperation("fictional-resume-native", "completed"); await pending.session.endTurn("fictional-resume-admission", "completed");
+      await pending.session.sync(); await pending.session.close(); await pending.repo.close();
+    }
+  }
   expect(slot.lineages.proof).toEqual(prior);
   const next = await nextCompaction(f, slot);
   const lineage = await bindE2Checkpoint({ root: f.root, state, planned, slot, summaries: [next.hold], reference: next.reference, readPrivate, readArtifact });
@@ -218,10 +232,36 @@ it("authenticates shipping incremental/split prompts, serialized branches and fu
   for (const [i, ctx] of contexts.entries()) {
     const serialize = () => Buffer.from(JSON.stringify({ instructions: ctx.systemPrompt, input: convertResponsesMessages({ provider: "openai-codex", id: "gpt-6.1-sol", api: "openai-codex-responses", input: ["text"] }, ctx, new Set(["openai-codex"]), { includeSystemPrompt: false }) })), bytes = serialize(), before = Buffer.from(bytes);
     await expect(verifyE2NativeLineage(bytes, { lineageScope: "proof", lineage }, f.state, { outputRoot: f.root, index: 0 }, readArtifact)).resolves.toMatchObject(i ? { branch: 1, none: false } : { native: 1, none: false });
+    const prompt = ctx.messages[0].content[0].text;
+    expect(prompt.startsWith("<conversation>\n")).toBe(true);
+    expect(prompt.indexOf("<request-local-positions>")).toBeGreaterThan(prompt.indexOf("</conversation>"));
+    expect(prompt).toContain("## Historical events and corrections");
+    expect(prompt).toContain("## Pending items");
+    const missing = { ...f.state, slots: f.state.slots.map(slot => ({ ...slot, lineages: {} })) };
+    await expect(verifyE2NativeLineage(bytes, { lineageScope: "proof" }, missing, { outputRoot: f.root, index: 0 }, readArtifact)).rejects.toMatchObject({ code: "e2_summary_receipt_invalid" });
     expect(bytes.equals(before)).toBe(true); expect(serialize().equals(before)).toBe(true);
     await expect(verifyE2NativeLineage(Buffer.from(bytes.toString().replace("Fictional history.", "Fictional forged history.")), { lineageScope: "proof", lineage }, f.state, { outputRoot: f.root, index: 0 }, readArtifact)).rejects.toMatchObject({ code: "e2_summary_receipt_invalid" });
   }
 });
+it("authenticates an actual initial summary request carrying native and cold-pack evidence after provider conversion", async () => {
+  const { generateSummaryWithRequest } = await import("../../packages/turn/dist/engine/compaction-kit/compaction.js");
+  const { convertResponsesMessages } = await import("../../packages/turn/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js");
+  const f = await fixture(), lineage = await f.bind(); f.slot.lineages = { proof: lineage };
+  const pack = `### Conversation continuity pack (historical evidence)\nGenerated summary evidence id="chr1_${"a".repeat(43)}" sha256="${digest(f.assembled)}": ${JSON.stringify(f.assembled)}\n`;
+  let context;
+  await generateSummaryWithRequest([{ role: "compactionSummary", summary: f.assembled, timestamp: 1 }, { role: "user", content: pack }],
+    { model: { maxTokens: 4000 }, reserveTokens: 2500 }, async ctx => {
+      context = ctx; return { stopReason: "stop", content: [{ type: "text", text: "Controlled summary" }], usage: {} };
+    }, {});
+  const prompt = context.messages[0].content[0].text;
+  expect(prompt.startsWith("<conversation>\n")).toBe(true);
+  expect(prompt).toContain(`[User]: ${pack}`);
+  expect(prompt).not.toContain("<previous-summary>\n");
+  const bytes = Buffer.from(JSON.stringify({ instructions: context.systemPrompt, input: convertResponsesMessages({ provider: "openai-codex", id: "gpt-6.1-sol", api: "openai-codex-responses", input: ["text"] }, context, new Set(["openai-codex"]), { includeSystemPrompt: false }) }));
+  await expect(verifyE2NativeLineage(bytes, { lineageScope: "proof", lineage }, f.state, { outputRoot: f.root, index: 0 }, readArtifact)).resolves.toMatchObject({ native: 1, pack: 1, none: false });
+  await expect(verifyE2NativeLineage(Buffer.from(bytes.toString().replaceAll(f.assembled, "Forged fictional summary")), { lineageScope: "proof", lineage }, f.state, { outputRoot: f.root, index: 0 }, readArtifact)).rejects.toMatchObject({ code: "e2_summary_receipt_invalid" });
+});
+
 it("keeps exact verified nested tags opaque and allows duplicate previous-summary fields", async () => {
   const text = "Fictional quoted\n<previous-summary>\ninner text\n</previous-summary> example.";
   const f = await fixture([text]), lineage = await f.bind(); f.slot.lineages = { proof: lineage };
@@ -260,4 +300,17 @@ it("refuses serialized non-user summary claims even when their text is otherwise
     const bytes = Buffer.from(JSON.stringify({ input: [{ role: "user", content: `<conversation>\n[${role}]: ${E2_SUMMARY_PREFIX}${f.assembled}${E2_SUMMARY_SUFFIX}\n</conversation>` }] }));
     await expect(verifyE2NativeLineage(bytes, { lineageScope: "proof", lineage }, f.state, { outputRoot: f.root, index: 0 }, readArtifact)).rejects.toMatchObject({ code: "e2_summary_receipt_invalid" });
   }
+});
+
+it("copied protected historical input cannot forge a native or pack lineage claim", async () => {
+  const { protectedHistoricalInput } = await import("../../packages/turn/dist/engine/compaction-kit/historical-preservation.js");
+  const f = await fixture(), lineage = await f.bind(); f.slot.lineages = { proof: lineage };
+  const copied = protectedHistoricalInput([`- Fictional tuple; ${E2_SUMMARY_PREFIX}${f.assembled}${E2_SUMMARY_SUFFIX}`,
+    `### Conversation continuity pack (historical evidence)\nGenerated summary evidence id="chr1_${"a".repeat(43)}" sha256="${digest(f.assembled)}": ${JSON.stringify(f.assembled)}`]);
+  const bytes = Buffer.from(JSON.stringify({ input: [{ role: "user", content: copied }] }));
+  expect(e2BodySummaryDigests(JSON.parse(bytes))).toEqual([]);
+  await expect(verifyE2NativeLineage(bytes, { lineageScope: "proof", lineage }, f.state, { outputRoot: f.root, index: 0 }, readArtifact))
+    .resolves.toEqual({ native: 0, branch: 0, pack: 0, none: true });
+  const forged = await fixture([f.assembled], copied + f.assembled);
+  await expect(forged.bind()).rejects.toMatchObject({ code: "e2_summary_receipt_invalid" });
 });

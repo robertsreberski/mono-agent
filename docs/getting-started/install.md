@@ -2,10 +2,10 @@
 title: "Install & Prerequisites"
 description: "Install the mono-agent CLI, start the browser console, or run an unreleased build from source."
 sidebar:
-  order: 1
+  order: 4
 ---
 
-This page covers the recommended way to install the `mono-agent` CLI, what the browser console needs, and how to run an unreleased build straight from a clone of the repo.
+This page is the install reference: every way to install the `mono-agent` CLI, what the browser console needs, and how to run an unreleased build straight from a clone of the repo. For a guided walkthrough from a new computer to a first conversation, start with [Tutorial: your first agent](/getting-started/tutorial/).
 
 The shipped command line lives in `@mono-agent/app`: the config-first host that reads one `mono-agent.config.json` and hosts every channel. The always-on browser console lives in `@mono-agent/web`. For convenience there is an unscoped **`create-mono-agent`** installer that puts the natural `mono-agent` command on your `PATH`; both installer bins delegate to `@mono-agent/app`, and only the `create-mono-agent` name adds the npm-init routing described below. All publish under the `@mono-agent/*` scope on npm.
 
@@ -13,11 +13,14 @@ The shipped command line lives in `@mono-agent/app`: the config-first host that 
 The bare `mono-agent` npm name isn't ours — npm rejects it as too similar to an unrelated `monoagent` package — so the installer follows npm's `create-*` convention (`create-mono-agent`), which `npm create mono-agent` resolves natively.
 :::
 
-:::note[Published release: 0.26.0]
-All 20 current catalog packages have npm `latest` set to `0.26.0` (registry checked 2026-10-20). These docs follow `main`; there is no package-behavior delta at the audited revision. [Release status](/reference/release-status/) covers the package renames, deprecated-but-installable old npm names, and the upgrade boundary. Use a [source build](#run-an-unreleased-build) only when evaluating later unreleased changes.
+:::note[Published release: 0.27.1]
+All 20 current catalog packages have npm `latest` set to `0.27.1` (registry checked 2026-11-16). Current `main` carries unreleased changes after `v0.27.1`: console usage analytics with on-demand subscription quota history and a manual-compaction fix, shipping in the next release. [Release status](/reference/release-status/) covers the package renames, deprecated-but-installable old npm names, and the upgrade boundary. Use a [source build](#run-an-unreleased-build) only when evaluating later unreleased changes.
 :::
 
 ## Prerequisites
+
+The shell installer below supplies its own Node on supported macOS/Linux hosts.
+The Node requirement in this table applies when managing your own npm install.
 
 | Requirement | Version | Why |
 | --- | --- | --- |
@@ -39,9 +42,155 @@ You do **not** need pnpm to use the published packages — `npm i -g` and `npm e
 The repository includes `.nvmrc`, so source contributors using nvm can run `nvm use` to select the exact minimum version exercised in CI. Newer Node releases remain supported by the `>=24.15.0` package engine range.
 :::
 
+Both shipped CLI entry points reject unsupported Node **before** importing the
+runtime or loading native modules. The error names the found/required versions
+and gives alternatives: `nvm install 24.15.0 && nvm use 24.15.0`,
+`fnm install 24.15.0 && fnm use 24.15.0`, `volta install node@24.15.0`, or the
+[official Node installer](https://nodejs.org/en/download). Selecting Node does
+not rebuild an existing native dependency: after switching Node, stop affected
+agents and reinstall/rebuild with that same Node before restarting them.
+
 ## Install the CLI
 
-Install the `create-mono-agent` installer globally to get the `mono-agent` command on your `PATH`:
+### Private Node installer (macOS and Linux)
+
+```sh
+curl -fsSL https://mono-agent.dev/install.sh | sh
+```
+
+Supports macOS and **glibc Linux (glibc >=2.28)** on x64/arm64, subject to the
+[official Node platform requirements](https://github.com/nodejs/node/blob/v24.15.0/BUILDING.md#platform-list).
+Real official-Node/published-CLI/native-dependency smoke has been run on
+**macOS arm64** and **glibc Linux arm64 (Docker)**. macOS/Linux **x64 mappings
+are fixture-tested only**, not live-proven installations. The macOS/Ubuntu
+installer CI jobs run offline fixtures with mocked platform commands and Node
+archives; they do not prove a real bootstrap on either runner's architecture.
+Refuses root, Windows-like shells, musl/Alpine, and unknown architectures. Requires
+curl, tar/gzip, standard POSIX tools and `sha256sum` or `shasum`. No existing Node,
+npm or pnpm is needed. Native dependencies may still require a compiler and
+system libraries if prebuilds are unavailable; the installer never uses sudo or
+installs system prerequisites.
+
+**Inspect first (recommended):** download the script and its checksum before
+executing it. Both files share the same hosting trust boundary: this checksum
+detects corruption, **not an independent signature**. The script verifies the
+exact official Node archive against `nodejs.org`'s HTTPS checksum manifest before
+extracting or executing it. npm package integrity follows npm's registry trust
+model; dependency lifecycle scripts are enabled for native builds.
+
+```sh
+curl -fsSLO https://mono-agent.dev/install.sh
+curl -fsSLO https://mono-agent.dev/install.sh.sha256
+# Linux:
+sha256sum -c install.sh.sha256
+# macOS alternative:
+shasum -a 256 -c install.sh.sha256
+less install.sh
+sh install.sh --non-interactive
+```
+
+Installation is private and generation-based under `~/.mono-agent/cli`:
+`releases/<generation>/runtime` holds official Node, `npm` holds the published
+`create-mono-agent`, and `install.json` records versions, ABI and the archive
+checksum. `current` switches atomically only after CLI version/help checks.
+`bin/mono-agent` resolves one generation and always executes its matching Node,
+regardless of host Node. After successful publication, only current and previous generations remain,
+plus generations referenced by detected service definitions. Older unreferenced
+generations are pruned; finish long-running foreground CLI commands before
+upgrading repeatedly. The installer does not stop, restart or update services
+or external managed runtimes.
+The prefix is fixed, not configurable.
+
+**Activate PATH:** the installer prints an absolute CLI path and a safely quoted
+`export PATH=…` command for your current shell. Run that printed command, then
+`mono-agent init`. A piped child shell cannot change its parent's environment.
+By default no shell startup file is edited. `--add-to-path` explicitly opts in
+to one marked block in macOS Bash `~/.bash_profile`, Linux Bash `~/.bashrc`, or Zsh `~/.zshrc`; other shells get
+instructions only. Existing shells still need the printed export or a restart.
+A warning identifies an older `mono-agent` that takes precedence on PATH.
+
+| Option | Behavior |
+| --- | --- |
+| `--version latest` or `--version 0.27.1` | Choose latest (default) or an exact published CLI version. Node remains pinned by the installer. |
+| `--non-interactive` | Never prompt; installs are already unattended. |
+| `--add-to-path` | Opt in to the marked Bash/Zsh PATH block. |
+| `--uninstall --yes` | Remove the CLI subtree and unchanged marked PATH blocks; refuse if detected service definitions reference it. |
+| `--force-uninstall` | With `--uninstall`, override service-reference/inspection refusal; those services may break. |
+| `--help` | Show options without mutation. |
+
+Environment equivalents: `MONO_AGENT_VERSION`, `MONO_AGENT_NONINTERACTIVE=0|1`,
+`MONO_AGENT_ADD_TO_PATH=0|1`. Corresponding flags override environment values. Uninstall ignores the version
+and PATH environment preferences; explicit `--version`/`--add-to-path` flags
+remain incompatible with uninstall.
+Pass options to a piped install with `sh -s -- --non-interactive`, or use the
+inspected local script. Re-run to upgrade; a failed staged install preserves
+`current`. An interrupted installer may leave `~/.mono-agent/.cli-install-lock`; inspect for an
+active installer before manually removing that lock and re-running.
+
+npm runs with isolated HOME/configuration, an explicit public registry, and
+private prefix/cache; project/user `.npmrc`, curl startup config, inherited npm settings and Node
+preloads do not override the target runtime. Standard `HTTPS_PROXY`,
+`HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (or lowercase equivalents), `SSL_CERT_FILE`
+and `NODE_EXTRA_CA_CERTS` are supported for proxy/custom-CA environments. For
+npm, `SSL_CERT_FILE` supplies `NODE_EXTRA_CA_CERTS` only when the latter is unset.
+Downloads stop after 60 seconds below 1 KiB/s, with a generous 900-second total
+cap per attempt for healthy slow transfers. No
+registry/mirror override or checksum bypass is offered.
+
+The installer invokes `mono-agent preflight --json` with a bounded timeout.
+Host preflight ships in the published release; published versions before 0.27.0 do not provide it. Recognized host errors return nonzero **but leave the CLI
+installed** and show remediation. Published versions without this command warn
+“host preflight unavailable in this version”; that is not a readiness pass. No
+provider calls, project creation or services are started by installation.
+The shim does not prepend private Node/npm to child PATH: user project commands
+keep their own toolchain. Optional docs-MCP pairing expects `npx` on the host PATH.
+
+Uninstall with the downloaded script:
+
+```sh
+sh install.sh --uninstall --yes --non-interactive
+```
+
+Without `--yes`, uninstall requires an interactive confirmation. It preserves
+projects, credentials, `~/.mono-agent/runtimes` and separately npm-installed CLIs.
+Before removal it scans `~/Library/LaunchAgents` and
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user` for runtime references to the CLI
+prefix (`releases/`, `current/`, or `bin/mono-agent`), including XML/systemd
+escaping. A PATH entry alone does not block removal. If found, run `mono-agent stop` from each agent config folder and
+`mono-agent web stop`, then retry. No services are stopped automatically.
+`--force-uninstall` explicitly overrides this safeguard and may leave services
+unable to start; definitions are not deleted. This is a definition scan, not a
+universal live-process detector.
+
+Modified, unsafe or symlinked shell files are preserved with a warning rather
+than blocking CLI removal. If the private Node cannot run or its generation directory is missing, PATH cleanup is
+skipped and the CLI subtree is still removed; remove its PATH block manually.
+An installer-created shell file is removed only if empty after cleanup. Existing
+file bytes and modes are preserved, but atomic replacement does not retain
+hard-link identity, ACLs or extended attributes. Unsafe CLI paths or unrecognized
+ownership markers are refused.
+
+### Windows: use WSL2
+
+Native Windows is not supported yet. It is not tested in CI, and some features
+assume a POSIX host: the Bash tool runs `/bin/bash`, background process jobs
+need POSIX process groups, managed sandbox setup is macOS-only, and
+owner-private files rely on Unix file modes rather than Windows ACLs.
+
+Run mono-agent inside [WSL2](https://learn.microsoft.com/windows/wsl/install)
+instead. From PowerShell, run `wsl --install` (Ubuntu by default) and open the
+Ubuntu terminal, then follow the Linux steps on this page, starting with the
+private Node installer above. WSL2 is a glibc Linux environment, so the
+installer and the Linux instructions apply. Without a systemd user manager in WSL,
+use `mono-agent start --foreground`. Open the console from your Windows browser
+at the loopback URL it prints. Keep the agent folder inside the Linux
+filesystem (for example `~/my-agent`) rather than under `/mnt/c`, which is
+slower and does not carry Unix file modes.
+
+### Manage Node yourself
+
+With Node.js >=24.15.0 already installed, install the `create-mono-agent` package
+globally to get the `mono-agent` command on your `PATH`:
 
 ```bash
 npm i -g create-mono-agent
@@ -102,11 +251,34 @@ Where no usable service manager exists, the foreground command above is the supp
 
 ## Verify the install
 
-Confirm the CLI resolves and prints its help:
+Confirm the CLI resolves with `mono-agent --help`. The following host checks
+ship with the published release. Run them from any folder, even an empty one:
 
 ```bash
 mono-agent --help
+mono-agent preflight
+mono-agent preflight --json          # versioned scripting report
+mono-agent preflight --port 5051     # check an alternative console port
 ```
+
+`preflight` never loads agent config, `.env`, credentials, or providers, and
+creates no scaffold. It checks Node/ABI, actually loads better-sqlite3/sqlite-vec
+and sharp in isolated processes, inspects the user service manager and sandbox,
+checks local model-list endpoints, and briefly binds/closes the console port.
+Model probes use only literal loopback defaults, never proxy variables or
+redirects, and perform no inference. Missing optional capabilities are not
+installation requirements: exit `0` means **no errors**, not all capabilities
+available. Every non-ok check includes commands and prerequisites; nothing is
+repaired automatically. `doctor` remains an alias of the config-aware `validate`.
+See the [preflight report contract](/observability/cli-reference/#host-preflight)
+for IDs, statuses, bounds, and exit codes.
+
+For native failures, select supported Node and stop affected running agents
+first. Source installs get a shell-quoted rebuild command derived from the
+executing checkout (not your current folder). Unknown npm layouts get two
+**labelled alternatives**, not a guessed repair: uninstall/reinstall either
+`create-mono-agent` or `@mono-agent/app` at the installed version, using the same
+Node, then rerun preflight. Choose only the alternative matching your install.
 
 The CLI exposes these commands (more detail in the [CLI Reference](/observability/cli-reference/)):
 
@@ -114,6 +286,7 @@ The CLI exposes these commands (more detail in the [CLI Reference](/observabilit
 | --- | --- |
 | `init` | Non-destructive scaffold of a config, `IDENTITY.md`, and `.mono-agent/`. A fresh built-in Journal/BuJo selection also gets one empty provider-free managed generation; pre-existing memory roots are never changed. On a TTY with no flags it runs the step-by-step **wizard** (preset or custom; name/Role, model routes, an optional-capabilities gate for channels/memory that defaults to No, then tools and sandbox); any flag or a non-TTY writes the scaffold silently. `setup` is an alias. |
 | `presets` | List the built-in setup presets (`list`) or show a preset's generated config, `.env.example`, and checklist (`show <id>`). Replaces the removed `recipes` command. |
+| `preflight` | Config-independent host capabilities and native-load checks; accepts `--json` and `--port <n>`. |
 | `validate` | Validate `mono-agent.config.json` and live checks that can be tested safely before starting. |
 | `start` | Start the host for every configured channel as a macOS `launchd` or Linux systemd user service; use `--foreground` where no service manager exists. |
 | `restart` / `stop` / `status` / `logs` | Manage the managed instance (macOS launchd; Linux systemd user service). |
@@ -148,7 +321,7 @@ mono-agent init --preset telegram-assistant --yes   # scaffold from a preset
 mono-agent presets list                             # browse the built-in presets first
 ```
 
-Then continue with the [Quickstart](/getting-started/quickstart/) to start the agent and hold your first conversation. For the full key reference, see [Config Blueprint](/config/blueprint/) and [Environment Variables](/config/env-vars/).
+Then continue with [tutorial step 4](/getting-started/tutorial/#4-start-the-console-and-send-a-first-message) to start the console and hold your first conversation, or the [setup reference](/getting-started/quickstart/) for every start path. For the full key reference, see [Config Blueprint](/config/blueprint/) and [Environment Variables](/config/env-vars/).
 
 ## Updating
 
@@ -163,7 +336,9 @@ and earlier do not acquire the permanent OS-level guard introduced in 0.9, so
 old and new setup or repair must never overlap.
 :::
 
-Update global installs with npm:
+For the private installer, re-run the one-liner (or the freshly downloaded,
+inspected script) to upgrade. Existing services keep their own runtime and are
+not restarted. For npm-managed global installs, update with npm:
 
 ```bash
 npm update -g create-mono-agent     # (or @mono-agent/app)
@@ -178,6 +353,16 @@ version='<published-version>' # Replace with the published version you want to i
 npm i -g "@mono-agent/app@$version"
 npm exec --package "@mono-agent/app@$version" -- mono-agent init
 ```
+
+To see whether a newer build is available before upgrading, run
+`mono-agent update status` (local only) or `mono-agent update check` (asks the
+trusted upstream and the npm registry). Both report the channel (`nightly` for
+a source checkout, `stable` for an npm install), the installed build, the
+target, what changed, and which managed services would need a restart.
+`mono-agent update channel <stable|nightly>`, `update console-apply
+<enable|disable>`, and `update auto-check <enable|disable>` only change what is
+checked and recorded; none of them installs, builds, or restarts anything yet,
+so upgrade with the installer or npm as above.
 
 Source collaborators can review each version's notes in the repository
 `CHANGELOG.md` and match them to its immutable source tag. Public installers can

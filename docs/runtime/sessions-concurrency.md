@@ -34,10 +34,11 @@ Boundary rules:
 | Telegram `/new` | Current chat's warm provider session plus message and tool history for its logical session across daily rollover | All unrelated conversations, durable memory, run artifacts, and the chat's model/effort override | Telegram confirmation; the next message rebuilds startup context and reloads skills |
 | Idle eviction / replaced / disposed provider session | Warm runtime continuity for that conversation id | Durable session transcripts, durable history, memory, and run artifacts | App log line and status metadata event (`evicted`) with reason |
 | Detached status read | Nothing | All runtime/session state | No runtime event; status reads the latest published config + store snapshot |
-| `mono-agent restart --clear-sessions` / explicit purge | Durable session transcripts under `runtime.session.root`, persistent child registries and transcripts under `subagents.instances.root`, message-history files, the tool-history sidecar, and ACP session authorizations beside `artifacts.dir` | Durable memory under `memory.path`, recorded run artifacts, and process-job records/output; nonterminal jobs are interrupted by any restart | Restart/status output reports message-history and tool-history counts/bytes, v3 continuity record/pin/generation counts, and ACP authorization counts separately |
+| `mono-agent restart --clear-sessions` / explicit purge | Durable session transcripts under `runtime.session.root`, persistent child registries and transcripts under `subagents.instances.root`, message-history files, the tool-history sidecar, and ACP session authorizations beside `artifacts.dir` | Durable memory under `memory.path`, recorded run artifacts, provider quota history, and process-job records/output; nonterminal jobs are interrupted by any restart | Restart/status output reports message-history and tool-history counts/bytes, v3 continuity record/pin/generation counts, and ACP authorization counts separately |
+| Explicit quota-history clear | Activated providers’ quota samples in the selected agent/auth scope | Conversation accounting, sessions, memory and run artifacts; a later real vendor check can create a new sample | Empty history result; no vendor check |
 | Browser disconnect or reload | Only that SSE/browser connection | Web service turn, source-bound thread, messages, committed attachments, provider/harness work | Reconnect receives current state and subsequent events |
 | Web service restart | Any web-owned active upstream connection | Terminal messages, archived/active threads, committed attachments, queued live follow-ups, submission receipts, agent memory/history, recorded runs | Active web turn is projected as `interrupted`; unmarked live offers become queued normal turns, dispatch-marked offers become uncertain, and browsers recover a known submission with `GET` instead of repeating `POST` |
-| `mono-agent web reset --all --yes` | Entire stopped web-console SQLite/settings/upload state | Agent configs, provider/harness history, memory, and recorded-run artifacts | CLI confirmation/result only |
+| `mono-agent web reset --all --yes` | Entire stopped web-console SQLite/settings/upload state | Agent configs, provider/harness history, agent-owned quota history, memory, and recorded-run artifacts | CLI confirmation/result only |
 | `mono-agent web-control reset` | Validated idle host admission, cooldown and quota metadata under `~/.mono-agent/web-control`; active requests prevent reset | Conversations, artifacts, documents and account quota; ordinary session resets and restarts preserve web-control state | CLI operational metadata only |
 
 ## Boundary context telemetry
@@ -92,19 +93,19 @@ Deterministic cold packs make a bounded selection available without retrieval.
 This partial configuration opts out; keep the usual model and identity settings.
 Explicit false preserves legacy paths: no participant, sidecar probe or v3
 upgrade for continuity. Under normal tool policy every default-enabled agent
-gets `ConversationHistory`: `"*"` allows it, a restrictive allowlist must include
+gets `History`: `"*"` allows it, a restrictive allowlist must include
 its name, and an explicit deny wins. The tool is constructed for standalone
 configured harnesses as well as channel controllers. Denying retrieval alone
-does not turn capture off. Unlike SessionHistory's prior-run tool evidence,
+does not turn capture off. Unlike History's prior-run tool evidence,
 positively finalized/fsynced current-run conversation records are eligible;
 partial streams and prepared publications remain unavailable.
 Stop older writers and back up canonical history and the sidecar together before
 the first enabled start: the first capable writer upgrades the sidecar from SQLite v2 to v3 in place; older binaries refuse the upgraded store.
 Disabled operation does not perform that upgrade. Existing v3 evidence stays on disk for doctor, stats and purge;
-ConversationHistory is not registered while capture is disabled. Binary rollback requires stopped writers
+History is not registered while capture is disabled. Binary rollback requires stopped writers
 and a consistent backup; disabling a flag does not downgrade storage.
 
-`ConversationHistory`, when allowed by tool policy, searches and retrieves only
+`History`, when allowed by tool policy, searches and retrieves only
 the current logical conversation (including configured rollover buckets).
 Chunks are at most 8192 UTF-8 bytes and identify the retained text's digest,
 redaction and truncation. Retained records are bounded at 1 MiB; oversized text
@@ -114,18 +115,222 @@ never silently expire: exhausted pinned capacity reports degraded continuity
 rather than invalidating references. Conversation reset and
 `restart --clear-sessions` remove this evidence with the existing sidecar.
 
+Every returned `History` NOTICE includes this bounded rule, even on
+empty searches, unavailable gets, degraded scans and errors:
+
+> Historical alternatives need a specific distinguishing record/edit, not nearby work. If unfound, say so; don't pick or deny either. Answer if evidence suffices.
+
+The addition, including its separator, is at most 240 UTF-8 bytes; repeated
+model-visible framing and JSON serialization add at most 640 bytes. It remains
+in earlier tool-result content when the final request withdraws all tools.
+The 65,536-byte search cap, cursor boundaries, pack header and pack retrieval
+guidance are unchanged. Paired fictional scripted recovery tests establish
+returned-guidance delivery and supported-answer mechanics, **not model adherence
+or measured abstention rates**.
+
 Optional [gated ledger upkeep](/runtime/continuity-ledger/) adds one bounded
 completion before eligible primary cold seeds. It is off by default; it can add
 up to 60 seconds under the exclusive conversation hold. Strict request-cap mode
 skips Codex; default Codex stream abort cannot bound hidden reasoning or quota.
 
+### Bounded relevance discovery and recovery
+
+New lexical `History` searches default to **ranking version 3**.
+Issued v1/v2 continuations retain their original parser, eligibility, scoring,
+tie/anchor comparison and traversal. The v2 behavior described below is retained
+for issued v2 cursors; the content-first v3 scoring differences are described after the
+capacity observations. Ranking version is distinct from
+cursor-envelope version: ranked searches still use envelope v2, bound to query,
+effective limit, ranking version, watermark, membership digest, anchor and scope.
+Legacy chronological envelope-v1 cursors retain their original semantics.
+
+All three rankers preserve Unicode-aware partial term, phrase and identifier matching.
+**All v2 lexical queries filter content anchors through a separate 157-word
+English function-word list**, distinct from event/change intent. Stop words do
+not compete with content. If only intent/change terms remain, those terms become
+literal content anchors; if no non-stop terms remain, eligibility falls back to
+v1 rather than silently returning no matches. Intent matches add only small,
+bounded credit after eligibility. V2 adds lower-weight delimiter-separated
+identifier components and bounded query-relevant event, correction and short-user
+edit bonuses. Numeric identifiers keep their full spelling. Record-side correction
+signals include base, plural and common inflections such as change/changes/changing,
+correct/corrects, fix/fixed, reschedule/rescheduled and move/moved.
+Clause-scoped negation (including curly-apostrophe contractions), token-opening
+quotation delimiters and clearly hypothetical framing suppress
+bonuses, not lexical eligibility. A bare `if`, `would` or `example` is not a veto:
+polite factual corrections can still receive bonuses. Past-perfect and subjunctive
+conditionals, including inverted “had … been” and “were it …” clauses, suppress
+signal bonuses. Quoted signal detection shares the full correction/event
+vocabularies; a closing quote after a name is not an opening delimiter. These are bounded English
+heuristics, not a semantic, authority or supersession model.
+
+Historical tie ordering is selected only by explicit markers: `historical`,
+`history`, `original`, `originally`, `previous`, `previously`, `earlier`, `prior`,
+`initial`, `initially`, `predecessor`, `before-correction`, or `used to`; an explicit
+current-state marker overrides that selection. A passive “is/are/was/were (being) used to” frame denotes purpose. Short inverted
+purpose questions may insert a noun phrase after the auxiliary, but an embedded
+relative clause such as “that we used to follow” remains habitual history. `when`, `first`, `before`, `old`
+and `past` do not select historical ordering. V2 historical queries downweight
+assistant **and generated-summary** echoes; neither kind receives correction/event
+bonuses on that path. Score ties prefer older captures, then opaque record ID.
+Non-historical v2 and all v1 score ties prefer newer captures, then record ID.
+Capture order is not event date; source kind is not proof of truth.
+
+Terms and phrases respect same-script letter boundaries; different-script
+transitions are boundaries. Digits, combining marks and underscores join
+identifiers, preserving `ACT-77` and `gpt-6.1` as terms; digits at identifier edges
+inherit the nearest letter's script. Numeric-only terms must not occur inside
+words or larger numbers in any script. Han, Hiragana, Katakana, Bopomofo, Thai,
+Lao, Khmer, Myanmar, Khitan Small Script, Nushu, Tangut and Yi permit letter-run
+substrings because spacing is unreliable; this is not dictionary segmentation.
+Other scripts use Unicode 16 script boundaries. Repeating a term does not buy
+coverage. Punctuation-only queries (including a lone quotation mark) use literal
+substring matching, explicitly labelled `literal`, newest first; whitespace-only
+queries are invalid. Queryless browsing and explicit `mode: "chronological"` keep
+chronological ordering. Direct `searchContinuity` callers retain the legacy
+default, AND queries and `before`/`next` pagination; select `mode: "relevance"`
+explicitly. MCP cursors carry query digests rather than escaped query text; the
+returned continuation action resupplies the query. Restart with the same scope
+can continue; a different run expires the cursor.
+
+Search previews are digest-verified sanitized **matched context**, at most 512
+UTF-8 bytes, with retained-byte ranges and clipping flags. Nearby qualification
+and negation are preserved where possible. The full selected phrase/term is shown
+when it fits; if Unicode case folding expands the retained matched span beyond the
+window, `previewRange.matchClipped: true` explicitly discloses that clipping.
+V2 complementary lookup tries content patterns first, then their combined
+component patterns; stop and intent words never consume a complementary window.
+Previews are always incomplete evidence,
+not completed record recovery. Get starts at byte zero; there is no matched-offset
+get. Within **three tool rounds**, the supported path is search → **batch get of
+two records** → **batch continuation of both records**, for two retained records
+each nominally at most **16,384 bytes**, when each fits two UTF-8-safe 8,192-byte
+chunks. The universal bound is **16,381 bytes**: backing off a split four-byte
+codepoint can shorten the first chunk by three bytes. At the nominal 16-KiB
+boundary, some Unicode records need a third chunk and therefore another round.
+A single deep record fitting two chunks also fits; sequential search/get-original/get-correction fits when each record is at
+most 8,192 bytes. Rounds are not call counts. Larger or boundary-split records that do not fit
+two safe chunks need more rounds.
+Only concatenated complete retained records with verified digests witness recovery.
+This is a mechanical path envelope, not a guarantee a model chooses useful queries.
+
+Relevance scans cap eligible coverage at **100,000 records / 256 MiB** of retained
+text, metadata pages at 256 rows, and text batches at 32 records / 2 MiB (each
+record at most 1 MiB). Only the top `limit+1` descriptors, cached comparator anchors and match offsets,
+plus incremental hashes, survive processing. Previews are constructed only for
+emitted items after final validation, not for evicted candidates. Initial, examined and final membership manifests must
+agree; selected identities, digests and visibility are rechecked at disclosure,
+including pending purge intents. Late publication below the watermark or retention
+changes invalidate traversal; later records above it are excluded. No schema or
+existing summary/journal migration is required.
+
+The **five-second deadline is cooperative**, checked between bounded queries and
+records, not a hard SQLite interrupt. The synchronous call still blocks its caller
+for the scan. `scan_capacity` returns no allegedly complete ranked subset: coverage
+is incomplete and examined record/byte counts are disclosed. Follow the offered
+explicit chronological browse, or get a known ID. Do not infer absence from an
+exhausted scan; `source_changed` likewise requires a fresh traversal.
+
+For reproducible fictional sizing, build conversation and run
+`node --expose-gc scripts/continuity-relevance-scan.mjs`. The benchmark preserves
+the 10k / 32-MiB and 100k / 256-MiB corpora (8/64 one-MiB records), cold/warm and
+continuation controls. It measures both qualified text and a mixed user/assistant/
+summary workload with factual event/correction signals and 64 short records; it
+asserts selection of short user records on the historical bonus path. Both
+workloads include an intent query with absent multi-part terms and a 16-term
+hyphenated absent query, in addition to dense, absent, Unicode and historical
+matching queries. An absent result has no
+continuation to measure. The same program also renders a maximal 16k cold pack
+from a full 512-record / about 4-MiB fictional snapshot, converts and
+Responses-serializes it, and reopens the persisted seed 30 times within the same
+envelope.
+
+A ranking-v3 **pre-commit** run on Node 24.18.0, Apple M3 Max / arm64 /
+48 GiB RAM completed all **60** predetermined measurements within the accepted
+**5 seconds / 100 MiB additional JS heap / 128 MiB additional RSS** envelope.
+Scoring sources were frozen before evaluation; only docs and comparison-test
+bookkeeping followed this run. The original **64-MiB heap target remains unmet**.
+
+| V3 corpus and workload | Scan time range | Peak extra JS heap | Peak extra RSS |
+| --- | --- | --- | --- |
+| 10k / 32 MiB, qualified | 0.187–0.335 s | 25.770 MiB | 22.063 MiB |
+| 10k / 32 MiB, factual evidence | 0.187–0.320 s | 26.110 MiB | 8.688 MiB |
+| 100k / 256 MiB, qualified | 1.633–2.083 s | 97.905 MiB | 93.406 MiB |
+| 100k / 256 MiB, factual evidence | 1.634–2.073 s | 96.345 MiB | 63.234 MiB |
+
+The maximum observed v3 heap was 97.90464782714844 MiB, leaving only
+**2.0953521728515625 MiB** of headroom. This remains a thin, GC-sensitive margin,
+not a robust reduction or a guarantee. Maximum transaction/text-batch time was
+257.457 ms. All ten repeated 100k scans completed; qualified post-GC heaps ranged
+from 7.003 to 7.032 MiB (baseline 7.014 MiB), evidence from 7.024 to 7.056 MiB
+(baseline 7.061 MiB). Neither series showed accumulating growth. GC ran before
+each measured scan and after repeated scans. Cold means reopened SQLite, not a
+flushed OS filesystem cache; warm is an immediate repeat. These observations do
+not authorize higher concurrency or exempt peak limits.
+
+For comparison, the earlier ranking-v2 final-source **pre-commit** run on Node 24.18.0,
+Apple M3 Max / arm64 /
+48 GiB RAM measured the table below. Production sources and benchmark were final;
+only documentation/commit bookkeeping followed this run. These are explicitly
+pre-commit observations, not measurements claimed for a later commit hash.
+
+| Corpus and workload | Scan time range | Peak extra JS heap | Peak extra RSS |
+| --- | --- | --- | --- |
+| 10k / 32 MiB, qualified | 0.178–0.312 s | 25.798 MiB | 22.266 MiB |
+| 10k / 32 MiB, factual evidence | 0.184–0.340 s | 26.211 MiB | 17.250 MiB |
+| 100k / 256 MiB, qualified | 1.624–2.078 s | 98.789 MiB | 93.407 MiB |
+| 100k / 256 MiB, factual evidence | 1.621–2.082 s | 96.380 MiB | 63.313 MiB |
+
+The original requested target was **5 seconds / 64 MiB extra JS heap / 128 MiB
+extra RSS**. The largest declared corpus missed that heap target; the accepted
+**100-MiB heap envelope is a relaxation**, not achievement of the original target.
+That accepted envelope is unchanged for these measurements and for ranking v3.
+This second table is historical v2 evidence, not a measurement of the v3 default;
+the v3 results above use the same unmodified workloads and accepted envelope.
+
+All **60** measurements completed within that accepted envelope:
+**5 seconds, 100 MiB additional JS heap, 128 MiB additional RSS**. Observed maximum
+heap was 98.78843688964844 MiB: only **1.21156311035156 MiB** of headroom.
+An earlier exact-commit run peaked at 99.4131851196289 MiB, leaving just
+0.58681488037109 MiB; both observed margins are thin, not robust guarantees. Anchor caching removes comparator-object churn, but
+collection timing still affects sampled peaks; no reliable peak reduction is
+claimed. The original **64-MiB heap target remains unmet**. The 16-term stress
+query completed within 2.082 seconds. Maximum measured transaction/text-batch time
+was 258.666 ms. Cold means reopened SQLite, **not flushed OS cache**. Both 100k workloads run five repeated scans with GC after each:
+qualified post-GC heaps ranged from 6.963 to 6.991 MiB (baseline 6.969 MiB), and
+evidence heaps from 6.983 to 7.011 MiB (baseline 7.016 MiB). No accumulating
+growth was observed in either workload; post-GC results do not exempt peak limits.
+V2 and v3 bulk reads keep UTF-8 bodies as external byte buffers until
+each record is decoded, verified and matched; no candidate retains a decoded body.
+V3 adds no new per-record collections beyond v2's bounded clause split in local
+signal qualification. That split still allocates a clause array per evaluated
+record; the capacity measurements above include it.
+Global content/component patterns are compiled once per query; up to four
+identifier components share one alternation, limiting absent lexical matching to
+at most two body scans per content term (32 across 16 terms). V1 traversal is
+unchanged. Measurements are hardware/runtime observations, not universal latency
+or memory guarantees; exhausted scans remain explicitly incomplete.
+
+Fresh ranked searches use content-first v3; issued v1/v2 cursors keep their
+original pipelines. V3 uses 2,000,000 per distinct full content term and a single
+250,000 maximum literal-intent credit, with none for historical echoes or
+repetition-suppressed local signals, and no double counting on intent-only
+fallback. The entire secondary-score spread is below one full content match.
+Qualified literal intent is matched across the whole retained record body, not
+just the signal window. Local correction/event signals and repetition checks use
+the clipped [hit start − 192, hit end + 384] character window. Common historical
+words cannot compensate for missing content.
+`node scripts/continuity-ranking-compare.mjs` reports fictional production-pipeline
+ranks and aggregate discovery metrics; it is not a paid-model qualification run.
+
 ### Deterministic cold continuity packs
 
 `runtime.session.continuity.packEnabled` defaults to `true`. At a cold canonical
 history rebuild, a conversation-owned local supplier reads committed, finalized
-v3 evidence without a model call. It carries whole historical host-owner
-quotations (oldest first), finalized tool names/states/compact arguments and
-bounded result heads, the latest proof-promoted pinned portable summary, and coverage/omission counts.
+v3 evidence without a model call. It shortlists the eligible latest proof-promoted
+pinned portable summary first, ahead of whole historical host-owner quotations
+(oldest first), finalized tool names/states/compact arguments and bounded result
+heads, and neutral evidence, with coverage/omission counts.
 Other speakers/imports are neutral evidence; tools and summaries are not owner
 instructions. Past owner requests remain subordinate to current instructions and
 never renew approval to repeat an effect. B1 retains successful finalized tool
@@ -133,30 +338,45 @@ text, so failed/unknown effects without such a record are not inferred as sent.
 Owner entries are explicitly requests, not proof that an action happened. Only
 captured tool records show outcomes; absent an outcome, status remains unknown.
 A nonempty pack adds exact-value retrieval guidance only when the effective
-request can use `ConversationHistory`. Its `Tool evidence id` (`chr1_…`) is a
+request can use the `said` scope of `History`. Its `Tool evidence id` (`chr1_…`) is a
 get `recordId`, not the `invocation_id` or tool-projection `sth1_…` lifecycle id;
-those lifecycle ids are not valid for `ConversationHistory` get. Get before
+those lifecycle ids are not valid for `History` get. Get before
 guessing exact values or claiming absence, search without a record id, and
 follow search/get cursors. Pack omission may be retrievable, but source
 redaction/truncation is irreversible here. Omitted arguments have no retrieval
-promise. The 270-byte / 90-estimate-token guidance is charged to selection,
+promise. The 273-byte / 91-estimated-token guidance is charged to selection,
 fallback and final size, outside the unchanged ledger-prefix admission rule.
-This can displace evidence at 4k/8k budgets without changing selection policy.
+This can displace evidence at 4k–16k budgets without changing selection policy.
 An empty snapshot with no ledger, omission, gap or degradation emits nothing.
 
 Projection record blocks are bounded before exclusions and never refilled.
-Both history-tool availabilities are resolved per request after merged policy,
-authoritative overrides and tools-disabled handling. The healthy header is
-unchanged: use `ConversationHistory`, or retain `SessionHistory` when it alone is
-available. Neither-tool and manual-compaction routes omit tool-directed guidance.
+History scope availability is resolved per request after merged policy,
+authoritative overrides and tools-disabled handling. Projection headers name
+only the available `said` and `tools` scopes. When neither is available,
+or during manual compaction, the header omits tool-directed guidance.
 Boundary facts report the resolved replay's bytes and record count, including
 post-pack projection exclusions, not the pre-resolution configured header.
 Reconstruction boundary events can follow `run_config`, `turn_context` and provider
 events while exclusions resolve; consumers match event type/reason, not order.
 
-The renderer reserves 40% of usable content space for tool records before owner
-selection; unused reservation returns to owners. When a derived continuity
-ledger is shown, owners from the no-ledger selection are admitted from both ends
+The complete generated summary is admitted and laid out immediately after the
+unchanged admitted prefix (including any admitted ledger), before tool reservation
+and owner selection. It must fit in the remaining `min(16000, actual headroom)`
+estimated-token budget including JSON quotation expansion, prefix and reserved
+coverage-marker costs. Otherwise the summary is omitted entirely, counted, and
+disclosed with content-free entry-size/headroom estimates; it is never clipped,
+rewritten or replaced with an older summary. Snapshot bounds stay 512 records and
+4 MiB; prepared, purged, unpinned, cross-bucket, current-run and later-than-boundary
+summaries remain excluded. With no eligible summary selection is unchanged.
+
+The renderer reserves 40% of residual usable content space for tool records before
+owner selection; unused reservation returns to owners. Per-message mode can now
+pay the summary cost on every replayed turn. True warm resumes add no second pack,
+but previously seeded text remains in request/cache accounting. Daily rollover
+still does not carry a summary from the previous physical bucket. Assistant
+commitments receive no dedicated lane and depend on summaries or retrieval.
+
+When a derived continuity ledger is shown, owners from the no-ledger selection are admitted from both ends
 of host order. Ledger space is charged to middle history rather than the newest
 owner corrections; layout and rendered text are unchanged (see
 [continuity ledger](./continuity-ledger.md)). Snapshots carry no MCP
@@ -176,9 +396,11 @@ never clipped. Effect-ranked entries keep only their first paragraph when it fit
 only in a later effect paragraph is then left out (`result_omitted=true`) and
 may remain available through retrieval when that capability is available.
 
-The pack has an 8000 estimated-token ceiling, lowered by the actual target's
-compaction trigger (including `maxInputTokens`), instructions, tools, replay,
-current input, output reserve and safety headroom. Below 500 tokens of remaining
+The pack has a fixed 16000 estimated-token ceiling (at most 47,952 rendered
+UTF-8 bytes), lowered by the actual target's compaction trigger (including
+`maxInputTokens`), instructions, tools, replay, current input, output reserve
+and safety headroom. The ceiling is an upper bound, not an allocation; a seed
+persisted under an earlier ceiling is never rewritten. Below 500 tokens of remaining
 trigger headroom it is skipped (`trigger_headroom`); adding optional evidence
 must not cause a proactive summary. Whole entries win in priority order; newer entries are omitted first
 within each section. Coverage is bounded (512 source records / 4 MiB per read),
@@ -236,7 +458,7 @@ by identity proof; `toolReserved` counts tool entries selected in the reserved
 occurs in replay, or whose overlap cannot be ruled out because identities are
 absent. Remaining uncertain overlap is retained, not guessed away.
 
-Set `packEnabled: false` to retain recording and `ConversationHistory` retrieval
+Set `packEnabled: false` to retain recording and `History` retrieval
 without pack injection. `enabled: false` takes precedence and preserves the
 legacy path, with no pack read. No pack supplier is offered without prior
 canonical replay or an explicit cold reason. There is no upkeep/model extraction
@@ -246,7 +468,7 @@ call for any run kind:
 | --- | --- |
 | Brand-new conversation / first turn of a new daily bucket | None; no historical pack or empty header |
 | Isolated proactive or continuation turn with no prior replay | None, even if shared retained evidence exists |
-| Cold rebuild with prior canonical history | Up to the trigger-limited 8000-token pack on the seeded request |
+| Cold rebuild with prior canonical history | Up to the trigger-limited 16000-token pack on the seeded request |
 | Pinned continuation with prior replay | Same bound per isolated execution, stopping at the origin boundary |
 | `per-message` mode | Same bound on each turn that replays prior history; no first-turn empty pack |
 | True warm resume / durable reopen | No additional injection; a previously seeded pack may remain in ordinary request/cache input accounting |
@@ -264,7 +486,7 @@ reachable again. A prepared summary is invisible until the owner verifies
 the actual synced native checkpoint and its covered-source/retained-text digests.
 An interrupted acknowledgement can recover without another summary call.
 Canonical hashes alone cannot prove a native reduction occurred.
-`SessionHistory` keeps its prior-run tool-lifecycle contract.
+`History` keeps its prior-run tool-lifecycle contract.
 
 Moving or forking an agent root with an existing sidecar preserves its pinned
 artifact root. Tool-history and continuity writes degrade if that root differs;
@@ -275,6 +497,41 @@ Custom preparer/recorder callbacks must be bounded local operations. They are
 awaited under the owner; cancellation cannot forcibly interrupt a callback that
 does not settle. Initial exclusive-mode input has no native input identity and
 remains `user`/unknown rather than inventing host-owner attestation.
+
+## Historical summary retention
+
+Initial, incremental and split-prefix compaction requests ask for **Historical
+events and corrections** and **Pending items**, including compact subject/date
+or source-position/value/correction/current-state tuples. Completed tasks do not
+make distinct historical facts disposable. Proposals, reported decisions,
+verified outcomes and obligations remain distinct. Preserving a historical
+instruction never renews permission; a user role alone does not attest ownership.
+
+This is prompt-mediated preservation, not guaranteed retention. Later summaries
+receive only the previous summary and available tail/new messages: once both
+lose a fact, compaction cannot recover it from an archive. Token ceilings, cuts,
+rejection, file-operation metadata and usage accounting are unchanged. No extra
+production completion or automatic archive backfill is added.
+
+Each request includes at most 4 KiB of whole-entry chronology metadata after the
+closed conversation/previous-summary frames. `m0`, `m1`, etc. are positions within
+that request only, never durable record IDs or cross-compaction order. Original
+roles and recorded message timestamps are captured before conversion. Timestamps
+are not necessarily event dates. Ranges are exact UTF-8 byte offsets into the
+serialized conversation, excluding its wrapper; one original message may have
+multiple frames or none. Missing timestamps and omitted entries are disclosed.
+
+These instructions/table add input overhead. Inherited-prefix managed-switch
+admission uses the real request, so a formerly fitting prefix can now return
+`budget_failure`; budgets are not raised to compensate. Dedicated structured
+handoff generation is unchanged. Existing journals/summaries need no migration.
+The ledger remains opt-in, with unchanged defaults and upkeep. Ledger-off users
+still receive these summary instructions. Cold per-message replay can pay summary
+pack input repeatedly; warm resumes do not add a second pack. Longer generated
+summaries may displace whole pack entries without increasing pack limits.
+
+The [fictional summary-retention trial](./summary-retention-trial.md) separates
+offline carriage checks from separately funded model qualification.
 
 ## Web-only durable model-switch opt-in
 
@@ -709,8 +966,7 @@ Warm in-memory sessions are lost on restart. To resume across restarts, use the 
 `rolloverNotice` is adapter-local and default-off. It does not enable rollover by itself and does not add a new IPC channel or change provider resume behavior. When daily rollover is already enabled and a base conversation crosses into a new day bucket, the responder streams `New session bucket started: <bucket>.` before the model answer and includes the same prelude in the returned final text for final-only transports.
 
 Daily rollover partitions active conversation/provider history, but it does not
-partition retained exploration: the app-owned `RunHistory` and `SessionHistory`
-tools strip the daily bucket only for their request-scoped authorization match,
+partition retained exploration: the `runs` and `tools` scopes of `History` strip the daily bucket only for their request-scoped authorization match,
 so completed runs and tool records from earlier buckets of the same logical
 conversation remain searchable. Reset clears both message history and tool
 records across every daily bucket exposed as that logical session. Custom
@@ -751,7 +1007,7 @@ by the web console; its stable protocol/source id remains `tui`). A console thre
 explicit, reader-owned session boundary: it has a permanent conversation id and
 a visible "new thread" action. Bucketing it by day on top of that severed a live
 conversation at midnight, so the next morning's follow-up in the same visible
-thread woke with no transcript and had to reconstruct it through `RunHistory`.
+thread woke with no transcript and had to reconstruct it through `History`.
 Every other channel — Telegram, Slack, cron, webhook, OpenAI-API — takes the
 configured policy unchanged. Both history tools still use the *configured*
 policy for their scope match, so runs and tool records a console thread already
@@ -924,7 +1180,7 @@ session is an unreceipted failure: the native branch rolls back to its baseline,
 recovery-pending tail or successful receipt is created. This native repair is not
 P2 adoption of dirty host turns. Canonical history keeps
 the existing continuity account, including bounded partial prose and error detail;
-SessionHistory retains the same tool evidence. No cancelled/failed memory capture occurs.
+History retains the same tool evidence. No cancelled/failed memory capture occurs.
 
 ### Explicit native reconciliation contracts
 
@@ -1189,3 +1445,17 @@ Abandoned switch billing states reject redelivered messages both when starting
 a switch and when authorizing an existing pending switch. This guard lasts only
 while those states are retained: a later completed switch garbage-collects old
 billing states. Pending messages are never queued or replayed.
+
+## History scopes
+
+History is the only conversation-history tool. Required `scope: "said"` reads
+retained conversation evidence; `scope: "tools"` reads managed-tool evidence;
+`scope: "runs"` reads run settlement. There is no mode flag or alias. Storage,
+retention and cursor formats are unchanged. Disabling or damaging continuity
+removes said, not the independent tools/runs readers. Host routes determine
+which scopes are available; policy grants or denies the whole supported tool.
+
+For isolated proactive recovery, start with `History {scope:"runs"}`, choose a
+cancelled/interrupted candidate, then follow its exact tools-scope action with
+`includeIsolated:true`. Current-run and foreign-conversation restrictions remain.
+Evidence recovery never resumes or reruns work. See [History](/tools/mcp/#history).

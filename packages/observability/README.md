@@ -29,8 +29,8 @@ free text is scanned for a closed set of high-confidence credential shapes. A
 recognized token-usage keys whose values are finite non-negative numbers;
 mixed, unknown, or string-valued token objects remain fully redacted. Compaction
 metadata also preserves boolean `tokenCountsExact` and null
-`generatedSummaryTokens`/`tailEstimateTokens`; strings or objects under those names
-remain redacted.
+`generatedSummaryTokens`/`tailEstimateTokens`/`finalSummaryEstimateTokens`; strings
+or objects under those names remain redacted.
 Numeric values under matched keys are retained. Current matcher limitations remain follow-up work: space-, dot-, slash-, and colon-separated `private`/`api` + `key` spellings are not matched, while substring matching conservatively redacts string values under benign keys such as `credentialType`, `bearerStatus`, and `privateKeyboard`.
 
 ## Install / Usage
@@ -146,10 +146,15 @@ An invalid namespace does not add a row per boundary. Metadata-write failures
 back off exponentially from one second to 60 seconds and are reported once.
 Export I/O runs separately from admission replies and has a bounded close drain;
 all outbox writes use the host's secure journal transaction.
-These degradation diagnostics also appear as artifact warnings in `RunHistory`
+These degradation diagnostics also appear as artifact warnings in `History`
 inspection when the applicable run evidence is degraded.
 
 ### Recorder checkpoints and reads
+
+Configured app conversation runs stamp positive History ownership in new run
+summaries. The History runs projection uses it to omit nested bare History
+output without reclassifying unmarked historical third-party calls. Existing
+artifacts are not rewritten.
 
 The JSONL recorder writes an initial `running` snapshot, then schedules a
 checkpoint of the redacted event trail after 25 new events or five seconds

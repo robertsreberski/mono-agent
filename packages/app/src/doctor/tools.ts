@@ -16,14 +16,14 @@ import type { MonoAgentConfig } from "@mono-agent/config";
 import { isRememberToolAllowed, isRememberToolPolicyName } from "../memory/memory-remember.js";
 import { isMemoryJournalToolAllowed, isMemoryJournalToolPolicyName } from "../memory/memory-journal.js";
 import { adapterSendToolNames, isAdapterSendToolAllowed, resolveAdapterSendToolsSettings } from "../delivery/send-tools/adapter-send-tools.js";
-import { canonicalToolName, isAllowAllTools, isKnownToolName, isMcpToolName, renamedToolMessage, renamedToolName, suggestToolName } from "../tools/known-tools.js";
+import { canonicalToolName, isAgentToolAllowed, isAllowAllTools, isKnownToolName, isMcpToolName, renamedToolMessage, renamedToolName, suggestToolName } from "../tools/known-tools.js";
 import { formatInteractionBridgeUrl, loadInteractionSettings } from "../mcp/interaction-bridge.js";
 import type { ValidationSection, ValidationStatus } from "./doctor-types.js";
 import type { ValidateMonoAgentFolderOptions } from "./options.js";
 import { pathExists, displayReason, displayReferenceOf } from "./format.js";
 import { piModelResolutionIssue } from "./runtime.js";
 
-export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoAgentFolderOptions): Promise<ValidationSection> {
+export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoAgentFolderOptions): Promise<ValidationSection & { readonly mcp: ValidationSection }> {
   const details: string[] = [];
   let status: ValidationStatus = "ok";
 
@@ -53,6 +53,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
     details.push(`Allowed tools: ${allowedTools.join(", ")}.`);
     let mcpNoteAdded = false;
     for (const name of allowedTools) {
+      if (name === "History") continue;
       const renamedTo = renamedToolName(name);
       if (renamedTo !== undefined) {
         // A renamed built-in has no alias, so the old entry grants nothing.
@@ -156,81 +157,10 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
       details.push(`${renamedToolMessage(name, "disallowedTools")} The old name denies nothing.`);
     }
   }
-  let configuredMcpServerNames: string[] = [];
-  let configuredMcpServers: Record<string, unknown> = {};
-  if (config.tools.mcpConfigPath !== undefined) {
-    if (await pathExists(config.tools.mcpConfigPath)) {
-      details.push(`MCP config: ${config.tools.mcpConfigPath}`);
-      try {
-        const policy = await loadToolPolicyFromJsonFile(config.tools.mcpConfigPath);
-        configuredMcpServers = policy.mcpServers ?? {};
-        configuredMcpServerNames = Object.keys(configuredMcpServers);
-      } catch {
-        status = "error";
-        details.push(`MCP config is malformed or unreadable: ${config.tools.mcpConfigPath}`);
-      }
-    } else {
-      status = "error";
-      details.push(`MCP config file is missing: ${config.tools.mcpConfigPath}`);
-    }
-  }
-  if (config.tools.computerUse !== undefined) {
-    try {
-      assertComputerUseServerNameAvailable(configuredMcpServers);
-      configuredMcpServers[COMPUTER_USE_SERVER_NAME] = { command: config.tools.computerUse.command ?? "cua-driver", args: ["mcp"] };
-      configuredMcpServerNames = Object.keys(configuredMcpServers);
-      details.push("Computer-use MCP server is configured; external MCP tools bypass built-in allow/deny policy.");
-    } catch (error) {
-      status = "error";
-      details.push(error instanceof Error ? error.message : "Computer-use MCP server name collision.");
-    }
-  }
-  for (const serverName of config.tools.mcpRequestContextServers ?? []) {
-    if (!isValidMcpServerName(serverName)) {
-      status = "error";
-      details.push(
-        `tools.mcpRequestContextServers entry "${serverName}" is not a runtime-valid MCP server name (letters, digits, underscores, and hyphens only).`,
-      );
-      continue;
-    }
-    const spec = configuredMcpServers[serverName];
-    if (spec === undefined) {
-      status = "error";
-      details.push(
-        `tools.mcpRequestContextServers names unknown MCP server "${serverName}"; declare it in tools.mcpConfigPath.`,
-      );
-      continue;
-    }
-    if (!isStdioMcpServerSpec(spec)) {
-      status = "error";
-      details.push(
-        `tools.mcpRequestContextServers entry "${serverName}" must reference a stdio MCP server (command/type:stdio), not HTTP/SSE.`,
-      );
-    }
-  }
-  for (const serverName of config.tools.continuationServers ?? []) {
-    if (!isValidMcpServerName(serverName)) {
-      status = "error";
-      details.push(
-        `tools.continuationServers entry "${serverName}" is not a runtime-valid MCP server name (letters, digits, underscores, and hyphens only).`,
-      );
-      continue;
-    }
-    const spec = configuredMcpServers[serverName];
-    if (spec === undefined) {
-      status = "error";
-      details.push(
-        `tools.continuationServers names unknown MCP server "${serverName}"; declare it in tools.mcpConfigPath.`,
-      );
-      continue;
-    }
-    if (classifyContinuationMcpServerTransport(spec) === "unsupported") {
-      status = "error";
-      details.push(
-        `tools.continuationServers entry "${serverName}" must reference a stdio or loopback HTTP MCP server; remote HTTP and SSE are not supported.`,
-      );
-    }
-  }
+  const mcp = await inspectMcpConfiguration(config);
+  const configuredMcpServerNames = mcp.serverNames;
+  if (mcp.section.details.length > 0) details.push("See MCP servers for external server configuration findings.");
+  if (mcp.section.status === "error") status = "error";
   const adapterSendTools = await resolveAdapterSendToolsSettings(input, {
     allowedTools: config.tools.allowedTools,
     disallowedTools: config.tools.disallowedTools,
@@ -254,7 +184,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
   // Subagents: the Agent tool is registered only when BOTH the capability is
   // enabled and the tool is allowed, so surface either half being missing.
   const subagents = config.subagents;
-  const agentAllowed = (allowAll || allowedTools.includes("Agent")) && !config.tools.disallowedTools.includes("Agent");
+  const agentAllowed = isAgentToolAllowed(allowedTools, config.tools.disallowedTools);
   if (subagents?.enabled === true) {
     if (subagents.instances?.enabled !== false && !persistentSubagentsEnabled(config)) {
       details.push("Persistent subagents unavailable: effective tool policy must expose both Agent and AgentManage; Agent remains stateless when allowed.");
@@ -369,7 +299,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
     );
   }
 
-  return { id: "tools", label: "Tools & MCP", status, details };
+  return { id: "tools", label: "Tools & MCP", status, details, mcp: mcp.section };
 }
 
 interface AdapterEndpointRequirement {
@@ -458,4 +388,90 @@ function endpointHost(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** Structured MCP evidence, shared by CLI validation and read-only discovery. */
+async function inspectMcpConfiguration(config: MonoAgentConfig): Promise<{
+  readonly section: ValidationSection;
+  readonly serverNames: readonly string[];
+}> {
+  const details: string[] = [];
+  let status: ValidationStatus = config.tools.mcpConfigPath === undefined
+    && config.tools.computerUse === undefined ? "disabled" : "ok";
+  let configuredMcpServerNames: string[] = [];
+  let configuredMcpServers: Record<string, unknown> = {};
+  if (config.tools.mcpConfigPath !== undefined) {
+    if (await pathExists(config.tools.mcpConfigPath)) {
+      details.push(`MCP config: ${config.tools.mcpConfigPath}`);
+      try {
+        const policy = await loadToolPolicyFromJsonFile(config.tools.mcpConfigPath);
+        configuredMcpServers = policy.mcpServers ?? {};
+        configuredMcpServerNames = Object.keys(configuredMcpServers);
+      } catch {
+        status = "error";
+        details.push(`MCP config is malformed or unreadable: ${config.tools.mcpConfigPath}`);
+      }
+    } else {
+      status = "error";
+      details.push(`MCP config file is missing: ${config.tools.mcpConfigPath}`);
+    }
+  }
+  if (config.tools.computerUse !== undefined) {
+    try {
+      assertComputerUseServerNameAvailable(configuredMcpServers);
+      configuredMcpServers[COMPUTER_USE_SERVER_NAME] = { command: config.tools.computerUse.command ?? "cua-driver", args: ["mcp"] };
+      configuredMcpServerNames = Object.keys(configuredMcpServers);
+      details.push("Computer-use MCP server is configured; external MCP tools bypass built-in allow/deny policy.");
+    } catch (error) {
+      status = "error";
+      details.push(error instanceof Error ? error.message : "Computer-use MCP server name collision.");
+    }
+  }
+  for (const serverName of config.tools.mcpRequestContextServers ?? []) {
+    if (!isValidMcpServerName(serverName)) {
+      status = "error";
+      details.push(
+        `tools.mcpRequestContextServers entry "${serverName}" is not a runtime-valid MCP server name (letters, digits, underscores, and hyphens only).`,
+      );
+      continue;
+    }
+    const spec = configuredMcpServers[serverName];
+    if (spec === undefined) {
+      status = "error";
+      details.push(
+        `tools.mcpRequestContextServers names unknown MCP server "${serverName}"; declare it in tools.mcpConfigPath.`,
+      );
+      continue;
+    }
+    if (!isStdioMcpServerSpec(spec)) {
+      status = "error";
+      details.push(
+        `tools.mcpRequestContextServers entry "${serverName}" must reference a stdio MCP server (command/type:stdio), not HTTP/SSE.`,
+      );
+    }
+  }
+  for (const serverName of config.tools.continuationServers ?? []) {
+    if (!isValidMcpServerName(serverName)) {
+      status = "error";
+      details.push(
+        `tools.continuationServers entry "${serverName}" is not a runtime-valid MCP server name (letters, digits, underscores, and hyphens only).`,
+      );
+      continue;
+    }
+    const spec = configuredMcpServers[serverName];
+    if (spec === undefined) {
+      status = "error";
+      details.push(
+        `tools.continuationServers names unknown MCP server "${serverName}"; declare it in tools.mcpConfigPath.`,
+      );
+      continue;
+    }
+    if (classifyContinuationMcpServerTransport(spec) === "unsupported") {
+      status = "error";
+      details.push(
+        `tools.continuationServers entry "${serverName}" must reference a stdio or loopback HTTP MCP server; remote HTTP and SSE are not supported.`,
+      );
+    }
+  }
+  return { section: { id: "mcp", label: "MCP servers", status, details }, serverNames: configuredMcpServerNames };
 }

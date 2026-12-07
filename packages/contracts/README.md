@@ -259,6 +259,15 @@ steering activity relocates a confirmed transient ledger behind the user's new
 message when the transport supports deletion; deletion failure falls back to
 editing in place and never changes final-answer delivery.
 
+`ProviderUsageHistory` is the bounded `mono-agent.provider-usage-history.v1`
+projection: compressed observations, detected account boundary timestamps and
+storage/retention state, with no credential identities or fingerprints. Optional
+operator history/clear methods leave the existing snapshot contract unchanged.
+`parseUsageHistoryRange` validates bounded half-open instant ranges and IANA day
+zones; `usageHistoryBucket` computes actual local-midnight boundaries, including
+23/25-hour DST days. Hourly boundaries remain UTC. History parsers reuse the
+strict current-window validator.
+
 ## Public API
 
 The shared MCP Apps contract owns `MCP_APPS_EXTENSION_ID`,
@@ -318,7 +327,9 @@ AgentLiveInputOwnership
 AgentLiveInputRequest
 AgentLiveInputSettlement
 AgentLiveInputUnavailableReason
+AgentManualCompactionDiagnostic
 AgentManualCompactionOptions
+AgentManualCompactionReason
 AgentManualCompactionResult
 AgentMcpAppHostRequest
 AgentMcpAppLoadRequest
@@ -354,6 +365,7 @@ AgentToolEnvironment
 AgentUpkeepAccounting
 BoundedHttpResponseWriter
 BufferedMessageStream
+BuildIdentity
 ChannelAskAnswer
 ChannelAskOption
 ChannelAskQuestion
@@ -398,6 +410,7 @@ DEFAULT_AGENT_ATTACHMENT_MIME_ALLOWLIST
 DEFAULT_EMPTY_FINAL_TEXT
 DEFAULT_MAX_MESSAGE_CHARS
 ForwardedUpkeepAccounting
+GuardedSettingsJsonWrite
 HostWakeDeliveryResult
 HostWakeDisposition
 InternalProcessJobTool
@@ -423,6 +436,7 @@ MAX_CRON_OPERATOR_SUMMARY_REPLY_PART_OUTCOMES
 MAX_CRON_OPERATOR_SUMMARY_TEXT_BYTES
 MAX_CRON_OPERATOR_TIMEZONE_BYTES
 MAX_INFO_BODY_BYTES
+MAX_INFO_BUILD_BYTES
 MAX_INFO_PROVIDER_ID_BYTES
 MAX_INFO_PROVIDER_ITEMS
 MAX_INFO_PROVIDER_LABEL_BYTES
@@ -453,6 +467,7 @@ PROCESS_JOB_STATES
 PROVIDER_AUTH_CHECK_SCHEMA
 PROVIDER_AUTH_SESSION_SCHEMA
 PROVIDER_USAGE_ERRORS
+PROVIDER_USAGE_HISTORY_SCHEMA
 PROVIDER_USAGE_IDS
 PROVIDER_USAGE_LABELS
 PROVIDER_USAGE_SCHEMA
@@ -481,6 +496,10 @@ ProviderAuthStatusSnapshot
 ProviderAuthUsage
 ProviderUsage
 ProviderUsageErrorCode
+ProviderUsageHistory
+ProviderUsageHistoryProvider
+ProviderUsageHistoryQuery
+ProviderUsageHistorySample
 ProviderUsageId
 ProviderUsageOperator
 ProviderUsageSnapshot
@@ -494,8 +513,12 @@ SecretSafeLogSink
 SessionToolHistoryEventMetadata
 SessionToolHistoryTerminalState
 SettingsJson
+SettingsJsonBackup
+SettingsJsonBackupRead
 SettingsJsonError
 SettingsJsonValue
+USAGE_HISTORY_RETENTION_DAYS
+UsageHistoryRange
 agentAttachmentKindFromMimeType
 appendReplyPartFallback
 assertAgentContinuationOriginContext
@@ -526,6 +549,7 @@ isAgentResponseCancelledError
 isChannelUserCancelReason
 isDeliverableConversation
 isLoopbackHost
+isManualCompactionReason
 isNativeNotifyRequest
 isPeerProcessJobQuestion
 isProcessJobErrorCode
@@ -538,15 +562,19 @@ isSilentTurnAlreadyVisible
 isWildcardHost
 layerJsonOntoEnv
 listen
+manualCompactionDiagnostic
+manualCompactionReasons
 markSilentTurnAlreadyVisible
 mergeAgentUpkeepAccounting
 mergeForwardedUpkeepAccounting
+mergeSettingsJsonPatch
 normalizeHostForBind
 normalizeOptionalString
 normalizeProcessJobSubagentUsage
 normalizeTrailing
 parseAgentStreamFrame
 parseAgentUpkeepAccounting
+parseBuildIdentity
 parseCronOperatorJob
 parseCronOperatorOverview
 parseCronOperatorRunDetail
@@ -561,8 +589,12 @@ parseProviderAuthSessionInput
 parseProviderAuthSessionSnapshot
 parseProviderAuthSessionStartInput
 parseProviderAuthStatusSnapshot
+parseProviderUsageHistory
+parseProviderUsageHistoryQuery
 parseProviderUsageSnapshot
+parseUsageHistoryRange
 peerQuestionStateLabel
+privateTemp
 processJobPublicError
 projectProviderUsage
 projectProviderUsageWindow
@@ -576,9 +608,12 @@ readRecord
 readRequired
 readSafeDataProperty
 readSettingsJson
+readSettingsJsonBackup
 readString
 redactedSecret
 registerNativeNotifyRequest
+restoreGuardedSettingsJson
+sameProviderUsageResetPeriod
 sanitizeInboundHttpHeaders
 sanitizeReplyPartDeliveryOutcomes
 sanitizeRestartProposalReason
@@ -587,8 +622,10 @@ setToolActivityPathRoots
 splitTextByCodePoints
 splitTextForChat
 suppressesNotification
+syncDirectory
 toolNameLeaf
 unsupportedReplyPartDeliveryOutcomes
+usageHistoryBucket
 writeSettingsJson
 ```
 
@@ -596,20 +633,32 @@ writeSettingsJson
 
 ```text
 PROVIDER_USAGE_ERRORS
+PROVIDER_USAGE_HISTORY_SCHEMA
 PROVIDER_USAGE_IDS
 PROVIDER_USAGE_LABELS
 PROVIDER_USAGE_SCHEMA
 ProviderUsage
 ProviderUsageErrorCode
+ProviderUsageHistory
+ProviderUsageHistoryProvider
+ProviderUsageHistoryQuery
+ProviderUsageHistorySample
 ProviderUsageId
 ProviderUsageOperator
 ProviderUsageSnapshot
 ProviderUsageWindow
+USAGE_HISTORY_RETENTION_DAYS
+UsageHistoryRange
 formatProviderUsageLead
 isProviderUsageId
+parseProviderUsageHistory
+parseProviderUsageHistoryQuery
 parseProviderUsageSnapshot
+parseUsageHistoryRange
 projectProviderUsage
 projectProviderUsageWindow
+sameProviderUsageResetPeriod
+usageHistoryBucket
 ```
 
 **`@mono-agent/contracts/upkeep-accounting`**

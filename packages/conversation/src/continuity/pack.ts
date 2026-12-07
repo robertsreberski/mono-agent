@@ -1,18 +1,22 @@
+import { createHash } from "node:crypto";
 import { createLedgerSupplier } from "./upkeep.js";
 import { renderLedger, quotedOwnerRecords, quote, type LedgerGeneration } from "./ledger.js";
 import type { RuntimeMessage } from "@mono-agent/turn/host/types";
 import type { RuntimeEventLike } from "@mono-agent/observability";
 import type { HistoryMessage } from "../context/types.js";
-import type { ContinuitySnapshotInput, ContinuitySnapshot, ContinuitySnapshotRecord } from "../tool-history/continuity-contracts.js";
+import type { RetainedSummarySelection, ContinuitySnapshotInput, ContinuitySnapshot, ContinuitySnapshotRecord } from "../tool-history/continuity-contracts.js";
 import { continuityQuotation } from "../tool-history/continuity-input.js";
 import { CONTINUITY_REDACTION_OMISSION } from "../tool-history/continuity-payload.js";
 import { representedContinuityToolRecordIds } from "../harness/turn-continuity.js";
 import type { ConversationHarnessOptions, ConversationHarnessRequest } from "../harness/contracts.js";
 
-import { PACK_HEADER as HEADER, packTokens as estimate, packTokensOfBytes, fitsLedgerPrefix, PACK_RETRIEVAL_GUIDANCE } from "./render-fit.js";
+import { PACK_HEADER as HEADER, packTokens as estimate, packTokensOfBytes, fitsLedgerPrefix, PACK_RETRIEVAL_GUIDANCE, CONTINUITY_PACK_MAX_TOKENS } from "./render-fit.js";
+import type { HistoryToolAvailability } from "../tool-history/nested-history.js";
 type Section = "owner" | "tool" | "summary" | "evidence";
 export interface ContinuityPack {
   readonly text?: string;
+  /** Final layout only; not proof of publication or native admission. */
+  readonly summarySelection?: RetainedSummarySelection;
   readonly toolRecordIds?: ReadonlySet<string>;
   readonly tokens: number;
   readonly counts: Record<Section, number>;
@@ -25,10 +29,19 @@ export interface ContinuityPack {
   readonly degradedReason?: string;
 }
 
+/** No tool routing unless the host advertises the said scope. */
+export function coverageGapMessage(historyScopes: HistoryToolAvailability | undefined, degradedReason: string | undefined): string {
+  const retrievalMaySucceed = historyScopes?.said === true
+    && !["purge_pending", "source_changed", "unavailable", "boundary_unavailable"].includes(degradedReason ?? "");
+  return retrievalMaySucceed
+    ? 'Continuity coverage gap: no historical evidence supplied here. History search/get (scope "said") may find retained evidence omitted here; source redaction/truncation is irreversible here. '
+    : "Continuity coverage gap: retained evidence unavailable or omitted; use permitted canonical history. No historical evidence supplied. ";
+}
+
 /** Pure, deterministic rendering. No clipping of owner entries or identifiers.
  * A tool result head consists of complete paragraphs only; an oversized first paragraph
  * is omitted rather than turning an identifier or negation into a partial fact. */
-export function renderContinuityPack(snapshot: ContinuitySnapshot, history: readonly HistoryMessage[], maxTokens = 8000, ledger?: { generation: LedgerGeneration; records: readonly { recordId: string; text: string }[] }, upkeepGap = false, conversationHistoryAvailable = false): ContinuityPack {
+export function renderContinuityPack(snapshot: ContinuitySnapshot, history: readonly HistoryMessage[], maxTokens = CONTINUITY_PACK_MAX_TOKENS, ledger?: { generation: LedgerGeneration; records: readonly { recordId: string; text: string }[] }, upkeepGap = false, historyScopes?: HistoryToolAvailability): ContinuityPack {
   const counts: Record<Section, number> = { owner: 0, tool: 0, summary: 0, evidence: 0 };
   const toolIds = representedContinuityToolRecordIds(history);
   const inputIds = new Set(history.flatMap(message => {
@@ -46,27 +59,28 @@ export function renderContinuityPack(snapshot: ContinuitySnapshot, history: read
     }
     return !(record.tool && (toolIds.has(record.tool.invocationId) || record.tool.resultId && toolIds.has(record.tool.resultId)));
   });
-  const limit = Math.max(0, Math.min(8000, Math.floor(maxTokens)));
+  const limit = Math.max(0, Math.min(CONTINUITY_PACK_MAX_TOKENS, Math.floor(maxTokens)));
   const derived = ledger?.generation.entries.length ? renderLedger(ledger.generation, ledger.records) : "";
   // An oversized ledger never displaces the whole deterministic fallback. It is
   // all-or-nothing (shared purchase/injection rule) and its omission is disclosed.
   const shown = derived !== "" && fitsLedgerPrefix(derived, limit);
   const prefix = shown ? HEADER + derived : HEADER;
-  const guidance = conversationHistoryAvailable ? PACK_RETRIEVAL_GUIDANCE : "";
+  const guidance = historyScopes?.said ? PACK_RETRIEVAL_GUIDANCE : "";
   const disclosure = derived !== "" && !shown ? `Continuity ledger omitted: ${ledger!.generation.entries.length} derived entries exceed the ledger space; omission is not supersession.\n` : "";
   const demoted = new Set(shown ? quotedOwnerRecords(ledger!.generation, ledger!.records) : []);
-  const rank: Record<Section, number> = { owner: 0, tool: 1, summary: 2, evidence: 3 };
+  const rank: Record<Section, number> = { summary: 0, owner: 1, tool: 2, evidence: 3 };
   const toolRank = (record: ContinuitySnapshotRecord) => effectPriority(record.tool?.name ?? "") ? 0 : 1;
   const layout = (quoted: ReadonlySet<string>) => (a: ContinuitySnapshotRecord, b: ContinuitySnapshotRecord) => (quoted.has(a.recordId) ? 4 : rank[section(a)]) - (quoted.has(b.recordId) ? 4 : rank[section(b)])
     || (section(a) === "tool" ? toolRank(a) - toolRank(b) : 0) || a.ordinal - b.ordinal || (a.recordId < b.recordId ? -1 : a.recordId > b.recordId ? 1 : 0);
-  // Reserve the marker, then 40% of the remaining content space for tools.
+  // Reserve the marker and admit the whole summary before reserving 40%
+  // of residual content space for tools. Ledger prefix admission is unchanged.
   // Effect-like names get first claim; reads/unknown names use the remainder.
   // Unused reservation returns to owners. Remaining tools may backfill after
   // owners, but neither phase can insert text outside the actual target limit.
   const choose = (start: string, ordered: readonly ContinuitySnapshotRecord[]) => {
     const selected = new Map<ContinuitySnapshotRecord, string>();
     let bytes = Buffer.byteLength(start), toolTokens = 0, toolReserved = 0;
-    const toolBudget = Math.floor(Math.max(0, limit - packTokensOfBytes(bytes) - 220) * 0.4);
+    let toolBudget = 0, summaryOmission = "";
     const select = (record: ContinuitySnapshotRecord, reserved = false) => {
       if (selected.has(record) || contentFreeRead(record)) return;
       const entry = renderEntry(record, section(record)), next = bytes + Buffer.byteLength(entry);
@@ -75,11 +89,21 @@ export function renderContinuityPack(snapshot: ContinuitySnapshot, history: read
       selected.set(record, entry); bytes = next;
       if (reserved) { toolTokens += cost; toolReserved++; }
     };
+    for (const record of ordered) if (section(record) === "summary") {
+      select(record);
+      if (!selected.has(record)) {
+        const cost = packTokensOfBytes(bytes + Buffer.byteLength(renderEntry(record, "summary"))) - packTokensOfBytes(bytes);
+        const headroom = Math.max(0, limit - packTokensOfBytes(bytes) - 220);
+        summaryOmission += `Generated summary omitted: entry_tokens=${cost}; content_headroom_tokens=${headroom}; whole entry required, omission is not supersession.\n`;
+      }
+    }
+    bytes += Buffer.byteLength(summaryOmission);
+    toolBudget = Math.floor(Math.max(0, limit - packTokensOfBytes(bytes) - 220) * 0.4);
     // Entries are sorted effect-first, then oldest-first, so reads spend the
     // reservation left by compact effect heads in ordinal order.
     for (const record of ordered) if (section(record) === "tool") select(record, true);
-    for (const record of ordered) select(record);
-    return { selected, toolReserved };
+    for (const record of ordered) if (section(record) !== "summary") select(record);
+    return { selected, toolReserved, summaryOmission };
   };
   entries.sort(layout(demoted));
   let ordered: readonly ContinuitySnapshotRecord[] = entries;
@@ -97,16 +121,22 @@ export function renderContinuityPack(snapshot: ContinuitySnapshot, history: read
     const owner = (record: ContinuitySnapshotRecord) => section(record) === "owner" && !demoted.has(record.recordId);
     ordered = [...entries].sort((a, b) => owner(a) && owner(b) ? (priority.get(a) ?? priority.size) - (priority.get(b) ?? priority.size) || layout(demoted)(a, b) : layout(demoted)(a, b));
   }
-  const { selected, toolReserved } = choose(prefix + guidance + disclosure, ordered);
+  const { selected, toolReserved, summaryOmission } = choose(prefix + guidance + disclosure, ordered);
   const renderedToolIds = new Set<string>();
   const ledgerEntries = shown ? ledger!.generation.entries.length : 0;
   let unknownOverlap = 0;
-  let degradedReason: string | undefined = snapshot.degradedReason ?? (snapshot.gaps > 0 ? "coverage_gap" : upkeepGap ? "upkeep_gap" : undefined);
-  // Selection priority does not change section layout: owner requests first,
-  // tools effect-first, then summary/neutral evidence; ordinal within groups.
-  let body = prefix + guidance + disclosure;
+  let degradedReason: string | undefined = snapshot.degradedReason ?? (snapshot.gaps > 0 ? "coverage_gap" : upkeepGap ? "upkeep_gap" : summaryOmission ? "summary_headroom" : undefined);
+  // Layout: summary first, then owners, effect-first tools and neutral evidence;
+  // ordinal within groups. Generated provenance and quotation stay unchanged.
+  let body = prefix + guidance + disclosure + summaryOmission;
+  let selection: Omit<RetainedSummarySelection, "packSha256"> | undefined;
   for (const record of entries) {
     const entry = selected.get(record); if (entry === undefined) continue;
+    if (section(record) === "summary" && selection === undefined) {
+      const startByte = Buffer.byteLength(body);
+      selection = { recordId: record.recordId, generationId: record.generationId, sha256: record.sha256, retainedBytes: record.retainedBytes,
+        entry: { startByte, endByte: startByte + Buffer.byteLength(entry), sha256: createHash("sha256").update(entry).digest("hex") } };
+    }
     body += entry; counts[section(record)]++;
     if (record.tool) { renderedToolIds.add(record.tool.invocationId); if (record.tool.resultId) renderedToolIds.add(record.tool.resultId); }
     if (unidentifiedHistory || runs.has(record.runId)) unknownOverlap++;
@@ -117,7 +147,7 @@ export function renderContinuityPack(snapshot: ContinuitySnapshot, history: read
   const marker = `${upkeepGap ? "Upkeep coverage gap: deterministic evidence below remains independently verified.\n" : ""}Coverage: physical-bucket canonical replay scope; retained finalized v3 evidence only; gaps=${snapshot.gaps}; omitted=${omitted}; unknown_overlap=${unknownOverlap}; degraded=${degradedReason ?? "none"}. Omission is not proof that an old request or effect no longer applies.\n`;
   const text = body + marker;
   if (estimate(text) > limit) return { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: snapshot.omitted + entries.length, unknownOverlap: 0, ownerDeduped, toolReserved: 0, ledgerEntries: 0, degradedReason: "headroom" };
-  return { text, toolRecordIds: renderedToolIds, tokens: estimate(text), counts, omitted, unknownOverlap, ownerDeduped, toolReserved, ledgerEntries, ...(degradedReason ? { degradedReason } : {}) };
+  return { text, ...(selection ? { summarySelection: { ...selection, packSha256: createHash("sha256").update(text).digest("hex") } } : {}), toolRecordIds: renderedToolIds, tokens: estimate(text), counts, omitted, unknownOverlap, ownerDeduped, toolReserved, ledgerEntries, ...(degradedReason ? { degradedReason } : {}) };
 }
 
 /** Equality proves full replay only with a complete source and all-user owner
@@ -200,8 +230,10 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
   const upkeep = createLedgerSupplier(options, request, runId);
   let scope: ContinuitySnapshotInput | undefined;
   let snapshot: ContinuitySnapshot | undefined;
-  const supply = (history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, onRenderedTools?: (ids: ReadonlySet<string>) => void, conversationHistoryAvailable = false): readonly RuntimeMessage[] => {
-    if (toolHistory?.continuityEnabled !== true || toolHistory.packEnabled === false) return [];
+  let summarySelection: RetainedSummarySelection | undefined;
+  const render = (history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, onRenderedTools?: (ids: ReadonlySet<string>) => void, historyScopes?: HistoryToolAvailability): { messages: readonly RuntimeMessage[]; summarySelection?: RetainedSummarySelection } => {
+    summarySelection = undefined; // Never retain metadata from an earlier attempt/layout.
+    if (toolHistory?.continuityEnabled !== true || toolHistory.packEnabled === false) return { messages: [] };
     let pack: ContinuityPack;
     if (maxTokens < 500) {
       pack = { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: 0, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: "trigger_headroom" };
@@ -219,7 +251,7 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
       const ledger = upkeep.current(emit);
       pack = source.degradedReason === "source_changed" || source.degradedReason === "purge_pending" || source.degradedReason === "unavailable" || source.degradedReason === "boundary_unavailable"
         ? { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: source.omitted, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: source.degradedReason }
-        : renderContinuityPack(source, history, maxTokens, ledger, upkeep.gap, conversationHistoryAvailable);
+        : renderContinuityPack(source, history, maxTokens, ledger, upkeep.gap, historyScopes);
     } catch {
       pack = { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: 0, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: "unavailable" };
       snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "unavailable" };
@@ -232,14 +264,16 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
         summaryEntries: pack.counts.summary, evidenceEntries: pack.counts.evidence, omittedCount: pack.omitted,
         unknownOverlap: pack.unknownOverlap, ownerDeduped: pack.ownerDeduped, toolReserved: pack.toolReserved, ledgerEntries: pack.ledgerEntries, tokens: pack.tokens, degradedReason: pack.degradedReason ?? (pack.text ? "none" : "empty") });
     } catch { /* diagnostics are content-free and best effort */ }
+    summarySelection = pack.summarySelection;
     onRenderedTools?.(pack.toolRecordIds ?? new Set());
-    if (pack.text) return [{ role: "user", content: pack.text, timestamp: "1970-01-01T00:00:00.000Z" }];
-    const retrievalMaySucceed = conversationHistoryAvailable
-      && !["purge_pending", "source_changed", "unavailable", "boundary_unavailable"].includes(pack.degradedReason ?? "");
-    const gap = retrievalMaySucceed
-      ? "Continuity coverage gap: no historical evidence supplied here. ConversationHistory search/get may find retained evidence omitted here; source redaction/truncation is irreversible here. "
-      : "Continuity coverage gap: retained evidence unavailable or omitted; use permitted canonical history. No historical evidence supplied. ";
-    return pack.degradedReason && pack.degradedReason !== "trigger_headroom" && maxTokens >= estimate(gap) ? [{ role: "user", content: gap, timestamp: "1970-01-01T00:00:00.000Z" }] : [];
+    if (pack.text) return { messages: [{ role: "user", content: pack.text, timestamp: "1970-01-01T00:00:00.000Z" }],
+      ...(pack.summarySelection ? { summarySelection: pack.summarySelection } : {}) };
+    const gap = coverageGapMessage(historyScopes, pack.degradedReason);
+    return { messages: pack.degradedReason && pack.degradedReason !== "trigger_headroom" && maxTokens >= estimate(gap) ? [{ role: "user", content: gap, timestamp: "1970-01-01T00:00:00.000Z" }] : [] };
   };
-  return Object.assign(supply, { prepare: upkeep.prepare });
+  const supply = (...args: Parameters<typeof render>): readonly RuntimeMessage[] => render(...args).messages;
+  return Object.assign(supply, { render, prepare: upkeep.prepare,
+    /** Last renderer output, not injected, not admitted. Shared across attempts;
+     * never use this accessor as an attempt-bound injection/admission receipt. */
+    lastRenderedSummary: (): RetainedSummarySelection | undefined => summarySelection });
 }

@@ -1,6 +1,9 @@
 // Pure/offline preparation: no authorization, provider, model or registry is used.
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, realpath, rm, writeFile, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { ROOT } from "../lib/continuity-observation-input.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, parseE2Args } from "../continuity-e2.mjs";
@@ -11,7 +14,7 @@ const roots = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 const fixture = async () => JSON.parse(await readFile(new URL("./fixtures/continuity-e2-cap-sizing.json", import.meta.url)));
 function replay(f, summary = "faux-short") {
-  return { schema: "continuity-e2-sizing-v1", sourceDigest: "a".repeat(64), protocolDigest: protocolDigest(f.protocol), summary,
+  return { historySurface:"unified", schema: "continuity-e2-sizing-v1", sourceDigest: "a".repeat(64), protocolDigest: protocolDigest(f.protocol), summary,
     semanticQualification: false, usage: "estimated-not-measured", branches: f.protocol.branches.map((branch, index) => ({ branch: index,
       requestSizing: [f.sizing.variants[0].requests[1], f.sizing.variants[0].requests[3], f.sizing.variants[0].requests[2]].map(row => ({ ...row, turn: branch.checkpoints[0].turn, message: branch.checkpoints[0].message })) })) };
 }
@@ -51,7 +54,8 @@ it("exercises --estimate with private exclusive artifacts and only fixed content
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(() => { throw Error("network forbidden"); });
   const args = ["--estimate", "--protocol", protocol, "--limits", limits, "--sizing", sizing, "--output", output];
   expect(await main(args, io)).toBe(0); expect(fetch).not.toHaveBeenCalled(); expect(errors).toEqual([]);
-  const report = JSON.parse(calls.join("")); expect(report.forecastMinimumCapUnits).toBe("4105809000"); expect(report.worstCaseCapUnits).toBe("11956000000");
+  // CLI deliberately reads the live catalog: Pi 1.5 funds Sol's full 500K window.
+  const report = JSON.parse(calls.join("")); expect(report.forecastMinimumCapUnits).toBe("9025809000"); expect(report.worstCaseCapUnits).toBe("26716000000");
   expect(await readFile(join(output, "estimate.json"), "utf8")).toBe(calls.join(""));
   expect((await stat(output)).mode & 0o777).toBe(0o700); expect((await stat(join(output, "estimate.json"))).mode & 0o777).toBe(0o600);
   for (const value of [root, "FICTIONAL-ESTIMATE-CANARY", "sourceDigest", "fileSha256", "accountCommitment"]) expect(calls.join("")).not.toContain(value);
@@ -132,4 +136,29 @@ it("prints the stable missing-R refusal without creating an estimate", async () 
   expect(await main(["--estimate", "--protocol", paths[0], "--sizing", paths[1], "--limits", paths[2], "--output", output], { stdout: () => { throw Error("unexpected output"); }, stderr: value => errors.push(value) })).toBe(1);
   expect(errors).toEqual(["E2_PROBE_LOOKUP_ROUNDS_INVALID\n"]);
   await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("runs the unified CLI estimate with a 500K Sol summary envelope and refuses mixed records", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fictional-unified-estimate-"))); roots.push(root);
+  const f = await fixture();
+  f.roles.find(r => r.role === "summary" && r.model === "openai-codex:gpt-6.1-sol").maxInputTokens = 500000;
+  const row = f.sizing.variants[0].requests.find(r => r.paidRole === "summary" && r.model === "openai-codex:gpt-6.1-sol");
+  Object.assign(row.size, { serializedBytes: 1500000, serializedBytesOver3: 500000, engineFullRequest: 499999, maximum: 500000 });
+  f.sizing.historySurface = "unified";
+  const protocol = join(root, "protocol.json"), sizing = join(root, "sizing.json"), limits = join(root, "limits.json");
+  for (const [path, value] of [[protocol, f.protocol], [sizing, f.sizing], [limits, { schema: "continuity-e2-estimate-limits-v1", roles: f.roles, probeCounts: [] }]]) await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  const args = ["scripts/continuity-e2.mjs", "--estimate", "--protocol", protocol, "--limits", limits, "--sizing", sizing];
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [...args, "--output", join(root, "unified")], { cwd: ROOT });
+  expect(stderr).toBe("");
+  const report = JSON.parse(stdout);
+  expect(report.historySurface).toBe("unified");
+  expect(report).toEqual(estimateE2SizingSet({ protocol: f.protocol, roles: f.roles, records: [f.sizing], catalog: await loadE2Catalog(), historySurface: "unified" }));
+  expect(report.fundedSchedule.checkpoints.find(r => r.model === row.model && r.role === "summary")).toMatchObject({ maxInputTokens: 500000, maxReservationUnits: "8840000000" });
+  expect(await readFile(join(root, "unified", "estimate.json"), "utf8")).toBe(stdout);
+  f.sizing.historySurface="split"; await writeFile(sizing,JSON.stringify(f.sizing));
+  await expect(promisify(execFile)(process.execPath, [...args, "--output", join(root, "mismatch")], { cwd: ROOT })).rejects.toMatchObject({ code: 1, stderr: "e2_authorization_binding_mismatch\n" });
+  await expect(stat(join(root, "mismatch"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+it("refuses the retired CLI selector", () => {
+  expect(() => parseE2Args(["estimate","--protocol","fiction","--limits","fiction","--sizing","fiction","--output","fiction","--history-surface","split"])).toThrow("E2_ARGUMENTS_INVALID");
 });

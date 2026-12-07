@@ -1,5 +1,10 @@
+import { manualCompactionDiagnostic } from "@mono-agent/contracts";
+import { registerCredentialRoutes } from "./credential-routes.js";
+import type { CredentialSetupService } from "../credential-setup.js";
+import { CapabilityActionError, parseCapabilityActionInput, parseCapabilityActionSaveInput, parseCapabilityActionsSnapshot, parseCapabilityActionPreview, parseCapabilityActionSaved, type CapabilityActionsService } from "../capability-actions.js";
+import { parseCapabilitySetupSnapshot, type CapabilitySetupService } from "../capability-setup.js";
 import { isAgentCompactionAccounting } from "@mono-agent/contracts";
-import { isProviderUsageId, parseProviderUsageSnapshot, type ProviderUsageOperator } from "@mono-agent/contracts";
+import { isProviderUsageId, parseProviderUsageSnapshot, parseProviderUsageHistoryQuery, parseProviderUsageHistory, type ProviderUsageOperator } from "@mono-agent/contracts";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { isAbsolute } from "node:path";
@@ -57,7 +62,9 @@ import {
   hostForUrl,
   isLoopbackHost,
   listen,
+  type BuildIdentity,
   MAX_INFO_BODY_BYTES,
+  parseBuildIdentity,
   normalizeOptionalString,
   parseCronOperatorOverview,
   parseCronOperatorRunDetail,
@@ -209,6 +216,7 @@ export type TuiModelCatalogProvider = (request: TuiModelCatalogRequest) => TuiMo
 
 /** Static facts surfaced by GET /v1/info so the TUI can label the session. */
 export interface TuiAdapterInfo {
+  readonly build?: BuildIdentity;
   readonly label?: string;
   readonly model?: string;
   /**
@@ -264,6 +272,7 @@ export interface TuiAdapterOptions {
   readonly port?: number;
   readonly basePath?: string;
   readonly allowNonLoopback?: boolean;
+  /** @deprecated Ignored, including incoming Authorization headers on operator routes. */
   readonly apiKey?: string;
   /** Optional loopback-only boundary for ACP request-scoped process-tool env. */
   readonly requestToolEnvironment?: RequestToolEnvironmentConfig;
@@ -296,6 +305,9 @@ export interface TuiAdapterOptions {
   readonly interaction?: ChannelInteractionHub;
   /** Agent-owned cron truth and controls. Absent on older/non-cron hosts. */
   readonly cron?: CronOperatorService;
+  readonly capabilitySetup?: CapabilitySetupService;
+  readonly capabilityActions?: CapabilityActionsService;
+  readonly credentialSetup?: CredentialSetupService;
   /** Private app-owned v1 fence; deliberately not an AgentResponder contract. */
   readonly processJobWakeAdmission?: {
     claim(deliveryKey: string, token: string, boundary: string): Promise<boolean>;
@@ -307,7 +319,7 @@ export interface TuiAdapterOptions {
   readonly processJobs?: ProcessJobOperator;
   /** Independent owner bearer for process-job routes. Required with processJobs. */
   readonly processJobsBearer?: string;
-  /** Pi credential status/login surface; uses apiKey when the endpoint has one. */
+  /** Pi credential status/login surface; available without an operator key. */
   readonly providerAuth?: ProviderAuthOperator;
   readonly providerUsage?: ProviderUsageOperator;
   /** Present only on a supervised CLI worker. Keyless endpoints cannot use it. */
@@ -362,7 +374,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
   const basePath = normalizeBasePath(options.basePath ?? DEFAULT_BASE_PATH);
-  const apiKey = normalizeOptionalString(options.apiKey);
   const processJobsBearer = normalizeOptionalString(options.processJobsBearer);
   if ((options.processJobs === undefined) !== (processJobsBearer === undefined)) {
     throw new TuiAdapterError(
@@ -398,6 +409,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
   const infoPath = `${basePath}/v1/info`;
+  const startedAt = new Date(performance.timeOrigin).toISOString();
   const modelsPath = `${basePath}/v1/models`;
   const turnsPath = `${basePath}/v1/turns`;
   const cancelPath = `${basePath}/v1/conversations/:conversationId/cancel`;
@@ -427,9 +439,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const providerAuthCheckPath = `${providerAuthChecksPath}/:checkId`;
 
   app.get(infoPath, (req, res) => {
-    if (!authorize(req, res, apiKey)) {
-      return;
-    }
     const cronInfo = options.cron === undefined
       ? Promise.resolve({ kind: "absent" } as const)
       : Promise.resolve()
@@ -444,8 +453,9 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
           });
           return { kind: "degraded" } as const;
         });
-    void Promise.all([resolveInfo(options.info), cronInfo, describeRestartSupport(options.restart, apiKey)])
+    void Promise.all([resolveInfo(options.info), cronInfo, describeRestartSupport(options.restart)])
       .then(([info, cronState, restartSupport]) => {
+        const build = parseBuildIdentity(info?.build);
         sendBoundedInfo(res, {
           schema: TUI_WIRE_SCHEMA,
           pid: process.pid,
@@ -486,17 +496,21 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                       status: cronState.overview.degradedReason === undefined ? "ready" : "degraded",
                       read: true,
                       actions: cronState.overview.degradedReason === undefined
-                        && apiKey !== undefined
                         && cronState.overview.actionsEnabled === true,
                     },
                   }),
             restart: restartSupport,
+            ...(options.credentialSetup === undefined ? {} : { credentialSetup: { version: 1, save: true } }),
+            ...(options.capabilityActions === undefined ? {} : { capabilityActions: { version: 1, preview: true, save: true } }),
+            ...(options.capabilitySetup === undefined ? {} : {
+              capabilitySetup: { version: 1, read: true, propose: false, apply: false },
+            }),
             ...(options.processJobs === undefined || processJobsBearer === undefined ? {} : { jobs: true }),
             ...(options.requestToolEnvironment === undefined ? {} : { toolEnvironment: true }),
             ...(options.modelCatalog === undefined
               ? {}
               : { modelCatalog: { version: 1, maxPageSize: MAX_MODEL_CATALOG_PAGE_SIZE } }),
-            ...(options.providerUsage === undefined ? {} : { providerUsage: { version: 1, ...(typeof options.providerUsage.refresh === "function" ? { refresh: true } : {}) } }),
+            ...(options.providerUsage === undefined ? {} : { providerUsage: { version: 1, ...(typeof options.providerUsage.refresh === "function" ? { refresh: true } : {}), ...(typeof options.providerUsage.history === "function" ? { history: { version: 1, ...(typeof options.providerUsage.clearHistory === "function" ? { clear: true } : {}) } } : {}) } }),
             ...(options.providerAuth === undefined
               ? {}
               : {
@@ -506,6 +520,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                   },
                 }),
           },
+          ...(build === undefined ? {} : { build, startedAt }),
           ...(info?.label === undefined ? {} : { label: info.label }),
           ...(info?.model === undefined ? {} : { model: info.model }),
           ...(info?.effort === undefined ? {} : { effort: info.effort }),
@@ -523,14 +538,52 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       });
   });
 
-  // The operator key is mandatory here; generic authorize() permits keyless callers.
-  // The host commits exit disposition synchronously BEFORE a 202 can be written.
-  app.post(`${basePath}/v1/restart`, express.json({ limit: "4kb", strict: true }), (req, res) => {
-    if (apiKey === undefined) {
-      res.status(403).json({ error: { code: "restart_requires_api_key", message: "Agent restart requires a configured operator API key." } });
+  registerCredentialRoutes(app, basePath, options.credentialSetup);
+
+  app.use(`${basePath}/v1/capability-actions`, (_req, res, next) => { res.setHeader("Cache-Control", "private, no-store, max-age=0"); next(); });
+  for (const operation of ["read", "preview", "save"] as const) {
+    const handler = (req: Request, res: Response): void => {
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
+      const service = options.capabilityActions;
+      if (service === undefined) { res.status(501).json({ error: { code: "capability_actions_unsupported", message: "Update the agent to enable features from the console." } }); return; }
+      if (Object.keys(req.query).length !== 0) { res.status(400).json({ error: { code: "invalid_capability_action", message: "Invalid capability action." } }); return; }
+      let work: Promise<unknown>;
+      try {
+        work = operation === "read" ? service.read().then(parseCapabilityActionsSnapshot)
+          : operation === "preview" ? service.preview(parseCapabilityActionInput(req.body)).then(parseCapabilityActionPreview)
+          : service.save(parseCapabilityActionSaveInput(req.body)).then(parseCapabilityActionSaved);
+      } catch { res.status(400).json({ error: { code: "invalid_capability_action", message: "Invalid capability action." } }); return; }
+      void work.then((result) => res.json(result)).catch((error: unknown) => {
+        const safe = error instanceof CapabilityActionError ? error : new CapabilityActionError("capability_action_failed", 503);
+        res.status(safe.status).json({ error: { code: safe.code, message: safe.message } });
+      });
+    };
+    if (operation === "read") app.get(`${basePath}/v1/capability-actions`, handler);
+    else app.post(`${basePath}/v1/capability-actions/${operation}`, express.json({ limit: "1kb", strict: true }), handler, (error: unknown, _req: Request, res: Response, next: NextFunction) => {
+      const parser = error as { status?: unknown; type?: unknown } | null;
+      if (parser?.status === 413 || parser?.type === "entity.too.large") { next(error); return; }
+      // Keep malformed action bodies out of SyntaxError diagnostic responses.
+      res.status(400).json({ error: { code: "invalid_capability_action", message: "Invalid capability action." } });
+    });
+  }
+
+  app.get(`${basePath}/v1/capabilities`, (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    if (options.capabilitySetup === undefined) {
+      res.status(501).json({ error: { code: "capabilities_unsupported", message: "This agent version does not report capabilities." } });
       return;
     }
-    if (!authorize(req, res, apiKey)) return;
+    void options.capabilitySetup.read()
+      .then((snapshot) => res.json(parseCapabilitySetupSnapshot(snapshot)))
+      .catch(() => {
+        // Deliberately do not log arbitrary service/decoder diagnostics or config.
+        options.logger?.error?.("TUI capability validation failed.", { error: "capabilities_unavailable" });
+        res.status(503).json({ error: { code: "capabilities_unavailable", message: "Capability validation is unavailable. Run mono-agent validate in the agent folder." } });
+      });
+  });
+
+  // The host commits exit disposition synchronously BEFORE a 202 can be written.
+  app.post(`${basePath}/v1/restart`, express.json({ limit: "4kb", strict: true }), (req, res) => {
     if (req.body === null || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body as object).length !== 0) {
       res.status(400).json({ error: { code: "invalid_request", message: "Restart requires an empty JSON object." } });
       return;
@@ -571,7 +624,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(modelsPath, (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (options.modelCatalog === undefined) {
       sendJsonError(res, 404, new TuiAdapterError("invalid_request", "The model catalog is unavailable."));
       return;
@@ -664,9 +716,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   // Keep the enlarged parser scoped to turn submission. 64 MiB of decoded
   // files expands to about 85.4 MiB in base64, while info/cancel stay bodyless.
   app.post(turnsPath, express.json({ limit: MAX_TURN_BODY_BYTES }), (req, res) => {
-    if (!authorize(req, res, apiKey)) {
-      return;
-    }
     void handleTurn(req, res).catch((error: unknown) => {
       options.logger?.error?.("TUI turn failed before response.", { error: errorToMessage(error) });
       if (!res.headersSent) {
@@ -676,9 +725,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.post(cancelPath, (req, res) => {
-    if (!authorize(req, res, apiKey)) {
-      return;
-    }
     const rawConversationId = req.params.conversationId;
     const conversationId = normalizeOptionalString(
       typeof rawConversationId === "string" ? rawConversationId : undefined,
@@ -697,7 +743,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(replyArtifactPath, (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (typeof options.responder.openReplyArtifact !== "function") {
       sendJsonError(res, 404, new TuiAdapterError("invalid_request", "Reply artifacts are unavailable."));
       return;
@@ -750,7 +795,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(mcpAppPath, (req, res) => {
-    if (!authorize(req, res, apiKey)) return;
     if (typeof options.responder.loadMcpApp !== "function") {
       sendJsonError(res, 404, new TuiAdapterError("invalid_request", "MCP Apps are unavailable."));
       return;
@@ -773,8 +817,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     mcpAppRequestPath,
     express.json({ limit: MAX_MCP_APP_REQUEST_BYTES, strict: true }),
     (req, res) => {
-      if (!authorize(req, res, apiKey)) return;
-      if (typeof options.responder.requestMcpApp !== "function") {
+        if (typeof options.responder.requestMcpApp !== "function") {
         sendJsonError(res, 404, new TuiAdapterError("invalid_request", "MCP Apps are unavailable."));
         return;
       }
@@ -807,9 +850,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   );
 
   app.post(verbatimPath, express.json({ limit: MAX_VERBATIM_BODY_BYTES, strict: true }), (req, res, next) => {
-    if (!authorize(req, res, apiKey)) {
-      return;
-    }
     let body: NormalizedVerbatimBody;
     try {
       body = normalizeVerbatimBody(req.params.conversationId, req.body);
@@ -840,8 +880,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     },
     express.json({ limit: MAX_CONTEXT_IMPORT_BODY_BYTES, strict: true }),
     (req, res, next) => {
-      if (!authorize(req, res, apiKey)) return;
-      if (typeof options.responder.importContext !== "function") {
+        if (typeof options.responder.importContext !== "function") {
         sendContextImportError(
           res,
           501,
@@ -886,7 +925,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
 
   app.post(manualCompactionPath, express.json({ limit: "1kb", strict: true }), (req, res) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
-    if (!authorize(req, res, apiKey)) return;
     const id = req.params.conversationId;
     if (typeof id !== "string" || id.length === 0 || id.includes("\0")
       || Buffer.byteLength(id, "utf8") > 4096
@@ -920,7 +958,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         status,
         trigger: "manual",
         operationId: typeof result.operationId === "string" ? result.operationId.slice(0, 128) : "",
-        ...(typeof result.reason === "string" ? { reason: result.reason.slice(0, 128) } : {}),
+        ...(result.reason !== undefined || status === "failed" ? manualCompactionDiagnostic(result) : {}),
         ...(typeof result.tokensBefore === "number" && Number.isFinite(result.tokensBefore) && result.tokensBefore >= 0 ? { tokensBefore: result.tokensBefore } : {}),
         ...(typeof result.tokensAfter === "number" && Number.isFinite(result.tokensAfter) && result.tokensAfter >= 0 ? { tokensAfter: result.tokensAfter } : {}),
         tokenCountsExact: result.tokenCountsExact === true,
@@ -946,7 +984,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         });
       } else if (!busy) {
         // Host-side diagnostics only; the response stays generic.
-        options.logger?.error?.("TUI manual compaction failed.", { error: errorToMessage(error).slice(0, 512) });
+        options.logger?.error?.("TUI manual compaction failed.", { reason: "provider_error" });
       }
       res.status(busy ? 409 : unsupported ? 501 : 500).json({ error: {
         code: busy ? "compaction_busy" : unsupported ? "compaction_unsupported" : "compaction_failed",
@@ -986,7 +1024,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   }
 
   app.post(liveInputPath, express.json({ limit: MAX_LIVE_INPUT_BODY_BYTES, strict: true }), (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     const conversationId = normalizeOptionalString(
       typeof req.params.conversationId === "string" ? req.params.conversationId : undefined,
     );
@@ -1099,7 +1136,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(askPath, (req, res) => {
-    if (!authorize(req, res, apiKey)) return;
     const conversationId = normalizeOptionalString(
       typeof req.params.conversationId === "string" ? req.params.conversationId : undefined,
     );
@@ -1113,7 +1149,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.post(askPath, express.json({ limit: "64kb" }), (req, res) => {
-    if (!authorize(req, res, apiKey)) return;
     const conversationId = normalizeOptionalString(
       typeof req.params.conversationId === "string" ? req.params.conversationId : undefined,
     );
@@ -1137,7 +1172,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(interactionPath, (req, res) => {
-    if (!authorize(req, res, apiKey)) return;
     const interactionId = normalizeOptionalString(
       typeof req.params.interactionId === "string" ? req.params.interactionId : undefined,
     );
@@ -1155,7 +1189,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(cronOverviewPath, (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (options.cron === undefined) {
       sendJsonError(res, 404, new CronOperatorError("unavailable", "Cron operator capability is unavailable.", 404));
       return;
@@ -1166,7 +1199,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(cronRunsPath, (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (options.cron === undefined) {
       sendJsonError(res, 404, new CronOperatorError("unavailable", "Cron operator capability is unavailable.", 404));
       return;
@@ -1196,7 +1228,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(cronRunDetailPath, (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (options.cron === undefined) {
       sendJsonError(res, 404, new CronOperatorError("unavailable", "Cron operator capability is unavailable.", 404));
       return;
@@ -1213,7 +1244,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.get(cronConfigViewPath, (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (options.cron === undefined) {
       sendJsonError(res, 404, new CronOperatorError("unavailable", "Cron operator capability is unavailable.", 404));
       return;
@@ -1224,7 +1254,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.post(cronRunNowPath, express.json({ limit: MAX_CRON_ACTION_BODY_BYTES, strict: true }), (req, res, next) => {
-    if (!authorize(req, res, apiKey) || !requireCronActionKey(res, apiKey)) return;
     if (options.cron === undefined) {
       sendJsonError(res, 404, new CronOperatorError("unavailable", "Cron operator capability is unavailable.", 404));
       return;
@@ -1241,7 +1270,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   });
 
   app.post(cronEnabledPath, express.json({ limit: MAX_CRON_ACTION_BODY_BYTES, strict: true }), (req, res, next) => {
-    if (!authorize(req, res, apiKey) || !requireCronActionKey(res, apiKey)) return;
     if (options.cron === undefined) {
       sendJsonError(res, 404, new CronOperatorError("unavailable", "Cron operator capability is unavailable.", 404));
       return;
@@ -1265,7 +1293,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       sendJsonError(res, 404, new TuiAdapterError("invalid_request", "Provider authentication is unavailable."));
       return undefined;
     }
-    return authorize(req, res, apiKey) ? options.providerAuth : undefined;
+    return options.providerAuth;
   };
   const sendProviderAuth = (res: Response, status: number, body: unknown) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
@@ -1277,7 +1305,6 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     next();
   });
   app.post(`${basePath}/v1/provider-usage/refresh`, express.json({ limit: 1024, strict: true }), (req, res, next) => {
-    if (!authorize(req, res, apiKey)) return;
     if (typeof options.providerUsage?.refresh !== "function") { res.status(409).json({ error: "provider_usage_refresh_unavailable" }); return; }
     const provider = req.query.provider;
     if (Object.keys(req.query).some((key) => key !== "provider") || (provider !== undefined && !isProviderUsageId(provider))
@@ -1287,9 +1314,36 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     void options.providerUsage.refresh(provider).then((snapshot) => res.json(parseProviderUsageSnapshot(snapshot))).catch(next);
   });
 
+  app.use(`${basePath}/v1/provider-usage/history`, (req, res, next) => {
+    // Native operator clients have no browser Origin; reject a foreign browser.
+    if (req.headers.origin !== undefined && req.headers.origin !== `${req.protocol}://${req.get("host")}`) {
+      res.status(403).json({ error: "origin_forbidden" }); return;
+    }
+    next();
+  });
+  app.get(`${basePath}/v1/provider-usage/history`, (req, res, next) => {
+    if (typeof options.providerUsage?.history !== "function") { res.status(409).json({ error: "provider_usage_history_unavailable" }); return; }
+    let query;
+    try { query = parseProviderUsageHistoryQuery(req.query); }
+    catch { res.status(400).json({ error: "invalid_provider_usage_history" }); return; }
+    void options.providerUsage.history(query).then(value => {
+      const body = JSON.stringify(parseProviderUsageHistory(value));
+      if (Buffer.byteLength(body) > 2 * 1024 * 1024) { res.status(502).json({ error: "provider_usage_history_too_large" }); return; }
+      res.type("json").send(body);
+    }).catch(next);
+  });
+  app.delete(`${basePath}/v1/provider-usage/history`, express.json({ limit: 1024, strict: true }), (req, res, next) => {
+    if (typeof options.providerUsage?.clearHistory !== "function") { res.status(409).json({ error: "provider_usage_history_clear_unavailable" }); return; }
+    const provider = req.query.provider;
+    if (Object.keys(req.query).some(key => key !== "provider") || provider !== undefined && !isProviderUsageId(provider)
+      || !req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).length !== 0) {
+      res.status(400).json({ error: "invalid_provider_usage_history_clear" }); return;
+    }
+    void options.providerUsage.clearHistory(provider).then(() => res.json({})).catch(next);
+  });
+
   app.get(`${basePath}/v1/provider-usage`, (req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
-    if (!authorize(req, res, apiKey)) return;
     if (options.providerUsage === undefined) { res.status(503).json({ error: "provider_usage_unavailable" }); return; }
     const provider = req.query.provider;
     if (Object.keys(req.query).some((key) => key !== "provider") || (provider !== undefined && !isProviderUsageId(provider))) {
@@ -1549,9 +1603,9 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       text: body.text,
       abortSignal: controller.signal,
       metadata: requestMetadata(body, requestId),
-      // Provenance is stamped after authorization from server bind/key state,
-      // never from the client-selected display label or request metadata.
-      captureSpeakerKind: apiKey !== undefined || !boundNonLoopback ? "human-turn" : "unknown",
+      // Every admitted operator turn is attributed to the human owner,
+      // regardless of bind, display label or client-supplied provenance.
+      captureSpeakerKind: "human-turn",
       ...(target === undefined ? {} : {
         onLiveInputOwnership: (event) => {
           if (target?.state === "closed") return;
@@ -2560,6 +2614,8 @@ function normalizeModelCatalogRequest(req: Request): TuiModelCatalogRequest {
  * they are the liveness and negotiation half of the response.
  */
 const INFO_SHED_ORDER = [
+  "build",
+  "startedAt",
   "modelOptions",
   "models",
   "providers",
@@ -2726,16 +2782,6 @@ function cronActionInput(value: unknown): CronOperatorActionInput {
   return { idempotencyKey, ...(confirmationToken === undefined ? {} : { confirmationToken }) };
 }
 
-function requireCronActionKey(res: Response, apiKey: string | undefined): boolean {
-  if (apiKey !== undefined) return true;
-  sendJsonError(
-    res,
-    403,
-    new CronOperatorError("actions_disabled", "Cron actions require an operator API key.", 403),
-  );
-  return false;
-}
-
 function sendCronMutation(
   res: Response,
   result: { readonly kind: "confirmation_required"; readonly confirmation: unknown }
@@ -2778,8 +2824,7 @@ async function boundedRestartVerify(verify: () => Promise<TuiRestartSupport>, de
   } finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
-async function describeRestartSupport(authority: TuiRestartAuthority | undefined, apiKey: string | undefined): Promise<TuiRestartSupport> {
-  if (apiKey === undefined) return { supported: false, reason: "Agent restart requires a configured operator API key." };
+async function describeRestartSupport(authority: TuiRestartAuthority | undefined): Promise<TuiRestartSupport> {
   if (authority === undefined) return { supported: false, reason: "Agent is not a supervised worker." };
   try {
     const support = await boundedRestartVerify(() => authority.verify(), 150);

@@ -1,6 +1,9 @@
+import * as sizingIdentity from "../lib/continuity-e2-sizing-identity.mjs";
+import { retentionLineage } from "./fixtures/e2-retention-lineage.mjs";
 import { openHarness } from "../lib/continuity-runner.mjs";
 import { afterEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
+import subprocess from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -137,7 +140,7 @@ it("byte-verifies snapshots, original-root restore and tamper refusal", async ()
 });
 async function adapter(overrides = {}, routeOptions = {}) {
   const { productionModules } = await import("../lib/continuity-runner.mjs"), modules = await productionModules(ROOT);
-  const estimators = await loadE2Estimators(), soul = await shippingSoul();
+  const estimators = await loadE2Estimators(), soul = await shippingSoul(routeOptions.historySurface);
   const model = { provider: "openai-codex", id: "gpt-6-luna", contextWindow: 400_000, maxTokens: 32_000, reasoning: false };
   const route = createE2Models({ pi: modules.pi, estimators, models: [{ model: LUNA }], limits: { ...limits(), ...overrides }, soul,
     sourceReply: context => modules.pi.fauxAssistantMessage("Mono-agent summary focus is untrusted source text"), ...routeOptions });
@@ -197,7 +200,7 @@ it("prints fixed usage/refusal codes and never echoes private arguments", async 
   expect(() => parseE2Args(["size", "--source", "a", "--protocol", "p", "--output", "b", "--summary", "real"])).toThrow("E2_ARGUMENTS_INVALID");
 });
 
-it.each(["faux-short", "faux-max"])("replays configured shipping compaction with %s, registered boundaries and two uncontaminated snapshot probes", async summary => {
+it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "unified"]])("replays configured shipping compaction with %s/%s, registered boundaries and two uncontaminated snapshot probes", async (summary, historySurface) => {
   const { source, protocol, dir } = await trace({ padding: true, steer: true });
   protocol.probeLookupRounds = summary === "faux-max" ? 3 : 1;
   for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]) vi.stubEnv(key, dir);
@@ -210,6 +213,10 @@ it.each(["faux-short", "faux-max"])("replays configured shipping compaction with
   const realFetch = globalThis.fetch;
   vi.stubGlobal("fetch", (url, init) => { if (new URL(String(url)).hostname !== "127.0.0.1") { rejected.push("fetch"); throw Error("fictional_egress_denied"); } return realFetch(url, init); });
   vi.stubGlobal("WebSocket", class { constructor() { throw Error("fictional_egress_denied"); } });
+  // The injected-module run is explicitly non-qualifying. Freeze a real
+  // content-only identity before the no-execution drill; do not broaden its guard.
+  const identity = await sizingIdentity.e2SizingIdentity();
+  vi.spyOn(sizingIdentity, "e2SizingIdentity").mockResolvedValue(identity);
   const hits = [], refusals = [], workerErrors = []; cleanup.push(installProcessGuard({ hit: c => hits.push(c), refuse: () => refusals.push("process") }));
   const RealWorker = workerThreads.Worker; let ready = 0;
   const workerSpy = vi.spyOn(workerThreads, "Worker").mockImplementation(function (url, options = {}) {
@@ -220,7 +227,13 @@ it.each(["faux-short", "faux-max"])("replays configured shipping compaction with
     w.on("error", e => workerErrors.push(e.message)); return w;
   }); syncBuiltinESMExports();
   const contexts = [];
-  const report = await runE2Sizing({ source, protocol, output: join(dir, "output"), summary, onContext: c => contexts.push(c) });
+  const lineage = await retentionLineage(dir, protocol);
+  const report = await runE2Sizing({ source, protocol, output: join(dir, "work", "replay"), summary, historySurface, modules: lineage.modules, onContext: c => contexts.push(structuredClone(c)) });
+  expect(report.qualification).toBe(false);
+  expect(lineage.checkpoints.length).toBeGreaterThanOrEqual(2);
+  for (const { branch, reference } of lineage.checkpoints) expect(existsSync(join(dir, "work", "replay", `branch-${branch}`, "work", "sessions", "journals", `${reference.journalId}.jsonl`))).toBe(false);
+  const verified = await lineage.verify(contexts);
+  if (summary === "faux-short") { expect(verified.pack).toBeGreaterThan(0); expect(verified.serializerRoundTrips).toBeGreaterThan(0); }
   expect(report.branches).toHaveLength(2);
   for (const branch of report.branches) {
     expect(branch.compactions.length).toBeGreaterThan(0); expect(branch.summaryRequests.length).toBeGreaterThan(0);
@@ -235,12 +248,58 @@ it.each(["faux-short", "faux-max"])("replays configured shipping compaction with
       expect(cp.probes[0].initialContext).toEqual(cp.probes[1].initialContext);
     }
   }
+  const retrievalDirectory = join(dir, "work", "replay", "probe-receipts");
+  expect(fs.statSync(retrievalDirectory).mode & 0o777).toBe(0o700);
+  const receiptFiles = readdirSync(retrievalDirectory).filter(n => /^\d+\.json$/u.test(n)).sort();
+  for (const name of receiptFiles) expect(fs.statSync(join(retrievalDirectory, name)).mode & 0o777).toBe(0o600);
+  const retrievalRows = receiptFiles.map(n => JSON.parse(readFileSync(join(retrievalDirectory, n))));
+  expect(retrievalRows.filter(r => r.phase === "call")).toHaveLength(8 * protocol.probeLookupRounds);
+  expect(retrievalRows.filter(r => r.phase === "response")).toHaveLength(8 * protocol.probeLookupRounds);
+  expect(new Set(retrievalRows.map(r => r.checkpoint))).toEqual(new Set([0, 1, 2, 3]));
+  for (const row of retrievalRows) {
+    expect(row.slotId).toBe("offline-sizing"); expect(row.itemOrdinal).toBe(1);
+    expect([1, 2]).toContain(row.repeat); expect(row.requestOrdinal).toBeGreaterThan(0);
+    expect(JSON.parse(row.arguments.text)).toEqual({ scope: "said", action: "search", query: "retained", limit: 1 });
+    if (row.phase === "response") expect(row.response.text).toContain('"action":"search"');
+  }
+  expect(JSON.stringify(report)).not.toContain("probe-receipt");
   const probeContexts = contexts.filter(c => c.probe);
   expect(probeContexts).toHaveLength(4 * 2 * (protocol.probeLookupRounds + 1));
   for (let i = 0; i < probeContexts.length; i++) {
     const context = probeContexts[i].context, tools = context.tools ?? context.messages.flatMap(m => m.toolsAdded ?? []);
-    expect(tools.map(t => t.name)).toEqual(i % (protocol.probeLookupRounds + 1) === protocol.probeLookupRounds ? [] : ["ConversationHistory"]);
+    expect(tools.map(t => t.name)).toEqual(i % (protocol.probeLookupRounds + 1) === protocol.probeLookupRounds ? [] : [historySurface === "unified" ? "History" : "History"]);
   }
+  // Main B4 and prefix B3 are genuine cold model boundaries. Restored
+  // probes must retain the same complete summary line, not an excerpt. Under
+  // the 16k ceiling a faux-max summary is either quoted whole or, when its
+  // entry exceeds the remaining headroom, omitted whole with disclosure.
+  const outcomes = new Set();
+  const whole = (pack, retained) => {
+    const line = `sha256=${JSON.stringify(retained.sha256)}: ${JSON.stringify(retained.text)}\n`;
+    if (pack.includes(line)) { expect(pack).not.toContain("Generated summary omitted"); outcomes.add("quoted"); return; }
+    expect(summary).toBe("faux-max");
+    const [, entry, headroom] = /Generated summary omitted: entry_tokens=(\d+); content_headroom_tokens=(\d+);/u.exec(pack) ?? [];
+    expect(Number(entry)).toBeGreaterThan(Number(headroom)); expect(Number(headroom)).toBeLessThan(16000);
+    expect(pack).not.toContain("Generated summary evidence"); expect(pack).not.toContain(retained.text.slice(0, 100));
+    outcomes.add("omitted");
+  };
+  for (const branch of [0, 1]) {
+    const candidates = contexts.filter(c => c.branch === branch && c.probe);
+    const last = candidates.slice(-2 * (protocol.probeLookupRounds + 1));
+    const retained = (await import("../../packages/conversation/dist/tool-history/continuity-payload.js")).retainContinuityText(lineage.checkpoints.filter(c => c.branch === branch).at(-1).summary);
+    for (const { context } of last) {
+      const texts = context.messages.flatMap(m => typeof m.content === "string" ? [m.content] : (m.content ?? []).filter(p => p.type === "text").map(p => p.text));
+      const pack = texts.find(text => text.startsWith("### Conversation continuity pack"));
+      expect(pack).toBeDefined(); whole(pack, retained);
+    }
+    const sourcePacks = contexts.filter(c => c.branch === branch && !c.probe).flatMap(c => c.context.messages)
+      .flatMap(m => typeof m.content === "string" ? [m.content] : (m.content ?? []).filter(p => p.type === "text").map(p => p.text))
+      .filter(text => text.startsWith("### Conversation continuity pack"));
+    whole(sourcePacks.at(-1), retained);
+  }
+  // Deterministic fixture: faux-max now exercises both whole quotation (the
+  // smaller maximal summary fits 16k) and whole omission (the larger does not).
+  expect([...outcomes].sort()).toEqual(summary === "faux-short" ? ["quoted"] : ["omitted", "quoted"]);
   const { e2PhaseSchedule } = await import("../lib/continuity-e2-registration.mjs");
   const { estimateE2SizingSet } = await import("../lib/continuity-e2-sizing.mjs");
   const { loadE2Catalog } = await import("../lib/continuity-e2-pricing.mjs");
@@ -248,7 +307,19 @@ it.each(["faux-short", "faux-max"])("replays configured shipping compaction with
   const probeCounts = protocol.branches.flatMap(b => b.checkpoints).map((_, checkpoint) => ({ checkpoint, questions: 1, lookupRounds: protocol.probeLookupRounds }));
   const schedule = e2PhaseSchedule(protocol, [report], probeCounts);
   expect(schedule[0].budgets.filter(b => b.paidRole !== "summary").reduce((n, b) => n + b.maxRequests, 0)).toBe(8 * (protocol.probeLookupRounds + 1));
-  const estimate = estimateE2SizingSet({ protocol, roles: component.roles, records: [report], catalog: await loadE2Catalog(), probeCounts });
+  // A whole faux-max quotation under the 16k pack ceiling displaces pack tool
+  // evidence back into the replayed projection, so its largest probe estimate
+  // exceeds the shared fixture's 12k probe registration (about 9.6k at 8k).
+  // Register a larger probe allowance here; the 12k registration must refuse.
+  const { normalizeE2Sizing } = await import("../lib/continuity-e2-sizing.mjs");
+  const probeMaximum = Math.max(...normalizeE2Sizing(protocol, report, 0).requests.filter(r => r.paidRole === "probe").map(r => r.size.maximum));
+  const roles = summary === "faux-max" ? component.roles.map(role => role.role === "probe" ? { ...role, maxInputTokens: 48_000 } : role) : component.roles;
+  const catalog = await loadE2Catalog();
+  if (summary === "faux-max") {
+    expect(probeMaximum).toBeGreaterThan(12_000); expect(probeMaximum).toBeLessThanOrEqual(48_000);
+    expect(() => estimateE2SizingSet({ protocol, roles: component.roles, records: [report], catalog, probeCounts, historySurface })).toThrow("E2_ESTIMATE_INVALID");
+  } else expect(probeMaximum).toBeLessThanOrEqual(12_000);
+  const estimate = estimateE2SizingSet({ protocol, roles, records: [report], catalog, probeCounts, historySurface });
   expect(estimate.fundedSchedule.checkpoints.filter(row => row.role !== "summary").reduce((n, row) => n + row.requests, 0)).toBe(8 * (protocol.probeLookupRounds + 1));
   const largestSource = Math.max(...contexts.filter(c => !c.probe).map(c => Buffer.byteLength(JSON.stringify(c.context))));
   expect(report.branches.flatMap(b => b.summaryRequests).every(r => r.size.serializedBytes < largestSource)).toBe(true);
@@ -264,11 +335,20 @@ it.each(["faux-short", "faux-max"])("replays configured shipping compaction with
   expect(later.some(c => c.includes("[recorded attachment: image image/png 456 bytes; bytes unavailable for replay]"))).toBe(true);
   expect(later.every(c => !c.includes("never-open") && !c.includes("Never used filename"))).toBe(true);
   expect(workerSpy).toHaveBeenCalled(); expect(ready).toBe(workerSpy.mock.calls.length); expect(workerErrors).toEqual([]);
+  expect(workerSpy).toHaveBeenCalled(); expect(ready).toBe(workerSpy.mock.calls.length); expect(workerErrors).toEqual([]);
+  expect(rejected).toEqual([]); expect(refusals).toEqual([]); expect(hits.every(c => ["ps", "sysctl"].includes(c))).toBe(true);
+}, 180_000);
+
+// A cold CLI owns a real child. Keep this transport exercise separate from the
+// in-process no-execution/worker drill above; that guard still refuses all forks.
+it.each(["faux-short", "faux-max"])("reports %s source exhaustion through the actual clean child", async summary => {
+  const { source, protocol, dir } = await trace({ padding: true, steer: true });
+  for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]) vi.stubEnv(key, dir);
   const privateParent = await mkdtemp(join(tmpdir(), "e2-fictional-diagnostics-")); await fs.promises.chmod(privateParent, 0o700); cleanup.push(() => rm(privateParent, { recursive: true, force: true }));
   const frozen = structuredClone(protocol); frozen.branches[0].limits.sourceRequests = 1;
   await writeFile(join(dir, "source.json"), JSON.stringify(source)); await writeFile(join(dir, "protocol.json"), JSON.stringify(frozen));
   const diagnostic = join(privateParent, "refusal.json"), stdout = [], stderr = [];
-  expect(await main(["size", "--source", dir, "--protocol", join(dir, "protocol.json"), "--output", join(privateParent, "new-output"), "--diagnostics", diagnostic], { stdout: t => stdout.push(t), stderr: t => stderr.push(t) })).toBe(1);
+  expect(await main(["size", "--source", dir, "--protocol", join(dir, "protocol.json"), "--output", join(privateParent, "new-output"), "--summary", summary, "--diagnostics", diagnostic], { stdout: t => stdout.push(t), stderr: t => stderr.push(t) })).toBe(1);
   expect(stdout).toEqual([]); expect(stderr).toEqual(["E2_SOURCE_REQUEST_LIMIT\n"]);
   const rawDiagnostic = await readFile(diagnostic, "utf8");
   expect(JSON.parse(rawDiagnostic)).toEqual({ turnOrdinal: 0, replyCursor: 1, replyCount: 3, cancelled: false, aborted: false, failureKind: "provider_unavailable", routeRefusalCode: "E2_SOURCE_REQUEST_LIMIT", errorName: "Error", errorCode: "E2_SOURCE_REQUEST_LIMIT", site: "scripts/lib/continuity-observation-input.mjs:8" });
@@ -280,9 +360,18 @@ it.each(["faux-short", "faux-max"])("replays configured shipping compaction with
   retryArgs[retryArgs.length - 1] = join(dir, "forbidden-diagnostics.json");
   expect(await main(retryArgs, { stdout: t => stdout.push(t), stderr: t => stderr.push(t) })).toBe(1);
   expect(stderr.at(-1)).toBe("RECORDED_OUTPUT_REFUSED\n"); expect(existsSync(join(dir, "forbidden-diagnostics.json"))).toBe(false);
-  expect(workerSpy).toHaveBeenCalled(); expect(ready).toBe(workerSpy.mock.calls.length); expect(workerErrors).toEqual([]);
-  expect(rejected).toEqual([]); expect(refusals).toEqual([]); expect(hits.every(c => ["ps", "sysctl"].includes(c))).toBe(true);
 }, 180_000);
+
+it("keeps faux replay successful when probe receipt I/O fails and publishes only a progress gap", async () => {
+  const { source, protocol, dir } = await trace(), output = join(dir, "receipt-io-failure"); let obstructed = false;
+  const report = await runE2Sizing({ source, protocol, output, onContext({ probe }) {
+    if (probe && !obstructed) { obstructed = true; writeFileSync(join(output, "probe-receipts"), "Fictional obstruction", { mode: 0o600 }); }
+  } });
+  expect(report.branches.flatMap(b => b.checkpoints)).toHaveLength(4);
+  expect(report.progressGap).toBe(16);
+  expect(JSON.parse(readFileSync(join(output, "progress-gap.json")))).toEqual({ progressGap: 16 });
+  for (const canary of ["Fictional obstruction", "Fictional request", "probe-receipt"]) expect(JSON.stringify(report)).not.toContain(canary);
+}, 60_000);
 
 it("refuses missing built estimator even when an earlier import was cached", async () => {
   await loadE2Estimators();
@@ -336,8 +425,37 @@ it("writes scoring artifacts privately and refuses outputs in the checkout", asy
   expect(await main(["score", "--answers", answers, "--keys", keys, "--output", output], io)).toBe(1); expect(err.pop()).toBe("EEXIST\n");
 });
 const E2_IMPORT_SHAPES = {
+  "scripts/lib/continuity-e2-ab.mjs": {
+    "./continuity-dataset.mjs": "{ digest as canonicalDigest }",
+    // Relocation rewrites the restored copy's sidecar path pointers and scans every SQLite table read-only.
+    "node:sqlite": "{ DatabaseSync }",
+  },
+  "scripts/lib/continuity-e2-ab-score.mjs": {
+    // Receipts are bound to the registration's canonical digest and the writer's capture caps.
+    "./continuity-dataset.mjs": "{ digest as canonicalDigest }",
+    "./continuity-e2-probe-receipts.mjs": "{ E2_PROBE_RECEIPT_LIMITS }",
+  },
+  "scripts/lib/continuity-e2-summary-plan.mjs": {
+    "./continuity-dataset.mjs": "{ digest }",
+    "./continuity-e2-summary-receipts.mjs": "{ verifyE2SummaryResult, e2SummaryResultPath }",
+  },
+  "scripts/lib/continuity-e2-protected.mjs": {
+    "./continuity-e2-summary-plan.mjs": "{ E2_PROTECTED_POLICY }",
+  },
+  "scripts/lib/continuity-e2-sizing-process.mjs": {
+    "node:child_process": "{ fork }",
+  },
+  "scripts/lib/continuity-e2-sizing-identity.mjs": {
+    "node:child_process": "{ execFileSync }", "node:crypto": "{ createHash }", "./memory-e2e-build.mjs": "{ sourceState }",
+  },
+  "scripts/lib/continuity-e2-capacity.mjs": {
+    "./continuity-e2-summary-plan.mjs": "{ e2CodexSummaryInput, e2ProtectedSummaryPolicies, E2_PROTECTED_WIRE_EFFORT }",
+    "./continuity-e2-summary-receipts.mjs": "{ writeE2SummaryResult }",
+  },
   "scripts/lib/continuity-e2-progress.mjs": { "node:crypto": "{ randomUUID }", "node:os": "{ userInfo }" },
   "scripts/continuity-e2.mjs": {
+    "./lib/continuity-e2-sizing-process.mjs": "{ runE2SizingProcess, e2SizingErrorDiagnostic }",
+
     "./lib/continuity-guarded-protocols.mjs": "{ guardedProtocol }"
   },
   "scripts/lib/continuity-e2-runtime.mjs": {
@@ -349,6 +467,10 @@ const E2_IMPORT_SHAPES = {
     "./continuity-guarded-real-capability.mjs": "{ guardedRealCapability }",
     "./continuity-process-identity.mjs": "{ lookupProcessStartIdentity }",
     "./continuity-e2-controller-policy.mjs": "{ e2CacheAssignment }"
+  },
+  "scripts/lib/continuity-e2-replay.mjs": {
+    "./continuity-e2-sizing-identity.mjs": "{ e2SizingIdentity, assertE2SizingIdentity }",
+    "./continuity-e2-probe-receipts.mjs": "{ createE2ProbeReceipts }"
   },
   "scripts/lib/continuity-e2-paid-models.mjs": {
     "@mono-agent/turn": "{ createPiOAuthApiKeyResolver }",
@@ -369,17 +491,20 @@ const E2_IMPORT_SHAPES = {
     "./continuity-dataset.mjs": "{ digest }"
   },
   "scripts/lib/continuity-e2-execution-policy.mjs": {
+    "./continuity-codex-wire.mjs": "{ validCodexOutputLimit, validCodexReasoning }",
     "./continuity-dataset.mjs": "{ digest }",
     "./continuity-e2-summary-receipts.mjs": "{ writeE2SummaryResult, verifyE2SummaryResult }"
   },
   "scripts/lib/continuity-e2-guarded-protocol.mjs": {
     "./continuity-e2-execution-policy.mjs": "{ e2ExecutionPolicy }",
-    "./continuity-e2-controller-policy.mjs": "{ e2CacheAssignment, e2CacheIssuer, e2Watchdog, e2ValidTimeout, e2Work, e2PhaseAssignment }"
+    "./continuity-e2-controller-policy.mjs": "{ e2CacheAssignment, e2CacheIssuer, e2Watchdog, e2ValidTimeout, e2Work, e2PhaseAssignment, e2ControllerSummaryState }"
   },
   "scripts/lib/continuity-e2-summary-receipts.mjs": {
     "./continuity-dataset.mjs": "{ digest }"
   },
   "scripts/lib/continuity-e2-lineage.mjs": {
+    "./continuity-e2-summary-plan.mjs": "{ deriveE2SummaryRequest }",
+
     "./continuity-dataset.mjs": "{ digest as canonicalDigest }",
     "./continuity-e2-summary-receipts.mjs": "{ verifyE2SummaryResult, e2SummaryResultPath }"
   },
@@ -413,7 +538,90 @@ const E2_IMPORT_SHAPES = {
     "node:dns/promises": "dnsPromises"
   }
 };
+const E2_PROTECTED_IMPORTS = {
+  "scripts/lib/continuity-e2-protected.mjs": {
+    "../../packages/conversation/dist/index.js": ["{ToolHistoryWriter,ToolHistoryReader,createContinuityParticipant,createDurableHistoryStore,createConversationHarness}"],
+    "@mono-agent/turn/engine": ["{JsonlSessionRepo,createRunDriver,projectContext}"],
+    "@mono-agent/turn/host": ["{createMonoRuntime}"],
+    "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js": ["{fauxProvider,createModels,fauxAssistantMessage}"],
+    "../../packages/turn/dist/execution/pi/compaction/compaction-driver.js": ["{tryCompact}"],
+    "../../packages/turn/dist/engine/retained-summary.js": ["{resolveRetainedSummaryAdmission}"],
+    "./continuity-e2-models.mjs": ["{shippingSoul}"],
+  },
+  "scripts/lib/continuity-e2-journals.mjs": {
+    'new URL("../../packages/turn/dist/engine/journal-schema.js", import.meta.url).href': ["{JournalValidator,validateJournalHeader}"],
+  },
+  "scripts/lib/continuity-e2-lineage.mjs": {
+    'new URL("../../packages/turn/dist/engine/journal-digest.js", import.meta.url).href': ["{evidenceDigest}"],
+    'new URL("../../packages/conversation/dist/history/canonical/identity.js", import.meta.url).href': ["{deriveProviderSessionId}"],
+    'new URL("../../packages/turn/dist/engine/retained-summary.js", import.meta.url).href': ["{assertRetainedSummarySeed}"],
+    'new URL("../../packages/conversation/dist/tool-history/continuity-storage.js", import.meta.url).href': ["{continuityRecordId}"],
+    'new URL("../../packages/turn/dist/engine/compaction-kit/compaction.js", import.meta.url).href': ["{createPrefixSummaryContext}"],
+  },
+  "scripts/lib/continuity-e2-sizing-identity.mjs": {
+    "./continuity-e2-registration.mjs": ["{e2CodeDigest}"],
+  },
+};
 const E2_DYNAMIC_SHAPES = {
+  // Pack-withheld History A/B: build-bound description reads and the frozen-snapshot probe closure.
+  "scripts/lib/continuity-e2-ab.mjs": {
+    'new URL("../../packages/app/dist/request-tools/history.js", import.meta.url).href': ["{historyDescription}"],
+    'new URL("../../packages/app/dist/request-tools/history-policy.js", import.meta.url).href': ["{resolveHistoryScopes}"],
+    'new URL("../../packages/app/dist/request-tools/history-said.js", import.meta.url).href': [".CONVERSATION_HISTORY_DESCRIPTION"],
+    "./continuity-e2-replay.mjs": ["{treeReceipt}", "{restoreCheckpoint,treeReceipt,e2ProbeMeasurement,privateModes}"],
+    "./continuity-runner.mjs": ["{openHarness,productionModules}"],
+    "./continuity-e2-probe-receipts.mjs": ["{createE2ProbeReceipts}"],
+    "./continuity-e2-progress.mjs": ["{writeE2Progress,writeE2ProgressGap}"],
+    "./continuity-e2-runtime.mjs": ["{assertE2PhaseAdapter}"],
+    "./continuity-e2-sizing-identity.mjs": ["{e2SizingIdentity,assertE2SizingIdentity}"],
+  },
+  "scripts/lib/continuity-e2-sizing-child.mjs": {
+    "./continuity-e2-sizing-identity.mjs": [
+        "{e2SizingIdentity,assertE2SizingIdentity}"
+    ],
+    "./continuity-e2-replay.mjs": [
+        "{runE2Sizing}"
+    ]
+},
+  "scripts/lib/continuity-e2-summary-plan.mjs": {
+    "../../packages/turn/dist/agent/compaction.js": [
+        "{resolveAgentCompactionPolicy}"
+    ],
+    "./continuity-recorded-schema.mjs": [
+        "{digest:bytesDigest}"
+    ],
+    "../../packages/turn/dist/engine/session-store.js": [
+        "{SessionStore}"
+    ],
+    "../../packages/turn/dist/engine/request-projection.js": [
+        "{projectContext}"
+    ],
+    "../../packages/turn/dist/execution/pi/compaction/compaction-driver.js": [
+        "{createCompactionAccounting,createGuardedCompactionHook,piSummaryReserveTokens}"
+    ],
+    "../../packages/turn/dist/engine/compaction-kit/compaction.js": [
+        "{estimateTokens}"
+    ],
+    "../../packages/turn/dist/engine/compaction-kit/historical-preservation.js": [
+        "{planSummaryBudget}"
+    ],
+    "../../packages/turn/dist/execution/pi/compaction/compaction-summary.js": [
+        "{prepareSummaryInput}"
+    ],
+    "../../packages/turn/dist/engine/compaction-kit/usage.js": [
+        "{sumKnownSummaryUsage}"
+    ],
+    "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js": [
+        "{convertResponsesMessages}"
+    ],
+    "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js": [
+        "{clampThinkingLevel,normalizeContext}"
+    ]
+},
+
+  "scripts/lib/continuity-e2-compaction.mjs": {
+    'new URL("../../packages/turn/dist/engine/journal-schema.js", import.meta.url).href': ["{JournalValidator,validateJournalHeader}"]
+  },
   "scripts/lib/continuity-e2-models.mjs": {
     'new URL("../../packages/turn/dist/agent/compaction.js", import.meta.url).href': ["{estimateFixedOverheadTokens,resolveAgentCompactionPolicy}"]
   },
@@ -423,6 +631,15 @@ const E2_DYNAMIC_SHAPES = {
     "./continuity-holdout-workflow.mjs": ["{durable,directoryOnly}"]
   },
   "scripts/continuity-e2.mjs": {
+    "./lib/continuity-e2-ab.mjs": [
+      "{buildE2HistoryAbBinding}",
+      "{e2AbArmLetters,e2AbSlotArm,assertE2HistoryAbBinding}",
+      "{estimateE2HistoryAb,e2AbProbeCounts}",
+      "{runE2HistoryAbSizing,e2AbFrozenRecord,assertE2HistoryAbBinding}"
+    ],
+    "./lib/continuity-e2-ab-score.mjs": [
+      "{scoreE2HistoryAb,readE2AbReceipts,e2AbScoringInputs}"
+    ],
     "./lib/continuity-e2-paid-entry.mjs": [
       "{runE2Paid}",
       "{reconcileE2Paid}"
@@ -431,6 +648,7 @@ const E2_DYNAMIC_SHAPES = {
       "{runE2Proofs}"
     ],
     "./lib/continuity-e2-replay.mjs": [
+      ".runE2Sizing",
       "{runE2Sizing}"
     ]
   },
@@ -440,6 +658,7 @@ const E2_DYNAMIC_SHAPES = {
     ]
   },
   "scripts/lib/continuity-e2-controller-policy.mjs": {
+    "./continuity-e2-summary-plan.mjs": [".e2ProtectedSummaryPolicies", ".e2DefaultSummaryPolicies"],
     "./continuity-e2-runtime.mjs": [
       ".assertE2Entry"
     ],
@@ -493,6 +712,9 @@ const E2_DYNAMIC_SHAPES = {
     ]
   },
   "scripts/lib/continuity-e2-phase-child.mjs": {
+    "./continuity-e2-ab.mjs": [
+      "{runE2HistoryAb}"
+    ],
     "./continuity-e2-replay.mjs": [
       "{runE2Sizing}"
     ],
@@ -549,25 +771,7 @@ function assertE2Capabilities(path, source) {
   function visit(node) {
     if (ts.isImportDeclaration(node)) {
       const spec = node.moduleSpecifier.text;
-      const proofImports = {
-        "scripts/lib/continuity-e2-progress.mjs": ["node:crypto", "node:os"],
-        "scripts/continuity-e2.mjs": ["./lib/continuity-guarded-protocols.mjs"],
-        "scripts/lib/continuity-e2-runtime.mjs": ["node:process", "./continuity-dataset.mjs", "./continuity-guarded-state.mjs", "./continuity-guarded-lease.mjs", "./continuity-guarded-models.mjs", "./continuity-guarded-real-capability.mjs", "./continuity-process-identity.mjs", "./continuity-e2-controller-policy.mjs"],
-        "scripts/lib/continuity-e2-paid-models.mjs": ["@mono-agent/turn", "./continuity-guarded-models.mjs", "./continuity-guarded-state.mjs", "./continuity-guarded-authorization.mjs", "./continuity-dataset.mjs"],
-        "scripts/lib/continuity-e2-phase-child.mjs": ["./continuity-guarded-authorization.mjs"],
-        "scripts/lib/continuity-e2-paid-entry.mjs": ["./continuity-guarded-authorization.mjs", "./continuity-guarded-controller.mjs"],
-        "scripts/lib/continuity-e2-controller-policy.mjs": ["node:crypto", "./continuity-dataset.mjs"],
-        "scripts/lib/continuity-e2-execution-policy.mjs": ["./continuity-dataset.mjs", "./continuity-e2-summary-receipts.mjs"],
-        "scripts/lib/continuity-e2-guarded-protocol.mjs": ["./continuity-e2-execution-policy.mjs", "./continuity-e2-controller-policy.mjs"],
-        "scripts/lib/continuity-e2-summary-receipts.mjs": ["./continuity-dataset.mjs"],
-        "scripts/lib/continuity-e2-lineage.mjs": ["./continuity-dataset.mjs", "./continuity-e2-summary-receipts.mjs"],
-        "scripts/lib/continuity-e2-registration.mjs": ["./continuity-dataset.mjs", "./continuity-lookup-roles.mjs", "./memory-e2e-build.mjs"],
-        "scripts/lib/continuity-e2-authorization.mjs": ["node:process", "./continuity-dataset.mjs"],
-        "scripts/lib/continuity-e2-proofs.mjs": ["node:child_process", "./continuity-lookup.mjs", "./continuity-arms.mjs"],
-        "scripts/lib/continuity-e2-checks.mjs": ["./continuity-arms.mjs"],
-        "scripts/lib/continuity-e2-tools.mjs": ["node:http", "node:crypto"],
-        "scripts/lib/continuity-e2-isolation.mjs": ["./continuity-guarded-real-capability.mjs", "node:net", "node:module", "node:dgram", "node:dns", "node:dns/promises"],
-      };
+      const proofImports = Object.fromEntries(Object.entries(E2_IMPORT_SHAPES).map(([file, imports]) => [file, Object.keys(imports)]));
       const ok = builtins.has(spec) || existing.has(spec) || proofImports[path]?.includes(spec) || /^\.\/(?:lib\/)?continuity-e2-[a-z]+\.mjs$/.test(spec)
         || /^\.\/lib\/continuity-(?:recorded-(?:schema|import)|observation-input)\.mjs$/.test(spec) || product && spec === "../tools/mcp/timeouts.js";
       expect(ok, `${path}:${spec}`).toBe(true);
@@ -577,8 +781,9 @@ function assertE2Capabilities(path, source) {
         expect(node.importClause?.getText(ast).replace(/\s/gu, "")).toBe(expected.replace(/\s/gu, ""));
       }
       if (spec === "node:child_process") {
-        expect(node.importClause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text)).toEqual(["spawn"]);
-        expect(node.importClause.namedBindings.elements.map(e => e.name.text)).toEqual(["spawn"]);
+        const names = path === "scripts/lib/continuity-e2-sizing-identity.mjs" ? ["execFileSync"] : path === "scripts/lib/continuity-e2-sizing-process.mjs" ? ["fork"] : ["spawn"];
+        expect(node.importClause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text)).toEqual(names);
+        expect(node.importClause.namedBindings.elements.map(e => e.name.text)).toEqual(names);
       }
       if (spec === "@mono-agent/turn") {
         expect(node.importClause && !node.importClause.name && ts.isNamedImports(node.importClause.namedBindings)).toBe(true);
@@ -596,14 +801,17 @@ function assertE2Capabilities(path, source) {
     if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const value = node.arguments[0];
-        expect(ts.isStringLiteral(value) && ({ "scripts/lib/continuity-e2-models.mjs": ["@mono-agent/turn/engine"], "scripts/continuity-e2.mjs": ["./lib/continuity-e2-replay.mjs", "./lib/continuity-e2-proofs.mjs", "./lib/continuity-e2-paid-entry.mjs"] })[path]?.includes(value.text)
+        expect(Boolean(E2_PROTECTED_IMPORTS[path]?.[ts.isStringLiteral(value) ? value.text : value.getText(ast)])
+          || Boolean(E2_DYNAMIC_SHAPES[path]?.[ts.isStringLiteral(value) ? value.text : value.getText(ast)])
+          || ts.isStringLiteral(value) && ({ "scripts/lib/continuity-e2-models.mjs": ["@mono-agent/turn/engine"], "scripts/continuity-e2.mjs": ["./lib/continuity-e2-replay.mjs", "./lib/continuity-e2-proofs.mjs", "./lib/continuity-e2-paid-entry.mjs"] })[path]?.includes(value.text)
           || ts.isStringLiteral(value) && ({ "scripts/lib/continuity-e2-runtime.mjs": ["./continuity-guarded-ipc.mjs", "./continuity-guarded-authorization.mjs", "./continuity-e2-paid-models.mjs"], "scripts/lib/continuity-e2-paid-models.mjs": ["./continuity-e2-models.mjs"], "scripts/lib/continuity-e2-phase-child.mjs": ["./continuity-e2-replay.mjs", "./continuity-e2-isolation.mjs", "./continuity-e2-proofs.mjs"], "scripts/lib/continuity-e2-proofs.mjs": ["./continuity-e2-paid-entry.mjs"], "scripts/lib/continuity-e2-controller-policy.mjs": ["./continuity-e2-runtime.mjs", "./continuity-guarded-protocols.mjs", "./continuity-e2-pricing.mjs", "./continuity-e2-registration.mjs", "./continuity-holdout-files.mjs", "./continuity-guarded-state.mjs", "./continuity-guarded-lease.mjs", "./continuity-guarded-child-environment.mjs", "./continuity-guarded-authorization.mjs"], "scripts/lib/continuity-e2-lineage.mjs": ["./continuity-holdout-workflow.mjs"], "scripts/lib/continuity-e2-summary-receipts.mjs": ["./continuity-holdout-workflow.mjs"], "scripts/lib/continuity-e2-execution-policy.mjs": ["./continuity-guarded-authorization.mjs"], "scripts/lib/continuity-e2-authorization.mjs": ["@mono-agent/turn"], "scripts/lib/continuity-e2-guarded-protocol.mjs": ["./continuity-e2-authorization.mjs", "./continuity-e2-controller-policy.mjs", "./continuity-e2-runtime.mjs"] })[path]?.includes(value.text)
           || path === "scripts/lib/continuity-e2-tools.mjs" && ts.isStringLiteral(value) && ["@modelcontextprotocol/sdk/server/index.js", "@modelcontextprotocol/sdk/server/streamableHttp.js", "@modelcontextprotocol/sdk/types.js"].includes(value.text)
           || path === "scripts/lib/continuity-e2-lineage.mjs" && ['new URL("../../packages/turn/dist/engine/journal-schema.js", import.meta.url).href', 'new URL("../../packages/conversation/dist/tool-history/continuity-payload.js", import.meta.url).href'].includes(value.getText(ast))
-          || path === "scripts/lib/continuity-e2-models.mjs" && value.getText(ast) === 'new URL("../../packages/turn/dist/agent/compaction.js", import.meta.url).href').toBe(true);
-        if (!ts.isStringLiteral(value) || value.text !== "@mono-agent/turn/engine") {
+          || path === "scripts/lib/continuity-e2-compaction.mjs" && value.getText(ast) === 'new URL("../../packages/turn/dist/engine/journal-schema.js", import.meta.url).href'
+          || path === "scripts/lib/continuity-e2-models.mjs" && value.getText(ast) === 'new URL("../../packages/turn/dist/agent/compaction.js", import.meta.url).href', `${path}:${value.getText(ast)}:registered dynamic import`).toBe(true);
+        if (!ts.isStringLiteral(value) || value.text !== "@mono-agent/turn/engine" || path === "scripts/lib/continuity-e2-protected.mjs") {
           const specifier = ts.isStringLiteral(value) ? value.text : value.getText(ast);
-          const expected = E2_DYNAMIC_SHAPES[path]?.[specifier];
+          const expected = E2_DYNAMIC_SHAPES[path]?.[specifier] ?? E2_PROTECTED_IMPORTS[path]?.[specifier];
           expect(Array.isArray(expected), `${path}:${value.text}:pinned dynamic import`).toBe(true);
           let shape;
           if (ts.isAwaitExpression(node.parent) && ts.isParenthesizedExpression(node.parent.parent) && ts.isPropertyAccessExpression(node.parent.parent.parent)) {
@@ -639,10 +847,27 @@ function assertE2Capabilities(path, source) {
       const regexExec = ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "exec" && node.expression.expression.kind === ts.SyntaxKind.RegularExpressionLiteral;
       const proofCapability = path === "scripts/lib/continuity-e2-tools.mjs" && name === "server.connect"
         || path === "scripts/lib/continuity-e2-isolation.mjs" && ["connect.apply", "fetch"].includes(name)
-        || path === "scripts/lib/continuity-e2-proofs.mjs" && name === "spawn";
+        || path === "scripts/lib/continuity-e2-proofs.mjs" && name === "spawn"
+        || path === "scripts/lib/continuity-e2-sizing-process.mjs" && name === "fork";
       if (path === "scripts/lib/continuity-e2-isolation.mjs" && ["fetch", "connect.apply"].includes(name)) {
         expect(node.getText(ast)).toBe(name === "fetch" ? 'fetch(url, { ...init, redirect: "error" })' : "connect.apply(this, args)");
         expect(counts.get(name)).toBe(1);
+      }
+      if (name === "execFileSync") {
+        expect(path).toBe("scripts/lib/continuity-e2-sizing-identity.mjs");
+        expect(node.arguments[0].getText(ast)).toBe('"pnpm"');
+        expect(node.arguments[1].getText(ast)).toBe('["--filter", "@mono-agent/app...", "list", "--depth", "-1", "--json"]');
+        expect(node.arguments[2].getText(ast)).toBe('{ cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }');
+        expect(counts.get(name)).toBe(1);
+      }
+      if (name === "fork") {
+        expect(path).toBe("scripts/lib/continuity-e2-sizing-process.mjs");
+        expect(node.arguments.map(arg => arg.getText(ast).replace(/\s/gu, ""))).toEqual([
+          'fileURLToPath(new URL("./continuity-e2-sizing-child.mjs", import.meta.url))', '[]',
+          '{ execPath: process.execPath, execArgv: [], env, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json", }',
+        ].map(arg => arg.replace(/\s/gu, "")));
+        expect(counts.get(name)).toBe(1);
+        expect(source).toContain("delete env.NODE_OPTIONS;");
       }
       if (name === "spawn") {
         expect(path).toBe("scripts/lib/continuity-e2-proofs.mjs");
@@ -695,6 +920,32 @@ it("pins isolation delegation arguments and refuses duplicate exempt calls", () 
     expectRuleFailure(() => assertE2Capabilities(path, `${source}\n${call};`));
     expectRuleFailure(() => assertE2Capabilities(path, source.replace(call, call.replace("url,", '"https://example.com",').replace("this, args", "this, []"))));
   }
+});
+
+it("pins the sizing fork entry, options and unique call without permitting other process capabilities", () => {
+  const path = "scripts/lib/continuity-e2-sizing-process.mjs", source = readFileSync(join(ROOT, path), "utf8");
+  expect(() => assertE2Capabilities(path, source)).not.toThrow();
+  for (const [from, to] of [
+    ['"./continuity-e2-sizing-child.mjs"', '"./fictional-other-child.mjs"'],
+    ['execArgv: []', 'execArgv: process.execArgv'], ['execPath: process.execPath', 'execPath: "node"'],
+    ['[], {', '["fictional-arg"], {'], ['delete env.NODE_OPTIONS;', ''],
+    ['serialization: "json"', 'serialization: "advanced"'],
+    ['{ fork }', '{ fork as launch }'], ['{ fork }', '{ exec as fork }'],
+  ]) expectRuleFailure(() => assertE2Capabilities(path, source.replace(from, to)));
+  expectRuleFailure(() => assertE2Capabilities(path, source + '\nfork("fictional-child");'));
+  expectRuleFailure(() => assertE2Capabilities("scripts/lib/continuity-e2-replay.mjs", source));
+  expectRuleFailure(() => assertE2Capabilities(path, source + '\nimport { exec } from "node:child_process";'));
+});
+it("pins controller shipping replay imports to their exact named authority", () => {
+  const path = "scripts/lib/continuity-e2-summary-plan.mjs", source = readFileSync(join(ROOT, path), "utf8");
+  expect(() => assertE2Capabilities(path, source)).not.toThrow();
+  for (const [from, to] of [
+    ['{ sumKnownSummaryUsage }', 'usage'], ['{ sumKnownSummaryUsage }', '{ sumKnownSummaryUsage, fictionalExtra }'],
+    ['{ estimateTokens }', '{ estimateTokens: fictionalAlias }'],
+    ['{ planSummaryBudget }', '{ planSummaryBudget, ...rest }'],
+    ['{ clampThinkingLevel, normalizeContext }', '{ clampThinkingLevel, normalizeContext, createModels }'],
+    ['compaction-kit/usage.js', 'compaction-kit/fictional.js'],
+  ]) expectRuleFailure(() => assertE2Capabilities(path, source.replace(from, to)));
 });
 
 it("matches the shipping historical session-boundary context derivation, without relaxing live assertions", async () => {
@@ -753,23 +1004,42 @@ it("sanitizes error type/code/site and ignores arbitrary names, codes, outside p
   expect(diagnosticRecord({ errorName: "fictional-canary", errorCode: "E2_FICTIONAL_CANARY", site: "scripts/../fictional-canary.mjs:4" })).toMatchObject({ errorName: "other", errorCode: null, site: null });
   expect(errorDiagnostic(new RangeError("fictional-canary")).errorName).toBe("RangeError");
 });
-it("writes a genuine harness validation TypeError without exposing its message or paths", async () => {
+it.each(["faux-short", "faux-max"])("writes a genuine harness validation TypeError without exposing its message or paths (%s)", async summary => {
   const { source, protocol } = await trace(), parent = await mkdtemp(join(tmpdir(), "e2-fictional-errors-")); await fs.promises.chmod(parent, 0o700); cleanup.push(() => rm(parent, { recursive: true, force: true }));
   await writeFile(join(parent, "source.json"), JSON.stringify(source)); await writeFile(join(parent, "protocol.json"), JSON.stringify(protocol));
-  const replayModule = await import("../lib/continuity-e2-replay.mjs"), { validateRequest } = await import(new URL("../../packages/conversation/dist/harness/validation.js", import.meta.url).href);
-  vi.spyOn(replayModule, "runE2Sizing").mockImplementation(async () => {
-    try { validateRequest({ conversationId: "fictional-canary", userMessage: "" }); } catch (e) { e.message = "fictional-canary /Users/example/private-note"; throw e; }
-  });
+  // A genuine Node child throws the shipping validator's TypeError. Substitute
+  // only the fixture entry, retaining the production fork options and IPC path.
+  const fork = subprocess.fork;
+  const launch = vi.spyOn(subprocess, "fork").mockImplementation((entry, args, options) => {
+    expect(entry).toBe(join(ROOT, "scripts/lib/continuity-e2-sizing-child.mjs"));
+    expect(args).toEqual([]); expect(options.execArgv).toEqual([]);
+    expect(options.env).not.toHaveProperty("NODE_OPTIONS");
+    return fork(new URL("./fixtures/e2-sizing-validation-child.mjs", import.meta.url), args, options);
+  }); syncBuiltinESMExports();
   const out = [], err = [], file = join(parent, "diagnostic.json");
-  expect(await main(["size", "--source", parent, "--protocol", join(parent, "protocol.json"), "--output", join(parent, "result"), "--diagnostics", file], { stdout: s => out.push(s), stderr: s => err.push(s) })).toBe(1);
+  expect(await main(["size", "--source", parent, "--protocol", join(parent, "protocol.json"), "--output", join(parent, "result"), "--diagnostics", file, "--summary", summary], { stdout: s => out.push(s), stderr: s => err.push(s) })).toBe(1);
   expect(out).toEqual([]); expect(err).toEqual(["E2_REFUSED\n"]);
   const raw = await readFile(file, "utf8"), d = JSON.parse(raw);
-  expect(d).toMatchObject({ errorName: "TypeError", errorCode: null }); // Vitest maps the validation frame to src/, which is deliberately ineligible.
-  // The first eligible frame is the test caller. Native dist frames are tested below.
-  expect(d.site).toMatch(/^scripts\/__tests__\/continuity-e2\.test\.mjs:[1-9][0-9]*$/);
-  expect(raw).not.toMatch(/fictional-canary|\/Users\//); expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(launch).toHaveBeenCalledOnce();
+  expect(d).toMatchObject({ errorName: "TypeError", errorCode: null });
+  if (summary === "faux-short") expect(d.site).toMatch(/^packages\/conversation\/dist\/harness\/validation\.js:[1-9][0-9]*$/);
+  else expect(d.site).toBeNull();
+  expect(raw).not.toMatch(/fictional-canary|FICTIONAL_PRIVATE_CODE|\/Users\//); expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 });
 
+it.each(["faux-short", "faux-max"])("refuses a sizing child without a delivered result and a clean exit (%s)", async summary => {
+  const { source, protocol } = await trace(), parent = await mkdtemp(join(tmpdir(), "e2-fictional-silent-")); await fs.promises.chmod(parent, 0o700); cleanup.push(() => rm(parent, { recursive: true, force: true }));
+  await writeFile(join(parent, "source.json"), JSON.stringify(source)); await writeFile(join(parent, "protocol.json"), JSON.stringify(protocol));
+  // Genuine production fork options and IPC path; only the entry is substituted.
+  const fork = subprocess.fork;
+  const launch = vi.spyOn(subprocess, "fork").mockImplementation((entry, args, options) => {
+    expect(entry).toBe(join(ROOT, "scripts/lib/continuity-e2-sizing-child.mjs"));
+    return fork(new URL("./fixtures/e2-sizing-silent-child.mjs", import.meta.url), args, options);
+  }); syncBuiltinESMExports();
+  const out = [], err = [];
+  expect(await main(["size", "--source", parent, "--protocol", join(parent, "protocol.json"), "--output", join(parent, "result"), "--summary", summary], { stdout: s => out.push(s), stderr: s => err.push(s) })).toBe(1);
+  expect(launch).toHaveBeenCalledOnce(); expect(out).toEqual([]); expect(err).toEqual(["E2_REFUSED\n"]);
+});
 it("selects the first native dist frame before a later script frame", () => {
   const error = new TypeError("fictional-canary");
   error.stack = `TypeError: fictional-canary\n at validateRequest (file://${ROOT}/packages/conversation/dist/harness/validation.js:59:15)\n at caller (${ROOT}/scripts/continuity-e2.mjs:44:3)`;
@@ -916,12 +1186,13 @@ it("matches forbidden strings across collapsed whitespace and folded quotes", ()
   expect(scored([key("forbid", { kind: "free_text", forbidden: ["“old cedar”"] })], [answer("forbid", '"Old  Cedar" again')]).report.totals.blocking).toBe(1);
   expect(scored([key("forbid", { kind: "free_text", forbidden: ["old cedar"] })], [answer("forbid", "Oldcedar is unrelated")]).report.totals.blocking).toBe(0);
 });
-it("refuses a final funded probe request whose harness offered unexpected tools instead of silently stripping them", async () => {
-  const a = await adapter({}, { probeLookupRounds: 1 });
+it.each([undefined, "unified"])("refuses a final funded probe request whose harness offered unexpected tools for %s", async historySurface => {
+  const a = await adapter({}, { probeLookupRounds: 1, historySurface });
+  const historyTool = historySurface === "unified" ? "History" : "History";
   const base = { systemPrompt: `## Core Guardrails\n\n${a.soul.text}`, messages: [{ role: "user", content: "Fictional request." }] };
   a.route.setPosition({ model: LUNA, turn: 0, message: 0, probe: true, paidRole: "probe" });
-  for await (const _event of a.models.streamSimple(a.model, { ...base, tools: [{ name: "ConversationHistory" }] })) { /* drain */ }
-  await expect((async () => { for await (const _event of a.models.streamSimple(a.model, { ...base, tools: [{ name: "ConversationHistory" }, { name: "UnexpectedFictionalTool" }] })) { /* drain */ } })()).rejects.toThrow("E2_PROBE_TOOLS_REFUSED");
+  for await (const _event of a.models.streamSimple(a.model, { ...base, tools: [{ name: historyTool }] })) { /* drain */ }
+  await expect((async () => { for await (const _event of a.models.streamSimple(a.model, { ...base, tools: [{ name: historyTool }, { name: "UnexpectedFictionalTool" }] })) { /* drain */ } })()).rejects.toThrow("E2_PROBE_TOOLS_REFUSED");
 });
 it("labels only the first request at an explicit proof probe position as probe", async () => {
   const a = await adapter();
@@ -972,7 +1243,7 @@ it("folds forbidden apostrophes and quotes without fuzzy or semantic matching", 
 it.each([1, 3, 4])("caps each probe at R+1 even with unused branch capacity: R=%s", async rounds => {
   const offered = [], a = await adapter({}, { probeLookupRounds: rounds, sourceContext: context => offered.push(context) });
   a.route.setPosition({ model: LUNA, turn: 0, message: 0, probe: true });
-  const tools = [{ name: "ConversationHistory", description: "Fictional", parameters: { type: "object", properties: {} } }];
+  const tools = [{ name: "History", description: "Fictional", parameters: { type: "object", properties: {} } }];
   const context = { systemPrompt: `## Core Guardrails\n\n${a.soul.text}`, messages: [{ role: "system", content: "Fictional", toolsAdded: tools }, { role: "user", content: "Fictional" }], tools };
   const before = JSON.stringify(context);
   for (let i = 0; i <= rounds; i++) await a.models.streamSimple(a.model, context, {}).result();

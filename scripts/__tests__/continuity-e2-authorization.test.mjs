@@ -10,7 +10,7 @@ import { digest } from "../lib/continuity-dataset.mjs";
 import { digest as hash } from "../lib/continuity-recorded-schema.mjs";
 import { ROOT } from "../lib/continuity-observation-input.mjs";
 import { E2_REGISTRATION_SCHEMA, E2_PLAN_SCHEMA, E2_ASSUMPTIONS, E2_AUTHORIZATION_SCHEMA } from "../lib/continuity-e2-policy.mjs";
-import { E2_TOOL_POLICIES, e2CodeDigest, e2ProbeCounts, e2PhaseSchedule, validateE2ReplayLimits } from "../lib/continuity-e2-registration.mjs";
+import { e2ToolPolicies, E2_TOOL_POLICIES, e2CodeDigest, e2ProbeCounts, e2PhaseSchedule, validateE2ReplayLimits } from "../lib/continuity-e2-registration.mjs";
 import { e2AuthorizationBindings } from "../lib/continuity-e2-authorization.mjs";
 import { loadE2Catalog } from "../lib/continuity-e2-pricing.mjs";
 import { shippingSoul } from "../lib/continuity-e2-models.mjs";
@@ -33,12 +33,12 @@ async function fixture() {
   const probes = await bind("probes", { schema: "continuity-recorded-questions-v1", questions: [] }), keys = await bind("keys", { schema: "continuity-recorded-evaluator-keys-v1", keys: [] });
   const sizing = [await bind("sizing", component.sizing)], catalog = await loadE2Catalog(), soul = await shippingSoul();
   const probeCounts = trace.protocol.branches.flatMap(b => b.checkpoints).map((_, checkpoint) => ({ checkpoint, questions: 0, lookupRounds: trace.protocol.probeLookupRounds }));
-  const pilot = { schema: E2_REGISTRATION_SCHEMA, registration: {
+  const pilot = { schema: E2_REGISTRATION_SCHEMA, registration: { historySurface: "unified",
     code: { path: ROOT, revision: "b".repeat(40), sha256: await e2CodeDigest() },
     build: { policy: "fresh-clean-head-agent-app-closure-v1", sourceHead: "b".repeat(40), command: ["pnpm", "--filter", "@mono-agent/app...", "run", "build"], packages: ["packages/app", "packages/turn"], outputRoots: ["packages/app/dist", "packages/turn/dist"], outputSha256: "a".repeat(64), node: process.version },
     catalog, source, protocol, probes, keys, soul: { rawDigest: soul.rawDigest, normalizedDigest: soul.normalizedDigest }, roles: component.roles,
     sizing, probeCounts, schedule: e2PhaseSchedule(trace.protocol, [component.sizing], probeCounts), toolPolicies: E2_TOOL_POLICIES,
-  }, descriptor: { schema: E2_PLAN_SCHEMA, retryPolicy: E2_RETRY_POLICY, assumptions: E2_ASSUMPTIONS, capUnits: "5000000000", deadlines: { requestDeadlineMs: 120000, phaseDeadlineMs: 130000, childWatchdogMs: 130000, runDeadlineMs: 600000 } } };
+  }, descriptor: { schema: E2_PLAN_SCHEMA, retryPolicy: E2_RETRY_POLICY, assumptions: E2_ASSUMPTIONS, capUnits: "10000000000", deadlines: { requestDeadlineMs: 120000, phaseDeadlineMs: 130000, childWatchdogMs: 130000, runDeadlineMs: 600000 } } };
   const outputRoot = join(root, "output"); await mkdir(outputRoot, { mode: 0o700 });
   const credentialPath = join(root, "credential.json"), account = "fictional-e2-account";
   const token = `fictional.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.fictional`;
@@ -128,7 +128,7 @@ it("refuses pre-approved future summary digests instead of treating them as gene
 });
 
 it("rejects caps below the bound forecast floor, admitting equality without consumption", async () => {
-  const minimum = "4105809000";
+  const minimum = "9025809000";
   f.pilot.descriptor.capUnits = (BigInt(minimum) - 1n).toString(); await f.persist();
   await expect(guardedAuthorization("e2-validation").validate(f.args)).rejects.toMatchObject({ code: "e2_registration_invalid" });
   f.pilot.descriptor.capUnits = minimum; await f.persist();
@@ -168,23 +168,47 @@ it("rejects replay source and per-compaction overflow through real registration 
   const root = join(f.root, "replay-preflight"); await mkdir(root, { mode: 0o700 });
   const g = await e2NativeFixture(root, { replay: true });
   const originalProtocol = JSON.parse(await readFile(g.pilot.registration.protocol.path, "utf8"));
-  const originalSizing = JSON.parse(await readFile(g.pilot.registration.sizing[0].path, "utf8"));
+  const originalRecords = await Promise.all(g.pilot.registration.sizing.map(async binding => JSON.parse(await readFile(binding.path, "utf8"))));
   await expect(guardedAuthorization("e2-validation").validate(g.args)).resolves.toBeDefined();
+  const fullSizing = g.pilot.registration.sizing;
+  g.pilot.registration.sizing = fullSizing.slice(0, 2); await g.persist();
+  await expect(guardedAuthorization("e2-validation").validate(g.args)).rejects.toMatchObject({ code: "e2_registration_invalid" });
+  g.pilot.registration.sizing = fullSizing; await g.persist();
+  for (const [index, mutate] of [
+    [0, r => { r.sizingIdentity.buildOutputSha256 = "f".repeat(64); }],
+    [1, r => { r.sizingIdentity.sourceHead = "f".repeat(40); }],
+    [0, r => { r.schema = "continuity-e2-sizing-v1"; delete r.sizingIdentity; }],
+    [2, r => { r.qualification = false; }],
+  ]) {
+    const binding = fullSizing[index], record = structuredClone(originalRecords[index]); mutate(record);
+    let raw = JSON.stringify(record); await writeFile(binding.path, raw); binding.sha256 = hash(raw); await g.persist();
+    await expect(guardedAuthorization("e2-validation").validate(g.args)).rejects.toMatchObject({ code: "e2_registration_invalid" });
+    raw = JSON.stringify(originalRecords[index]); await writeFile(binding.path, raw); binding.sha256 = hash(raw); await g.persist();
+  }
   for (const violation of ["source", "summary"]) {
-    const protocol = structuredClone(originalProtocol), sizing = structuredClone(originalSizing), branch = sizing.branches[0];
+    const protocol = structuredClone(originalProtocol), records = structuredClone(originalRecords), branch = records[0].branches[0];
+    let ceiling;
     if (violation === "source") {
-      const count = branch.requestSizing.filter(r => r.paidRole === null).length; expect(count).toBeGreaterThan(1);
-      protocol.branches[0].limits.sourceRequests = count - 1;
+      ceiling = branch.requestSizing.filter(r => r.paidRole === null).length; expect(ceiling).toBeGreaterThan(1);
+      protocol.branches[0].limits.sourceRequests = ceiling;
     } else {
-      protocol.branches[0].limits.summaryRequestsPerCompaction = 1;
+      ceiling = 2; protocol.branches[0].limits.summaryRequestsPerCompaction = ceiling;
       const row = { ...branch.requestSizing[0], role: "summary", paidRole: "summary", model: "openai-codex:gpt-6.1-sol" };
       branch.requestSizing.push(row, structuredClone(row)); branch.compactions = [{ requests: 2 }];
     }
-    const rawProtocol = JSON.stringify(protocol); await writeFile(g.pilot.registration.protocol.path, rawProtocol); g.pilot.registration.protocol.sha256 = hash(rawProtocol);
-    sizing.protocolDigest = protocolDigest(protocol);
-    const rawSizing = JSON.stringify(sizing); await writeFile(g.pilot.registration.sizing[0].path, rawSizing); g.pilot.registration.sizing[0].sha256 = hash(rawSizing);
-    g.pilot.registration.schedule = e2PhaseSchedule(protocol, [sizing], g.pilot.registration.probeCounts); await g.persist();
-    await expect(guardedAuthorization("e2-validation").validate(g.args)).rejects.toMatchObject({ code: "e2_registration_invalid" });
+    const persist = async () => {
+      const rawProtocol = JSON.stringify(protocol); await writeFile(g.pilot.registration.protocol.path, rawProtocol); g.pilot.registration.protocol.sha256 = hash(rawProtocol);
+      for (const [index, sizing] of records.entries()) {
+        sizing.protocolDigest = protocolDigest(protocol);
+        const raw = JSON.stringify(sizing); await writeFile(g.pilot.registration.sizing[index].path, raw); g.pilot.registration.sizing[index].sha256 = hash(raw);
+      }
+      g.pilot.registration.schedule = e2PhaseSchedule(protocol, records, g.pilot.registration.probeCounts); await g.persist();
+    };
+    // Positive control: every scenario/digest/schedule agrees. Then alter only
+    // the relevant numeric ceiling, rebinding ALL dependent artifacts identically.
+    await persist(); await expect(guardedAuthorization("e2-validation").validate(g.args)).resolves.toBeDefined();
+    protocol.branches[0].limits[violation === "source" ? "sourceRequests" : "summaryRequestsPerCompaction"] = ceiling - 1;
+    await persist(); await expect(guardedAuthorization("e2-validation").validate(g.args)).rejects.toMatchObject({ code: "e2_registration_invalid" });
     expect(await readdir(g.home)).toEqual([]); expect(await readdir(g.args.outputRoot)).toEqual([]);
   }
 }, E2_NATIVE_TEST_TIMEOUT_MS);
@@ -244,4 +268,27 @@ it("binds the full new descriptor including retry policy without changing the ou
   f.artifact.bindings.descriptor.retryPolicy = { ...E2_RETRY_POLICY, maxPerRun: 7 };
   await save(f.args.authorizationPath, f.artifact);
   await expect(guardedAuthorization("e2-validation").validate(f.args)).rejects.toMatchObject({ code: "e2_authorization_binding_mismatch" });
+});
+
+it("validates a fictional registration with only the Sol summary envelope raised to 500K", async () => {
+  const roles = f.pilot.registration.roles;
+  const summary = roles.find(r => r.role === "summary" && r.model === "openai-codex:gpt-6.1-sol");
+  const others = structuredClone(roles.filter(r => r !== summary));
+  summary.maxInputTokens = 500000; await f.persist();
+  await expect(guardedAuthorization("e2-validation").validate(f.args)).resolves.toBeDefined();
+  expect(roles.filter(r => r !== summary)).toEqual(others);
+});
+it.each(["unified"])("binds a %s registration through authorization and rejects mixed sizing", async historySurface => {
+  const r = f.pilot.registration;
+  r.historySurface = historySurface;
+  const soul = await shippingSoul(historySurface);
+  r.soul = { rawDigest: soul.rawDigest, normalizedDigest: soul.normalizedDigest };
+  r.toolPolicies = e2ToolPolicies(r.replayArm, historySurface);
+  const binding = r.sizing[0], sizing = JSON.parse(await readFile(binding.path));
+  if (historySurface === "unified") sizing.historySurface = historySurface;
+  let raw = JSON.stringify(sizing); await writeFile(binding.path, raw); binding.sha256 = hash(raw); await f.persist();
+  await expect(guardedAuthorization("e2-validation").validate(f.args)).resolves.toBeDefined();
+  sizing.historySurface = "split";
+  raw = JSON.stringify(sizing); await writeFile(binding.path, raw); binding.sha256 = hash(raw); await f.persist();
+  await expect(guardedAuthorization("e2-validation").validate(f.args)).rejects.toMatchObject({ code: "e2_registration_invalid" });
 });

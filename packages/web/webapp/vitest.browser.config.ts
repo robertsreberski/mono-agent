@@ -11,6 +11,18 @@ import { defineConfig } from "vitest/config";
 
 type EmulatedColorScheme = "light" | "dark" | null;
 
+// Only the capability suite calls this, and only its opt-in captures need a
+// tall runner to avoid scaling the 1900px iframe below its requested CSS width.
+const prepareCapabilityScreenshots: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  if (process.env.VITE_CAPABILITY_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+};
+
+const prepareUsageAnalyticsScreenshots: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  if (process.env.VITE_USAGE_ANALYTICS_SHOTS || process.env.VITE_USAGE_QUOTA_LINES_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+};
+
 const dragVoiceNote: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   const bounds = await context.iframe.getByRole("slider", { name: "Seek voice note" }).boundingBox();
@@ -19,6 +31,11 @@ const dragVoiceNote: BrowserCommand<[]> = async (context) => {
   await context.page.mouse.down();
   await context.page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, { steps: 5 });
   await context.page.mouse.up();
+};
+
+const tapReplyOption: BrowserCommand<[string]> = async (context, label) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.iframe.getByRole("button", { name: label, exact: true }).tap();
 };
 
 const emulateReducedMotion: BrowserCommand<["reduce" | "no-preference" | null]> = async (context, reducedMotion) => {
@@ -38,9 +55,9 @@ const emulateColorScheme: BrowserCommand<[EmulatedColorScheme]> = async (context
 
 /**
  * Screenshot evidence is opt-in per suite through `VITE_<SUITE>_SHOTS=<absolute
- * dir>`. Vite only lets the browser runner write inside the project, so each
- * opted-in directory is allowed explicitly; without the variables nothing is
- * allowed beyond the default and nothing is written.
+ * dir>`. Add those directories to Vite's file-serving allowlist for artifact
+ * retrieval. This controls reads, not screenshot write authority; individual
+ * suites decide whether/where to capture evidence.
  */
 const screenshotDirectories = Object.entries(process.env)
   .filter(([name, value]) => /^VITE_[A-Z0-9_]+_SHOTS$/u.test(name) && value !== undefined && value.length > 0)
@@ -100,6 +117,7 @@ const checkServerVoicePlayback: BrowserCommand<[object, object, number[]]> = asy
         : path === "/api/v1/threads" ? { threads: [(detail as { thread: object }).thread] }
         : path === "/api/v1/threads/active" ? { threads: [], total: 0, truncated: false, runningCounts: {} }
         : path.endsWith("/skills") ? { status: "unsupported", items: [] }
+        : path === "/api/v1/host/update" ? { update: { state: "unsupported", reason: "not_managed" }, checking: false }
         : path.endsWith("/projects") || path.endsWith("/tags") ? []
         : path.endsWith("/events") ? null : {};
       await route.fulfill(body === null
@@ -171,22 +189,22 @@ export default defineConfig({
         ...(process.env.WEBAPP_TEST_WEBKIT === "1" ? [{
           browser: "webkit" as const,
           name: "webkit-chat",
-          include: ["src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx"],
-          exclude: ["src/**/!(Chat|VoiceConversation).browser.test.tsx"],
+          include: ["src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
+          exclude: ["src/**/!(Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
         // Instance include patterns merge with the suite's include; explicitly
-        // exclude other files so only this regression gets a second context.
+        // exclude other files so only the touch regressions get a second context.
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx"],
-          exclude: ["src/**/!(ProviderUsage|ProvidersSection).browser.test.tsx"],
+          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
+          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture },
+      commands: { prepareCapabilityScreenshots, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption },
     },
   },
 });

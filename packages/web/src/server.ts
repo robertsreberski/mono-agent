@@ -1,8 +1,10 @@
+import { registerCredentialRoutes } from "./credential-routes.js";
+import { registerCapabilityActionRoutes } from "./capability-action-routes.js";
 import { voiceFormat, WEB_VOICE_LIMITS } from "./transcription.js";
 import { readVoiceUpload } from "./voice-upload.js";
 import { browserCostWire } from "./cost-wire.js";
-import { isProviderUsageId } from "@mono-agent/contracts";
-import type { CreateWebTagInput, PatchWebTagInput } from "./contracts.js";
+import { type BuildIdentity, parseBuildIdentity, isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
+import type { CreateWebTagInput, PatchWebTagInput, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateView } from "./contracts.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { randomUUID } from "node:crypto";
@@ -58,7 +60,12 @@ import {
   type WebTheme,
   type WebThreadListScope,
 } from "./contracts.js";
-import { errorMessage, WebConsoleError } from "./errors.js";
+import { errorCode, resolveWebErrorResponse, WebConsoleError } from "./errors.js";
+import {
+  collectKnownWebSecrets,
+  createSecretSafeWebLogger,
+  redactWebErrorMessage,
+} from "./log-redaction.js";
 import { parseWakeDefinition } from "./wake-schedule.js";
 import {
   WEB_MESSAGE_PAGE_DEFAULT,
@@ -76,7 +83,7 @@ import {
   startWebNotificationIngress,
   type WebNotificationIngressHandle,
 } from "./notification-ingress.js";
-import { WebService, type CreateWebServiceOptions, type WebTranscriptShape } from "./service.js";
+import { WebService, type CreateWebServiceOptions, type WebServiceLogger, type WebTranscriptShape } from "./service.js";
 
 export const DEFAULT_WEB_HOST = "0.0.0.0";
 export const DEFAULT_WEB_PORT = 5050;
@@ -123,6 +130,9 @@ const WEB_THEME_MANIFEST_COLORS: Readonly<
 };
 
 export interface StartWebServerOptions extends CreateWebServiceOptions {
+  readonly build?: BuildIdentity;
+  /** Host update view, injected by the managed console host. Absent: `unsupported`. */
+  readonly hostUpdate?: WebHostUpdateAdapter;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -143,23 +153,96 @@ export interface WebServerHandle {
   close(): Promise<void>;
 }
 
+/**
+ * Log an SSE failure through the redacted logger. Shared by both stream
+ * failure callbacks so the failure path is covered by one testable unit.
+ */
+export function logSseFailure(
+  logger: WebServiceLogger | undefined,
+  knownSecrets: readonly string[],
+  error: unknown,
+): void {
+  logger?.error?.("Web console event stream failed.", {
+    error: redactWebErrorMessage(error, knownSecrets),
+    errorCode: errorCode(error) ?? "unknown",
+  });
+}
+
+/**
+ * Shared Express error middleware: fixed secret-free bodies, `Retry-After`
+ * from sanitized details only, redacted 5xx diagnostics, and a destroyed
+ * connection when headers are already sent (never Express's default
+ * raw-error logging). Exported for direct headers-sent coverage.
+ */
+export function createWebErrorMiddleware(
+  logger: WebServiceLogger | undefined,
+  knownSecrets: readonly string[],
+) {
+  return (error: unknown, _req: Request, res: Response, _next: NextFunction): void => {
+    // Headers already sent (for example an SSE stream that failed mid-write):
+    // there is no JSON body left to send. Destroy the connection, matching the
+    // reply-attachment route and Express's default handler, and log the
+    // redacted failure for operators.
+    if (res.headersSent) {
+      const resolved = resolveWebErrorResponse(error);
+      if (resolved.status >= 500) {
+        logger?.error?.("Web console response failed after headers were sent.", {
+          error: redactWebErrorMessage(error, knownSecrets),
+          errorCode: resolved.code,
+          status: resolved.status,
+        });
+      }
+      try {
+        res.destroy();
+      } catch {
+        // Logging is diagnostic and must never break teardown.
+      }
+      return;
+    }
+    const resolved = resolveWebErrorResponse(error);
+    if (resolved.status === 429 && resolved.retryAfterSeconds !== undefined) {
+      res.setHeader("Retry-After", String(resolved.retryAfterSeconds));
+    }
+    if (resolved.status >= 500) {
+      logger?.error?.("Web console request failed.", {
+        error: redactWebErrorMessage(error, knownSecrets),
+        errorCode: resolved.code,
+        status: resolved.status,
+      });
+    }
+    res.status(resolved.status).json({
+      error: {
+        code: resolved.code,
+        message: resolved.message,
+        ...(resolved.details === undefined ? {} : { details: resolved.details }),
+      },
+    });
+  };
+}
+
 export async function startWebServer(options: StartWebServerOptions = {}): Promise<WebServerHandle> {
   const host = normalizeHostForBind(options.host ?? DEFAULT_WEB_HOST);
   const port = normalizePort(options.port ?? DEFAULT_WEB_PORT);
   const staticDir = options.staticDir ?? defaultStaticDir();
   const theme = resolveWebTheme(options.theme);
   const hostName = systemHostname().trim() || "localhost";
+  const build = parseBuildIdentity(options.build);
   const consoleIdentity: WebConsoleIdentity = {
+    ...(build === undefined ? {} : { build }),
     hostName,
     displayName: resolveWebConsoleName(options.name) ?? hostName,
     theme,
   };
   const webManifest = await loadWebManifest(staticDir, consoleIdentity);
-  const logger = options.logger;
+  // Wrap every diagnostic sink through the redacting logger. Known environment
+  // credential values are supplied where available; request, header and body
+  // objects are never logged.
+  const knownSecrets = collectKnownWebSecrets(options.env ?? process.env);
+  const logger = createSecretSafeWebLogger(options.logger, knownSecrets);
   // Validate all synchronous startup inputs before acquiring the persistent
   // service lease so an embedding typo cannot strand SQLite ownership.
   const allowedHosts = resolveAllowedHosts(options.allowedHosts, options.env ?? process.env);
-  const service = await WebService.create(options);
+  const service = await WebService.create({ ...options, ...(options.logger === undefined ? {} : { logger }) });
   const app = express();
   app.use((_req, res, next) => {
     const json = res.json.bind(res);
@@ -236,6 +319,21 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     } catch (error) { next(error); }
   });
 
+  registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);
+  // Before body parsing, so even a malformed-body rejection is never cached.
+  app.use("/api/v1/host/update", (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    next();
+  });
+  // The update subtree reads every body (any content type) and records the
+  // decoded byte count, so strictness is decided on actual bytes, not framing.
+  const hostUpdateBodyBytes = new WeakMap<Request, number>();
+  app.use("/api/v1/host/update", express.json({
+    limit: "1kb",
+    strict: true,
+    type: () => true,
+    verify: (req, _res, body) => { hostUpdateBodyBytes.set(req as Request, body.length); },
+  }));
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
 
   app.get("/healthz", (_req, res) => {
@@ -326,6 +424,58 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     } catch (error) { next(error); }
   });
 
+  registerCapabilityActionRoutes(app, service, activeOperations, exactRequestOrigin);
+
+  app.get("/api/v1/agents/:id/capabilities", (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    try {
+      exactRequestOrigin(req);
+      if (Object.keys(req.query).length !== 0) {
+        res.status(400).json({ error: "invalid_capabilities_query" }); return;
+      }
+      void trackOperation(service.capabilitySetup(pathParam(req.params.id)), activeOperations)
+        .then((snapshot) => res.json(snapshot)).catch(next);
+    } catch (error) { next(error); }
+  });
+
+  app.get("/api/v1/agents/:id/provider-usage/history", (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    try {
+      exactRequestOrigin(req);
+      let query;
+      try { query = parseProviderUsageHistoryQuery(req.query); }
+      catch { throw new WebConsoleError("invalid_usage_range", "Choose a valid quota history range and time zone.", 400); }
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      void trackOperation(service.providerUsageHistory(pathParam(req.params.id), query, controller.signal), activeOperations).then(value => res.json(value)).catch(next);
+    } catch (error) { next(error); }
+  });
+  app.delete("/api/v1/agents/:id/provider-usage/history", (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    try {
+      exactRequestOrigin(req);
+      const provider = req.query.provider;
+      if (Object.keys(req.query).some(key => key !== "provider") || provider !== undefined && !isProviderUsageId(provider)
+        || !req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).length) throw new WebConsoleError("invalid_history_clear", "Invalid history clear request.", 400);
+      void trackOperation(service.clearProviderUsageHistory(pathParam(req.params.id), provider), activeOperations).then(() => res.json({})).catch(next);
+    } catch (error) { next(error); }
+  });
+  app.get("/api/v1/agents/:id/usage-analytics", (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    try {
+      exactRequestOrigin(req);
+      let query;
+      try { query = parseUsageHistoryRange(req.query); }
+      catch { throw new WebConsoleError("invalid_usage_range", "Choose a valid usage range and time zone.", 400); }
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      void trackOperation(service.usageAnalytics(pathParam(req.params.id), query, controller.signal), activeOperations).then(value => {
+        if (Buffer.byteLength(JSON.stringify(browserCostWire(value))) > 2 * 1024 * 1024) throw new WebConsoleError("usage_range_too_large", "This usage range is too large. Choose a shorter range.", 413);
+        res.json(value);
+      }).catch(next);
+    } catch (error) { next(error); }
+  });
+
   app.get("/api/v1/agents/:id/provider-usage", (req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     try {
@@ -336,6 +486,52 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       }
       void trackOperation(service.providerUsage(pathParam(req.params.id), provider), activeOperations)
         .then((snapshot) => res.json(snapshot)).catch(next);
+    } catch (error) { next(error); }
+  });
+
+  // Host update view. Reads are cached host state (no network, no git fetch);
+  // only the explicit POST refreshes. Same exact-origin rules as restart.
+  const hostUpdate = options.hostUpdate;
+  const strictHostUpdateRequest = (req: Request, bodyRequired: boolean): void => {
+    if (req.originalUrl.includes("?")) {
+      throw new WebConsoleError("invalid_request", "The host update routes take no query parameters.", 400);
+    }
+    const bytes = hostUpdateBodyBytes.get(req) ?? 0;
+    if (!bodyRequired) {
+      if (bytes > 0) throw new WebConsoleError("invalid_request", "A host update read takes no body.", 400);
+      return;
+    }
+    if (bytes === 0 || req.is("application/json") !== "application/json" || req.body === null || typeof req.body !== "object"
+      || Array.isArray(req.body) || Object.keys(req.body as object).length !== 0) {
+      throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
+    }
+  };
+  app.get("/api/v1/host/update", (req, res, next) => {
+    try {
+      strictHostUpdateRequest(req, false);
+      sameOriginRead(req);
+      if (hostUpdate === undefined) {
+        res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false } satisfies WebHostUpdateView);
+        return;
+      }
+      // Inside the promise boundary: a synchronous adapter throw maps to the fixed 503 too.
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate.status()), activeOperations)
+        .then((update) => res.json({ update, checking: hostUpdate.checking() } satisfies WebHostUpdateView))
+        .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update status is unavailable.", 503)));
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/host/update/check", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      strictHostUpdateRequest(req, true);
+      if (hostUpdate === undefined) {
+        res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false, checkError: null } satisfies WebHostUpdateCheckResult);
+        return;
+      }
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate.check()), activeOperations)
+        // Another (for example scheduled) check may still be running after this one finished.
+        .then((outcome) => res.json({ update: outcome.update, checking: hostUpdate.checking(), checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
+        .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update check could not run.", 503)));
     } catch (error) { next(error); }
   });
 
@@ -791,6 +987,24 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     }
   });
 
+  app.post("/api/v1/threads/:id/export/pdf", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      res.setHeader("Cache-Control", "private, no-store, max-age=0, no-transform");
+      const controller = new AbortController();
+      res.once("close", () => { if (!res.writableEnded) controller.abort(new Error("PDF download disconnected.")); });
+      void trackOperation(service.exportPdf(pathParam(req.params.id), controller.signal).then(({ bytes, filename }) => {
+        if (controller.signal.aborted) return;
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", contentDisposition(filename, "attachment"));
+        res.setHeader("Content-Length", String(bytes.length));
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'");
+        res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+        res.status(200).end(bytes);
+      }), activeOperations).catch(next);
+    } catch (error) { next(error); }
+  });
+
   app.get("/api/v1/threads/:id/usage", (req, res, next) => {
     void service.threadUsage(pathParam(req.params.id))
       .then((usage) => res.status(200).json({ usage })).catch(next);
@@ -1240,7 +1454,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       target: res,
       onTerminal: closeStream,
       onFailure: (error) => {
-        logger?.error?.("Web console event stream failed.", { error: errorMessage(error) });
+        logSseFailure(logger, knownSecrets, error);
       },
     });
     const send = createWebEventDispatch({
@@ -1248,7 +1462,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       write: (event) => writer!.write(formatSse(event)),
       close: closeStream,
       onFailure: (error) => {
-        logger?.error?.("Web console event stream failed.", { error: errorMessage(error) });
+        logSseFailure(logger, knownSecrets, error);
       },
     });
     const unsubscribe = service.subscribe(send);
@@ -1291,32 +1505,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     });
   });
 
-  app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
-    if (res.headersSent) {
-      next(error);
-      return;
-    }
-    const known = error instanceof WebConsoleError;
-    const syntax = error instanceof SyntaxError && (error as { status?: unknown }).status === 400;
-    const tooLarge = typeof error === "object" && error !== null
-      && ((error as { status?: unknown }).status === 413 || (error as { type?: unknown }).type === "entity.too.large");
-    const status = known ? error.status : tooLarge ? 413 : syntax ? 400 : 500;
-    const code = known ? error.code : tooLarge ? "request_too_large" : syntax ? "invalid_json" : "internal_error";
-    const retryAfterSeconds = known && typeof error.details?.retryAfterSeconds === "number"
-      ? error.details.retryAfterSeconds
-      : undefined;
-    if (status === 429 && Number.isSafeInteger(retryAfterSeconds) && (retryAfterSeconds as number) > 0) {
-      res.setHeader("Retry-After", String(retryAfterSeconds));
-    }
-    if (status >= 500) logger?.error?.("Web console request failed.", { error: errorMessage(error) });
-    res.status(status).json({
-      error: {
-        code,
-        message: known || syntax ? errorMessage(error) : "Internal server error.",
-        ...(known && error.details !== undefined ? { details: error.details } : {}),
-      },
-    });
-  });
+  app.use(createWebErrorMiddleware(logger, knownSecrets));
 
   const stop = (): Promise<void> => {
     stopPromise ??= (async () => {
@@ -1343,7 +1532,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       listenFailed: (reason) => new WebConsoleError("listen_failed", `Web console failed to listen: ${reason}`, 500),
       noAddress: () => new WebConsoleError("listen_failed", "Web console did not receive a TCP address.", 500),
     });
-    notificationIngress = await startWebNotificationIngress(service, logger);
+    notificationIngress = await startWebNotificationIngress(service, logger, options.env ?? process.env);
     const url = `http://${hostForUrl(host)}:${address.port}/`;
     return {
       url,
@@ -1517,8 +1706,8 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
   let handle;
   try {
     handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-  } catch (error) {
-    throw new WebConsoleError("attachment_integrity", `Attachment content is unavailable (${errorMessage(error)}).`, 409);
+  } catch {
+    throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
   }
   const info = await handle.stat();
   if (!info.isFile() || info.size !== attachment.sizeBytes) {

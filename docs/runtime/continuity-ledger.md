@@ -4,7 +4,14 @@ description: "Opt-in bounded boundary upkeep, derived evidence, source validatio
 ---
 
 The first ledger slice is **off by default**. Deterministic cold packs and retained
-`ConversationHistory` remain the normal path, with no extraction call.
+`History` remain the normal path, with no extraction call.
+
+Retained-history relevance discovery works with upkeep **on or off**; it does not
+purchase an extraction, infer correction authority, or replace summary retention.
+Its matched previews, consistent cursors, honest `scan_capacity` exhaustion and
+three-round two-record size/path envelope are documented in
+[bounded relevance discovery and recovery](/runtime/sessions-concurrency/#bounded-relevance-discovery-and-recovery).
+The ledger remains opt-in, with its existing source validation and budgets.
 
 ```json
 {
@@ -275,16 +282,28 @@ covers retained records, not derived entries.
 ### Owner evidence beside a ledger
 
 A shown ledger must not push out the newest owner evidence the no-ledger pack
-would carry, within the same 8,000-token pack and unchanged prefix rule. The renderer first
-runs the unchanged no-ledger selection over the same snapshot and history. The
+would carry, within the same 16,000-token pack ceiling and unchanged prefix rule. The renderer first
+runs the no-ledger selection over the same snapshot and history, including any
+eligible whole pinned summary before tools and owners. The
 owners it admits form the backbone, sorted by host ordinal then record id.
 With the ledger shown, selection (not layout) admits non-demoted backbone owners
 from both ends: oldest, newest, second oldest, second newest, and so on. Other
 owners follow oldest-first, and demoted owners stay last. The ledger's cost
 therefore falls on middle history; early rules and late corrections are kept.
-Tool reservation, effect-first ranking, `contentFreeRead`, demotion, section
-layout, rendered text formats and all bounds are unchanged. Packs without a
-shown ledger are byte-identical to the previous renderer.
+Ledger-prefix admission and its priority are unchanged. The complete eligible
+pinned summary takes first claim only on the headroom left after that prefix;
+it is laid out first, then owners and tools follow their existing layout. A
+summary that fits alone can therefore be omitted beside an admitted ledger.
+Whole-summary carriage includes JSON quotation expansion and prefix/marker costs
+within `min(16000, actual headroom)` estimated tokens. An overflow is counted and
+disclosed with content-free size/headroom estimates (degraded reason
+`summary_headroom` unless a snapshot, coverage or upkeep reason applies), never
+clipped or replaced with an older summary. Tool reservation uses 40% of the residual usable space;
+effect-first ranking, `contentFreeRead`, demotion and all bounds remain unchanged.
+Without an eligible summary, packs retain the previous fallback behavior.
+Per-message mode can pay the summary cost on each replayed turn; warm resumes
+add no second pack. Physical-bucket scoping still excludes yesterday's summary
+on daily rollover. Assistant commitments receive no dedicated evidence lane.
 
 This is a structural trade-off, not a guarantee: a middle owner instruction
 (for example a withdrawal pending confirmation) that the no-ledger pack shows can
@@ -542,7 +561,7 @@ once, separately from normal pending work. All metadata writes use the secure
 journal transaction and busy deadline. Close skips queued jobs and bounds the in-flight export wait to at
 most one second (less if the host's remaining close budget requires it), leaving
 durable work for recovery before releasing ownership.
-`RunHistory` inspection surfaces applicable degraded artifact warnings too.
+`History` inspection surfaces applicable degraded artifact warnings too.
 Artifact retention removes companions with their origin run; late exports never
 recreate pruned runs. Readers expose this as
 separate, explicitly non-aggregate `upkeepAccounting` evidence. Raw summary

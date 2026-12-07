@@ -28,6 +28,7 @@ export function buildAgentContext(input: BuildContextInput): BuiltAgentContext {
     throw new ContextValidationError('invalid_context_block', 'Context input must be an object.');
   }
 
+  if (Object.hasOwn(input, "defaultCore")) throw new TypeError("defaultCore was removed; History is the only history tool.");
   const usedDefaultCore = input.core === undefined;
   const core = normalizeContextBlock(input.core === undefined ? DEFAULT_SOUL_TEXT : input.core, 'core');
   const identity = normalizeContextBlock(input.identity, 'identity');

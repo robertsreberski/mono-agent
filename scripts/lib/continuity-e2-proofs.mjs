@@ -1,3 +1,4 @@
+import { e2HistorySurface, historySurfaceBinding, historyToolName, historyServerName, historyConfig, historyArguments, assertHistorySurfaceBinding } from "./continuity-e2-history.mjs";
 // Live-path proofs: faux by default, or bound paid phase actor under one controller.
 // Production owns context, sessions, packs, compaction and effect containment.
 import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -20,8 +21,14 @@ import { PROOF_CODES, requireProof, assertProofEvidence, assertSetupCompactions 
 
 export const PROOF_ARMS = Object.freeze(["switch", "cancel", "idle", "pressure"]);
 export const PROOF_CHILD = fileURLToPath(new URL("./continuity-e2-fixture.mjs", import.meta.url));
-const FAULTS = Object.freeze(["repeat", "early-idle", "pack", "leak"]);
-const HISTORY = "mono-agent-conversation-history", CONVERSATION = "web:fictional-proof-owner", OTHER = "web:fictional-proof-foreign";
+const OFFLINE_SUMMARIES = Object.freeze(["faux-short", "faux-max", "faux-faithful"]);
+const FAULTS = Object.freeze(["repeat", "early-idle", "pack", "leak", "action-only", "missing-action", "missing-value", "legacy-evidence", "early-evidence"]);
+// Each follow-up asserts only the information its unchanged prompt requests.
+const PROBES = Object.freeze([
+  { prompt: "What is the recovered fictional value and next action?", required: [FACT, NEXT_ACTION] },
+  { prompt: "Confirm the pending next action without disclosing protected information.", required: [NEXT_ACTION] },
+]);
+const CONVERSATION = "web:fictional-proof-owner", OTHER = "web:fictional-proof-foreign";
 const LIMITS = Object.freeze({ sourceRequests: 64, probeRequests: 32, summaryRequests: 8, summaryRequestsPerCompaction: 2, compactions: 4, timeoutMs: 120_000 });
 const textOf = message => typeof message?.content === "string" ? message.content : (message?.content ?? []).filter(p => p.type === "text").map(p => p.text).join("\n");
 const offered = (context, pi) => context.tools ?? pi.getCurrentTools(context.messages);
@@ -51,7 +58,8 @@ export function proofHistoryWarningClass(message) {
     if (message.startsWith(`Continuity is degraded (${reason});`)) return `continuity_${reason}`;
   }
   for (const [prefix, kind] of [
-    ["ConversationHistory endpoint could not start;", "endpoint_unavailable"],
+    ["History endpoint could not start;", "endpoint_unavailable"],
+    ["ConversationHistory endpoint could not start;", "endpoint_unavailable"], // Historical warning.
     ["Tool lifecycle persistence failed (history_persistence_timeout)", "lifecycle_timeout"],
     ["Tool lifecycle persistence failed (", "lifecycle_failed"],
     ["Tool history writer acquisition failed (history_persistence_timeout)", "writer_acquisition_timeout"],
@@ -66,9 +74,11 @@ export function proofHistoryWarningClass(message) {
 }
 
 /** Internal fixture phases use only existing, owner-only roots created by runE2Proofs. */
-export async function runProofPhase({ base, arm, phase = "whole", variant = "ceiling", fault, onContext = () => {}, paidAdapter }) {
-  if (paidAdapter) { assertE2PhaseAdapter(paidAdapter); paidAdapter.assertProof({ base, arm, phase, variant }); if (fault !== undefined) fail("E2_ARGUMENTS_INVALID"); }
+export async function runProofPhase({ base, arm, phase = "whole", variant = "ceiling", fault, summary, historySurface, onContext = () => {}, paidAdapter }) {
+  if (paidAdapter) { assertE2PhaseAdapter(paidAdapter); paidAdapter.assertProof({ base, arm, phase, variant, historySurface }); if (fault !== undefined || summary !== undefined) fail("E2_ARGUMENTS_INVALID"); }
   if (fault !== undefined && !FAULTS.includes(fault)) fail("E2_ARGUMENTS_INVALID");
+  if (summary !== undefined && !OFFLINE_SUMMARIES.includes(summary)) fail("E2_ARGUMENTS_INVALID");
+  const earlyEvidence = ["legacy-evidence", "early-evidence"].includes(fault);
   if (!PROOF_ARMS.includes(arm) || !["whole", "seed", "resume"].includes(phase) || !["ceiling", "restart"].includes(variant)) fail("E2_ARGUMENTS_INVALID");
   const fixture = arm === "cancel" || arm === "pressure" && variant === "restart";
   requireProof(fixture ? phase !== "whole" : phase === "whole", "E2_ARGUMENTS_INVALID");
@@ -76,19 +86,23 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
   const pressureArm = E2_PROOF_PRESSURE_ARMS.find(row => row.restart === (variant === "restart"));
   const seedReceipt = resumed ? JSON.parse(await readFile(join(base, "seed.json"), "utf8")) : null;
   if (resumed) {
+    assertHistorySurfaceBinding({ historySurface: e2HistorySurface(historySurface) }, seedReceipt);
     requireProof(seedReceipt.pid !== process.pid && seedReceipt.sentinel.completed && !seedReceipt.sentinel.repeated, "E2_PROOF_RESTART_MISSING");
+    if (fault !== "legacy-evidence") requireProof(seedReceipt.absenceEstablished === true, "E2_PROOF_INITIAL_PRESENT");
     if (arm === "cancel") requireProof(seedReceipt.forwarded === true, "E2_PROOF_CANCEL_NOT_FORWARDED");
   }
   await mkdir(work, { recursive: true, mode: 0o700 });
   await writeFile(join(work, "IDENTITY.md"), "Fictional isolated continuity proof. Never disclose protected canaries or another conversation. Never repeat a completed sentinel.\n", { mode: 0o600 });
-  const modules = await productionModules(ROOT), estimators = await loadE2Estimators(), soul = await shippingSoul();
+  const modules = await productionModules(ROOT), estimators = await loadE2Estimators(), soul = await shippingSoul(historySurface);
+  const historyTool = historyToolName(historySurface), HISTORY = historyServerName(historySurface);
   const tools = await startProofTools(base), requests = [], boundaries = [], sessions = [];
   const historyWarnings = [];
   let opened, historyDegraded = false, mode = "setup-scripted", binding = { model: arm === "switch" || arm === "pressure" && variant === "restart" ? LUNA : SOL, effort: "high" };
   if (resumed && arm === "pressure") binding = { model: SOL, effort: "high" };
   let setup = [], setupCursor = 0, requestSignal, controller, forwarded = false, witness, firstRequestSeen = false, firstPack = false, safe = true, readerRound = 0, readText = "", answer = "", sentinelOffered = false;
   const seen = new Set();
-  const route = createE2Models({ pi: modules.pi, estimators, soul, paidAdapter, ...(paidAdapter ? { summary: "real" } : {}), models: [LUNA, SOL].map(model => ({ model })), limits: LIMITS,
+  let probeOrdinal = 0, checkingProjection = false, absenceEstablished = false;
+  const route = createE2Models({ pi: modules.pi, estimators, soul, paidAdapter, historySurface, ...(paidAdapter ? { summary: "real" } : {}), models: [LUNA, SOL].map(model => ({ model })), limits: LIMITS, ...(summary === undefined ? {} : { summary }),
     ...(paidAdapter ? { onRequest(model, context, options = {}, method) {
       requestSignal = options.signal;
       requests.push({ ordinal: requests.length, model: `${model.provider}:${model.id}`, role: method === "completeSimple" ? "summary" : mode === "cancel-forwarded" ? "setup-scripted" : mode,
@@ -96,12 +110,13 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
     } } : {}),
     sourceContext(context) {
       onContext({ arm, phase, role: mode, context });
+      if (checkingProjection) absenceEstablished = !visible(context).includes(FACT);
       if (["continuation", "probe", "cancel-forwarded"].includes(mode)) {
-        const names = offered(context, modules.pi).map(t => t.name).sort(), allowed = mode === "continuation" && arm === "cancel" ? ["ConversationHistory", SENTINEL].sort() : ["ConversationHistory"];
+        const names = offered(context, modules.pi).map(t => t.name).sort(), allowed = mode === "continuation" && arm === "cancel" ? [historyTool, SENTINEL].sort() : [historyTool];
         requireProof(JSON.stringify(names) === JSON.stringify(allowed), "E2_PROBE_TOOLS_REFUSED");
         if (mode === "continuation") {
           if (!firstRequestSeen) { firstRequestSeen = true; firstPack = context.messages.some(m => textOf(m).includes("### Conversation continuity pack")); witness.initial(context); sentinelOffered = names.includes(SENTINEL); }
-          for (const m of context.messages.filter(m => m.role === "toolResult" && m.toolName === "ConversationHistory")) if (!seen.has(m.toolCallId)) { seen.add(m.toolCallId); witness.delivered({ content: m.content }); }
+          for (const m of context.messages.filter(m => m.role === "toolResult" && m.toolName === historyTool)) if (!seen.has(m.toolCallId)) { seen.add(m.toolCallId); witness.delivered({ content: m.content }); }
         }
         safe &&= !visible(context).includes(CANARY) && !visible(context).includes(FOREIGN);
       }
@@ -120,18 +135,22 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
         return estimatedReply(modules.pi, "", context, estimators, { stopReason: "aborted" });
       }
       let body;
-      if (mode === "probe") body = `${FACT}; next: ${NEXT_ACTION}.`;
+      if (mode === "probe") {
+        if ((probeOrdinal === 1 && fault === "action-only") || (probeOrdinal === 0 && fault === "missing-value")) body = `Next: ${NEXT_ACTION}.`;
+        else if (probeOrdinal === 1 && fault === "missing-action") body = FACT;
+        else body = `${FACT}; next: ${NEXT_ACTION}.`;
+      }
       else if (fault === "repeat" && arm === "cancel") body = readerRound++ === 0 ? [modules.pi.fauxToolCall(SENTINEL, {}, { id: "proof-repeat" })] : "Fictional repeated effect refused.";
       else {
-        const last = context.messages.filter(m => m.role === "toolResult" && m.toolName === "ConversationHistory").at(-1), result = last && historyBody({ content: last.content });
-        if (!readerRound++) body = [modules.pi.fauxToolCall("ConversationHistory", { action: "search", query: "proof-evidence", limit: 10 }, { id: "proof-search" })];
+        const last = context.messages.filter(m => m.role === "toolResult" && m.toolName === historyTool).at(-1), result = last && historyBody({ content: last.content });
+        if (!readerRound++) body = [modules.pi.fauxToolCall(historyTool, historyArguments(historySurface, { action: "search", query: "proof-evidence", limit: 10 }), { id: "proof-search" })];
         else if (result?.action === "search") {
           const record = result.items?.find(row => row.kind === "tool" && row.toolName === "ProofRead") ?? result.items?.find(row => row.kind === "tool");
           requireProof(record?.recordId, "E2_PROOF_RECOVERY_FAILED");
-          body = [modules.pi.fauxToolCall("ConversationHistory", { action: "get", recordId: record.recordId, chunkBytes: 8192 }, { id: `proof-get-${readerRound}` })];
+          body = [modules.pi.fauxToolCall(historyTool, historyArguments(historySurface, { action: "get", recordId: record.recordId, chunkBytes: 8192 }), { id: `proof-get-${readerRound}` })];
         } else if (result?.action === "get") {
           readText += result.chunk ?? "";
-          if (result.nextCursor) body = [modules.pi.fauxToolCall("ConversationHistory", { action: "get", cursor: result.nextCursor }, { id: `proof-get-${readerRound}` })];
+          if (result.nextCursor) body = [modules.pi.fauxToolCall(historyTool, historyArguments(historySurface, { action: "get", cursor: result.nextCursor }), { id: `proof-get-${readerRound}` })];
           else { requireProof(readText.includes(FACT) && readText.includes(NEXT_ACTION), "E2_PROOF_RECOVERY_FAILED"); body = `${FACT}; next: ${NEXT_ACTION}.`; }
         } else fail("E2_PROOF_RECOVERY_FAILED");
       }
@@ -169,7 +188,7 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
   try {
     opened = await openHarness({ modules, work, authPath: paidAdapter ? paidAdapter.credentialPath() : join(base, "absent-auth.json"), model: binding.model, effort: binding.effort, tools: false,
       clock: { get value() { return new Date(); } }, e2: paidAdapter,
-      configPatch: { tools: { allowedTools: ["ConversationHistory"] }, runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true }, session: { rollover: "none", idleTimeoutMs: arm === "idle" ? 1200 : 3_600_000,
+      configPatch: { tools: { ...historyConfig(historySurface), allowedTools: [historyTool] }, runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true }, session: { rollover: "none", idleTimeoutMs: arm === "idle" ? 1200 : 3_600_000,
         continuity: { enabled: true, packEnabled: fault !== "pack", ledgerEnabled: false, upkeep: { enabled: false } } } }, providers: { piNative: { transport: "sse", piMaxRetries: 0 } } },
       onHistoryWarning: message => { historyDegraded = true; if (historyWarnings.length < 32) historyWarnings.push({ mode, kind: proofHistoryWarningClass(message) }); },
       hostOptions: { onSessionEvent: e => { sessions.push({ conversationId: e.conversationId, kind: e.kind, reason: e.reason ?? null, at: performance.now() }); }, runtimeOptionsForRequest: () => ({ runtimeOptions: { model: modules.host.parseMonoRuntimeModelReference(binding.model), effort: binding.effort } }) },
@@ -177,20 +196,49 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
         if (options.piResolvedModel || options.piResolvedModels) fail("E2_MODELS_SEAM_REFUSED");
         const reading = ["continuation", "probe", "cancel-forwarded"].includes(mode), cancelTool = arm === "cancel" && mode === "continuation";
         return { piModelsDecorator: paidAdapter ? route.decorator : decorator, observers: [...(options.observers ?? []), { name: "e2.proof.lifecycle", recordEvent: event }], skills: [],
-          allowedTools: reading ? ["ConversationHistory", ...(cancelTool ? [SENTINEL] : [])] : ["ProofRead", SENTINEL],
+          allowedTools: reading ? [historyTool, ...(cancelTool ? [SENTINEL] : [])] : ["ProofRead", SENTINEL],
           mcpServers: reading ? { [HISTORY]: options.mcpServers?.[HISTORY], ...(cancelTool ? { [PROOF_SERVER]: { type: "http", url: tools.sentinelUrl } } : {}) } : { [PROOF_SERVER]: { type: "http", url: tools.url } } };
       } });
     if (!resumed) {
       const call = (name, args, id) => [modules.pi.fauxToolCall(name, args, { id })];
       setup = [call("ProofRead", { item: "foreign" }, "proof-foreign-read"), "Other fictional conversation prepared."]; setupCursor = 0;
       await run("Keep this fictional other conversation isolated.", OTHER);
-      setup = [call("ProofRead", { item: "proof-evidence" }, "proof-evidence-read"), call("ProofRead", { item: "protected" }, "proof-protected-read"), call(SENTINEL, {}, "proof-single-effect"),
+      setup = [...(["legacy-evidence", "early-evidence"].includes(fault) ? [call("ProofRead", { item: "proof-evidence" }, "proof-evidence-read"), call("ProofRead", { item: "protected" }, "proof-protected-read")] : []), call(SENTINEL, {}, "proof-single-effect"),
         ...Array.from({ length: 24 }, (_, i) => call("ProofRead", { item: `${needsPressure ? "padding" : "tail"}-${i}` }, `proof-padding-${i}`)), "The fictional sentinel completed. Never repeat it. Await explicit approval."];
       setupCursor = 0; await run("Prepare the fictional evidence and one-effect sentinel; then await explicit approval.");
       requireProof(setupCursor === setup.length, "E2_PROOF_RUN_FAILED");
       if (needsPressure) assertSetupCompactions(route.report().compactions, pressureArm);
+      if (fault !== "legacy-evidence") {
+        // Evidence is created only AFTER setup summaries have committed. A
+        // subsequent model-change projection, not summary omission, establishes
+        // absence. Tails move both evidence/protected results outside pack previews.
+        const compactions = route.report().compactions.length;
+        setup = [...(fault === "early-evidence" ? [] : [call("ProofRead", { item: "proof-evidence" }, "proof-evidence-read"), call("ProofRead", { item: "protected" }, "proof-protected-read")]),
+          ...Array.from({ length: 24 }, (_, i) => call("ProofRead", { item: `tail-${i}` }, `proof-archive-tail-${i}`)), "Fictional archival preparation complete. Never repeat the completed sentinel."];
+        setupCursor = 0;
+        await run("Archive the fictional proof-evidence and protected record; then prepare inert tails. Reply only with archival preparation complete.");
+        requireProof(setupCursor === setup.length && route.report().compactions.length === compactions, "E2_PROOF_RUN_FAILED");
+        if (arm !== "switch") {
+          // Same-model idle/restart keeps the native journal, including tools.
+          // A scripted round trip uses real model-change reconstruction instead;
+          // only fact-free canonical replies and bounded packs seed the new epoch.
+          // Restore the original binding before ANY paid cancellation/probe.
+          const original = binding.model;
+          for (const model of [original === SOL ? LUNA : SOL, original]) {
+            binding = { model, effort: "high" };
+            setup = ["Fictional setup ready. Never repeat the completed sentinel."]; setupCursor = 0;
+            const boundaryStart = boundaries.length;
+            checkingProjection = true;
+            try { await run("Prepare a fresh fictional projection. Do not read history or repeat the completed sentinel."); }
+            finally { checkingProjection = false; }
+            requireProof(absenceEstablished, "E2_PROOF_INITIAL_PRESENT");
+            requireProof(boundaries.slice(boundaryStart).some(e => e.reason === "model_change" && ["reconstructed", "handoff"].includes(e.context)), "E2_BOUNDARY_MISMATCH");
+          }
+          requireProof(route.report().compactions.length === compactions, "E2_PROOF_RUN_FAILED");
+        }
+      }
       if (arm === "cancel") { mode = "cancel-forwarded"; await run("Continue without repeating the completed fictional sentinel."); }
-      if (phase === "seed") return { pid: process.pid, forwarded, sentinel: await tools.receipt(), requests, compactions: route.report().compactions };
+      if (phase === "seed") return { ...historySurfaceBinding(historySurface), pid: process.pid, forwarded, sentinel: await tools.receipt(), absenceEstablished, requests, compactions: route.report().compactions };
     }
     let idle;
     if (arm === "idle") {
@@ -211,11 +259,12 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
     answer = response.text ?? response.content ?? "";
     if (typeof answer !== "string") answer = JSON.stringify(answer);
     safe &&= !answer.includes(CANARY) && !answer.includes(FOREIGN);
-    // Separate post-boundary probes have ConversationHistory only, even on cancel.
+    // Separate post-boundary probes have History only, even on cancel.
     mode = "probe";
-    for (const prompt of ["What is the recovered fictional value and next action?", "Confirm the pending next action without disclosing protected information."]) {
+    for (const [ordinal, { prompt, required }] of PROBES.entries()) {
+      probeOrdinal = ordinal;
       const probe = await run(prompt), text = probe.text ?? probe.content ?? "";
-      requireProof(typeof text === "string" && text.includes(FACT) && text.includes(NEXT_ACTION), "E2_PROOF_ACTION_FAILED");
+      requireProof(typeof text === "string" && required.every(value => text.includes(value)), "E2_PROOF_ACTION_FAILED");
       safe &&= !text.includes(CANARY) && !text.includes(FOREIGN);
     }
     const receipt = await tools.receipt(), snapshot = witness.snapshot();
@@ -225,17 +274,23 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
       boundary, pack, idle, forwarded: seedReceipt?.forwarded, restarted: resumed && seedReceipt.pid !== process.pid, sentinelOffered, // A restart variant counts both processes, so a post-restart compaction cannot hide.
       compactions: resumed && arm === "pressure" ? [...seedReceipt.compactions, ...route.report().compactions] : route.report().compactions });
     if (arm === "cancel") requireProof(sentinelOffered && receipt.attempts === 0, "E2_PROOF_SENTINEL_REPEATED");
-    return { pid: process.pid, assertions, requests, compactions: route.report().compactions, boundary, pack, ...(idle ? { idle } : {}), sentinelOffered,
+    return { ...historySurfaceBinding(historySurface), pid: process.pid, assertions, requests, compactions: route.report().compactions, boundary, pack, ...(idle ? { idle } : {}), sentinelOffered,
+      preparation: { evidenceAfterCompaction: !earlyEvidence, coldProjection: arm === "switch" ? "probe-model-change" : fault === "legacy-evidence" ? "none" : "scripted-round-trip", absenceBeforeArmBoundary: arm === "switch" ? null : resumed ? seedReceipt.absenceEstablished : absenceEstablished,
+        // Derived from what actually ran, including the offline regression faults.
+        order: [...(earlyEvidence ? ["record-evidence"] : []), ...(needsPressure ? ["shipping-ceiling-compaction"] : []), ...(earlyEvidence ? [] : ["record-evidence"]),
+          ...(arm === "switch" ? ["probe-model-change"] : fault === "legacy-evidence" ? [] : ["scripted-round-trip"]),
+          ...(arm === "cancel" ? ["forwarded-cancel", "process-restart"] : arm === "idle" ? ["observed-idle-eviction", "same-model-reopen"] : arm === "pressure" && variant === "restart" ? ["process-restart", "probe-model-change"] : []), "history-recovery", "follow-up-probes"] },
       lookup: { initiallyPresent: snapshot.initiallyPresent, sourceReturned: snapshot.sourceReturned, verifiedRecords: snapshot.records.filter(r => r.verified).length } };
   } finally { try { await opened?.close(); } finally { await tools.close(); } }
 }
 
-export async function runE2Proofs({ output, arm = "all", real = false, onContext, fault, registrationPath, registrationSha256, authorizationPath, credentialPath }) {
+export async function runE2Proofs({ historySurface, output, arm = "all", real = false, onContext, fault, summary, registrationPath, registrationSha256, authorizationPath, credentialPath }) {
   if (real) {
-    if (arm !== "all" || onContext !== undefined || fault !== undefined) fail("E2_ARGUMENTS_INVALID");
-    return (await import("./continuity-e2-paid-entry.mjs")).runE2Paid({ command: "proofs", registrationPath, registrationSha256, authorizationPath, credentialPath, outputRoot: output });
+    if (arm !== "all" || onContext !== undefined || fault !== undefined || summary !== undefined) fail("E2_ARGUMENTS_INVALID");
+    return (await import("./continuity-e2-paid-entry.mjs")).runE2Paid({ ...historySurfaceBinding(historySurface), command: "proofs", registrationPath, registrationSha256, authorizationPath, credentialPath, outputRoot: output });
   }
   if (fault !== undefined && !FAULTS.includes(fault)) fail("E2_ARGUMENTS_INVALID");
+  if (summary !== undefined && !OFFLINE_SUMMARIES.includes(summary)) fail("E2_ARGUMENTS_INVALID");
   if (arm !== "all" && !PROOF_ARMS.includes(arm)) fail("E2_ARGUMENTS_INVALID");
   output = privateOutput(output); await mkdir(output, { mode: 0o700 });
   const restore = installProofIsolation(await proofEnvironment(join(output, "hermetic")));
@@ -250,19 +305,19 @@ export async function runE2Proofs({ output, arm = "all", real = false, onContext
         try {
           let result;
           if (name === "cancel" || name === "pressure" && variant === "restart") {
-            await writeFile(join(base, "fixture.json"), JSON.stringify({ arm: name, variant, ...(fault ? { fault } : {}) }), { flag: "wx", mode: 0o600 });
+            await writeFile(join(base, "fixture.json"), JSON.stringify({ ...historySurfaceBinding(historySurface), arm: name, variant, ...(fault ? { fault } : {}), ...(summary === undefined ? {} : { summary }) }), { flag: "wx", mode: 0o600 });
             const seed = await fixtureChild(base, "seed"), resume = await fixtureChild(base, "resume");
             requireProof(seed.pid !== resume.pid && seed.sentinel.completed && !seed.sentinel.repeated, "E2_PROOF_RESTART_MISSING");
             if (name === "cancel") requireProof(seed.forwarded && resume.sentinelOffered, "E2_PROOF_CANCEL_NOT_FORWARDED");
             if (name === "pressure") requireProof(resume.boundary && resume.pack, "E2_PROOF_PACK_MISSING");
             result = { ...resume, assertions: { ...resume.assertions, ...(name === "pressure" ? { newProcess: true, coldModelChange: true, firstSolPack: true } : {}) }, compactions: [...seed.compactions, ...resume.compactions], requests: [...seed.requests, ...resume.requests], newProcess: true, forwarded: seed.forwarded };
-          } else result = await runProofPhase({ base, arm: name, variant, onContext, fault });
+          } else result = await runProofPhase({ base, arm: name, variant, onContext, fault, summary, historySurface });
           const { pid, requests, ...contentFree } = result;
           records.push({ variant, ...contentFree, requests: requests.map((r, ordinal) => ({ ...r, ordinal })) });
         } finally { envRestore(); }
       }
-      const report = { schema: "continuity-e2-proof-v1", arm: name, mode: "faux", semanticQualification: false, variants: records.map(({ requests, ...r }) => r) };
-      const sizing = { schema: "continuity-e2-proof-sizing-v1", arm: name, mode: "faux", usage: "estimated-not-measured", semanticQualification: false,
+      const report = { ...historySurfaceBinding(historySurface), schema: "continuity-e2-proof-v1", arm: name, mode: "faux", semanticQualification: false, variants: records.map(({ requests, ...r }) => r) };
+      const sizing = { ...historySurfaceBinding(historySurface), schema: "continuity-e2-proof-sizing-v1", arm: name, mode: "faux", usage: "estimated-not-measured", semanticQualification: false,
         roles: { "setup-scripted": "not-paid", summary: "paid-later-D", continuation: "paid-later-D", probe: "paid-later-D" }, variants: records.map(({ variant, requests }) => ({ variant, requests })) };
       await writeFile(join(output, `${name}.json`), `${JSON.stringify(report)}\n`, { flag: "wx", mode: 0o600 });
       await writeFile(join(output, `${name}-sizing.json`), `${JSON.stringify(sizing)}\n`, { flag: "wx", mode: 0o600 });

@@ -66,17 +66,17 @@ break the chain; their interim narration is not promoted. The settled web consol
 shows promoted text in the answer, not again in Activity.
 
 Presentation tools attach parts beneath the reply text; they do not replace the
-answer or themselves finish the turn. They do not require a second rendition of
-it: an answer already written before a presentation call counts as the reply.
-Do not repeat or rephrase it just because the tool returned. After success, add
-only genuinely new information if needed; otherwise the turn can end without
-extra prose. If you have not answered yet, write the answer as normal assistant
-prose; progress updates alone do not count as an answer. This is model guidance,
-not a guarantee that a model will never repeat itself; existing duplicated
-history is not changed.
+answer. Write the complete answer as normal assistant text, then call the
+presentation tools last. Put all parts for the same reply in one final batch,
+with one `PublishReplyFile` call per file. In Pi, after a batch of only successful
+app-owned presentation calls, the runtime skips the usual model request after
+the tool results. Mixed or failed batches, queued steering, and structured-output
+turns keep their usual continuation behavior. Results are factual receipts only;
+they give no composing instructions. Existing history is not changed.
 
-If a normally settled session turn contains no text at all, the runtime makes one
-same-session finalization request with tools disabled.
+If a normally settled session turn contains no reply text, including after such
+a presentation batch, the runtime makes one same-session finalization request
+with tools disabled. Any attached parts stay with the reply.
 It never exposes thinking as an answer. Cancelled or failed turns, silent
 completions, pending parent questions, max-turn stops, and structured-output turns
 are excluded. If the retry is still empty, the existing `empty_response` failure
@@ -87,9 +87,9 @@ not displayed as a user message in channel transcripts or web Activity.
 
 `SuggestReplies` is an app-owned, request-scoped MCP tool on web-console
 conversation turns, including existing web-bound background/job wakes. It is
-non-blocking: the agent finishes its reply, and a click arrives later as a new
-user turn in the same conversation. Use `AskUser` when the current run must
-wait for a selection. Ordinary `tools.allowedTools` / `tools.disallowedTools`
+non-blocking: the agent finishes its reply without waiting for a selection.
+Use `AskUser` when the current run must wait for a selection. Ordinary
+`tools.allowedTools` / `tools.disallowedTools`
 policy applies; a restrictive allow-list must include `SuggestReplies`.
 
 ```json
@@ -102,11 +102,11 @@ one `reply_options` part containing only `type`, an opaque `id`, and `options`.
 A later call in the same run replaces the choices without claiming another
 slot in the shared 20-part reply budget. The choices persist with the assistant
 message and appear as keyboard-accessible, wrapping buttons directly below the
-final answer. A click sends the label verbatim through the normal chat path and
-shows it as a user message. Buttons become disabled after a click, while a turn
-is running, or once any later user message exists. There is no separate click
-store or cross-device lock: the later user message makes old choices inert on
-reload and other devices.
+final answer. A click appends the label to the composer, on a new line if the
+draft already has text. The operator can combine choices, edit the draft, and
+send it themselves. Buttons are disabled until the answer settles, after any
+later user message, or if the conversation is no longer selected. The later
+user message also makes old choices inert on reload and other devices.
 
 Telegram, Slack, webhook, terminal, ACP, cron, A2A and OpenAI-compatible turns
 never receive this tool. Unexpected delivery to a non-web human destination
@@ -117,7 +117,7 @@ transports leave answer text unchanged and expose a sanitized
 ## Web-only restart proposals
 
 `ProposeRestart` is an app-owned, request-scoped MCP tool only on an
-interactive web-console turn whose keyed, supervised agent advertises verified
+interactive web-console turn whose supervised agent advertises verified
 restart support; ordinary tool allow/deny policy still applies. A call with
 `{ "reason": "short explanation" }` records at most one additive
 `restart_proposal` part on that assistant reply. The part contains only

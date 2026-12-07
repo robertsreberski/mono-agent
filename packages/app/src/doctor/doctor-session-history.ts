@@ -35,7 +35,7 @@ export async function sessionToolHistorySection(
       `Session tool history could not be inspected (${boundedInspectionErrorCode(error)}).`,
     ];
     if (!options.requestScopedToolSupported) {
-      details.push("unsupported_route: lifecycle records persist and cold-project, but this direct OpenCode/ACP route cannot expose SessionHistory.");
+      details.push("unsupported_route: lifecycle records persist and cold-project, but this direct OpenCode/ACP route cannot expose History (scope \"tools\").");
     }
     return { id: "session-tool-history", label: "Session tool history", status: "error", details };
   }
@@ -87,7 +87,7 @@ async function inspectSessionToolHistorySection(
   if (toolDirectoryInfo === undefined && ownerInfo === undefined) {
     details.push("Tool history: not created yet (0 bytes).");
     if (!options.requestScopedToolSupported) {
-      worsen("waiting", "unsupported_route: lifecycle records will persist and cold-project, but this direct OpenCode/ACP route cannot expose SessionHistory.");
+      worsen("waiting", "unsupported_route: lifecycle records will persist and cold-project, but this direct OpenCode/ACP route cannot expose History (scope \"tools\").");
     }
     return { id: "session-tool-history", label: "Session tool history", status, details };
   }
@@ -211,7 +211,7 @@ async function inspectSessionToolHistorySection(
     if (owner.live === false) worsen("waiting", "A dead recorded writer owner remains; the next writer will reap it before acquisition.");
   }
   if (!options.requestScopedToolSupported) {
-    worsen("waiting", "unsupported_route: lifecycle records persist and cold-project, but this direct OpenCode/ACP route cannot expose SessionHistory.");
+    worsen("waiting", "unsupported_route: lifecycle records persist and cold-project, but this direct OpenCode/ACP route cannot expose History (scope \"tools\").");
   }
   return { id: "session-tool-history", label: "Session tool history", status, details };
 }

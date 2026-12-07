@@ -51,6 +51,11 @@ Guided macOS setup materializes the exact already-resolved CLI dependency closur
 
 A complete source digest plus a relative path/type/mode/content-hash manifest is bound to the runtime marker and rechecked before reuse. Dependency or selected-plugin drift therefore prevents a stale managed closure from being treated as current.
 
+Each copied package has a relative self-link in its `node_modules` unless an
+explicit same-name dependency occupies that slot. This preserves bare-name
+imports from unnamed nested package scopes. Integrity manifests record these
+links without following directory cycles; source capture excludes `node_modules`.
+
 ### Publication barrier and active SRT closure
 
 The controller keeps the current healthy LaunchAgent loaded while a replacement
@@ -253,7 +258,7 @@ Exact background file bytes are committed with a per-config 256-bit HMAC key sto
 | Topic | Canonical page |
 | --- | --- |
 | Install choices and source builds | [Install & Prerequisites](/getting-started/install/) |
-| Complete first-agent workflow | [Your First Agent](/getting-started/quickstart/) |
+| Complete first-agent workflow | [Tutorial: your first agent](/getting-started/tutorial/) and the [setup reference](/getting-started/quickstart/) |
 | Dotenv precedence and secret fields | [Environment Variables](/config/env-vars/) |
 | Agent-folder ownership and generated paths | [Folder Layout](/config/folder-layout/) |
 | Exact command, readiness, and recovery behavior | [CLI Reference](/observability/cli-reference/) |
