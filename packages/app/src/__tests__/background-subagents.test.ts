@@ -22,7 +22,7 @@ import { acquireSqliteLease } from "../durable-state/sqlite-lease.js";
 import { writeJsonAtomic } from "../durable-state/private-files.js";
 import { createSubagentInstanceRegistry, subagentConversationRoot } from "../subagents/subagent-instances.js";
 import { openProcessJobsService, type ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
-import { PROCESS_JOBS_DEFAULTS } from "../process-jobs/process-jobs-config.js";
+import { loadProcessJobsSettings, PROCESS_JOBS_DEFAULTS, type ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
 import { isTerminalProcessJobState, openProcessJobStore, PROCESS_JOB_TRANSACTION_FILE } from "../process-jobs/process-jobs-store.js";
 import { hasSubagentObligation } from "../subagents/subagent-execution-ownership.js";
 import { launchInternalProcessJob } from "../process-jobs/process-jobs-internal.js";
@@ -47,13 +47,14 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
-async function fixture(overrides = {}, retireSession: (id: string, root: string) => Promise<unknown> = async () => undefined, surfaceUpdate?: (job: ProcessJobProjection) => Promise<void>, realOwner = false) {
+async function fixture(overrides: Partial<ProcessJobsSettings> | ((root: string) => Promise<ProcessJobsSettings>) = {}, retireSession: (id: string, root: string) => Promise<unknown> = async () => undefined, surfaceUpdate?: (job: ProcessJobProjection) => Promise<void>, realOwner = false) {
   const root = await mkdtemp(resolve(process.cwd(), "node_modules/.background-subagents-")); roots.push(root);
   const wake = vi.fn(async (_input: unknown) => ({ delivered: true as const }));
   const signalProcess = vi.fn();
   const store = await openProcessJobStore(root, resolve(root, "jobs"));
   const options = { cwd: root, workspace: root, store,
-    settings: { ...PROCESS_JOBS_DEFAULTS, configured: true, enabled: true, stateDir: resolve(root, "jobs"), ...overrides },
+    settings: typeof overrides === "function" ? await overrides(root)
+      : { ...PROCESS_JOBS_DEFAULTS, configured: true, enabled: true, stateDir: resolve(root, "jobs"), ...overrides },
     ...(surfaceUpdate ? { surfaceUpdate } : {}),
     registration: {} as never, attestRegistration: async () => ({} as never), wake, signalProcess,
     ...(realOwner ? {} : { acquireLock: async () => ({ release: async () => undefined }) as never }) };
@@ -149,6 +150,11 @@ async function managedFixture(retireSession: (id: string, root: string) => Promi
   // Synthetic settings: maxQueued:0 cannot be compiled from user configuration.
   // These ownership tests use it to force an immediate rejection boundary.
   const f = await fixture({ maxConcurrent: 1, maxQueued: 0, ...overrides }, retireSession, surfaceUpdate, realOwner);
+  return await bindManagedFixture(f, retireSession, writeRegistry);
+}
+
+async function bindManagedFixture(f: Awaited<ReturnType<typeof fixture>>,
+  retireSession: (id: string, root: string) => Promise<unknown> = async () => {}, writeRegistry?: typeof writeJsonAtomic) {
   const registry = createSubagentInstanceRegistry({ root: resolve(f.root, "children"), retireSession, ...(writeRegistry ? { writeRegistry } : {}),
     ...createSubagentRecoveryAccess({ service: f.service, privateRoots: async () => [resolve(f.root, "jobs"), resolve(f.root, "children")],
       hostAccess: () => ({ workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) }) }),
@@ -3062,6 +3068,36 @@ it("does not append private progress or the UI answer to the internal stdout lan
       return { status: "ok", output, answer: "Separate UI report" };
     } }, 1_000, 8_000);
   expect(await launched.completion).toMatchObject({ stdout: output, answer: "Separate UI report" });
+});
+
+it.each([
+  { policy: "omitted cap", cap: undefined, expected: 14_415_000 },
+  { policy: "explicit 30-minute cap", cap: 1_800_000, expected: 1_800_000 },
+  { policy: "explicit lower cap", cap: 90_000, expected: 90_000 },
+])("admits detached native starts and continuations with an $policy", async ({ cap, expected }) => {
+  const f = await bindManagedFixture(await fixture(async (cwd) => {
+    const configPath = resolve(cwd, "mono-agent.config.json");
+    await writeFile(configPath, JSON.stringify({ processJobs: { enabled: true, stateDir: "jobs", maxRuntimeMs: cap } }));
+    return await loadProcessJobsSettings({ cwd, configPath });
+  }));
+  const run = vi.fn(async (request: any) => ({ text: "done", subagentContinuity: { turnToken: request.turnToken, state: "retained" } }));
+  const { agent, send } = tools(f, run);
+
+  const first = await agent.execute("start", { persist: true, background: true, id: "helper", prompt: "Start work" });
+  const started = await done(f.service, first.details.jobId);
+  const second = await send.execute("resume", { id: "helper", background: true, message: "Continue work" });
+  const resumed = await done(f.service, second.details.jobId);
+
+  expect(started).toMatchObject({ tool: "Agent", state: "succeeded", limits: { maxRuntimeMs: expected } });
+  expect(resumed).toMatchObject({ tool: "AgentManage", state: "succeeded", limits: { maxRuntimeMs: expected } });
+  expect(run).toHaveBeenCalledTimes(2);
+  for (const [index, job] of [started, resumed].entries()) {
+    const record = (await f.store.get(job.jobId))!;
+    const deadlineAt = Date.parse(record.startedAt!) + expected;
+    expect(Date.parse(record.runtimeDeadlineAt!)).toBe(deadlineAt);
+    expect(run.mock.calls[index]![0]).toMatchObject({ detached: true, deadlineAt });
+  }
+  expect(run.mock.calls[1]![0].instance.sessionId).toBe(run.mock.calls[0]![0].instance.sessionId);
 });
 
 it("propagates job deadlines for detached children and timer deadlines for foreground children", async () => {

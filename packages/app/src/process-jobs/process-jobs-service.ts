@@ -39,7 +39,7 @@ import {
 import type { ProcessJobProcessHandle, ProcessJobProcessResult, ProcessJobsController, ProcessJobStartRequest, ProcessJobStartResult } from "@mono-agent/turn/host/types";
 
 import type { NotifyDeliveryResult } from "../channels/types.js";
-import { type ProcessJobsSettings } from "./process-jobs-config.js";
+import { PROCESS_JOBS_CAPS, type ProcessJobsSettings } from "./process-jobs-config.js";
 import { ProcessJobOutputTail } from "./process-job-output-tail.js";
 import { offerClaimedProcessJobLiveInput, recordProcessJobWakeAdmission, revokeProcessJobWakeAdmission } from "./process-jobs-context.js";
 import { acquireOwnerPrivateLock, legacyLockHolderMessage, type LegacyLockHolder, type OwnerPrivateLock } from "../durable-state/owner-private-lock.js";
@@ -1379,7 +1379,13 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         this.assertLiveSnapshotAdmissionCapacity();
         const artifacts = await this.storeEnsureArtifacts(jobId);
         const admittedAt = this.now();
-        const maxRuntimeMs = Math.min(this.settings.maxRuntimeMs, request.timeoutMs ?? this.settings.maxRuntimeMs);
+        // Native children request their turn budget plus settlement. The ordinary
+        // job default is not an operator cap, but an explicitly configured value
+        // (even 30 min) still caps every job. PeerAgent keeps the ordinary limit.
+        const runtimeCap = this.settings.nativeSubagentRuntimeFromRequest
+          && isInternal(request) && (request.tool === "Agent" || request.tool === "AgentManage")
+          ? PROCESS_JOBS_CAPS.maxRuntimeMs : this.settings.maxRuntimeMs;
+        const maxRuntimeMs = Math.min(runtimeCap, request.timeoutMs ?? this.settings.maxRuntimeMs);
         const previewChars = Math.min(this.settings.previewChars, request.maxOutputChars ?? this.settings.previewChars);
         const summary = processJobSummary(
           request,

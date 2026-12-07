@@ -1377,7 +1377,9 @@ Hosts may inject a conversation-scoped `subagents.instances` facade to enable
 `Agent({persist: true, id?})` and `AgentManage({id, message?, close?, stop?})`. Continuations
 retain the child’s selected profile and use `sessionId`, `sessionsRoot`, and
 `sessionKeepAlive` for true durable resume. Both tools share caps and deny child
-recursion. A persistent child's host injects `askParentController.submit(question)`
+recursion. Each child turn has a four-hour default budget, overridden by the
+profile timeout or, if absent, the global subagent timeout. Parent cancellation
+or the detached job's remaining runtime and settlement reserve can cut it short. A persistent child's host injects `askParentController.submit(question)`
 to publish a bounded question durably before `AskParent` returns `terminate: true`.
 The enclosing result carries `subagentQuestion`, surfaced by Agent/AgentManage as
 successful `awaiting_reply` with structured question/options. AgentManage replies
