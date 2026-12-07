@@ -763,6 +763,7 @@ PiBuiltinModelSnapshot
 PiBuiltinProviderSnapshot
 PiOAuthCredentialsSnapshot
 PiOAuthLoginCallbacks
+PiOAuthManualCodePrompt
 PiProviderAuthCheck
 PiProviderAuthDescription
 PiProviderAuthInteraction
