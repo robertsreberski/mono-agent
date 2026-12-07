@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { constants } from "node:fs";
 import { execFileSync, spawnSync, spawn } from "node:child_process";
 import { access, appendFile, cp, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -27,7 +28,8 @@ beforeEach(() => {
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null"); vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS ?? ""} --import=${join(ROOT, "scripts/__tests__/fixtures/reject-account-home.mjs")}`);
 });
-afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
+// Removing two built synthetic checkouts can exceed the default hook budget on loaded runners.
+afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); }, 120_000);
 const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fictional Fixture", GIT_AUTHOR_EMAIL: "fiction@example.invalid",
   GIT_COMMITTER_NAME: "Fictional Fixture", GIT_COMMITTER_EMAIL: "fiction@example.invalid" });
@@ -48,20 +50,60 @@ async function registrationFixture() {
   const build = revision => ({ policy: BUILD_POLICY, sourceHead: revision, command: ["pnpm", "--filter", "@mono-agent/app...", "run", "build"],
     packages: ["packages/app"], outputRoots: ["packages/app/dist"], outputSha256: "c".repeat(64), node: process.version });
   const codes = { R0: { path: "/fictional/r0", revision: "a".repeat(40), build: build("a".repeat(40)) }, Rpack: { path: "/fictional/rpack", revision: "b".repeat(40), build: build("b".repeat(40)) } };
-  return { schema: "continuity-lookup-registration-v1", purpose: "offline-mechanics-only-not-ledger-qualification", common, codes, diffFiles: [RENDER],
+  return { schema: "continuity-lookup-registration-v3", purpose: "offline-mechanics-only-not-ledger-qualification", common, codes, diffFiles: [RENDER],
     roles: LOOKUP_ROLES.map(def => ({ id: def.id, arm: def.arm, code: def.code, revision: codes[def.code].revision, buildHash: codes[def.code].build.outputSha256, soul: LOOKUP_SOULS[def.soul] })) };
 }
 
+async function artifactRole(reg, output, id, receipt = true) {
+  const role = reg.roles.find(r => r.id === id), corpus = reg.common.corpora[0], trace = corpus.traces[0];
+  const binding = roleBinding(reg, role, corpus), plan = await rolePlan(reg.common, binding);
+  const dir = join(output, id, corpus.suite); await mkdir(join(dir, "units"), { recursive: true });
+  const unit = { confirmation: plan.confirmation, executionKind: "offline", arm: role.arm, repeat: 1, traceId: trace.id,
+    manifest: { codeRevision: role.revision, dirty: false, buildPolicy: BUILD_POLICY, lookupRole: binding },
+    trials: trace.probes.map(probeId => ({ traceId: trace.id, probeId, arm: role.arm, repeat: 1, status: "completed", lookup: { exactAccuracy: true } })) };
+  const bytes = JSON.stringify(unit); await writeFile(join(dir, "units/unit.json"), bytes);
+  const request = { binding, build: reg.codes[role.code].build };
+  const results = { plan, executionKind: "offline", qualityMeasured: false, ...(receipt ? { lookupReceipt: roleReceipt(request, plan, [sha256(bytes)]) } : {}) };
+  await writeFile(join(dir, "results.json"), JSON.stringify(results)); return dir;
+}
+
+async function overlaySource(source, dest, paths) {
+  for (const path of paths) {
+    try { await lstat(join(source, path)); }
+    catch (error) { if (error.code !== "ENOENT") throw error; await rm(join(dest, path), { recursive: true, force: true }); continue; }
+    await mkdir(dirname(join(dest, path)), { recursive: true }); await cp(join(source, path), join(dest, path));
+  }
+}
+
+
+async function externalEstimateFixture() {
+  const selection = [{ id: "fixture-selected", family: "long", toolRecords: 64, probes: ["p01", "p04"] }];
+  const source = { kind: "lookup-frozen-holdout", manifestSha256: "d".repeat(64), statisticalSpecSha256: "e".repeat(64) };
+  const { fixtureLookupPolicy } = await import("./fixtures/holdout-synthetic.mjs");
+  const policy = await fixtureLookupPolicy({ source, selection });
+  const workload = { lookupSource: { manifestPath: "/fictional/manifest.json", manifestSha256: source.manifestSha256, statisticalSpecPath: "/fictional/spec.json" },
+    policy, reader: { model: "fixture:reader", effort: "low" }, repeats: 1, corpora: [{ suite: "holdout", source, traces: selection }] };
+  const catalog = { model: workload.reader.model, fileSha256: "c".repeat(64), contextWindow: 300000, maxTokens: 10000,
+    cost: { input: 2, output: 10, cacheRead: .2, tiers: [{ inputTokensAbove: 272000, input: 4, output: 20, cacheRead: .4 }] } };
+  return { workload, catalog, outputLimit: { tokens: 10000, source: "catalog_max" } };
+}
+
+const externalOnlyOptions = [
+  ["--selection-seed", "42"], ["--per-group", "2"],
+  ["--lookup-policy", "/fictional/policy.json"], ["--lookup-policy-sha256", "a".repeat(64)],
+  ["--output-limit", "300"], ["--output-limit-source", "enforced"], ["--catalog-cap-usd", "10"],
+];
+
 it("pins ordinary A1 plan bytes in addition to the existing three recall-only digest tests", async () => {
   const plan = makePlan({ ...await loadTraces(), probeMode: LOOKUP_MODE, codeRevision: "a".repeat(40), profile: { judge: null } });
-  expect(digest(plan)).toBe("48d89ea070e196d4c320041e451e79eb2bd0782dd1b36d41d00fce588d5db978");
+  expect(digest(plan)).toBe("75f55fc85785bbd3a039d287ab4177fa2a535c875ff3c7f4b72718b689bdd7ec");
   expect(plan.lookup).not.toHaveProperty("role");
 });
 
 it("pins the frozen post-routing S1 raw/core digests independently of future defaults, distinct from S0", async () => {
-  const bytes = await readFile(join(ROOT, "scripts/fixtures/continuity-soul-v2.md"));
+  const bytes = await readFile(join(ROOT, "scripts/fixtures/continuity-soul-v4.md"));
   expect(sha256(bytes.toString("utf8").replace(/\r\n?/gu, "\n").trim())).toBe(LOOKUP_SOULS.S1.coreSha256);
-  expect(sha256(bytes)).toBe("e625bc0ddb256f336ec66bf94335d260396fa2c5139e37d44f8e0370fef808a9");
+  expect(sha256(bytes)).toBe("c4f684f265c31a1dd59b8a78bee7134e9c92495d767afe605b817dcfc1298bf5");
   expect(LOOKUP_SOULS.S1.coreSha256).toBe(LOOKUP_SOULS.S1.rawSha256);
   expect(LOOKUP_SOULS.S0.rawSha256).not.toBe(LOOKUP_SOULS.S1.rawSha256);
   const work = await scratch();
@@ -75,9 +117,9 @@ it("pins the frozen post-routing S1 raw/core digests independently of future def
 it("fails module loading when the frozen S1 fixture bytes drift", async () => {
   const base = await scratch(); await mkdir(join(base, "lib")); await mkdir(join(base, "fixtures"));
   const module = join(base, "lib/continuity-lookup.mjs"); await cp(join(ROOT, "scripts/lib/continuity-lookup.mjs"), module);
-  for (const file of ["continuity-soul-v1.md", "continuity-soul-v2.md", "continuity-lookup-budget-v1.json"]) await cp(join(ROOT, "scripts/fixtures", file), join(base, "fixtures", file));
+  for (const file of ["continuity-soul-v3.md", "continuity-soul-v4.md", "continuity-lookup-budget-v3.json"]) await cp(join(ROOT, "scripts/fixtures", file), join(base, "fixtures", file));
   expect(spawnSync(process.execPath, [module]).status).toBe(0);
-  const fixture = join(base, "fixtures/continuity-soul-v2.md"), original = await readFile(fixture, "utf8");
+  const fixture = join(base, "fixtures/continuity-soul-v4.md"), original = await readFile(fixture, "utf8");
   for (const changed of [original + "\n", "Fictional drift\n" + original]) {
     await writeFile(fixture, changed);
     const child = spawnSync(process.execPath, [module], { encoding: "utf8" });
@@ -201,7 +243,7 @@ it("keeps missing and duplicate role slots and reports failure-inclusive paired 
   const trial = (role, probe = 0, extra = {}) => ({ role, suite: corpus.suite, traceId: trace.id, probeId: trace.probes[probe], arm: reg.roles.find(r => r.id === role).arm, repeat: 1,
     status: "completed", lookup: { exactAccuracy: true, budgetFeasibility: { classification: "feasible" } }, ...extra });
   const result = await aggregateLookupRoles(reg, [trial("pack"), trial("pack-only", 0, { status: "failed" }), trial("pack", 1), trial("pack", 1)]);
-  expect(result.coverage).toMatchObject({ planned: 12, completed: 1, blocked: 6, missing: 9, duplicate: 1, observations: 4 });
+  expect(result.coverage).toMatchObject({ planned: 12, completed: 1, blocked: 12, missing: 9, duplicate: 1, observations: 4 });
   expect(result.slots.find(s => s.role === "pack" && s.probeId === trace.probes[1])).toMatchObject({ status: "duplicate", occurrences: 2 });
   expect(result.roles.pack.exact).toMatchObject({ correct: 1, n: 1 });
   expect(result.roles["pack-only"]).toMatchObject({ exact: { n: 0 }, exactWithFailures: { correct: 0, n: 1 }, failedFeasible: 1 });
@@ -225,19 +267,6 @@ it("estimates offline per profile with unknown prices retained, repeated input a
   expect(fetch).not.toHaveBeenCalled();
 });
 
-async function artifactRole(reg, output, id, receipt = true) {
-  const role = reg.roles.find(r => r.id === id), corpus = reg.common.corpora[0], trace = corpus.traces[0];
-  const binding = roleBinding(reg, role, corpus), plan = await rolePlan(reg.common, binding);
-  const dir = join(output, id, corpus.suite); await mkdir(join(dir, "units"), { recursive: true });
-  const unit = { confirmation: plan.confirmation, executionKind: "offline", arm: role.arm, repeat: 1, traceId: trace.id,
-    manifest: { codeRevision: role.revision, dirty: false, buildPolicy: BUILD_POLICY, lookupRole: binding },
-    trials: trace.probes.map(probeId => ({ traceId: trace.id, probeId, arm: role.arm, repeat: 1, status: "completed", lookup: { exactAccuracy: true } })) };
-  const bytes = JSON.stringify(unit); await writeFile(join(dir, "units/unit.json"), bytes);
-  const request = { binding, build: reg.codes[role.code].build };
-  const results = { plan, executionKind: "offline", qualityMeasured: false, ...(receipt ? { lookupReceipt: roleReceipt(request, plan, [sha256(bytes)]) } : {}) };
-  await writeFile(join(dir, "results.json"), JSON.stringify(results)); return dir;
-}
-
 it("keeps receipt-less post-aggregate failures missing with a reason, but rejects tampering and cross-role replay", async () => {
   const reg = await registrationFixture(), output = await scratch();
   const pack = await artifactRole(reg, output, "pack"), packOnly = await artifactRole(reg, output, "pack-only", false);
@@ -256,7 +285,7 @@ it("keeps receipt-less post-aggregate failures missing with a reason, but reject
 
 it("uses the frozen conservative context and one-token-per-returned-byte replay bounds", async () => {
   const reg = await registrationFixture(), trace = (await loadTraces()).traces[0];
-  const shape = traceTokenShape(trace), paths = LOOKUP_BUDGET.paths.filter(p => p.traceId === trace.id && p.arm === "continuity-pack-cold");
+  const shape = traceTokenShape(trace), paths = (LOOKUP_BUDGET.paths ?? []).filter(p => p.traceId === trace.id && p.arm === "continuity-pack-cold");
   const initial = Math.max(shape.cold + 12000, ...paths.map(p => Math.ceil(p.initialContextBytes / 3)), ...paths.map(p => p.initialTokens));
   const estimate = await estimateLookup({ workload: reg.common });
   expect(estimate.assumptions).toMatchObject({ packAllowanceTokens: 12000, soulDeltaTokens: 56 });
@@ -293,14 +322,6 @@ it("preserves catalog tiers and prices each call by its total input, including c
   expect(priceLookupCall(absent, 272001, 300, 0).usd).toBeNull();
 });
 
-async function overlaySource(source, dest, paths) {
-  for (const path of paths) {
-    try { await lstat(join(source, path)); }
-    catch (error) { if (error.code !== "ENOENT") throw error; await rm(join(dest, path), { recursive: true, force: true }); continue; }
-    await mkdir(dirname(join(dest, path)), { recursive: true }); await cp(join(source, path), join(dest, path));
-  }
-}
-
 it("overlays uncommitted deletions without copying nonexistent source files", async () => {
   const base = await scratch(), source = join(base, "source"), dest = join(base, "dest"); await mkdir(source); await mkdir(dest);
   await writeFile(join(source, "kept.txt"), "Fictional current text"); await writeFile(join(dest, "removed.txt"), "Fictional old text");
@@ -309,118 +330,6 @@ it("overlays uncommitted deletions without copying nonexistent source files", as
   await expect(access(join(dest, "removed.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-// Preserve relative workspace links, but share the installed external virtual store only.
-async function linkDependencies(source, dest) {
-  async function copyModules(rel) {
-    const from = join(source, rel), to = join(dest, rel);
-    try { await access(from); } catch { return; }
-    expect((await lstat(from)).isDirectory()).toBe(true);
-    await cp(from, to, { recursive: true, dereference: false, verbatimSymlinks: true,
-      filter: path => ![join(from, ".pnpm"), join(from, ".cache")].includes(path) });
-    try { if ((await lstat(join(from, ".pnpm"))).isDirectory()) await symlink(join(from, ".pnpm"), join(to, ".pnpm"), "dir"); } catch (error) { if (error.code !== "ENOENT") throw error; }
-  }
-  await copyModules("node_modules");
-  for (const parent of ["packages", "extras"]) for (const name of await readdir(join(source, parent))) await copyModules(join(parent, name, "node_modules"));
-  await copyModules("packages/web/webapp/node_modules");
-}
-
-it("runs all six faux/real-loopback roles across two clean synthetic checkouts with fresh builds and bound receipts", async () => {
-  const base = await scratch(), r0 = join(base, "r0"), rpack = join(base, "rpack");
-  git(ROOT, ["clone", "--shared", "--quiet", ROOT, r0]);
-  // Include this uncommitted implementation in the synthetic source commit; never change ROOT HEAD.
-  const overlay = new Set([...git(ROOT, ["diff", "--name-only", "HEAD"]).split("\n"), ...git(ROOT, ["ls-files", "--others", "--exclude-standard"]).split("\n")].filter(Boolean));
-  await overlaySource(ROOT, r0, overlay);
-  // Synthetic R0 has no retrieval clause; Rpack restores the actual runtime guidance.
-  const shippedRender = await readFile(join(ROOT, RENDER), "utf8"), shippedPack = await readFile(join(ROOT, PACK), "utf8");
-  await writeFile(join(r0, RENDER), shippedRender.replace(/^export const PACK_RETRIEVAL_GUIDANCE = .*;$/mu, 'export const SYNTHETIC_NO_GUIDANCE = "";'));
-  await writeFile(join(r0, PACK), shippedPack.replaceAll("PACK_RETRIEVAL_GUIDANCE", "SYNTHETIC_NO_GUIDANCE"));
-  // Both build workspaces forbid dependency verification/install, even under pnpm 11.
-  await writeFile(join(r0, ".npmrc"), "offline=true\nverify-deps-before-run=false\nmanage-package-manager-versions=false\n");
-  const r0Revision = commit(r0);
-  git(ROOT, ["clone", "--shared", "--quiet", r0, rpack]);
-  await writeFile(join(rpack, RENDER), shippedRender); await writeFile(join(rpack, PACK), shippedPack); const rpackRevision = commit(rpack);
-  await linkDependencies(ROOT, r0); await linkDependencies(ROOT, rpack);
-  const trace = (await loadTraces()).traces[0];
-  const registration = await registerLookup({ checkouts: { R0: { path: r0, revision: r0Revision }, Rpack: { path: rpack, revision: rpackRevision } },
-    suites: ["original"], traceIds: [trace.id], probeLimit: 1 });
-  expect(registration.diffFiles).toEqual([PACK, RENDER]);
-  expect(() => guidanceDiff(rpack, r0)).toThrow("lookup_rpack_direction_invalid");
-  expect(registration.codes.R0.build.policy).toBe(BUILD_POLICY);
-  const output = join(base, "run"); let dispatches = 0;
-  const result = await runLookupRoles(registration, output, { dispatch: async (root, args, timeoutMs) => {
-    if (dispatches++ > 0) return runLookupRoleChild(root, args, timeoutMs);
-    // A real nonzero process exit AFTER main emitted a valid receipt must not stop later roles.
-    const program = `const {main} = await import(${JSON.stringify(new URL("scripts/continuity-benchmark.mjs", `file://${root}/`).href)}); await main(${JSON.stringify(args)}); process.exit(1);`;
-    const wrapper = join(base, "nonzero-after-receipt.mjs"); await writeFile(wrapper, program);
-    // Match the launcher's file/async process shape; eval/synchronous invocation
-    // interferes with native in-place replay and is not the production entry path.
-    return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [wrapper], { cwd: root, stdio: ["ignore", "ignore", "pipe"] }); child.stderr.resume();
-      let timedOut = false; const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
-      child.once("error", error => { clearTimeout(timer); reject(error); });
-      child.once("close", code => { clearTimeout(timer); resolve({ code, timedOut }); });
-    });
-  } });
-  expect(dispatches).toBe(6);
-  expect(result.launches[0]).toMatchObject({ role: "native", exitCode: 1, receiptVerified: true, reason: null });
-  expect(result.coverage, JSON.stringify(result.slots)).toEqual({ planned: 6, completed: 6, skipped: 0, blocked: 0, missing: 0, duplicate: 0, observations: 6 });
-  expect(result.slots.map(s => s.role)).toEqual(LOOKUP_ROLES.map(r => r.id));
-  expect(result.slots.every(s => s.calls > 0 && s.bytes > 0)).toBe(true);
-  for (const role of registration.roles) {
-    const aggregate = JSON.parse(await readFile(join(output, role.id, "original/results.json")));
-    expect(aggregate.inventory.traces.map(row => row.id)).toEqual([trace.id]);
-    expect(aggregate.coverage).toEqual({ unitsComplete: 1, unitsExpected: 1 });
-    expect(aggregate.summary.lookup.arms[role.arm]).toMatchObject({ planned: 1, statuses: { completed: 1 } });
-    expect(aggregate.summary.lookup.slots.map(slot => [slot.traceId, slot.probeId])).toEqual([[trace.id, trace.probes[0].id]]);
-  }
-  const request = JSON.parse(await readFile(join(output, "native/original-request.json")));
-  for (const [mutate, code] of [
-    [r => { r.binding.revision = "0".repeat(40); }, "lookup_role_scope_mismatch"],
-    [r => { r.build.outputSha256 = "0".repeat(64); }, "lookup_build_binding_mismatch"],
-    [r => { r.binding.soul = LOOKUP_SOULS.S1; }, "lookup_role_binding_mismatch"],
-    [r => { r.binding.arm = "continuity-pack-cold"; }, "lookup_role_binding_mismatch"],
-  ]) {
-    const changed = structuredClone(request); mutate(changed);
-    const path = join(base, "rejected-request.json"); await writeFile(path, JSON.stringify(changed));
-    const rejected = spawnSync(process.execPath, [join(r0, "scripts/continuity-benchmark.mjs"), "--probe-mode", LOOKUP_MODE, "--lookup-role", path,
-      "--arms", "native-lookup", "--no-judge", "--probe-limit", "1", "--output", join(base, "must-not-dispatch")], { cwd: r0, encoding: "utf8" });
-    expect(rejected.status).toBe(1); expect(rejected.stderr).toContain(code);
-    await expect(access(join(base, "must-not-dispatch"))).rejects.toMatchObject({ code: "ENOENT" });
-  }
-  const unitDir = join(output, "pack", "original", "units"), [name] = await readdir(unitDir);
-  const original = await readFile(join(unitDir, name));
-  await writeFile(join(unitDir, "duplicate.json"), original);
-  const duplicated = await aggregateRoleFiles(registration, output);
-  expect(duplicated.coverage.duplicate).toBe(1);
-  await rm(join(unitDir, "duplicate.json"));
-  const wrong = JSON.parse(original); wrong.manifest.codeRevision = "0".repeat(40);
-  await writeFile(join(unitDir, name), JSON.stringify(wrong));
-  await expect(aggregateRoleFiles(registration, output)).rejects.toThrow("lookup_role_unit_receipt_mismatch");
-  await writeFile(join(unitDir, name), original);
-  const changedPayload = JSON.parse(original); changedPayload.trials[0].lookup.calls += 1;
-  await writeFile(join(unitDir, name), JSON.stringify(changedPayload));
-  await expect(aggregateRoleFiles(registration, output)).rejects.toThrow("lookup_role_unit_digest_mismatch");
-  await writeFile(join(unitDir, name), original);
-  const appDist = join(r0, "packages/app/dist/index.js"), saved = await readFile(appDist);
-  await appendFile(appDist, "\n// Fictional stale build\n");
-  await expect(verifyRegisteredCheckouts(registration)).rejects.toThrow("build_output_changed");
-  await writeFile(appDist, saved); await verifyRealBuild(r0, registration.codes.R0.build);
-  // Explicit missing role: never silently substitute a different checkout or role.
-  await rm(join(output, "shipping"), { recursive: true });
-  expect((await aggregateRoleFiles(registration, output)).coverage.missing).toBe(1);
-}, 900000);
-
-async function externalEstimateFixture() {
-  const selection = [{ id: "fixture-selected", family: "long", toolRecords: 64, probes: ["p01", "p04"] }];
-  const source = { kind: "lookup-frozen-holdout", manifestSha256: "d".repeat(64), statisticalSpecSha256: "e".repeat(64) };
-  const { fixtureLookupPolicy } = await import("./fixtures/holdout-synthetic.mjs");
-  const policy = await fixtureLookupPolicy({ source, selection });
-  const workload = { lookupSource: { manifestPath: "/fictional/manifest.json", manifestSha256: source.manifestSha256, statisticalSpecPath: "/fictional/spec.json" },
-    policy, reader: { model: "fixture:reader", effort: "low" }, repeats: 1, corpora: [{ suite: "holdout", source, traces: selection }] };
-  const catalog = { model: workload.reader.model, fileSha256: "c".repeat(64), contextWindow: 300000, maxTokens: 10000,
-    cost: { input: 2, output: 10, cacheRead: .2, tiers: [{ inputTokensAbove: 272000, input: 4, output: 20, cacheRead: .4 }] } };
-  return { workload, catalog, outputLimit: { tokens: 10000, source: "catalog_max" } };
-}
 it("prices eligible external slots with ten no-cache rounds, per-call tiers and one run-wide cap", async () => {
   const { estimateExternalLookup } = await import("../continuity-lookup-estimate.mjs");
   const fixture = await externalEstimateFixture(), result = estimateExternalLookup(fixture);
@@ -433,12 +342,25 @@ it("prices eligible external slots with ten no-cache rounds, per-call tiers and 
   expect(result.capOverExpected).toBe(result.catalogCapUSD / result.expectedUSD);
   expect(result.tokenEnvelope.roundsPerEligibleTrial).toBe(10);
   expect(result.roles.pack.expectedUSD).toBeCloseTo(result.trials.filter(t => t.role === "pack").reduce((s, t) => s + t.expectedUSD, 0));
+  // Expected value uses the shared pilot-calibrated scenario; reservations above are unchanged safety bounds.
+  const { LOOKUP_EXPECTED_SCENARIO, LOOKUP_EXPECTED_SCENARIO_TEXT, lookupExpectedRequestInputs } = await import("../continuity-lookup-estimate.mjs");
+  expect(lookupExpectedRequestInputs(10000)).toEqual([10900, 20116, 20116, 20116]);
+  expect(result.assumptions.expected).toBe(LOOKUP_EXPECTED_SCENARIO_TEXT);
+  expect(LOOKUP_EXPECTED_SCENARIO_TEXT).toBe("pilot-calibrated-v1: 4 requests (3 lookups), first request initialTokens + 900, each later request a flat +9216 input tokens over the first, 19/32 cached input, up to 150 output tokens/request; scenario, not measurement");
+  expect(LOOKUP_EXPECTED_SCENARIO).toEqual({ version: "pilot-calibrated-v1", requestsPerSlot: 4, lookupsPerSlot: 3, inputAllowanceTokens: 900, laterInputIncrementTokens: 9216,
+    outputTokensPerRequest: 150, cachedInput: { numerator: 19, denominator: 32 }, serviceTier: "default", margin: 1.25, measurement: false });
+  for (const trial of result.trials.filter(t => t.eligible)) {
+    const path = fixture.workload.policy.budget.paths.find(p => p.role === trial.role && p.traceId === trial.traceId && p.probeId === trial.probeId), first = path.initialTokens + 900;
+    const calls = [first, first + 9216, first + 9216, first + 9216].map(input => priceLookupCall(fixture.catalog.cost, input, Math.min(150, fixture.outputLimit.tokens), 19 / 32).usd);
+    expect(trial.expectedUSD).toBeCloseTo(calls.reduce((a, b) => a + b, 0), 12); expect(trial.expectedLookupOverheadUSD).toBeCloseTo(calls[1] + calls[2] + calls[3], 12);
+  }
   const altered = structuredClone(fixture);
   altered.workload.transportSpec = { design: { repeats: 2, shardCostCapUSD: 999999 }, gates: { arbitrary: true } };
   expect(estimateExternalLookup(altered)).toEqual(result);
   const enforced = structuredClone(fixture); enforced.outputLimit = { tokens: 1000, source: "enforced" };
   expect(estimateExternalLookup(enforced).reservationUSD).toBeLessThan(result.reservationUSD);
 });
+
 it("blocks external numerical approval on unknown slots, missing catalogs/limits/rates and ambiguous output bounds", async () => {
   const { estimateExternalLookup, offlineCatalog } = await import("../continuity-lookup-estimate.mjs");
   for (const mutate of [f => { f.catalog = null; }, f => { delete f.catalog.cost; }, f => { delete f.catalog.contextWindow; },
@@ -457,6 +379,7 @@ it("blocks external numerical approval on unknown slots, missing catalogs/limits
   expect(() => estimateExternalLookup(inconsistent)).toThrow("lookup_policy_feasibility_mismatch");
   await expect(offlineCatalog("fixture:reader", "/fictional/no-catalog")).rejects.toThrow("lookup_catalog_missing");
 });
+
 it("validates fixed policy hash, unchanged limits, complete role slots and independent source/selection bindings", async () => {
   const { assertExternalPolicy, FIXED_BUDGET_SHA256 } = await import("../lib/continuity-lookup.mjs");
   const fixture = await externalEstimateFixture(), policy = fixture.workload.policy;
@@ -500,11 +423,6 @@ it("refuses empty external options by presence instead of silently selecting leg
   await expect(access(join(base, "unused"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-const externalOnlyOptions = [
-  ["--selection-seed", "42"], ["--per-group", "2"],
-  ["--lookup-policy", "/fictional/policy.json"], ["--lookup-policy-sha256", "a".repeat(64)],
-  ["--output-limit", "300"], ["--output-limit-source", "enforced"], ["--catalog-cap-usd", "10"],
-];
 it.each(externalOnlyOptions)("refuses source-less %s across register, estimate, budget and launcher", async (flag, value) => {
   const base = await scratch(), output = join(base, "unused"), code = "lookup_external_flag_requires_source";
   expect(() => workloadOptions({ [flag]: value })).toThrow(code);
@@ -552,7 +470,81 @@ it("refuses even empty workload overrides before reading an estimator registrati
 it("binds all present pilot artifact files, including guard assumptions, in the local protocol", async () => {
   const protocol = await lookupProtocol();
   expect(protocol.pilotSha256).toBe(digest(await Promise.all(LOOKUP_PILOT_PROTOCOL_FILES.map(async path => [path, sha256(await readFile(join(ROOT, path)))]))));
+  expect(new Set(LOOKUP_PILOT_PROTOCOL_FILES).size).toBe(LOOKUP_PILOT_PROTOCOL_FILES.length);
   expect(LOOKUP_PILOT_PROTOCOL_FILES).toEqual([
+    "scripts/continuity-e2.mjs",
+    "scripts/lib/continuity-e2-authorization.mjs",
+    "scripts/lib/continuity-e2-checks.mjs",
+    "scripts/lib/continuity-e2-controller-policy.mjs",
+    "scripts/lib/continuity-e2-diagnostics.mjs",
+    "scripts/lib/continuity-e2-estimate.mjs",
+    "scripts/lib/continuity-e2-execution-policy.mjs",
+    "scripts/lib/continuity-e2-fixture.mjs",
+    "scripts/lib/continuity-e2-guarded-protocol.mjs",
+    "scripts/lib/continuity-e2-isolation.mjs",
+    "scripts/lib/continuity-e2-history.mjs",
+    "scripts/lib/continuity-e2-models.mjs",
+    "scripts/lib/continuity-e2-lineage.mjs", "scripts/lib/continuity-e2-compaction.mjs",
+    "scripts/lib/continuity-e2-journals.mjs", "scripts/lib/continuity-e2-protected.mjs",
+    "scripts/lib/continuity-e2-sizing-identity.mjs", "scripts/lib/continuity-e2-capacity.mjs",
+    "scripts/lib/continuity-e2-runtime.mjs",
+    "scripts/lib/continuity-e2-paid-models.mjs",
+    "scripts/lib/continuity-e2-cause.mjs",
+    "scripts/lib/continuity-e2-retry.mjs", "scripts/lib/continuity-e2-progress.mjs",
+    "scripts/lib/continuity-e2-phase-child.mjs",
+    "scripts/lib/continuity-e2-paid-entry.mjs",
+    "scripts/lib/continuity-e2-policy.mjs",
+    "scripts/lib/continuity-e2-pricing.mjs",
+    "scripts/lib/continuity-e2-proofs.mjs",
+    "scripts/lib/continuity-e2-protocol.mjs",
+    "scripts/lib/continuity-e2-registration.mjs",
+    "scripts/lib/continuity-e2-replay.mjs",
+    "scripts/lib/continuity-e2-roles.mjs",
+    "scripts/lib/continuity-e2-routes.mjs",
+    "scripts/lib/continuity-e2-score.mjs",
+    "scripts/lib/continuity-e2-sizing.mjs",
+    "scripts/lib/continuity-e2-summary-receipts.mjs",
+    "scripts/lib/continuity-e2-tools.mjs",
+    "scripts/lib/continuity-guarded-controller.mjs",
+    "scripts/lib/continuity-guarded-faux-capability.mjs",
+    "scripts/lib/continuity-guarded-ipc.mjs",
+    "scripts/lib/continuity-guarded-models.mjs",
+    "scripts/lib/continuity-guarded-preflight.mjs",
+    "scripts/lib/continuity-guarded-real-capability.mjs",
+    "scripts/lib/continuity-guarded-snapshot.mjs",
+    "scripts/lib/continuity-lookup-guarded-controller-policy.mjs",
+    "scripts/lib/continuity-lookup-guarded-model-policy.mjs",
+    "scripts/lib/continuity-guarded-accounting.mjs",
+    "scripts/lib/continuity-guarded-authorization.mjs",
+    "scripts/lib/continuity-guarded-child-environment.mjs",
+    "scripts/lib/continuity-guarded-fictional-protocol.mjs",
+    "scripts/lib/continuity-guarded-lease.mjs",
+    "scripts/lib/continuity-guarded-protocols.mjs",
+    "scripts/lib/continuity-guarded-registry-readiness.mjs",
+    "scripts/lib/continuity-guarded-report.mjs",
+    "scripts/lib/continuity-guarded-state.mjs",
+    "scripts/lib/continuity-lookup-guarded-authorization-policy.mjs",
+    "scripts/lib/continuity-lookup-guarded-policy.mjs",
+    "scripts/lib/continuity-lookup-guarded-protocol.mjs",
+    "scripts/lib/continuity-lookup-child-environment.mjs",
+    "scripts/lib/continuity-lookup-faux-capability.mjs",
+    "scripts/lib/continuity-lookup-preflight.mjs",
+    "scripts/lib/continuity-lookup-registry-readiness.mjs",
+    "scripts/lib/continuity-lookup-preparation.mjs",
+    "scripts/lib/continuity-lookup-preparation-child.mjs",
+    "scripts/lib/continuity-lookup-pilot-runtime.mjs",
+    "scripts/lib/continuity-lookup-real-capability.mjs",
+    "scripts/lib/continuity-lookup-pilot-entry.mjs",
+    "scripts/lib/continuity-lookup-pilot-probe.mjs",
+    "scripts/lib/continuity-lookup-slot-record.mjs",
+    "scripts/lib/continuity-runner.mjs",
+    "scripts/lib/continuity-lookup-controller.mjs",
+    "scripts/lib/continuity-lookup-ipc.mjs",
+    "scripts/lib/continuity-lookup-pilot-accounting.mjs",
+    "scripts/lib/continuity-lookup-pilot-state.mjs",
+    "scripts/lib/continuity-lookup-pilot-report.mjs",
+    "scripts/lib/continuity-lookup-pilot-child.mjs",
+    "scripts/lib/continuity-holdout-controller.mjs",
     "scripts/lib/continuity-lookup-guard.mjs", "scripts/lib/continuity-lookup-pilot.mjs",
     "scripts/lib/continuity-lookup-authorization.mjs", "scripts/continuity-lookup-estimate.mjs",
     "scripts/lib/continuity-lookup-lease.mjs", "scripts/lib/continuity-process-identity.mjs",

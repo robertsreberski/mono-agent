@@ -1,3 +1,4 @@
+import { resolveCredentialEnvironmentName } from "../credential-names.js";
 import type { MonoAgentConfigJson, MonoAgentMemoryEmbeddingsJson } from "@mono-agent/config";
 import { validateCronExpression } from "@mono-agent/trigger-cron";
 
@@ -56,6 +57,15 @@ const channelWebhook: CapabilityModule = {
   title: "Webhook",
   summary: "HTTP loopback endpoint — the zero-credential smoke channel.",
   riskLevel: "low",
+  discovery: {
+    "requirements": [
+      "A local HTTP caller; keep the listener on loopback."
+    ],
+    "usage": "Each invocation can use model tokens and tools.",
+    "ownedConfigPaths": [
+      "webhook"
+    ]
+  },
   inputs: [],
   configFragment: () => ({ webhook: { enabled: true } }),
   validateExpectations: [{ sectionId: "channel:webhook", mustBe: "ok" }],
@@ -67,6 +77,15 @@ const channelTelegram: CapabilityModule = {
   title: "Telegram",
   summary: "Chat with your agent via a Telegram bot.",
   riskLevel: "medium",
+  discovery: {
+    "requirements": [
+      "A BotFather bot token in .env and an explicit allowedChatIds list."
+    ],
+    "usage": "Messages use your configured model; the Bot API itself has no per-message model charge.",
+    "ownedConfigPaths": [
+      "telegram"
+    ]
+  },
   inputs: [
     {
       id: "allowedChatIds",
@@ -78,7 +97,7 @@ const channelTelegram: CapabilityModule = {
       label: "Telegram bot token",
       description: "BotFather token. Saved to .env; .env.example contains only a placeholder. Never written into JSON.",
       secret: true,
-      envVar: "MONO_AGENT_TELEGRAM_BOT_TOKEN",
+      envVar: resolveCredentialEnvironmentName("telegram-bot"),
       required: true,
     },
   ],
@@ -104,6 +123,15 @@ const channelSlack: CapabilityModule = {
   title: "Slack",
   summary: "Socket-Mode Slack bot scoped to a channel allowlist.",
   riskLevel: "medium",
+  discovery: {
+    "requirements": [
+      "A Slack app with Socket Mode, bot/app tokens in .env, and an explicit allowedChannelIds list."
+    ],
+    "usage": "Messages use model tokens; Slack workspace limits and billing are separate.",
+    "ownedConfigPaths": [
+      "slack"
+    ]
+  },
   inputs: [
     {
       id: "allowedChannelIds",
@@ -115,7 +143,7 @@ const channelSlack: CapabilityModule = {
       label: "Slack bot token",
       description: "xoxb-… token. Saved to .env; .env.example contains only a placeholder.",
       secret: true,
-      envVar: "MONO_AGENT_SLACK_BOT_TOKEN",
+      envVar: resolveCredentialEnvironmentName("slack-bot"),
       required: true,
     },
     {
@@ -123,7 +151,7 @@ const channelSlack: CapabilityModule = {
       label: "Slack app token",
       description: "xapp-… connections:write token for Socket Mode. Saved to .env only.",
       secret: true,
-      envVar: "MONO_AGENT_SLACK_APP_TOKEN",
+      envVar: resolveCredentialEnvironmentName("slack-app"),
       required: true,
     },
   ],
@@ -157,13 +185,22 @@ const channelOpenaiApi: CapabilityModule = {
   title: "OpenAI-compatible API",
   summary: "Expose the runtime as an OpenAI-compatible loopback endpoint.",
   riskLevel: "medium",
+  discovery: {
+    "requirements": [
+      "A local OpenAI-compatible client; configure a client bearer before sharing access."
+    ],
+    "usage": "Client requests use the agent model and tools, not a new OpenAI subscription.",
+    "ownedConfigPaths": [
+      "openaiApi"
+    ]
+  },
   inputs: [
     {
       id: "apiKey",
       label: "Client bearer key",
       description: "Optional bearer clients must present (sk-…). Saved to .env; .env.example contains only a placeholder.",
       secret: true,
-      envVar: "MONO_AGENT_OPENAI_API_KEY",
+      envVar: resolveCredentialEnvironmentName("openai-client"),
       required: false,
     },
   ],
@@ -178,6 +215,15 @@ const channelCron: CapabilityModule = {
   title: "Scheduled jobs (cron)",
   summary: "Run the agent on a schedule; scaffolds cron/digest.md.",
   riskLevel: "low",
+  discovery: {
+    "requirements": [
+      "At least one enabled job markdown file in cron/. Review its schedule before starting."
+    ],
+    "usage": "Every scheduled run may consume model tokens, tools and notification usage.",
+    "ownedConfigPaths": [
+      "cron"
+    ]
+  },
   inputs: [
     {
       id: "cronExpression",
@@ -224,6 +270,7 @@ const channelCron: CapabilityModule = {
 
 const channelA2a: CapabilityModule = {
   id: "channel:a2a",
+  discovery: { requirements: ["An installed @mono-agent/channel-a2a plugin with a prepared provider endpoint, Agent Card and skill."], usage: "Provider requests may use model tokens. Credential entry never installs or enables the provider.", ownedConfigPaths: ["channels.plugins"] },
   kind: "channel",
   title: "A2A provider",
   summary: "Expose the agent over A2A (Agent Card + provider endpoint).",
@@ -235,7 +282,7 @@ const channelA2a: CapabilityModule = {
       label: "A2A bearer token",
       description: "Bearer required from A2A consumers when requireBearer is set. Saved to .env; never written into JSON.",
       secret: true,
-      envVar: "MONO_AGENT_A2A_BEARER_TOKEN",
+      envVar: resolveCredentialEnvironmentName("a2a-bearer"),
       required: false,
     },
   ],
@@ -301,7 +348,8 @@ function managedMemoryEmbeddings(values: Readonly<Record<string, string | undefi
   const dim = Number.isSafeInteger(parsedDimension) && parsedDimension > 0
     ? parsedDimension
     : Number(DEFAULT_MEMORY_EMBEDDING_DIMENSION);
-  const apiKeyEnv = values.embeddingApiKeyEnv?.trim();
+  const configuredName = values.embeddingApiKeyEnv?.trim();
+  const apiKeyEnv = configuredName ? resolveCredentialEnvironmentName("embeddings", configuredName) : undefined;
   return {
     provider,
     endpoint,
@@ -312,7 +360,8 @@ function managedMemoryEmbeddings(values: Readonly<Record<string, string | undefi
 }
 
 function managedMemoryEnvExampleLines(values: Readonly<Record<string, string | undefined>>): readonly string[] {
-  const apiKeyEnv = values.embeddingApiKeyEnv?.trim();
+  const configuredName = values.embeddingApiKeyEnv?.trim();
+  const apiKeyEnv = configuredName ? resolveCredentialEnvironmentName("embeddings", configuredName) : undefined;
   return apiKeyEnv === undefined || apiKeyEnv.length === 0
     ? []
     : ["# Optional local embedding service bearer token", `${apiKeyEnv}=`];
@@ -332,9 +381,8 @@ function validatePositiveInteger(value: string | undefined): string | undefined 
 
 function validateOptionalEnvironmentName(value: string | undefined): string | undefined {
   const trimmed = value?.trim() ?? "";
-  return trimmed.length === 0 || /^[A-Za-z_][A-Za-z0-9_]*$/u.test(trimmed)
-    ? undefined
-    : "Use an environment-variable name such as LM_STUDIO_API_KEY.";
+  try { if (trimmed) resolveCredentialEnvironmentName("embeddings", trimmed); return undefined; }
+  catch { return "Use a non-reserved environment-variable name such as LM_STUDIO_API_KEY."; }
 }
 
 const memoryLite: CapabilityModule = {
@@ -343,6 +391,15 @@ const memoryLite: CapabilityModule = {
   title: "Lite (full-text search)",
   summary: "SQLite full-text recall, zero external dependencies.",
   riskLevel: "low",
+  discovery: {
+    "requirements": [
+      "A writable fresh memory root and the built-in SQLite native module."
+    ],
+    "usage": "Local full-text search and disk storage; no embedding calls.",
+    "ownedConfigPaths": [
+      "memory"
+    ]
+  },
   inputs: [],
   configFragment: () => ({
     memory: { ...memoryBlock("lite"), recallTool: { enabled: true }, rememberTool: { enabled: true } },
@@ -356,6 +413,21 @@ const memoryJournal: CapabilityModule = {
   title: "Journal (semantic recall)",
   summary: "Semantic recall via local Ollama or LM Studio embeddings.",
   riskLevel: "low",
+  discovery: {
+    "requirements": [
+      "A fresh memory root, SQLite, and a running Ollama or LM Studio embedding model with matching dimension."
+    ],
+    "usage": "Local embedding compute and disk usage; rebuild embeds stored content.",
+    "ownedConfigPaths": [
+      "memory"
+    ],
+    "preparation": [
+      "Use this recipe only for a fresh root. Stop the agent before preparing memory: mono-agent stop",
+      "Set the actual embedding model, endpoint and dimension; for BuJo set the extraction model too.",
+      "Initialize generation metadata from the agent folder: mono-agent memory rebuild",
+      "Do not change an existing root tier or rebuild/migrate existing data from these instructions; use the memory administration guide."
+    ]
+  },
   inputs: managedMemoryEmbeddingInputs,
   configFragment: (values) => ({
     memory: {
@@ -382,6 +454,21 @@ const memoryBujo: CapabilityModule = {
   title: "BuJo (capture + recall)",
   summary: "Daily-log capture plus semantic recall via Ollama or LM Studio.",
   riskLevel: "medium",
+  discovery: {
+    "requirements": [
+      "Journal prerequisites plus a configured extraction model."
+    ],
+    "usage": "Embedding compute, disk storage and additional model calls for capture/extraction.",
+    "ownedConfigPaths": [
+      "memory"
+    ],
+    "preparation": [
+      "Use this recipe only for a fresh root. Stop the agent before preparing memory: mono-agent stop",
+      "Set the actual embedding model, endpoint and dimension; for BuJo set the extraction model too.",
+      "Initialize generation metadata from the agent folder: mono-agent memory rebuild",
+      "Do not change an existing root tier or rebuild/migrate existing data from these instructions; use the memory administration guide."
+    ]
+  },
   inputs: managedMemoryEmbeddingInputs,
   configFragment: (values) => ({
     memory: {
@@ -416,6 +503,19 @@ const sandbox: CapabilityModule = {
   title: "Sandbox (native srt)",
   summary: "Native srt sandbox: workspace-only FS, localhost network, fails closed.",
   riskLevel: "medium",
+  discovery: {
+    "requirements": [
+      "A supported OS and the pinned native SRT runtime."
+    ],
+    "usage": "Local process overhead; no separate model charge. Network policy may block tools.",
+    "ownedConfigPaths": [
+      "sandbox"
+    ],
+    "preparation": [
+      "mono-agent sandbox setup",
+      "mono-agent sandbox check"
+    ]
+  },
   inputs: [],
   configFragment: () => ({
     sandbox: {

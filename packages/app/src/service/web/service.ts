@@ -1,7 +1,12 @@
+import type { BuildIdentity } from "@mono-agent/contracts";
+
+import { processBuildIdentity } from "../../provenance/build-identity.js";
+import { createConsoleHostUpdate } from "../update/console-adapter.js";
+import type { ConsoleHostUpdate } from "../update/console-adapter.js";
 import { webHealthcheck } from "./health.js";
 import { formatManagedRuntimeProgress } from "../managed-runtime/managed-runtime-progress.js";
 import { spawn } from "node:child_process";
-import { rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -98,9 +103,21 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   const registryDir = resolveGlobalTraceRegistryDir(options.env);
   await pruneTraceSources({ registryDir });
   let handle: WebServerHandle;
+  let hostUpdate: ConsoleHostUpdate | undefined;
   try {
     const startServer = deps.startServer ?? defaultStartWebServer;
+    const build = await processBuildIdentity();
+    // Only the managed macOS console reports host updates; foreground and
+    // standalone consoles answer `unsupported`. Construction does no I/O: the
+    // listener binds first and `start()` below does the update work.
+    hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
+      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
+      homeDir: deps.homeDir,
+      build,
+    });
     handle = await startServer({
+      ...(build === undefined ? {} : { build }),
+      ...(hostUpdate === undefined ? {} : { hostUpdate }),
       host,
       port,
       theme,
@@ -117,8 +134,10 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
         `Port ${String(port)} is already in use. Inspect the managed console with \`mono-agent web\`, or retry with --port <n>.`,
       ));
     }
+    hostUpdate?.stop();
     return 1;
   }
+  hostUpdate?.start();
   printWebUrls(stdout, handle.url, handle.port ?? port, host, deps.discoverNetworkAddresses);
   stdout.write("No app authentication is enabled; network reachability is the access boundary. Press Ctrl-C to stop.\n");
   const monitor = options.env[MANAGED_WEB_WORKER_ENV] === "1"
@@ -136,6 +155,7 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   try {
     await (deps.waitForShutdown ?? waitForShutdownSignal)();
   } finally {
+    hostUpdate?.stop();
     monitor?.stop();
     await handle.stop();
   }
@@ -479,6 +499,10 @@ export async function startWebBackground(
       port,
       theme,
       ...(consoleName === undefined ? {} : { name: consoleName }),
+      // Lets `mono-agent update` prove which install controls this console.
+      controllerCli: await realpath(currentCliPath).catch(() => currentCliPath),
+      runtimeCli: runtime.cliPath,
+      runtimeNode: runtime.nodePath,
       updatedAt: new Date((deps.now ?? Date.now)()).toISOString(),
     };
     const plist = buildWebPlistXml({
@@ -800,6 +824,18 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
   }
   stdout.write(`${ui.badge("ok")}Reset all mono-agent web conversations, messages, attachments, and settings.\n`);
   return 0;
+}
+
+function defaultCreateHostUpdate(input: {
+  readonly managed: boolean;
+  readonly homeDir?: string | undefined;
+  readonly build: BuildIdentity | undefined;
+}): ConsoleHostUpdate | undefined {
+  if (!input.managed) return undefined;
+  return createConsoleHostUpdate({
+    ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
+    consoleProcess: { pid: process.pid, build: input.build },
+  });
 }
 
 async function defaultStartWebServer(options: StartWebServerOptions): Promise<WebServerHandle> {

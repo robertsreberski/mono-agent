@@ -91,6 +91,49 @@
       "additionalProperties": false,
       "description": "Bounded manual-compaction billing receipt. Never carries generated prose."
     },
+    "AgentManualCompactionReason": {
+      "type": "string",
+      "enum": [
+        "timeout",
+        "cancelled",
+        "provider_overloaded",
+        "rate_limited",
+        "authentication",
+        "context_too_large",
+        "summary_refused",
+        "insufficient_headroom",
+        "nothing_to_compact",
+        "busy",
+        "provider_error",
+        "outcome_unknown",
+        "model_changed",
+        "unsupported",
+        "agent_offline",
+        "internal_error",
+        "session_unavailable",
+        "commit_failed",
+        "summary_failed",
+        "not_reducible",
+        "insufficient_savings",
+        "headroom_unavailable",
+        "failure_cooldown",
+        "historical_preservation_refused",
+        "insufficient_summary_headroom",
+        "recent_identical_failure",
+        "preservation_growth_required",
+        "protected_tuples_missing",
+        "summary_budget_exceeded",
+        "output_truncated",
+        "inherited_prefix_not_reducible",
+        "guarded",
+        "aborted",
+        "attempt_in_flight",
+        "below_trigger",
+        "no_new_assistant",
+        "insufficient_growth",
+        "projected_savings"
+      ]
+    },
     "AgentManualCompactionResult": {
       "type": "object",
       "properties": {
@@ -122,7 +165,10 @@
           "$ref": "#/definitions/AgentCompactionAccounting"
         },
         "reason": {
-          "type": "string"
+          "$ref": "#/definitions/AgentManualCompactionReason"
+        },
+        "httpStatus": {
+          "type": "number"
         }
       },
       "required": [
@@ -339,7 +385,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4100-4132-src_api-contract.ts-4074-4133-src_api-contract.ts-4059-4133-src_api-contract.ts-4057-4135-src_api-contract.ts-4025-4136-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
         }
       },
       "required": [
@@ -394,6 +440,24 @@
       ],
       "additionalProperties": false
     },
+    "ApiCapabilities": {
+      "$ref": "#/definitions/WebCapabilitySetupSnapshot"
+    },
+    "ApiCapabilityActionInput": {
+      "$ref": "#/definitions/CapabilityActionInput"
+    },
+    "ApiCapabilityActionPreview": {
+      "$ref": "#/definitions/CapabilityActionPreview"
+    },
+    "ApiCapabilityActions": {
+      "$ref": "#/definitions/CapabilityActionsSnapshot"
+    },
+    "ApiCapabilityActionSaved": {
+      "$ref": "#/definitions/CapabilityActionSaved"
+    },
+    "ApiCapabilityActionSaveInput": {
+      "$ref": "#/definitions/CapabilityActionSaveInput"
+    },
     "ApiCapabilityQuery": {
       "type": "object",
       "properties": {
@@ -427,6 +491,18 @@
     },
     "ApiCreateWake": {
       "$ref": "#/definitions/WebWakeScheduleDefinition"
+    },
+    "ApiCredentialRetry": {
+      "$ref": "#/definitions/CredentialRequest"
+    },
+    "ApiCredentials": {
+      "$ref": "#/definitions/CredentialSnapshot"
+    },
+    "ApiCredentialSave": {
+      "$ref": "#/definitions/CredentialSaveRequest"
+    },
+    "ApiCredentialSaved": {
+      "$ref": "#/definitions/CredentialSaved"
     },
     "ApiCronAction": {
       "type": "object",
@@ -475,7 +551,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-2378-2408-src_api-contract.ts-2353-2409-src_api-contract.ts-2321-2410-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -499,7 +575,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-2282-2319-src_api-contract.ts-2257-2320-src_api-contract.ts-2228-2321-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -663,6 +739,12 @@
       ],
       "additionalProperties": false
     },
+    "ApiHostUpdate": {
+      "$ref": "#/definitions/WebHostUpdateView"
+    },
+    "ApiHostUpdateCheck": {
+      "$ref": "#/definitions/WebHostUpdateCheckResult"
+    },
     "ApiJob": {
       "type": "object",
       "properties": {
@@ -704,7 +786,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4292-4321-src_api-contract.ts-4266-4322-src_api-contract.ts-4251-4322-src_api-contract.ts-4249-4324-src_api-contract.ts-4221-4325-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
         }
       },
       "required": [
@@ -875,6 +957,39 @@
     },
     "ApiProviderUsage": {
       "$ref": "#/definitions/ProviderUsageSnapshot"
+    },
+    "ApiProviderUsageHistory": {
+      "$ref": "#/definitions/ProviderUsageHistory"
+    },
+    "ApiProviderUsageHistoryQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeZone": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/definitions/ProviderUsageId"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day"
+          ]
+        }
+      },
+      "required": [
+        "bucket",
+        "from",
+        "to"
+      ]
     },
     "ApiPushAck": {
       "type": "object",
@@ -1183,7 +1298,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-3588-3632-src_api-contract.ts-3562-3633-src_api-contract.ts-3547-3633-src_api-contract.ts-3545-3635-src_api-contract.ts-3521-3636-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
         }
       },
       "required": [
@@ -1215,6 +1330,12 @@
       ],
       "additionalProperties": false
     },
+    "ApiUsageAnalytics": {
+      "$ref": "#/definitions/WebUsageAnalytics"
+    },
+    "ApiUsageAnalyticsQuery": {
+      "$ref": "#/definitions/WebUsageAnalyticsQuery"
+    },
     "ApiWakeSchedule": {
       "type": "object",
       "properties": {
@@ -1233,6 +1354,469 @@
         "schedule"
       ],
       "additionalProperties": false
+    },
+    "BuildIdentity": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "description": "Full Git commit, when recorded by the workspace build."
+        },
+        "sourceState": {
+          "type": "string",
+          "enum": [
+            "clean",
+            "dirty"
+          ]
+        },
+        "closureId": {
+          "type": "string",
+          "description": "Short fingerprint of a verified managed runtime closure."
+        },
+        "nodeAbi": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": false,
+      "description": "Bounded, display-safe identity for the code loaded by an app process."
+    },
+    "CapabilityActionId": {
+      "type": "string",
+      "enum": [
+        "memory-lite",
+        "cron-controls",
+        "subagents-enable",
+        "config-undo"
+      ],
+      "description": "Separate from the v1 read-only discovery snapshot. Never accepts paths or patches."
+    },
+    "CapabilityActionInput": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/CapabilityActionId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        }
+      },
+      "required": [
+        "action",
+        "process"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityActionPreview": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/CapabilityActionId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "expectedVersion": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "memory",
+                  "cron.operatorActions.enabled",
+                  "subagents.enabled",
+                  "tools.allowedTools",
+                  "config"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Only static, owned values. Never current config, credentials or paths from disk."
+        },
+        "normalizesFormatting": {
+          "type": "boolean",
+          "description": "Byte-normalizing saves rewrite formatting; Undo publishes the exact prior file."
+        },
+        "exactBytes": {
+          "type": "boolean",
+          "description": "True only when Save publishes the exact prior file, formatting included."
+        },
+        "noOp": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "changes",
+        "exactBytes",
+        "expectedVersion",
+        "noOp",
+        "normalizesFormatting",
+        "process"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityActionProcess": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "number"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "startedAt"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityActionReason": {
+      "type": "string",
+      "enum": [
+        "eligible",
+        "already-configured",
+        "memory-configured",
+        "memory-root-unsafe",
+        "no-valid-jobs",
+        "env-shadowed",
+        "subagents-denied",
+        "subagents-unconfigured",
+        "undo-unavailable",
+        "undo-stale",
+        "candidate-invalid"
+      ]
+    },
+    "CapabilityActionSaved": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/CapabilityActionId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "version": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "changed",
+        "process",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityActionSaveInput": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/CapabilityActionId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "expectedVersion": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "action",
+        "confirmed",
+        "expectedVersion",
+        "process"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityActionsSnapshot": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/definitions/CapabilityActionId"
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "active": {
+                "type": "boolean"
+              },
+              "reason": {
+                "$ref": "#/definitions/CapabilityActionReason"
+              }
+            },
+            "required": [
+              "id",
+              "available",
+              "active",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "version",
+        "process",
+        "actions"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityCard": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usage": {
+          "type": "string"
+        },
+        "ownedConfigPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Static instructions and example fragments, never current config values."
+        },
+        "status": {
+          "$ref": "#/definitions/CapabilityStatus"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CapabilityEvidence"
+          }
+        },
+        "selectedVariant": {
+          "type": "string"
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CapabilityChoice"
+          }
+        }
+      },
+      "required": [
+        "evidence",
+        "id",
+        "ownedConfigPaths",
+        "purpose",
+        "requirements",
+        "status",
+        "steps",
+        "title",
+        "usage"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityChoice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usage": {
+          "type": "string"
+        },
+        "ownedConfigPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Static instructions and example fragments, never current config values."
+        },
+        "status": {
+          "$ref": "#/definitions/CapabilityStatus"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "purpose",
+        "requirements",
+        "usage",
+        "ownedConfigPaths",
+        "steps",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityEvidence": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/CapabilityStatus"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilitySetupSnapshot": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "observedAt": {
+          "type": "string"
+        },
+        "process": {
+          "type": "object",
+          "properties": {
+            "pid": {
+              "type": "number"
+            },
+            "startedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pid",
+            "startedAt"
+          ],
+          "additionalProperties": false
+        },
+        "observation": {
+          "type": "string",
+          "enum": [
+            "durable-inputs",
+            "loaded-snapshot"
+          ],
+          "description": "Validation reads configured input paths with this process's environment, not a reloaded runtime."
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CapabilityCard"
+          }
+        },
+        "hostPreflight": {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "operation": {
+              "type": "string",
+              "const": "host-preflight"
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/CapabilityEvidence"
+              }
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "operation",
+            "checks"
+          ],
+          "additionalProperties": false,
+          "description": "Optional projection supplied by a separate host-preflight owner. Never inferred."
+        }
+      },
+      "required": [
+        "version",
+        "observedAt",
+        "process",
+        "observation",
+        "cards"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityStatus": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "waiting",
+        "disabled",
+        "error"
+      ],
+      "description": "Operator-specific read-only discovery. No config, credentials, or write authority."
     },
     "ChannelAskAnswer": {
       "type": "object",
@@ -1501,6 +2085,195 @@
       ],
       "additionalProperties": false
     },
+    "CredentialCardId": {
+      "type": "string",
+      "enum": [
+        "telegram",
+        "slack",
+        "openai-api",
+        "a2a",
+        "embeddings",
+        "parallel-search",
+        "parallel-fetch",
+        "ollama-search"
+      ]
+    },
+    "CredentialCardStatus": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/CredentialCardId"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "no-reloadable-source",
+            "prerequisites",
+            "env-shadowed",
+            "plugin-required",
+            "endpoint-required",
+            "memory-required",
+            "tool-policy",
+            "invalid-destination",
+            "keyless"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/definitions/Exclude%3CCredentialFieldId%2C%22allowedIds%22%3E"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "set",
+                  "not-set"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "environmentOverrides": {
+          "type": "boolean",
+          "const": true,
+          "description": "Non-blocking: environment-owned configuration fields are not changed by Save."
+        },
+        "configReady": {
+          "type": "boolean"
+        },
+        "configPending": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "available",
+        "reason",
+        "fields",
+        "configReady",
+        "configPending"
+      ],
+      "additionalProperties": false
+    },
+    "CredentialRequest": {
+      "type": "object",
+      "properties": {
+        "card": {
+          "$ref": "#/definitions/CredentialCardId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "fence": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "card",
+        "process",
+        "fence",
+        "confirmed"
+      ],
+      "additionalProperties": false
+    },
+    "CredentialSaved": {
+      "type": "object",
+      "properties": {
+        "card": {
+          "$ref": "#/definitions/CredentialCardId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "saved",
+            "saved-config-pending"
+          ]
+        }
+      },
+      "required": [
+        "card",
+        "process",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "CredentialSaveRequest": {
+      "type": "object",
+      "properties": {
+        "card": {
+          "$ref": "#/definitions/CredentialCardId"
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "fence": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        },
+        "fields": {
+          "$ref": "#/definitions/Partial%3CRecord%3CCredentialFieldId%2Cstring%3E%3E"
+        }
+      },
+      "required": [
+        "card",
+        "confirmed",
+        "fence",
+        "fields",
+        "process"
+      ],
+      "additionalProperties": false
+    },
+    "CredentialSnapshot": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "process": {
+          "$ref": "#/definitions/CapabilityActionProcess"
+        },
+        "fence": {
+          "type": "string",
+          "description": "Random, process-local concurrency fence. Not a content digest."
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CredentialCardStatus"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "process",
+        "fence",
+        "cards"
+      ],
+      "additionalProperties": false
+    },
     "CronOperatorHealth": {
       "type": "string",
       "enum": [
@@ -1643,6 +2416,15 @@
       "$ref": "#/definitions/WebThreadChangedPayload",
       "description": "The payload of every `thread.changed`/`threads.changed` that names a conversation.\n\nThe fresh summary travels WITH the event: one that only named a conversation cost every connected console a page of its bucket to find out what had changed about a row it was already holding. A removal has no summary left to carry, so it says so."
     },
+    "Exclude<CredentialFieldId,\"allowedIds\">": {
+      "type": "string",
+      "enum": [
+        "bot",
+        "app",
+        "bearer",
+        "credential"
+      ]
+    },
     "Exclude<ProcessJobState,(\"queued\"|\"starting\"|\"running\")>": {
       "type": "string",
       "enum": [
@@ -1672,7 +2454,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-3588-3632-src_api-contract.ts-3562-3633-src_api-contract.ts-3547-3633-src_api-contract.ts-3545-3635-src_api-contract.ts-3521-3636-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "anyOf": [
         {
           "type": "object",
@@ -1827,7 +2609,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-4100-4132-src_api-contract.ts-4074-4133-src_api-contract.ts-4059-4133-src_api-contract.ts-4057-4135-src_api-contract.ts-4025-4136-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "type": "object",
       "properties": {
         "type": {
@@ -1875,7 +2657,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-4292-4321-src_api-contract.ts-4266-4322-src_api-contract.ts-4251-4322-src_api-contract.ts-4249-4324-src_api-contract.ts-4221-4325-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "type": "object",
       "properties": {
         "type": {
@@ -1953,6 +2735,27 @@
     },
     "Omit<WebMessageChangedPayload,\"deltaDeclined\">": {
       "$ref": "#/definitions/Pick%3CWebMessageChangedPayload%2CExclude%3C(%22messageId%22%7C%22updatedAt%22%7C%22deltaDeclined%22)%2C%22deltaDeclined%22%3E%3E"
+    },
+    "Partial<Record<CredentialFieldId,string>>": {
+      "type": "object",
+      "properties": {
+        "bot": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "bearer": {
+          "type": "string"
+        },
+        "credential": {
+          "type": "string"
+        },
+        "allowedIds": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "PatchWebAgentInput": {
       "type": "object",
@@ -3311,6 +4114,132 @@
         "unavailable"
       ]
     },
+    "ProviderUsageHistory": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day"
+          ]
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "Day boundaries use this IANA zone; hourly boundaries always use UTC."
+        },
+        "schema": {
+          "type": "string",
+          "const": "mono-agent.provider-usage-history.v1"
+        },
+        "retentionDays": {
+          "type": "number",
+          "const": 90
+        },
+        "storage": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "unavailable"
+          ]
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProviderUsageHistoryProvider"
+          }
+        }
+      },
+      "required": [
+        "bucket",
+        "from",
+        "providers",
+        "retentionDays",
+        "schema",
+        "storage",
+        "timeZone",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderUsageHistoryProvider": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "$ref": "#/definitions/ProviderUsageId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProviderUsageHistorySample"
+          }
+        },
+        "accountChanges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Detected account boundaries only, never account fingerprints."
+        },
+        "downsampled": {
+          "type": "boolean"
+        },
+        "truncatedBefore": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "providerId",
+        "label",
+        "samples",
+        "accountChanges",
+        "downsampled"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderUsageHistorySample": {
+      "type": "object",
+      "properties": {
+        "fetchedAt": {
+          "type": "string"
+        },
+        "observedThrough": {
+          "type": "string"
+        },
+        "observations": {
+          "type": "number"
+        },
+        "maxGapMs": {
+          "type": "number"
+        },
+        "plan": {
+          "type": "string"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProviderUsageWindow"
+          }
+        }
+      },
+      "required": [
+        "fetchedAt",
+        "observedThrough",
+        "observations",
+        "maxGapMs",
+        "windows"
+      ],
+      "additionalProperties": false
+    },
     "ProviderUsageId": {
       "type": "string",
       "enum": [
@@ -3812,6 +4741,10 @@
     "WebAgentSummary": {
       "type": "object",
       "properties": {
+        "build": {
+          "$ref": "#/definitions/BuildIdentity",
+          "description": "Live build identity from the matching process generation."
+        },
         "sourceId": {
           "type": "string"
         },
@@ -3846,11 +4779,31 @@
           "type": "boolean",
           "const": true
         },
+        "supportsCapabilitySetup": {
+          "type": "boolean",
+          "const": true
+        },
+        "supportsCapabilityActions": {
+          "type": "boolean",
+          "const": true
+        },
+        "supportsCredentialSetup": {
+          "type": "boolean",
+          "const": true
+        },
         "supportsProviderUsage": {
           "type": "boolean",
           "const": true
         },
         "supportsProviderUsageRefresh": {
+          "type": "boolean",
+          "const": true
+        },
+        "supportsProviderUsageHistory": {
+          "type": "boolean",
+          "const": true
+        },
+        "supportsProviderUsageHistoryClear": {
           "type": "boolean",
           "const": true
         },
@@ -4132,6 +5085,9 @@
         "api"
       ]
     },
+    "WebCapabilitySetupSnapshot": {
+      "$ref": "#/definitions/CapabilitySetupSnapshot"
+    },
     "WebCatalogModel": {
       "type": "object",
       "properties": {
@@ -4248,6 +5204,10 @@
     "WebConsoleIdentity": {
       "type": "object",
       "properties": {
+        "build": {
+          "$ref": "#/definitions/BuildIdentity",
+          "description": "Build of the running console server, not its service worker."
+        },
         "hostName": {
           "type": "string",
           "description": "Machine hostname; the default display name and the LAN identity operators recognise."
@@ -4412,12 +5372,10 @@
               "type": "boolean"
             },
             "reason": {
-              "type": "string",
-              "enum": [
-                "model_changed",
-                "nothing_to_compact",
-                "outcome_unknown"
-              ]
+              "$ref": "#/definitions/AgentManualCompactionReason"
+            },
+            "httpStatus": {
+              "type": "number"
             },
             "type": {
               "type": "string",
@@ -4526,7 +5484,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-2282-2319-src_api-contract.ts-2257-2320-src_api-contract.ts-2228-2321-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "anyOf": [
         {
           "type": "object",
@@ -4577,7 +5535,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-2378-2408-src_api-contract.ts-2353-2409-src_api-contract.ts-2321-2410-src_api-contract.ts-90-7034-src_api-contract.ts-0-7035>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
       "anyOf": [
         {
           "type": "object",
@@ -5128,6 +6086,792 @@
         "gone"
       ],
       "description": "`open`/`closed` follow the channel's own lifecycle messages; `gone` means a send proved the conversation no longer exists (Telegram sends no deletion update). A gone conversation keeps its project, context and web chats."
+    },
+    "WebHostUpdate": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unsupported"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "not_managed",
+                "controller_unrecorded",
+                "controller_unverified"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "ready"
+            },
+            "status": {
+              "$ref": "#/definitions/WebHostUpdateStatus"
+            }
+          },
+          "required": [
+            "state",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateAvailability": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "up-to-date"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "available"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "not-available",
+                "unknown"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateBuild": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "attested"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "sourceState": {
+              "type": "string",
+              "enum": [
+                "clean",
+                "dirty"
+              ]
+            },
+            "completedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "commit",
+            "sourceState",
+            "completedAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unattested"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "missing",
+                "malformed",
+                "unsafe",
+                "building"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "not-applicable"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateChanges": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commits"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "total": {
+              "type": "number"
+            },
+            "commits": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "commit": {
+                    "type": "string"
+                  },
+                  "subject": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "commit",
+                  "subject"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to",
+            "total",
+            "commits",
+            "truncated"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "release-notes"
+            },
+            "version": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "changelog-at-tag",
+                "github-release"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "source",
+            "text",
+            "truncated"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateChannel": {
+      "type": "string",
+      "enum": [
+        "stable",
+        "nightly"
+      ]
+    },
+    "WebHostUpdateCheckResult": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "$ref": "#/definitions/WebHostUpdate"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "A manual or scheduled check is in flight."
+        },
+        "checkError": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "This refresh's error (fixed public text); the cached one is `update.status.error`."
+        }
+      },
+      "required": [
+        "checkError",
+        "checking",
+        "update"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateRelation": {
+      "type": "string",
+      "enum": [
+        "equal",
+        "behind",
+        "ahead",
+        "diverged",
+        "dirty",
+        "unattested",
+        "unknown"
+      ]
+    },
+    "WebHostUpdateRunningBuild": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unknown"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "build_identity_unavailable",
+                "not_running",
+                "no_live_source",
+                "ambiguous_source"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "known"
+            },
+            "version": {
+              "type": "string"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "sourceState": {
+              "type": "string",
+              "enum": [
+                "clean",
+                "dirty"
+              ]
+            },
+            "matchesInstall": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "matchesTarget": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "version",
+            "matchesInstall",
+            "matchesTarget"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebHostUpdateService": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Opaque, stable id; never a launchd label or path."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "web-console"
+          ]
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "ownership": {
+          "type": "string",
+          "enum": [
+            "owned",
+            "managed-elsewhere",
+            "unknown"
+          ]
+        },
+        "ownershipEvidence": {
+          "type": "string",
+          "enum": [
+            "loaded",
+            "on-disk",
+            "none"
+          ]
+        },
+        "ownershipReason": {
+          "type": "string"
+        },
+        "loaded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "runningBuild": {
+          "$ref": "#/definitions/WebHostUpdateRunningBuild"
+        },
+        "needsRestart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "displayName",
+        "ownership",
+        "ownershipEvidence",
+        "ownershipReason",
+        "loaded",
+        "runningBuild",
+        "needsRestart"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateSourceKind": {
+      "type": "string",
+      "enum": [
+        "existing-checkout",
+        "updater-managed-clone",
+        "npm-install",
+        "unsupported"
+      ]
+    },
+    "WebHostUpdateStatus": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/definitions/WebHostUpdateChannel"
+        },
+        "channelSource": {
+          "type": "string",
+          "enum": [
+            "policy",
+            "default"
+          ]
+        },
+        "enrollment": {
+          "type": "string",
+          "enum": [
+            "enrolled",
+            "default",
+            "mismatch",
+            "invalid"
+          ]
+        },
+        "install": {
+          "type": "object",
+          "properties": {
+            "sourceKind": {
+              "$ref": "#/definitions/WebHostUpdateSourceKind"
+            },
+            "packageVersion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "build": {
+              "$ref": "#/definitions/WebHostUpdateBuild"
+            }
+          },
+          "required": [
+            "sourceKind",
+            "packageVersion",
+            "build"
+          ],
+          "additionalProperties": false
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateRelation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availability": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateAvailability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rollout": {
+          "type": "object",
+          "properties": {
+            "targetBuilt": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "restart": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "no_target",
+                    "target_not_built",
+                    "restart_pending",
+                    "on_target",
+                    "unknown"
+                  ]
+                },
+                "ownedRunning": {
+                  "type": "number"
+                },
+                "onTarget": {
+                  "type": "number"
+                },
+                "needsRestart": {
+                  "type": "number"
+                },
+                "unknown": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "state",
+                "ownedRunning",
+                "onTarget",
+                "needsRestart",
+                "unknown"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "targetBuilt",
+            "restart"
+          ],
+          "additionalProperties": false
+        },
+        "inventory": {
+          "type": "string",
+          "enum": [
+            "launchd",
+            "unsupported"
+          ]
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebHostUpdateService"
+          }
+        },
+        "lastCheckedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastAttemptAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "staleReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "never_checked",
+            "check_failed",
+            "install_changed",
+            "inputs_changed",
+            "policy_unusable",
+            null
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebHostUpdateError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "autoCheck": {
+          "type": "boolean"
+        },
+        "allowConsoleApply": {
+          "type": "boolean",
+          "description": "Recorded host choice for the later console apply; changed only with `mono-agent update console-apply`."
+        },
+        "apply": {
+          "type": "object",
+          "properties": {
+            "available": {
+              "type": "boolean",
+              "const": false
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "available",
+            "reasons"
+          ],
+          "additionalProperties": false,
+          "description": "Always unavailable in this version; reasons explain why."
+        }
+      },
+      "required": [
+        "channel",
+        "channelSource",
+        "enrollment",
+        "install",
+        "target",
+        "relation",
+        "availability",
+        "changes",
+        "rollout",
+        "inventory",
+        "services",
+        "lastCheckedAt",
+        "lastAttemptAt",
+        "stale",
+        "staleReason",
+        "error",
+        "autoCheck",
+        "allowConsoleApply",
+        "apply"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateTarget": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/definitions/WebHostUpdateChannel"
+        },
+        "ref": {
+          "type": "string",
+          "description": "`main` (nightly) or `v<version>` (stable)."
+        },
+        "commit": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "WebHostUpdateView": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "$ref": "#/definitions/WebHostUpdate"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "A manual or scheduled check is in flight."
+        }
+      },
+      "required": [
+        "update",
+        "checking"
+      ],
+      "additionalProperties": false
     },
     "WebJobActivity": {
       "type": "object",
@@ -7955,6 +9699,260 @@
         }
       ],
       "description": "Discriminated wire envelope. The legacy, permissive WebEvent remains unchanged."
+    },
+    "WebUsageAnalytics": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day"
+          ]
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string",
+          "const": "mono-agent.usage-analytics.v1"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "computedAt": {
+          "type": "string"
+        },
+        "attribution": {
+          "type": "string",
+          "const": "message-created-at"
+        },
+        "scope": {
+          "type": "string",
+          "const": "retained-conversations"
+        },
+        "total": {
+          "$ref": "#/definitions/WebUsageSlice"
+        },
+        "buckets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "total": {
+                "$ref": "#/definitions/WebUsageSlice"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "provider": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "other": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "pending": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "Upkeep dispatches exist, but no terminal observation has arrived."
+                    },
+                    "tokens": {
+                      "$ref": "#/definitions/WebUsageTokens"
+                    },
+                    "costUsd": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "knownCostUsd": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "costUnknown": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "tokensPartial": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "costPartial": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "model",
+                    "provider"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "total",
+              "models"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "topConversations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "threadId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "usage": {
+                "$ref": "#/definitions/WebUsageSlice"
+              }
+            },
+            "required": [
+              "threadId",
+              "title",
+              "usage"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "topProjects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "usage": {
+                "$ref": "#/definitions/WebUsageSlice"
+              },
+              "projectSummaryUsage": {
+                "$ref": "#/definitions/WebUsageSlice"
+              }
+            },
+            "required": [
+              "projectId",
+              "name",
+              "usage",
+              "projectSummaryUsage"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unassignedUsage": {
+          "$ref": "#/definitions/WebUsageSlice"
+        },
+        "coverage": {
+          "type": "object",
+          "properties": {
+            "messages": {
+              "type": "number"
+            },
+            "conversations": {
+              "type": "number"
+            },
+            "projects": {
+              "type": "number"
+            },
+            "containsRunningUsage": {
+              "type": "boolean"
+            },
+            "tokensPartial": {
+              "type": "boolean"
+            },
+            "costPartial": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "messages",
+            "conversations",
+            "projects",
+            "containsRunningUsage",
+            "tokensPartial",
+            "costPartial"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "attribution",
+        "bucket",
+        "buckets",
+        "computedAt",
+        "coverage",
+        "from",
+        "schema",
+        "scope",
+        "sourceId",
+        "timeZone",
+        "to",
+        "topConversations",
+        "topProjects",
+        "total",
+        "unassignedUsage"
+      ],
+      "additionalProperties": false
+    },
+    "WebUsageAnalyticsQuery": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day"
+          ]
+        },
+        "timeZone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "bucket"
+      ],
+      "additionalProperties": false,
+      "description": "Local console accounting, not a vendor/account billing statement."
     },
     "WebUsageSlice": {
       "type": "object",

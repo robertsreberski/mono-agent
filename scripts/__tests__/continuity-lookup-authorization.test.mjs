@@ -1,3 +1,4 @@
+import { lookupAuthorizationArtifact } from "./fixtures/lookup-authorization-artifact.mjs";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import fsPromises from "node:fs/promises";
@@ -8,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fork, execFileSync } from "node:child_process";
 import { userInfo, tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { syntheticContext, fixtureLookupPolicy, fixtureCommit } from "./fixtures/holdout-synthetic.mjs";
+import { syntheticContext, fixtureLookupPolicy, fixtureCommit, fixtureGit } from "./fixtures/holdout-synthetic.mjs";
 import { dependencySnapshot } from "./fixtures/lookup-dependency-witness.mjs";
 import { ROOT as worktree } from "../lib/continuity-lookup-roles.mjs";
 import { join } from "node:path";
@@ -138,12 +139,8 @@ async function fixture() {
   const pilot = structuredClone(shared.pilot), { descriptor } = pilot, { codes, common } = pilot.registration, { catalog } = common;
   const registrationPath = join(dir, "registration.json"); await save(registrationPath, pilot);
   const registrationRawSha256 = sha(await fs.readFile(registrationPath));
-  const salt = "c".repeat(64), account = "fictional-account";
-  const artifact = { schema: auth.LOOKUP_AUTHORIZATION_SCHEMA, authorizationId: "fictional-authorization", salt,
-    accountCommitment: sha(`mono-agent/lookup-pilot/account-v1\0${salt}\0${account}`), timestamp: "2030-01-01T00:00:00Z",
-    approver: "Fictional Approver", numericApprovalReference: "fictional-cap-approval-4USD",
-    bindings: { registrationRawSha256, registrationSha256: digest(pilot), controllerCheckout: codes.R0, codes, protocol: common.protocol,
-      catalog, policy: common.policy, source: common.lookupSource, selection: common.lookupSelection, reader: common.reader, descriptor, outputRoot, credentialPath } };
+  const account = "fictional-account";
+  const artifact = lookupAuthorizationArtifact(pilot, { registrationRawSha256, outputRoot, credentialPath, account });
   const authorizationPath = join(dir, "authorization.json"); await save(authorizationPath, artifact);
   await save(credentialPath, credential(account));
   const args = { authorizationPath, registrationPath, registrationSha256: registrationRawSha256, outputRoot, credentialPath, controllerRoot: shared.repo };
@@ -252,6 +249,12 @@ it.each(["codes", "protocol", "catalog", "policy", "source", "selection", "reade
   await expect(validate()).rejects.toThrow("lookup_authorization_binding_mismatch");
 });
 it("rejects account substitution but allows same-account access token rotation without refresh", async () => {
+  const bound = await validate(); expect(auth.lookupAuthorizationMatchesAccount(bound, f.account)).toBe(true);
+  expect(auth.lookupAuthorizationBindsPilot(bound, f.pilot)).toBe(true);
+  const changed = structuredClone(f.pilot); changed.descriptor.capUSD *= 10;
+  expect(auth.lookupAuthorizationBindsPilot(bound, changed)).toBe(false); expect(auth.lookupAuthorizationBindsPilot({}, f.pilot)).toBe(false);
+  expect(auth.lookupAuthorizationMatchesAccount(bound, "other-fictional-account")).toBe(false);
+  expect(auth.lookupAuthorizationMatchesAccount({}, f.account)).toBe(false);
   await save(f.args.credentialPath, credential("different-fictional-account"));
   await expect(validate()).rejects.toThrow("lookup_account_mismatch");
   await save(f.args.credentialPath, credential(f.account, 2));
@@ -510,4 +513,21 @@ it("keeps invalid acquisition roots behind the fixed lease refusal code", async 
   for (const root of [undefined, null, {}, "fictional-relative-root"]) {
     await expect(acquireLookupPilotLease(root)).rejects.toThrow("lookup_authorization_lease_invalid");
   }
+});
+
+it("isolates synthetic Git from inherited repository selection, hooks and automatic maintenance", async () => {
+  const repo = join(dir, "isolated-git"); await fs.mkdir(repo, { mode: 0o700 });
+  vi.stubEnv("GIT_DIR", "/fictional/never-a-repository");
+  fixtureGit(repo, ["init", "-q"]);
+  fixtureGit(repo, ["config", "gc.auto", "1"]); fixtureGit(repo, ["config", "maintenance.auto", "true"]);
+  expect(fixtureGit(repo, ["config", "--get", "gc.auto"]).trim()).toBe("0");
+  expect(fixtureGit(repo, ["config", "--get", "maintenance.auto"]).trim()).toBe("false");
+  expect(fixtureGit(repo, ["config", "--get", "core.hooksPath"]).trim()).toBe("/dev/null");
+});
+
+it("lets a registered pack child validate the R0-bound attestation without becoming its controller", async () => {
+  const packAuth = await import(/* @vite-ignore */ pathToFileURL(join(f.pilot.registration.codes.Rpack.path, "scripts/lib/continuity-lookup-authorization.mjs")).href);
+  const handle = await unchangedCredential(() => packAuth.validateLookupAuthorization(f.args));
+  expect(packAuth.lookupAuthorizationMatchesAccount(handle, f.account)).toBe(true);
+  await expect(packAuth.validateLookupAuthorization({ ...f.args, controllerRoot: f.pilot.registration.codes.Rpack.path })).rejects.toThrow("lookup_authorization_binding_mismatch");
 });

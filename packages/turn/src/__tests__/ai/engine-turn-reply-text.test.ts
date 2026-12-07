@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { finalReplyText, isReplyPresentationTool } from "../../execution/pi/reply-text.js";
+import { APP_REPLY_PRESENTATION } from "../../tools/mcp/reply-presentation.js";
+import { finalReplyText, hasTerminalReplyPresentationBatch, isReplyPresentationTool } from "../../execution/pi/reply-text.js";
 
 const assistant = (text: string, ...names: string[]) => ({
   role: "assistant",
@@ -24,6 +25,31 @@ describe("final reply text", () => {
       assistant(""),
     ])).toBe("Approve option A");
   });
+
+  it.each(["SuggestReplies", "PublishReplyFile", "ProposeRestart"])(
+    "lets %s end without repeating prior prose, or add new prose when needed", (name) => {
+      expect(select([
+        assistant("Checking the draft.", "Read"),
+        assistant("The draft is ready.", name),
+        assistant(""),
+      ])).toBe("The draft is ready.");
+      expect(select([
+        assistant("The draft is ready.", name),
+        assistant("An offline copy is available too."),
+      ])).toBe("The draft is ready.\n\nAn offline copy is available too.");
+      expect(select([
+        assistant("", name),
+        assistant("The draft is ready."),
+      ])).toBe("The draft is ready.");
+      // Progress before an ordinary tool is not an answer. An empty
+      // presentation call must still allow the actual answer afterward.
+      expect(select([
+        assistant("Checking the draft.", "Read"),
+        assistant("", name),
+        assistant("The draft is ready."),
+      ])).toBe("The draft is ready.");
+    },
+  );
 
   it("skips a retried failed partial inside the presentation chain", () => {
     const partial = { ...assistant("Fictional partial", "SuggestReplies"), stopReason: "error", errorMessage: "WebSocket error" };
@@ -87,4 +113,26 @@ describe("final reply text", () => {
       expect(isReplyPresentationTool(name)).toBe(false);
     },
   );
+});
+
+
+describe("settled reply-presentation batch", () => {
+  const name = "mcp__trusted__PublishReplyFile";
+  const call = { type: "toolCall", name, id: "file" };
+  const tool = { name, description: "Publish a fictional file", parameters: {}, execute: async () => {} };
+  const tools = [{ ...tool, [APP_REPLY_PRESENTATION]: true as const }];
+  const batch = { role: "assistant", stopReason: "toolUse", content: [call] };
+  const result = { role: "toolResult", toolName: name, toolCallId: call.id, isError: false };
+
+  it("matches qualified names only on the trusted loadout and with matching settled results", () => {
+    expect(hasTerminalReplyPresentationBatch([batch, result], tools)).toBe(true);
+    expect(hasTerminalReplyPresentationBatch([batch, result], [tool])).toBe(false);
+    expect(hasTerminalReplyPresentationBatch([batch], tools)).toBe(false);
+    expect(hasTerminalReplyPresentationBatch([batch, { ...result, toolCallId: "another" }], tools)).toBe(false);
+    expect(hasTerminalReplyPresentationBatch([batch, { ...result, isError: true }], tools)).toBe(false);
+  });
+
+  it.each([{ role: "user" }, { role: "assistant" }])("does not count a prior batch after a $role message", (later) => {
+    expect(hasTerminalReplyPresentationBatch([batch, result, later], tools)).toBe(false);
+  });
 });

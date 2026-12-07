@@ -81,20 +81,23 @@ companion, not an MCP server injected into every composed agent. Add project
 MCP servers to the agent's own `mcp.json`; do not copy the documentation server
 there unless the resulting agent itself must answer mono-agent framework questions.
 
-`RunHistory`, `SessionHistory`, `ConversationHistory`, `MemoryJournal`, and `SetConversationTitle` are app-owned
-request-scoped tools, not entries for `mcp.json`. `SessionHistory` searches the
-current logical session's retained prior-run managed-tool calls/results and needs
-no config key. `ConversationHistory` is default-on through
-`runtime.session.continuity.enabled` and retrieves scoped sanitized conversation
-text/portable summaries, including positively finalized current-run evidence.
+`History`, `MemoryJournal`, and `SetConversationTitle` are app-owned
+request-scoped tools, not entries for `mcp.json`. In the current logical session,
+History `tools` searches retained prior-run managed-tool calls/results, `runs`
+reads settled runs, and `said` retrieves sanitized conversation text and portable
+summaries (including positively finalized current-run evidence) when
+`runtime.session.continuity.enabled` is on (the default).
 Normal `"*"` policy allows it; a named allowlist must include it and explicit deny
 wins. Generated summaries are not owner authority or renewed approval. `SetConversationTitle` appears only for writable interactive web threads;
 it keeps automatic semantic titles current, while a user rename permanently
 wins. Allow-all exposes eligible tools; a specific allowlist must name each one.
 `MemoryJournal` also requires `memory.recallTool.enabled` and an affirmative local
-browse capability. Every route is Pi-native, so no route family suppresses any of these tools; the
-surface conditions above (writable interactive web thread, retained managed-tool
-calls) are the only gates.
+browse capability. See the History section below for host-specific scope support.
+To read a different web chat, enable `tools.conversationRead.enabled: true` and
+allow `ReadConversation` on the existing `mono-agent-console-projects` server.
+Only verified owner web turns can use it, for ordinary same-agent chats
+(including archives). Find the bare id by search/list; page prose without
+changing the target. No memory backend is required.
 `@mono-agent/app` also owns rich reply composition. `PublishReplyFile`
 copies a confined generated file into owner-private integrity storage and is
 available under allow-all (or by exact name in a restrictive policy). Supported
@@ -106,15 +109,24 @@ sandboxed Apps, and machine/verbatim adapters preserve answer text when they
 cannot represent a part. `SuggestReplies` is a web-only app-owned request-scoped tool for non-blocking
 quick reply choices, including web-bound job wakes: 2–8 distinct trimmed
 single-line labels, each 1–75 characters. A later call replaces the reply's
-choices; one set counts against the shared 20-part budget. A click sends the
-label as a new user turn; use `AskUser` when the current run must wait.
+choices; one set counts against the shared 20-part budget. Clicking appends
+the label to the web composer for the operator to combine or edit before
+sending. Use `AskUser` when the current run must wait.
 Restrictive `tools.allowedTools` must name `SuggestReplies`; deny wins.
 
 `ProposeRestart` is another app-owned request-scoped
 tool, installed only on interactive web turns when the supervised agent's
-keyed restart support verifies successfully and tool policy allows it.
+supervised restart support verifies successfully and tool policy allows it.
 Restrictive `tools.allowedTools` must name `ProposeRestart`; its reply part is
 only a proposal and requires the operator to confirm in the web console.
+
+These three presentation tools share one description contract in
+`src/mcp/reply-presentation.ts`: they attach to the visible reply, the user sees
+only normal assistant text (never reasoning). Write the complete answer first,
+then call all presentation tools for the reply in one final batch, once per
+file for `PublishReplyFile`. On Pi, a successful app-owned presentation-only
+batch ends the model loop after the receipts. If no reply text exists, Pi asks
+for it once with tools disabled and preserves the parts. Receipts remain factual.
 
 ```ts
 import { createToolPolicy, toolPolicyToRuntimeOptions } from "@mono-agent/conversation";
@@ -151,7 +163,7 @@ Adapters must not import the harness, runtime adapter, memory package (`@mono-ag
 
 Use:
 
-- `@mono-agent/web` for the assistant-ui always-on browser console (`mono-agent web`): persistent multi-agent conversations and same-thread quotes, fixed compact/expanded agent navigation with offline filtering, separate Chats and overview-backed Automations destinations with stable read-only cron history routes, explicit alive-page/PWA response notifications, device-local file picking, integrity-checked reply downloads, confirmation-gated MCP Apps in a double-frame sandbox, streamed reasoning/tools, internal telemetry-backed cumulative context usage, cancellation, LAN-default HTTP on port 5050, and conflict-safe optional Tailscale Serve HTTPS. It has no app login; network reachability is the access boundary.
+- `@mono-agent/web` for the assistant-ui always-on browser console (`mono-agent web`): persistent multi-agent conversations and same-thread quotes, fixed compact/expanded agent navigation with offline filtering, separate Chats and overview-backed Automations destinations with stable read-only cron history routes, explicit alive-page/PWA response notifications, device-local file picking, integrity-checked reply downloads, bounded messages-only conversation PDF exports, confirmation-gated MCP Apps in a double-frame sandbox, streamed reasoning/tools, internal telemetry-backed cumulative context usage, cancellation, LAN-default HTTP on port 5050, and conflict-safe optional Tailscale Serve HTTPS. It has no app login; network reachability is the access boundary.
 - `@mono-agent/channel-operator` for the loopback NDJSON stream endpoint used by web, ACP, and jobs clients (`tui` remains the compatibility config section and defaults on).
 - `@mono-agent/observability` for JSONL event artifacts, summaries, trace-source registration, and provider-neutral `RunExporter` composition. The framework does not bundle a trace exporter.
 
@@ -178,3 +190,14 @@ retired in 0.21.0 and are rejected at load with the replacement named. Tier
 aliases (`haiku`, `sonnet`, `opus`) are not model ids; use an exact model id.
 
 Provider credentials belong in the provider/runtime environment, not in committed config.
+
+### History
+
+History is the only app-owned conversation-history tool on `mono-agent-history`.
+Required scope is said, tools or runs. No mode flag or alias remains. Allowing
+History grants every host-supported scope; denying it blocks the whole tool.
+Standalone composition supports said only; the controller supplies route-dependent
+scopes. Said requires continuity; tools/runs do not. The default soul and memory
+routing use native scoped calls. Custom soul references to removed tools, even
+in prose, fail startup/validate; other context files receive doctor warnings.
+The tool remains parent-only and is excluded from child suggestions.

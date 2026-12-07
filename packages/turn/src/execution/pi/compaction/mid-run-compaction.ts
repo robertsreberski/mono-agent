@@ -283,7 +283,10 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       effectivePolicy: policy,
       compactionSettings,
       accounting,
+      runtimeWarnings,
       fixedOverheadTokens,
+      abortSignal: options.abortSignal,
+      allowWarmDegradation: !options.continuityRecording,
       beforeAttempt: (hookEvent: any) => {
         const contextBefore = projectContext(hookEvent.branchEntries || [], { includeFailed: true }).messages!;
         measured = {
@@ -340,7 +343,7 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
     }
 
     const decision = guarded.getDecision();
-    if (decision?.kind === "guard_skipped") {
+    if (decision?.kind === "guard_skipped" && !accounting.requests.some(row => row.providerInvoked)) {
       // Silent by design: no lifecycle event and no provider request. Pi resumes
       // the run on a declined threshold task.
       inFlight = false;
@@ -407,7 +410,7 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       // The compaction we handed Pi was not committed (cancelled run or a
       // durable failure). Report it and leave the run's accounting untouched.
       reportGuardedCompactionOutcome({
-        decision: { kind: "failed", error: Object.assign(new Error("Mid-run compaction was not committed"), { code: event.status === "declined" ? "aborted" : "compaction" }) },
+        decision: { kind: "failed", diagnostic: { reason: event.status === "declined" ? "cancelled" : "commit_failed" }, error: new Error("Mid-run compaction was not committed") },
         error: undefined,
         trigger: MID_RUN_TRIGGER,
         model: reference,
@@ -460,6 +463,7 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       model: reference,
       tokensBefore: decision.tokensBefore,
       tokensAfter: decision.tokensAfter,
+      reason: decision.reason,
     });
     // The next attempt measures growth from the compacted transcript.
     lastAttempt = {

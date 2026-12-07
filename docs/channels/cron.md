@@ -12,6 +12,18 @@ host-identified cron turns, including run-now. If Remember is enabled, the host
 provides manual-write guidance in that turn's session context. Other turns retain
 their configured capture behavior; see [capture and recall](/memory/capture-and-recall/).
 
+## Enable operator controls from the console
+
+On supporting agents, **Agent settings → Capabilities → Enable cron controls…**
+previews and saves only `cron.operatorActions.enabled: true`. Valid existing
+inline or Markdown jobs are required, even if every job is disabled. It does not
+create jobs, enable schedules, edit prompts or change runtime enable overrides.
+Any non-empty `MONO_AGENT_CRON_*` environment override must be resolved in the
+owner terminal. Save remains pending
+until a fresh start; managed agents reuse confirmed Restart and foreground hosts
+require stop/start. Older agents retain manual config guidance. The later **Run
+now** and **Enable/Disable** job actions still require their own confirmation.
+
 ## What a cron job is
 
 Each tick invokes the responder with the job's `prompt` text, exactly as if a message arrived on a channel. The result is produced inside the agent process. If you want a scheduled message to reach the user, prefer native cron notification with `notify: true`: the agent writes the final answer once, and the app delivers it to Telegram, Slack, or a new web-console conversation after the run succeeds.
@@ -89,7 +101,7 @@ When you select **Scheduled jobs (cron)** in the guided `mono-agent init` wizard
 | Key | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `cron.dir` | string | no | `cron` | Folder of per-job `*.md` files (frontmatter metadata + prompt body). |
-| `cron.operatorActions.enabled` | boolean | no | `false` | Permit authenticated, confirmed run-now and runtime enable/disable actions through an agent operator endpoint that has `tui.apiKey`. |
+| `cron.operatorActions.enabled` | boolean | no | `false` | Permit explicitly confirmed run-now and runtime enable/disable actions through an agent operator endpoint. |
 | `cron.jobs[]` | array | no | `[]` | Inline job definitions. Merges with `*.md` files in `cron.dir`; the merged set is limited to 64 jobs. |
 | `jobs[].id` | string | yes | — | Unique job id, at most 256 UTF-8 bytes. Duplicate ids (across config and folder) are an error. |
 | `jobs[].enabled` | boolean | no | `true` | Set `false` to keep a job defined but unscheduled. |
@@ -123,7 +135,7 @@ A pinned model uses a warm session in the job's conversation when continuous ses
 | Variable | Maps to | Notes |
 | --- | --- | --- |
 | `MONO_AGENT_CRON_ENABLED` | `cron.enabled` | Enables the legacy single-job form; default `false`. |
-| `MONO_AGENT_CRON_OPERATOR_ACTIONS_ENABLED` | `cron.operatorActions.enabled` | Opts into authenticated, confirmed runtime controls; default `false`. |
+| `MONO_AGENT_CRON_OPERATOR_ACTIONS_ENABLED` | `cron.operatorActions.enabled` | Opts into explicitly confirmed runtime controls; default `false`. |
 | `MONO_AGENT_CRON_DIR` | `cron.dir` | Folder of per-job `*.md` files; default `cron/`. |
 | `MONO_AGENT_CRON_JOBS_JSON` | `cron.jobs[]` | Full JSON array of jobs. |
 | `MONO_AGENT_CRON_EXPRESSION` | `cron.expression` | Single-job five-field expression. |
@@ -202,7 +214,7 @@ Every attempted gate is recorded per firing — verdicts, timeouts, cancellation
 
 The web console has a dedicated **Automations** navigation destination populated from the agent-scoped overview, independently of the loaded Chats page. It lists configured jobs before their first run and shows each overview job once with its id, human-language cadence/timezone, enabled state, last or active run, and agent-authored next run. The list sorts by most recent invocation, newest first (completion, then start, then admission stamp, with a deterministic job-id fallback); jobs that never ran trail the invoked ones. Selecting a row opens the existing stable `/agents/<sourceId>/cron/<jobId>` read-only history route, and opening that route directly selects Automations navigation. Loading, unsupported, unavailable, saved-snapshot, empty, and truncated states remain distinct. A saved overview and cached history remain readable while the agent is offline or lacks current cron capability, but stale schedule state is labelled, not actionable, and never presented as a live next-run prediction. Chats requests use a server-side scope that excludes cron channels before search, limits, and cursors are applied; webhook conversations remain Chats, and unscoped API callers retain the backward-compatible mixed listing.
 
-The web cron header shows schedule, timezone, effective state, last and next run, and health from the agent-authored overview. **Run now** and **Enable/Disable** use the existing confirmation, authentication, idempotency, and capability gates. They remain visible but disabled with the authoritative reason when the live agent does not allow actions. **View config** opens the existing redacted, read-only configuration view whenever live cron reads are available. The console never reads `source.configPath`, edits configuration, computes a next run, or treats stale snapshot data as actionable; agents without current cron capability remain readable through cached history.
+The web cron header shows schedule, timezone, effective state, last and next run, and health from the agent-authored overview. **Run now** and **Enable/Disable** use the existing confirmation, authentication, idempotency, and capability gates. They remain visible but disabled with the authoritative reason when the live agent does not allow actions. **View config** opens the existing redacted, read-only configuration view whenever live cron reads are available. The console never reads `source.configPath` or computes a next run, and never treats stale snapshot data as actionable; agents without current cron capability remain readable through cached history.
 
 The running agent remains authoritative for configured/effective state, last and next run, health, run records, the redacted configuration view, and all action outcomes.
 
@@ -224,7 +236,7 @@ session storage is unavailable, and a temporary offline/unsupported preflight
 on its retry does not replace it with a new operation. Status, time, and Reply
 stay visible while secondary run diagnostics remain available under **Details**.
 
-Operator control APIs require all three gates: `cron.operatorActions.enabled`, an operator API key, and explicit confirmation returned by the agent. Run-now reuses the scheduler's fixed skip-overlap guard and watchdog. Consequently, a scheduled tick arriving while a manual run is active is recorded as `skipped_overlap`, attributed to that manual run, and does not make the job unhealthy. Enable/disable is a durable **runtime override**; it does not rewrite any of the layered config, environment, or Markdown sources.
+Operator control APIs require `cron.operatorActions.enabled`, registry health, idempotency, and explicit confirmation returned by the agent. Run-now reuses the scheduler's fixed skip-overlap guard and watchdog. Consequently, a scheduled tick arriving while a manual run is active is recorded as `skipped_overlap`, attributed to that manual run, and does not make the job unhealthy. Enable/disable is a durable **runtime override**; it does not rewrite any of the layered config, environment, or Markdown sources.
 
 The agent stores overrides, run ordering, idempotency receipts, and audit records in owner-private `.mono-agent/cron-control-v1/`. An absent directory is normal first-run state and is created before jobs arm. A present but corrupt, insecure, or already-leased store is fail-closed: no cron jobs arm, lifecycle/discovery reports the cron channel as degraded, an error is logged, and `mono-agent doctor` reports the state for recovery. Removing this directory is not a routine enable/reset operation because it discards runtime overrides, ordering, idempotency, audit, and bounded run history.
 

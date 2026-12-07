@@ -13,11 +13,11 @@ import { ToolHistoryWriterError } from "./errors.js";
 import { assertSecureReadableDirectory, assertSecureReadableFile, normalizeId } from "./paths.js";
 import { reasonOf } from "./writer.js";
 
-import { CONTINUITY_USER_VERSION, type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuityCoverageGap, type ContinuityGapReason, type ContinuityGetInput, type ContinuityGetResult, type ContinuityRecordMetadata, type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage } from "./continuity-contracts.js";
-import { snapshotContinuity, continuitySnapshotVisible, getContinuity, latestContinuitySummary, searchContinuity } from "./continuity-reader.js";
+import { CONTINUITY_USER_VERSION, type RetainedSummaryBinding, type RetainedSummaryProof, type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuityCoverageGap, type ContinuityGapReason, type ContinuityGetInput, type ContinuityGetResult, type ContinuityRecordMetadata, type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage } from "./continuity-contracts.js";
+import { eligibleRetainedSummary, resolveRetainedSummary, snapshotContinuity, continuitySnapshotVisible, getContinuity, latestContinuitySummary, searchContinuity } from "./continuity-reader.js";
 import { assertContinuitySchema, hasContinuitySchema, readContinuityStats } from "./continuity-storage.js";
 
-/** Read-only bounded query surface used by projection, SessionHistory, purge, and doctor. */
+/** Read-only bounded query surface used by projection, scoped History, purge, and doctor. */
 export class ToolHistoryReader {
   readonly root: string;
   readonly databasePath: string;
@@ -106,10 +106,13 @@ export class ToolHistoryReader {
   }
 
   searchContinuity(input: ContinuitySearchInput): ContinuitySearchPage {
-    if (this.continuityPurgePending(input)) return { available: false, items: [] };
+    if (this.continuityPurgePending(input)) return { available: false, items: [], degradedReason: "purge_pending" };
     const database = this.openReadOnly();
     if (database === undefined) return { available: false, items: [] };
-    try { return searchContinuity(database, input); } finally { database.close(); }
+    try {
+      const result = searchContinuity(database, input);
+      return this.continuityPurgePending(input) ? { available: false, items: [], degradedReason: "purge_pending" } : result;
+    } finally { database.close(); }
   }
 
   getContinuity(input: ContinuityGetInput): ContinuityGetResult {
@@ -124,6 +127,28 @@ export class ToolHistoryReader {
     const database = this.openReadOnly();
     if (database === undefined) return undefined;
     try { return latestContinuitySummary(database, scope); } finally { database.close(); }
+  }
+
+  /** Dormant host-only publication lookup; does not admit context or write state. */
+  eligibleRetainedSummary(input: ContinuitySnapshotInput): RetainedSummaryProof | undefined {
+    return this.readRetainedSummary(input, database => eligibleRetainedSummary(database, input));
+  }
+
+  /** Bound-record restart validation must not depend on today's summary pin. */
+  resolveRetainedSummary(input: ContinuitySnapshotInput, binding: RetainedSummaryBinding): RetainedSummaryProof | undefined {
+    return this.readRetainedSummary(input, database => resolveRetainedSummary(database, input, binding));
+  }
+
+  private readRetainedSummary(input: ContinuitySnapshotInput, read: (database: DatabaseSync) => RetainedSummaryProof | undefined): RetainedSummaryProof | undefined {
+    if (this.continuityPurgePending(input)) return undefined;
+    const database = this.openReadOnly();
+    if (!database) return undefined;
+    try {
+      database.exec("BEGIN");
+      const proof = read(database);
+      database.exec("COMMIT");
+      return this.continuityPurgePending(input) ? undefined : proof;
+    } finally { database.close(); }
   }
 
   private continuityPurgePending(scope: ContinuityScope): boolean {
@@ -597,7 +622,7 @@ function appendListFilter(clauses: string[], values: (string | number)[], column
 
 function normalizeQueryTerms(query: string | undefined): string[] {
   if (query === undefined) return [];
-  if (Buffer.byteLength(query, "utf8") > 512) throw new TypeError("SessionHistory query exceeds 512 bytes.");
+  if (Buffer.byteLength(query, "utf8") > 512) throw new TypeError("History tools-scope query exceeds 512 bytes.");
   return [...new Set(query.toLowerCase().trim().split(/\s+/u).filter(Boolean))].slice(0, 16);
 }
 

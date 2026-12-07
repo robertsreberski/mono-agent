@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   AssistantRuntimeProvider,
   ThreadPrimitive,
@@ -8,6 +7,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { commands, page } from "@vitest/browser/context";
 import { describe, expect, it, vi } from "vitest";
 import { convertWebMessage } from "../runtime";
+import { interimResponseFixture } from "../test/interim-response-fixture";
 import { ProcessJobStack } from "./ProcessJobStack";
 import { backgroundSubagentJob, backgroundSubagentMessages } from "../test/background-subagent-fixtures";
 import { api } from "../api";
@@ -898,48 +898,52 @@ describe("reasoning-split reply in Chromium", () => {
   );
 });
 
-function QuickRepliesHarness({ width, onSend }: { readonly width: number; readonly onSend: (text: string) => void }) {
-  const [messages, setMessages] = useState<readonly WebMessage[]>([{
-    id: "quick-answer", threadId: "thread", role: "assistant", status: "complete",
-    createdAt: "2026-09-23T10:00:00.000Z", updatedAt: "2026-09-23T10:00:01.000Z", attachments: [],
-    parts: [{ type: "text", text: "The project draft is ready. What would you like to do next?" },
-      { type: "reply_options", id: "quick-choices", options: ["Review draft", "Keep going", "Try another approach", "Summarize changes"] }],
-  }]);
-  const runtime = useExternalStoreRuntime<WebMessage>({
-    messages, convertMessage: (message) => convertWebMessage(message), onNew: async (message) => {
-      const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
-      onSend(text);
-      setMessages((held) => [...held, { id: "chosen", threadId: "thread", role: "user", status: "complete",
-        createdAt: "2026-09-23T10:00:02.000Z", updatedAt: "2026-09-23T10:00:02.000Z", attachments: [],
-        parts: [{ type: "text", text }] }]);
-    },
-  });
-  return <div style={{ width, minHeight: 320, padding: 16, boxSizing: "border-box" }}>
-    <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root><ThreadPrimitive.Messages components={{ AssistantMessage, SystemMessage, UserMessage }} /></ThreadPrimitive.Root>
-    </AssistantRuntimeProvider>
-  </div>;
-}
-describe("quick reply choices in Chromium", () => {
-  it.each([[1280, 800, "desktop"], [390, 844, "mobile"]] as const)(
-    "wraps accessible choices beneath the answer at %ipx (%s)", async (width, height, label) => {
+describe("interim response chronology in Chromium", () => {
+  it.each([[1280, 900, "desktop"], [390, 844, "mobile"]] as const)(
+    "keeps prose outside Activity through settlement and history remount at %ipx (%s)", async (width, height, label) => {
       await page.viewport(width, height);
-      const onSend = vi.fn();
-      const { container } = render(<QuickRepliesHarness width={Math.min(width, 760)} onSend={onSend} />);
-      const answer = screen.getByText("The project draft is ready. What would you like to do next?");
-      const row = screen.getByRole("group", { name: "Suggested replies" });
-      expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(answer.getBoundingClientRect().bottom - 1);
-      expect(row.closest(".activity-root")).toBeNull();
-      expect(container.scrollWidth).toBeLessThanOrEqual(width);
-      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
-      const button = screen.getByRole("button", { name: "Review draft" });
-      button.focus(); expect(document.activeElement).toBe(button);
-      const directory = import.meta.env.VITE_QUICK_REPLIES_SHOTS as string | undefined;
-      if (directory) await page.screenshot({ path: `${directory}/quick-replies-${label}.png` });
-      await page.getByRole("button", { name: "Review draft" }).click();
-      await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("Review draft"));
-      await waitFor(() => expect(container.querySelector(".message-user")?.textContent).toContain("Review draft"));
-      expect(screen.getByRole("button", { name: "Keep going" })).toBeDisabled();
+      const frame = (response: WebMessage) => <section style={{ width: Math.min(width, 760), margin: "0 auto", padding: 16, boxSizing: "border-box" }}>
+        <h2>Synthetic fixture · sample project report</h2>
+        <SteerHarness width={Math.min(width, 760) - 32} messages={[response]} />
+      </section>;
+      const running: WebMessage = { ...interimResponseFixture, status: "running", finishedAt: undefined,
+        parts: interimResponseFixture.parts.slice(0, -1) };
+      const view = render(frame(running));
+      const texts = interimResponseFixture.parts.flatMap((part) => part.type === "text" ? [part.text] : []);
+      for (const text of texts.slice(0, -1)) {
+        expect(await screen.findByText(text, {}, { timeout: 10_000 })).toBeVisible();
+        expect(screen.getByText(text).closest(".activity-root")).toBeNull();
+      }
+      const assertSettled = async () => {
+        const prose = await Promise.all(texts.map((text) => screen.findByText(text)));
+        const bands = screen.getAllByRole("button", { name: "Activity" });
+        expect(bands).toHaveLength(3);
+        for (const paragraph of prose) {
+          expect(paragraph).toBeVisible();
+          expect(paragraph.closest(".activity-root")).toBeNull();
+        }
+        const sequence = [bands[0]!, prose[0]!, bands[1]!, prose[1]!, bands[2]!, prose[2]!];
+        for (let index = 1; index < sequence.length; index += 1) {
+          expect(sequence[index]!.getBoundingClientRect().top)
+            .toBeGreaterThanOrEqual(sequence[index - 1]!.getBoundingClientRect().bottom);
+        }
+        const choices = screen.getByRole("group", { name: "Suggested replies" });
+        expect(choices.closest(".activity-root")).toBeNull();
+        expect(choices.getBoundingClientRect().top).toBeGreaterThanOrEqual(prose[2]!.getBoundingClientRect().bottom);
+        expect(within(choices).getByRole("button", { name: "Review report" })).toBeVisible();
+        expect(document.querySelector(".activity-note")).toBeNull();
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+      };
+      view.rerender(frame(interimResponseFixture));
+      await assertSettled();
+      view.unmount();
+      // Reconvert a serialized completed DTO with a fresh runtime, as history
+      // loading does. This is not a storage/server or live-provider smoke test.
+      const reloaded = render(frame(JSON.parse(JSON.stringify(interimResponseFixture)) as WebMessage));
+      await assertSettled();
+      const directory = import.meta.env.VITE_INTERIM_RESPONSE_SHOTS as string | undefined;
+      if (directory) await page.screenshot({ path: `${directory}/interim-response-${label}.png` });
+      reloaded.unmount();
     },
   );
 });

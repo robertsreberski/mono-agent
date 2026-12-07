@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import process from "node:process";
@@ -35,6 +35,12 @@ import type { BackgroundDeps } from "./types.js";
 export function defaultBackgroundDeps(): BackgroundDeps {
   const deps: BackgroundDeps = {
     clearMaintenanceDeferral,
+    // Keep the helper's own diagnostics out of the worker logs it may rotate.
+    // The caller permits only fixed text without paths, identifiers or config.
+    logCheckoutSourceSkip: (message) => new Promise<void>((done) => {
+      execFile("/usr/bin/logger", ["-t", "mono-agent-maintenance", message],
+        { timeout: 1_000, maxBuffer: 4_096 }, () => done());
+    }),
     allowUnattendedStop: async (target, request) => allowUnattendedMaintenanceStop(target, deps, request),
     runner: makeLaunchctlRunner(),
     getuid: () => process.getuid?.() ?? 0,

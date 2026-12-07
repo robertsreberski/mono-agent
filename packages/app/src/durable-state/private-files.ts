@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { syncDirectory } from "@mono-agent/contracts";
+export { syncDirectory } from "@mono-agent/contracts";
 import { dirname, join } from "node:path";
 export async function ensureOwnerOnlyDirectory(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o700 });
@@ -58,7 +60,7 @@ export async function readBoundedOwnerOnlyFileWithStats(
   const pathInfo = await lstat(path);
   assertOwnerOnlySingleLinkStats(pathInfo, path, label);
   const flags = fsConstants.O_RDONLY
-    | (process.platform === "win32" ? 0 : fsConstants.O_NOFOLLOW);
+    | (process.platform === "win32" ? 0 : fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(path, flags);
@@ -70,37 +72,22 @@ export async function readBoundedOwnerOnlyFileWithStats(
     if (before.size > maxBytes) {
       throw new Error(`${label} exceeds its ${String(maxBytes)} byte safety limit: ${path}`);
     }
-    const body = await handle.readFile();
+    const body = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < body.length) {
+      const { bytesRead } = await handle.read(body, offset, body.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
     const after = await handle.stat();
     assertOwnerOnlySingleLinkStats(after, path, label);
     if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size
-      || body.byteLength !== before.size) {
+      || offset !== before.size) {
       throw new Error(`${label} changed while it was being read: ${path}`);
     }
     return { text: body.toString("utf8"), bytes: body.byteLength };
   } finally {
     await handle?.close().catch(() => undefined);
-  }
-}
-
-export async function syncDirectory(path: string): Promise<void> {
-  let directory: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    directory = await open(path, "r");
-    await directory.sync();
-  } catch (error) {
-    if (process.platform === "win32"
-      && isObject(error)
-      && (error.code === "EISDIR"
-        || error.code === "EPERM"
-        || error.code === "EACCES"
-        || error.code === "EINVAL"
-        || error.code === "EBADF")) {
-      return;
-    }
-    throw error;
-  } finally {
-    await directory?.close().catch(() => undefined);
   }
 }
 

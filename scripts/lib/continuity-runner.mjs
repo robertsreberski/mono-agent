@@ -1,3 +1,4 @@
+import { historyCallScope, historyArguments } from "./continuity-e2-history.mjs";
 // Offline/dry-run must work before a workspace build; Node >=24.15.0 strips this import-free TS source.
 import { deriveUpkeepAccounting, forwardUpkeepAccounting, mergeAgentUpkeepAccounting } from "../../packages/contracts/src/upkeep-accounting.ts";
 // Conversation-continuity benchmark runner.
@@ -16,6 +17,8 @@ import { cp, mkdir, readFile, rm, writeFile, realpath, lstat } from "node:fs/pro
 import { dirname, join, isAbsolute, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { lookupPreparedBoundary } from "./continuity-lookup-preparation.mjs";
+import { assertResolvedLookupSafety, controlledLookupRuntime, lookupOfflineBoundary, lookupPilotFailureCode, createLookupPilotRoute } from "./continuity-lookup-pilot-runtime.mjs";
 import { armById, hasPackEvidence, checkpointKey, mergePatch, pressureMetrics, verifyBoundary, verifyPressure, verifyStore } from "./continuity-arms.mjs";
 import { LOOKUP_MODE, assertLookupServers, witnessedRecovery, installSoul, assertSoul, lookupPrompt, lookupMeter, lookupForwarder, lookupWitness, scriptedLookupReader, referenceReader, historyBody, sourceAnnotation, resolveSource } from "./continuity-lookup.mjs";
 import { traceShape } from "./continuity-generator.mjs";
@@ -107,7 +110,8 @@ export function scriptedModels(pi, refs) {
   };
 }
 
-function controlledRuntime(base, route) {
+export function controlledRuntime(base, route, check, routeKind) {
+  if (check) return controlledLookupRuntime(base, route, check, routeKind);
   return new Proxy(base, {
     get(target, key) {
       if (key === "run") return async (prompt, options) => target.run(prompt, { ...options, ...await route(options) });
@@ -132,9 +136,25 @@ export function configJson({ work, authPath, model, effort, tools, configPatch }
   }, configPatch ?? {});
 }
 
-async function openHarness({ modules, work, authPath, model, effort, tools, configPatch, route, clock, onHistoryWarning = () => {}, hostOptions = {} }) {
+export async function openHarness({ modules, work, authPath, model, effort, tools, configPatch, route, clock, onHistoryWarning = () => {}, hostOptions = {}, pilot, e2, historyDescriptionVariant }) {
+  if (pilot && e2) throw new ContinuityError("lookup_pilot_capability_invalid");
+  if (pilot && Object.hasOwn(process.env, "CONTINUITY_DEBUG")) throw new ContinuityError("lookup_debug_forbidden");
+  // Offline A/B selection only; omitted keeps the shipping description default.
+  const variantRefused = () => { throw Object.assign(Error("E2_AB_BINDING_INVALID"), { code: "E2_AB_BINDING_INVALID" }); };
+  if (historyDescriptionVariant !== undefined && (pilot || !["compact", "directive"].includes(historyDescriptionVariant))) variantRefused();
+  if (pilot?.routeKind === "real") {
+    const { realLookupSendBinds } = await import("./continuity-lookup-real-capability.mjs");
+    if (!realLookupSendBinds(pilot.send, { ...pilot, authPath, work })) throw new ContinuityError("lookup_pilot_capability_invalid");
+  } else if (pilot && pilot.authorization?.schema !== "continuity-lookup-faux-authorization-v1") throw new ContinuityError("lookup_pilot_faux_required");
   const json = configJson({ work, authPath, model, effort, tools, configPatch });
+  // A pilot never retains a supplied/patch credential path. Only its branded
+  // serializer may dispatch, using fictional in-memory credentials.
+  if (pilot && pilot.routeKind !== "real") json.providers.piAuthPath = lookupOfflineBoundary({ ...pilot, work }).authPath;
+  if (pilot?.routeKind === "real") json.providers.piAuthPath = authPath;
   const config = modules.config.resolveJsonMonoAgentConfig({ json, cwd: work });
+  if (e2) { (await import("./continuity-e2-runtime.mjs")).assertE2PhaseAdapter(e2); e2.assertConfig(config); }
+  const check = pilot ? (options, forwarded = false) => assertResolvedLookupSafety({ ...pilot, config, options, forwarded }) : null;
+  if (check) { check(); if (Object.keys(hostOptions).length) throw new ContinuityError("lookup_auxiliary_callers_forbidden"); }
   // Existing reentrant ownership seam: establish the isolated physical lease
   // before either configured runtime can lazily acquire its own reference.
   const homeDir = join(dirname(work), "lease-home");
@@ -151,11 +171,29 @@ async function openHarness({ modules, work, authPath, model, effort, tools, conf
     }
   })();
   try {
-    runtime = controlledRuntime(modules.app.createConfiguredAgentRuntime({ config, cwd: work, model: config.runtime.model }), route);
+    const base = modules.app.createConfiguredAgentRuntime({ config, cwd: work, model: config.runtime.model });
+    runtime = e2 ? e2.runtime(base, route, config) : controlledRuntime(base, route, check, pilot?.routeKind);
     // Tool-history/continuity outages are fail-open in production (warnings only);
     // the benchmark counts them so a degraded store invalidates the sample.
-    harness = await modules.app.createConfiguredConversationHarness({ config, cwd: work, runtime, now: () => clock.value, ...hostOptions,
-      onToolHistoryWarning: () => onHistoryWarning() });
+    let historyHostOptions = hostOptions;
+    if (e2 || historyDescriptionVariant !== undefined) {
+      // The standalone harness intentionally owns only said. E2 validates the
+      // shipping controller surface: compose its real all-scope extension last,
+      // using the existing request-extension seam (and its owned disposal).
+      const { createHistoryRuntimeExtension } = await import("../../packages/app/dist/request-tools/history.js");
+      const { composeRuntimeOptionExtensions } = await import("../../packages/app/dist/composition/runtime-option-extensions.js");
+      const rollover = config.runtime.session.rollover ?? "none";
+      historyHostOptions = { ...hostOptions, runtimeOptionsForRequest: composeRuntimeOptionExtensions([
+        createHistoryRuntimeExtension({ historyRoot: join(work, "history"), artifactDir: config.artifacts.dir,
+          scopeRollovers: { said: rollover, tools: rollover, runs: rollover }, policy: config.tools,
+          capabilities: { said: config.runtime.session.continuity?.enabled !== false, tools: true, runs: true },
+          onUnavailable: () => onHistoryWarning("History endpoint could not start; retained evidence is unavailable this run."),
+          ...(historyDescriptionVariant === undefined ? {} : { descriptionVariant: historyDescriptionVariant }),
+        }), hostOptions.runtimeOptionsForRequest,
+      ]) };
+    }
+    harness = await modules.app.createConfiguredConversationHarness({ config, cwd: work, runtime, now: () => clock.value, ...historyHostOptions,
+      onToolHistoryWarning: message => onHistoryWarning(message) });
     return { harness, config, close };
   } catch (error) {
     await close();
@@ -171,8 +209,9 @@ export function continuityStats(modules, work) {
     retainedBytes: continuity.retainedBytes, degraded: continuity.degraded === true, coverageGaps: continuity.coverageGaps };
 }
 
+// Historical observations may retain namespace-qualified split-era names.
 const HISTORY_TOOL = /(?:^|__)ConversationHistory$/u;
-/** Classify one ConversationHistory result from its model-visible text. */
+/** Classify one retained conversation history result from its model-visible text. */
 export function classifyHistoryResult(text, isError) {
   const body = String(text ?? "");
   const unavailable = body.includes('"status":"unavailable"') || body.includes('"available":false');
@@ -226,7 +265,7 @@ function observer() {
     observed,
     noteOffered(options) {
       const offered = new Set(observed.toolsOffered);
-      if (Object.keys(options?.mcpServers ?? {}).includes("mono-agent-conversation-history")) offered.add("ConversationHistory");
+      if (Object.hasOwn(options?.mcpServers ?? {}, "mono-agent-history")) offered.add("History");
       observed.toolsOffered = [...offered];
     },
     noteHistoryWarning() { observed.historyWarnings += 1; },
@@ -236,7 +275,7 @@ function observer() {
     },
     onEvent(event) {
       for (const block of Array.isArray(event?.message?.content) ? event.message.content : []) {
-        if (event.type === "assistant" && block?.type === "tool_use" && HISTORY_TOOL.test(String(block.name ?? ""))) {
+        if (event.type === "assistant" && block?.type === "tool_use" && (HISTORY_TOOL.test(String(block.name ?? "")) || historyCallScope(block.name, block.input) === "said")) {
           const input = block.input && typeof block.input === "object" ? block.input : {};
           const action = input.action ?? (input.recordId === undefined ? "search" : "get");
           historyCalls.set(block.id, action);
@@ -349,22 +388,23 @@ async function replayScriptedTurn({ harness, scripted, tools, turn, binding, con
 function liveRoute(modules, mode, refs, watch = null, lookup = null) {
   if (mode !== "offline") return (options) => { watch?.noteOffered(options); return {}; };
   const scripted = scriptedModels(modules.pi, refs);
-  // The offline contract reader calls ConversationHistory once when it is
+  // The offline contract reader calls History once when it is
   // offered, so CI exercises the real tool, store and recording path.
   const dispatcher = (context) => {
     // Summary requests carry Pi's summary focus in the system prompt or a system message.
     const system = [context.systemPrompt, ...(context.messages ?? []).filter((message) => message.role === "system").map((message) => textOfContent(message.content))].join("\n");
     if (system.includes(SUMMARY_MARKER)) return modules.pi.fauxAssistantMessage(OFFLINE_SUMMARY);
     watch?.noteOfflineContext(context);
+    const historyTool = "History", surface = "unified";
     if (lookup) {
       lookup.witness.initial(context);
       const args = lookup.reader.next(context, lookup.lastBody);
-      return args ? modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall("ConversationHistory", args, { id: `call_lookup_${++lookup.round}` })], { stopReason: "toolUse" })
+      return args ? modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall(historyTool, historyArguments(surface, args), { id: `call_lookup_${++lookup.round}` })], { stopReason: "toolUse" })
         : modules.pi.fauxAssistantMessage(OFFLINE_ANSWER);
     }
     const last = context.messages?.at(-1);
-    if (watch?.observed.toolsOffered.includes("ConversationHistory") && last?.role !== "toolResult") {
-      return modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall("ConversationHistory", { action: "search", query: "order", limit: 3 }, { id: "call_offline_history" })], { stopReason: "toolUse" });
+    if ((watch?.observed.toolsOffered.includes(historyTool)) && last?.role !== "toolResult") {
+      return modules.pi.fauxAssistantMessage([modules.pi.fauxToolCall(historyTool, historyArguments(surface, { action: "search", query: "order", limit: 3 }), { id: "call_offline_history" })], { stopReason: "toolUse" });
     }
     return modules.pi.fauxAssistantMessage(OFFLINE_ANSWER);
   };
@@ -378,6 +418,10 @@ function liveRoute(modules, mode, refs, watch = null, lookup = null) {
   };
 }
 
+export const pilotDispatchConfig = patch => mergePatch(patch, {
+  runtime: { compaction: { enabled: false }, retry: { primaryAttempts: 1 }, fallbacks: [], session: { modelSwitch: { enabled: false } } },
+  providers: { piNative: { transport: "sse", piMaxRetries: 0 } },
+});
 export function lookupConfig(work, plan, configPatch, probe = false) {
   return plan.probeMode === LOOKUP_MODE ? mergePatch(configPatch, {
     context: { soulPath: join(work, "BENCHMARK-SOUL.md") },
@@ -390,7 +434,7 @@ function snapshotLookup(lookup, reference) {
     ...(reference ? { reference: lookup.reference ?? { discovered: false } } : {}) };
 }
 
-export async function runLiveTurn({ modules, work, authPath, plan, mode, configPatch, userMessage, clock, conversationId, owner, lookupSource, lookupAnnotation, lookupReference = false }) {
+export async function runLiveTurn({ modules, work, authPath, plan, mode, configPatch, userMessage, clock, conversationId, owner, lookupSource, lookupAnnotation, lookupReference = false, pilot }) {
   const isLookup = plan.probeMode === LOOKUP_MODE;
   const watch = observer(), controller = new AbortController();
   let lookup = null, deadlineTimer = null, open = null;
@@ -403,24 +447,43 @@ export async function runLiveTurn({ modules, work, authPath, plan, mode, configP
       lookup = { witness, meter, round: 0, maxTurns: plan.lookup.maxTurns, lastBody: null };
     }
     try {
-      if (isLookup && mode !== "offline") throw new ContinuityError("lookup_real_not_authorized");
+      if (isLookup && mode !== "offline") {
+        const { isRealLookupSend } = await import("./continuity-lookup-real-capability.mjs");
+        const faux = pilot?.routeKind === "faux" && (await import("./continuity-lookup-faux-capability.mjs")).fauxLookupSendBinds(pilot.send, {...pilot, work});
+        if (!isRealLookupSend(pilot?.send) && !faux) throw new ContinuityError("lookup_real_not_authorized");
+      }
+      if (lookup && pilot) {
+        // The guard reports each request handed to its send; only the first
+        // forwarded context feeds the same content-free witness as offline.
+        if (typeof pilot.send?.observeForwarded !== "function") throw new ContinuityError("lookup_pilot_capability_invalid");
+        pilot.send.observeForwarded((context, round) => {
+          lookup.round = Math.max(lookup.round, round);
+          if (round === 1) lookup.witness.initial(context);
+        });
+      }
       if (isLookup) assertSoul(await readFile(join(work, "BENCHMARK-SOUL.md")), plan.lookup.soul);
+      if (pilot) configPatch = pilotDispatchConfig(configPatch);
       const reader = modules.host.parseMonoRuntimeModelReference(plan.reader.model);
       if (lookup) {
         lookup.reader = lookupReference ? referenceReader({ source: lookupSource, query: lookupAnnotation.query, witness: lookup.witness, onFinish: result => { lookup.reference = result; } })
           : scriptedLookupReader({ callBudget: plan.lookup.budget.callBudget });
         try {
-          lookup.forwarder = await lookupForwarder({ meter: lookup.meter, witness: { delivered(result) { lookup.witness.delivered(result); lookup.lastBody = historyBody(result); } } });
+          lookup.forwarder = await lookupForwarder({ pinEndpoint: Boolean(pilot), meter: lookup.meter, witness: { delivered(result) { lookup.witness.delivered(result); lookup.lastBody = historyBody(result); } } });
         } catch { throw new ContinuityError("lookup_forwarder_setup"); }
         deadlineTimer = setTimeout(() => lookup.meter.expire(), plan.lookup.deadlineMs); deadlineTimer.unref();
       }
-      const route = liveRoute(modules, mode, [reader], watch, lookup);
+      const route = pilot ? createLookupPilotRoute({ pilot, forwarder: lookup?.forwarder, noteOffered: watch.noteOffered })
+        : liveRoute(modules, mode, [reader], watch, lookup);
       open = await openHarness({ modules, work, authPath, model: plan.reader.model, effort: plan.reader.effort, tools: false,
-        configPatch: lookupConfig(work, plan, configPatch, true), route, clock, onHistoryWarning: () => watch.noteHistoryWarning() });
+        configPatch: lookupConfig(work, plan, configPatch, true), route, clock, onHistoryWarning: () => watch.noteHistoryWarning(), pilot });
       response = await open.harness.run({
         conversationId, userMessage, abortSignal: AbortSignal.any([controller.signal, AbortSignal.timeout(plan.limits.perLiveTurnTimeoutMs)]),
         captureSpeakerKind: "human-turn", metadata: { source: "web" }, sender: { displayName: owner }, onEvent: watch.onEvent,
       });
+      if (pilot && response.failure) {
+        const code = await lookupPilotFailureCode(response.failure);
+        if (code) throw new ContinuityError(code);
+      }
     } finally {
       clearTimeout(deadlineTimer);
       const cleanup = async () => { try { await open?.close(); } finally { await lookup?.forwarder?.close(); } };
@@ -454,7 +517,8 @@ export async function runLiveTurn({ modules, work, authPath, plan, mode, configP
  * Replay a trace into a fresh workspace up to its checkpoint. Arms without a
  * live mid-trace turn produce identical scripted state and share one checkpoint.
  */
-export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, mode, authPath, captureUpkeepOutput, upkeepPrice, onPhase = () => {} }) {
+export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, mode, authPath, captureUpkeepOutput, upkeepPrice, onPhase = () => {}, pilot }) {
+  if (pilot) ({ mode, authPath } = lookupOfflineBoundary({ plan, arm, work: join(dir, "work"), captureUpkeepOutput }));
   const source = sourceOnly(trace);
   const work = join(dir, "work");
   await prepareWorkspace(work, plan);
@@ -485,7 +549,7 @@ export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, 
           // Promptless manual compaction before the mid-trace turn: the same
           // guarded production summary driver, with no live reply in history.
           if (open) { await open.close(); open = null; }
-          record.mid = await manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.midCheckpoint.config), clock, conversationId, turnId: turn.id });
+          record.mid = await manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.midCheckpoint.config), clock, conversationId, turnId: turn.id, pilot });
           if (!record.mid.boundary.verified) throw new ContinuityError("mid_checkpoint_boundary_unverified", record.mid.boundary.reasons.join(","));
         }
         open ??= await openHarness({ modules, work, authPath, model: binding.reference, effort: undefined, tools: true, configPatch: lookupConfig(work, plan, arm.sessionConfig ?? {}), route, clock,
@@ -503,7 +567,7 @@ export async function buildCheckpoint({ modules, trace, arm, repeat, dir, plan, 
           const capture = captureUpkeepOutput?.replace(/\.json$/u, `-p${index + 1}.json`);
           let result;
           try { result = await runBoundaryChild({ type: "preparation", root: fileURLToPath(new URL("../../", import.meta.url)), work, authPath, plan, mode,
-            clockIso: clock.value.toISOString(), conversationId, step, preparation: index + 1, upkeepPrice, captureUpkeepOutput: capture }, { timeoutMs: plan.limits.perLiveTurnTimeoutMs }); }
+            clockIso: clock.value.toISOString(), conversationId, step, preparation: index + 1, upkeepPrice, captureUpkeepOutput: capture, pilot }, { timeoutMs: plan.limits.perLiveTurnTimeoutMs }); }
           catch (error) {
             // A lost child acknowledgement cannot prove non-invocation. Keep
             // its whole input allowance; the controller retains its reservation.
@@ -709,7 +773,8 @@ export function sumPreparationUsage(steps) {
 }
 
 /** One upkeep, no real answer call, before read-only probe forks. No probe/answer data enter extraction. */
-export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, mode, reader, alternate, scripted, route, clock, conversationId, captureUpkeepOutput, step = plan.upkeep.preparations?.[0], preparation = 1, upkeepPrice }) {
+export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, mode, reader, alternate, scripted, route, clock, conversationId, captureUpkeepOutput, step = plan.upkeep?.preparations?.[0], preparation = 1, upkeepPrice, pilot }) {
+  if (pilot) throw new ContinuityError("lookup_preparation_forbidden");
   // Reject stale single-preparation plans before opening a harness or resolving auth.
   if (plan.upkeep.maxInputTokens !== 128000 || plan.upkeep.incrementalMaxInputTokens !== 64000
     || plan.upkeep.maxOutputTokens !== 4096 || plan.upkeep.callsPerTraceRepeat !== 3
@@ -801,7 +866,8 @@ export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, m
 }
 
 /** `harness.compactConversation()` through a tool-free configured harness on the bound model. */
-async function manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch, clock, conversationId, turnId }) {
+async function manualCompaction({ modules, work, authPath, plan, mode, binding, configPatch, clock, conversationId, turnId, pilot }) {
+  if (pilot) throw new ContinuityError("lookup_preparation_forbidden");
   const route = liveRoute(modules, mode, [binding]);
   const { harness, close } = await openHarness({ modules, work, authPath, model: binding.reference, effort: plan.reader.effort, tools: false, configPatch, route, clock });
   const started = performance.now();
@@ -862,17 +928,21 @@ export function decodeBoundaryChildResult(code, raw, probeMode) {
 }
 
 /** Fork the checkpoint into a new workspace and ask one probe in a fresh continuation turn. */
-export async function runProbe({ modules, trace, arm, repeat, probe, checkpointWork, checkpointSnapshot = null, checkpointContinuity = null, checkpointUpkeep = null, checkpointConversationId, forkDir, plan, mode, authPath, keepWork = false, mid = null, root, lookupReference = false }) {
+export async function runProbe({ modules, trace, arm, repeat, probe, checkpointWork, checkpointSnapshot = null, checkpointContinuity = null, checkpointUpkeep = null, checkpointConversationId, forkDir, plan, mode, authPath, keepWork = false, mid = null, root, lookupReference = false, pilot }) {
   const inPlace = arm.fork === "in-place";
-  if (inPlace && checkpointSnapshot === null) throw new ContinuityError("in_place_fork_requires_snapshot");
+  // A capability is assigned to this PID, not transferable to a nested child.
+  // Only the one-use prepared-boundary proof can replace a nested child.
+  const prepared = pilot && lookupPreparedBoundary(pilot, arm, checkpointWork, checkpointConversationId);
+  if (pilot && !prepared) throw new ContinuityError("lookup_pilot_boundary_required");
+  if (inPlace && !prepared && checkpointSnapshot === null) throw new ContinuityError("in_place_fork_requires_snapshot");
   // In-place: restore the pristine snapshot at the checkpoint's own absolute
   // root (callers never overlap forks of one checkpoint) and probe in a fresh
   // process, so the sidecar's pinned artifact root matches. Copy: a new root.
   const work = inPlace ? checkpointWork : join(forkDir, "work");
-  if (inPlace) {
+  if (inPlace && !prepared) {
     await rm(work, { recursive: true, force: true });
     await cp(checkpointSnapshot, work, { recursive: true, verbatimSymlinks: true });
-  } else {
+  } else if (!prepared) {
     await mkdir(forkDir, { recursive: true, mode: 0o700 });
     await cp(checkpointWork, work, { recursive: true, verbatimSymlinks: true });
   }
@@ -884,8 +954,8 @@ export async function runProbe({ modules, trace, arm, repeat, probe, checkpointW
     const lookupSource = lookupAnnotation ? resolveSource(modules, work, checkpointConversationId, lookupAnnotation) : null;
     const turn = { work, authPath, plan, mode, configPatch: mergePatch(arm.sessionConfig ?? {}, arm.probeConfig), userMessage: plan.probeMode === LOOKUP_MODE ? lookupPrompt(probe) : probePrompt(probe),
       ...(lookupAnnotation ? { lookupSource, lookupAnnotation, lookupReference } : {}),
-      conversationId: checkpointConversationId, owner: trace.owner.displayName };
-    const live = arm.restart || inPlace
+      conversationId: checkpointConversationId, owner: trace.owner.displayName, pilot };
+    const live = !prepared && (arm.restart || inPlace)
       ? await runBoundaryChild({ type: "probe", ...turn, root, clockIso: clock.value.toISOString() }, { timeoutMs: plan.limits.perLiveTurnTimeoutMs })
       : await runLiveTurn({ modules, ...turn, clock });
     if (live.lookup) {
@@ -928,7 +998,8 @@ export async function runProbe({ modules, trace, arm, repeat, probe, checkpointW
 }
 
 /** Optional next-action judge through the production Pi host runtime. */
-export function createJudge({ modules, plan, mode, workspace, authPath }) {
+export function createJudge({ modules, plan, mode, workspace, authPath, pilot }) {
+  if (pilot && plan.judge !== null) throw new ContinuityError("lookup_auxiliary_callers_forbidden");
   if (plan.judge === null) return null;
   const ref = modules.host.parseMonoRuntimeModelReference(plan.judge.model);
   const hostOptions = mode === "offline" || authPath === undefined

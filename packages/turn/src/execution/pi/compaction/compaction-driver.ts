@@ -1,15 +1,19 @@
+import type { AgentManualCompactionDiagnostic } from "@mono-agent/contracts";
+import { classifyCompactionFailure } from "./manual-failure.js";
 // @ts-check
 // Runtime compaction policy and guards for the engine turn adapter.
 // The engine owns preparation, cut rules, summary projection and persistence;
 // runtime owns triggers, fixed overhead, savings and one overflow-recovery attempt.
 // Mid-run compaction reuses these guards at completed model/tool boundaries.
 
-import { calculateContextTokens, compact as compactPreparedContext, estimateContextTokens, estimateTokens, getLastAssistantUsage, prepareCompaction, shouldCompact } from "../../../engine/compaction-kit/compaction.js";
+import { createHistorySummaryContext, createPrefixSummaryContext, calculateContextTokens, compact as compactPreparedContext, estimateProjectedContextTokens, estimateTokens, getLastAssistantUsage, prepareCompaction, shouldCompact, type RecoverHistorySummary } from "../../../engine/compaction-kit/compaction.js";
 import { ENGINE_CONTEXT as BACKGROUND_CONTEXT } from "../../../engine/context.js";
-import { prepareSummaryInput, summaryModels } from "./compaction-summary.js";
+import { planSummaryBudget, planSummaryProtection } from "../../../engine/compaction-kit/historical-preservation.js";
+import { assembleSummaryContext, prepareSummaryInput, prepareSummaryRequest, summaryModels } from "./compaction-summary.js";
 import { compactionFailureGuard } from "./compaction-failures.js";
 import { summaryThinkingLevel } from "./summary-policy.js";
-import { randomUUID } from "node:crypto";
+import { clearProactivePreservationRefusal, proactivePreservationGuard } from "./preservation-refusals.js";
+import { randomUUID, createHash } from "node:crypto";
 import { MIN_ANSWER_TOKENS } from "@earendil-works/pi-ai/api/simple-options";
 import {
   estimateFixedOverheadTokens,
@@ -65,53 +69,35 @@ function recordDiscoveredContextWindow(harness: any, runtime: any, resolved: any
   discoveredContextWindows.set(key, Number.isFinite(existing) && existing! > 0 ? Math.min(existing!, n) : n);
 }
 
-// Best-effort estimate of the current session's context size. The last assistant
-// usage is authoritative (it reflects what the provider actually counted,
-// including cache reads), but it can be stale/zero (e.g. seeded history), so we
-// take the MAX of the usage-based count and pi's estimateContextTokens() over the
-// transcript. Either being large is a reason to compact; overcounting only
-// compacts slightly early.
-//
-// The transcript branch is DELEGATED to pi's estimateContextTokens(): it sums
-// pi's own per-message estimateTokens across session.buildContext().messages,
-// and when a message carries a VALID last-assistant usage it uses usage +
-// trailing-message estimate instead of re-summing the whole transcript. Seeded /
-// faux histories carry no valid usage (faux usage totals 0 tokens, which pi
-// rejects), so it reduces to the pure per-message sum the bridge summed by hand
-// before — a behaviour-neutral swap there, and a more provider-accurate estimate
-// once real usage is present.
-//
-// `fixedOverheadTokens` is the system-prompt + tool-schema + per-turn user
-// message overhead the provider meters but the transcript estimate (which covers
-// only session.buildContext().messages) excludes. It is added to the ESTIMATE
-// branch. The usage-based count already includes the prior request's system/tool
-// overhead, but a proactive check runs before the current user turn is appended;
-// `usageIncrementTokens` adds that new turn without double-counting the stable
-// system/tool portion. With stale/0 usage and a seeded session the estimate
-// branch wins, and without this the trigger under-counts the real request.
+// Use the larger of fresh provider usage plus trailing messages, and the raw
+// projected transcript estimate. Retained assistants are still useful context,
+// but their usage describes a request from before the latest compaction.
+// The raw branch adds all fixed overhead; provider usage already includes the
+// system prompt and tools, so its branch adds only the pending user turn.
 export async function estimateCurrentContextTokens(session: any, fixedOverheadTokens: number = 0, usageIncrementTokens: number = 0): Promise<{
     tokens: number;
     source: string;
 }> {
   let usageTokens = 0;
   let rawTokens = 0;
+  let entries: any[] | undefined;
   try {
-    const usage = getLastAssistantUsage(await session.getEntries());
+    entries = await session.getEntries();
+    const usage = entries && getLastAssistantUsage(entries);
     if (usage) usageTokens = Number(calculateContextTokens(usage)) || 0;
   } catch { /* ignore — fall back to the transcript estimate */ }
   try {
     const context = await session.buildContext();
     const messages = context?.messages || [];
-    const piEstimate = estimateContextTokens(messages);
+    const piEstimate = entries && estimateProjectedContextTokens(messages, entries);
     // When a valid provider usage record exists, Pi adds estimates for messages
     // trailing that record. Prefer that request-shaped count over the bare entry
     // usage gathered above.
-    if (Number(piEstimate.usageTokens) > 0) {
+    if (piEstimate && Number(piEstimate.usageTokens) > 0) {
       usageTokens = Number(piEstimate.tokens) || usageTokens;
     }
     // Keep the independent transcript branch genuinely usage-free. Calling
-    // estimateContextTokens() here would fold provider usage in a second time,
-    // then adding fixed overhead would double-count prior system/tool tokens.
+    // Folding provider usage in here would double-count prior system/tool tokens.
     rawTokens = messages.reduce((total: any, message: any) => total + (Number(estimateTokens(message)) || 0), 0);
   } catch { /* ignore — usage-based estimate stands */ }
   // Apply the fixed overhead to the transcript estimate only (see note above).
@@ -125,8 +111,7 @@ export async function estimateCurrentContextTokens(session: any, fixedOverheadTo
 
 // Compaction effectiveness must be measured independently of the provider's
 // last-assistant usage. That usage can describe the pre-compaction request and
-// remain attached to a retained message, making estimateContextTokens() report
-// the old large value even after the transcript prefix was summarized. Summing
+// remain attached to a retained message, so do not use it here. Summing
 // pi's per-message estimator gives a stable before/after comparison over the
 // actual context the session will build next.
 export async function estimateSessionMessageTokens(session: any): Promise<any> {
@@ -208,8 +193,9 @@ function emitCompactionEvent(onEvent: (event: any) => void, {
   tokensBefore,
   tokensAfter,
   reason,
+  httpStatus,
   message,
-}: { operationId: string; status: string; trigger: string; model?: string; tokensBefore?: number | null; tokensAfter?: number | null; reason?: string; message?: string; }) {
+}: { operationId: string; status: string; trigger: string; model?: string; tokensBefore?: number | null; tokensAfter?: number | null; reason?: string | undefined; httpStatus?: number; message?: string; }) {
   const before = finiteTokenCount(tokensBefore);
   const after = finiteTokenCount(tokensAfter);
   try {
@@ -225,6 +211,7 @@ function emitCompactionEvent(onEvent: (event: any) => void, {
       ...(after === undefined ? {} : { tokensAfter: after }),
       ...(before === undefined && after === undefined ? {} : { tokenCountsExact: false }),
       ...(reason ? { reason } : {}),
+      ...(httpStatus === undefined ? {} : { httpStatus }),
       ...(message ? { message } : {}),
     });
   } catch {
@@ -252,6 +239,7 @@ export function createCompactionAccounting(): {
     afterSource: any;
     policy: any;
     preparation: any;
+    preservation?: any;
 } {
   return { version: 2, usageIncluded: true, requests: [], splitTurn: null, generatedSummaryTokens: null,
     appendedMetadataBytes: null, tailEstimateTokens: null, transcriptBefore: null, transcriptAfter: null,
@@ -295,13 +283,19 @@ export function createGuardedCompactionHook({
   compactionSettings,
   accounting,
   fixedOverheadTokens = null,
+  runtimeWarnings = null,
   beforeAttempt = null,
   beforeSummary = null,
+  abortSignal = undefined,
+  allowWarmDegradation = false,
 }: any) {
-  let decision: { kind: string; reason?: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; retainedTailLength?: number; compaction?: any; error?: any; warn?: boolean; retryAfterMs?: number; growthRequiredTokens?: number; } | null = null;
-  const handler = async (event: any) => {
+  let decision: { kind: string; reason?: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; retainedTailLength?: number; compaction?: any; error?: any; diagnostic?: AgentManualCompactionDiagnostic; warn?: boolean; retryAfterMs?: number; growthRequiredTokens?: number; } | null = null;
+  const handler = async (event: any): Promise<{ cancel?: boolean; compaction?: any; retainedAuthorityUsed?: boolean }> => {
     decision = null;
+    let summaryDiagnostic: AgentManualCompactionDiagnostic | undefined;
     let failureGuard = null;
+    let warm = false;
+    let preservationGuard: ReturnType<typeof proactivePreservationGuard> | null = null;
     try {
       if (typeof beforeAttempt === "function") {
         const veto = await beforeAttempt(event);
@@ -311,7 +305,7 @@ export function createGuardedCompactionHook({
         }
       }
       let settings = compactionSettings;
-      let prepared = prepareCompaction(event.branchEntries, settings, { nonRetainablePrefixLength: event.nonRetainablePrefixLength ?? 0 });
+      let prepared = prepareCompaction(event.branchEntries, settings, { nonRetainablePrefixLength: event.nonRetainablePrefixLength ?? 0, retainedPredecessor: event.retainedPredecessor });
       if (prepared.ok === false) {
         decision = { kind: "failed", error: prepared.error };
         return { cancel: true };
@@ -325,7 +319,7 @@ export function createGuardedCompactionHook({
           ...settings,
           reserveTokens: piSummaryReserveTokens(effectivePolicy.summaryMaxTokens, true),
         };
-        prepared = prepareCompaction(event.branchEntries, settings, { nonRetainablePrefixLength: event.nonRetainablePrefixLength ?? 0 });
+        prepared = prepareCompaction(event.branchEntries, settings, { nonRetainablePrefixLength: event.nonRetainablePrefixLength ?? 0, retainedPredecessor: event.retainedPredecessor });
         if (prepared.ok === false) {
           decision = { kind: "failed", error: prepared.error };
           return { cancel: true };
@@ -361,23 +355,122 @@ export function createGuardedCompactionHook({
         return { cancel: true };
       }
       accounting.tailEstimateTokens = prepared.value.retainedTail.reduce((sum: any, message: any) => sum + estimateTokens(message), 0);
-      const input = prepareSummaryInput(prepared.value);
+      let input = prepareSummaryInput(prepared.value);
       accounting.preparation = input.metadata;
+      input.preparation.settings = { ...input.preparation.settings, summaryMaxTokens: effectivePolicy.summaryMaxTokens };
+      const preservationFallback = trigger === "manual" || trigger === "reactive_overflow" || event.nonRetainablePrefixLength > 0;
+      let summaryBudget = planSummaryBudget(input.preparation, estimateTokens);
+      let retainedAuthorityUsed = !!event.retainedPredecessor;
+      if (retainedAuthorityUsed && input.preparation.previousSummary === event.retainedPredecessor.text) {
+        const model = harness.getModel();
+        const protection = planSummaryProtection(summaryBudget, model, preservationFallback);
+        const preservation = { bypassReason: protection.bypassReason, protectionActive: protection.protecting,
+          protectedTupleCount: summaryBudget.tuples.length };
+        // Preflight shares dispatch's frame-only fallback and restored legacy
+        // targets/minimum, before considering removal of the whole predecessor.
+        const fits = (context: any, target: number, legacyTarget: number) => prepareSummaryRequest(model,
+          assembleSummaryContext(context, input.focus, input.evidence),
+          { maxTokens: Math.min(target, model.maxTokens > 0 ? model.maxTokens : Infinity) }, effectivePolicy.effort,
+          summaryBudget.minimumAnswerTokens,
+          { preservation, textTargetTokens: legacyTarget,
+            minimumAnswerTokens: Math.min(MIN_ANSWER_TOKENS, summaryBudget.split ? summaryBudget.originalPrefix : summaryBudget.originalHistory) }).policy.canDispatch;
+        const historyFits = !summaryBudget.generateHistory || fits(createHistorySummaryContext(input.preparation.messagesToSummarize,
+          { previousSummary: input.preparation.previousSummary, customInstructions: event.customInstructions, protectHistory: protection.protecting }),
+          protection.targets.history, summaryBudget.originalHistory);
+        // A history input fallback also bypasses protection before a split prefix.
+        const prefixFits = !summaryBudget.split || fits(createPrefixSummaryContext(input.preparation.turnPrefixMessages),
+          preservation.bypassReason ? summaryBudget.originalPrefix : protection.targets.prefix, summaryBudget.originalPrefix);
+        // Split reuse can commit the predecessor without a history request. Its
+        // entire reused envelope must fit even if there are zero parsed tuples.
+        const reusedFits = summaryBudget.generateHistory || summaryBudget.budget.fits(
+          `${summaryBudget.historyText}${summaryBudget.separator}${summaryBudget.metadata}`, summaryBudget.budget.minimum);
+        if (!historyFits || !prefixFits || !reusedFits) {
+          retainedAuthorityUsed = false;
+          const legacy = prepareCompaction(event.branchEntries, settings, { nonRetainablePrefixLength: event.nonRetainablePrefixLength ?? 0 });
+          if (!legacy.ok || !legacy.value) {
+            decision = { kind: "failed", error: legacy.error };
+            return { cancel: true };
+          }
+          prepared = legacy;
+          input = prepareSummaryInput(legacy.value);
+          input.preparation.settings = { ...input.preparation.settings, summaryMaxTokens: effectivePolicy.summaryMaxTokens };
+          summaryBudget = planSummaryBudget(input.preparation, estimateTokens);
+          accounting.preparation = input.metadata;
+          runtimeWarnings?.push({ warning_kind: "retained_summary_legacy_fallback", reason: "destination_headroom",
+            message: "Retained summary protection unavailable; continuing with legacy context." });
+        }
+      }
+      // The default remains strict for callers such as the E2 plan oracle.
+      warm = allowWarmDegradation && !event.retainedPredecessor && !(event.nonRetainablePrefixLength > 0)
+        && (trigger === "proactive" || trigger === "manual");
+      input.preparation.preservation = {};
+      if (summaryBudget.tuples.length || summaryBudget.parsed.protectionUnavailable) accounting.preservation = input.preparation.preservation;
+      // Inherited-prefix cuts are first reached through idle proactive or the
+      // threshold hook (also labelled proactive), not just manual/overflow.
+      // A ready managed-switch admission must not acquire a preservation veto.
+      input.preparation.preservationFallback = preservationFallback;
+      // Idle and threshold hooks share one paid-refusal baseline, including
+      // across controllers/turns. Stable transcript counts avoid counting the
+      // idle-only pending user turn as growth when mid-run is armed. A moving
+      // split cut is not new protected evidence and cannot reset this baseline.
+      if (trigger === "proactive" && !input.preparation.preservationFallback && summaryBudget.tuples.length) {
+        const model = harness.getModel();
+        const identity = createHash("sha256").update(JSON.stringify([summaryBudget.tuples,
+          model.provider, model.id, model.api, model.maxTokens, model.contextWindow, effectivePolicy.summaryMaxTokens, effectivePolicy.keepRecentTokens, effectivePolicy.effort, effectivePolicy.compactionMinSavingsTokens])).digest("hex");
+        preservationGuard = proactivePreservationGuard(harness.compactionFailureKey, harness, identity,
+          accounting.transcriptBefore ?? prepared.value.tokensBefore);
+        if (preservationGuard.suppressed) {
+          decision = { kind: "preservation_waiting", reason: "preservation_growth_required", growthRequiredTokens: preservationGuard.growthRequiredTokens };
+          return { cancel: true };
+        }
+      }
+      // The authenticated cold-admission protocol binds the original request
+      // and split receipts. Only eligible warm cuts may purchase a revision.
+      const warmProactive = trigger === "proactive" && !preservationFallback && !event.retainedPredecessor
+        && summaryBudget.protecting;
+      const model = harness.getModel();
+      const window = Math.min(model.contextWindow || Infinity, effectivePolicy.contextWindow || Infinity);
+      if (warm) {
+        const minimumSavings = trigger === "proactive" ? Math.max(1, effectivePolicy.compactionMinSavingsTokens || 0) : 1;
+        const savingsLimit = (accounting.transcriptBefore ?? Infinity) - minimumSavings;
+        input.preparation.warmSummaryLimit = Math.min(window - (fixedOverheadTokens ?? 0), savingsLimit) - accounting.tailEstimateTokens;
+      }
+      const { abortSignal: engineSignal, ...summaryContext } = event.context || BACKGROUND_CONTEXT;
+      const signals: AbortSignal[] = [...new Set<AbortSignal>([engineSignal, event.signal, abortSignal].filter(Boolean))];
+      const requestContext = { ...summaryContext, abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] };
+      const recoverHistory: RecoverHistorySummary | undefined = (warmProactive || (warm && summaryBudget.tuples.length > 0)) ? (reason, context, options) =>
+        summaryModels(harness.models, { operationId, focus: "", requests: accounting.requests, recoveryReason: reason, effort: "none" })
+          .completeSimple(model, context, options) : undefined;
       const compacted = await compactPreparedContext(
         input.preparation,
         summaryModels(harness.models, { operationId, focus: input.focus, evidence: input.evidence, requests: accounting.requests, effort: effectivePolicy.effort,
+          guideVisibleSize: warm || warmProactive,
+          allowWarmDegradation: warm,
+          onDiagnostic: (diagnostic) => { summaryDiagnostic = diagnostic; },
+          // Manual work shares the host response budget, not an SDK's shorter default.
+          ...(trigger === "manual" ? { timeoutMs: 15 * 60_000 } : {}),
           // Derive the useful minimum before the kit clamps requests to model.maxTokens.
           // Small explicit split budgets may be shorter than Pi's normal answer minimum.
-          minimumAnswerTokens: Math.min(MIN_ANSWER_TOKENS, Math.floor(prepared.value.settings.reserveTokens * (prepared.value.isSplitTurn ? 0.5 : 0.8))) }),
-        harness.getModel(),
+          minimumAnswerTokens: summaryBudget.minimumAnswerTokens,
+          unprotected: { preservation: input.preparation.preservation, targets: [summaryBudget.generateHistory ? summaryBudget.originalHistory : summaryBudget.originalPrefix, summaryBudget.originalPrefix],
+            minimumAnswerTokens: Math.min(MIN_ANSWER_TOKENS, prepared.value.isSplitTurn ? summaryBudget.originalPrefix : summaryBudget.originalHistory) } }),
+        model,
         event.customInstructions,
-        summaryThinkingLevel(harness.getModel(), effectivePolicy.effort),
+        summaryThinkingLevel(model, effectivePolicy.effort),
         undefined,
         undefined,
-        event.context || BACKGROUND_CONTEXT,
+        requestContext,
+        recoverHistory,
       );
+      if (warm && accounting.preservation === undefined && input.preparation.preservation.bypassReason) {
+        accounting.preservation = input.preparation.preservation;
+      }
       if (compacted.ok === false) {
-        decision = { kind: accounting.requests.at(-1)?.reason === "insufficient_summary_headroom" ? "headroom_unavailable" : "failed", error: compacted.error };
+        if (warm && compacted.error.code === "context_too_large") {
+          decision = { kind: "guard_skipped", reason: compacted.error.code };
+          return { cancel: true };
+        }
+        decision = { kind: compacted.error.code === "summary_refused" ? "summary_refused" : accounting.requests.at(-1)?.reason === "insufficient_summary_headroom" ? "headroom_unavailable" : "failed", reason: accounting.preservation?.refusalReason, error: compacted.error, ...(summaryDiagnostic ? { diagnostic: summaryDiagnostic } : {}) };
         return { cancel: true };
       }
       const tokensBefore = await estimateBuiltContextTokens(event.branchEntries);
@@ -404,8 +497,14 @@ export function createGuardedCompactionHook({
         decision = { kind: "insufficient_savings", tokensBefore, tokensAfter, savings };
         return { cancel: true };
       }
+      if (warm && tokensAfter !== null && tokensAfter + (fixedOverheadTokens ?? 0) > window) {
+        decision = { kind: "guard_skipped", reason: "context_too_large" };
+        return { cancel: true };
+      }
       decision = {
         kind: "accepted",
+        ...(warm && (accounting.preservation?.bypassReason === "protected_tuples_missing" || accounting.preservation?.bypassReason === "summary_budget_exceeded" || accounting.preservation?.bypassReason === "output_truncated")
+          ? { reason: accounting.preservation.bypassReason } : {}),
         tokensBefore,
         tokensAfter,
         savings,
@@ -413,11 +512,18 @@ export function createGuardedCompactionHook({
         retainedTailLength: compacted.value.retainedTail.length,
         compaction: compacted.value,
       };
-      return { compaction: compacted.value };
+      return { compaction: compacted.value, ...(event.retainedPredecessor ? { retainedAuthorityUsed } : {}) };
     } catch (error) {
-      decision = { kind: accounting.requests.at(-1)?.reason === "insufficient_summary_headroom" ? "headroom_unavailable" : "failed", error };
+      decision = { kind: accounting.requests.at(-1)?.reason === "insufficient_summary_headroom" ? "headroom_unavailable" : "failed", error, ...(summaryDiagnostic ? { diagnostic: summaryDiagnostic } : {}) };
       return { cancel: true };
     } finally {
+      const preservation = accounting.preservation;
+      if (preservation?.bypassReason && (!warm || decision?.kind === "accepted")) runtimeWarnings?.push({ warning_kind: "historical_preservation_bypassed", source: "pi", trigger, reason: preservation.bypassReason,
+        message: "Historical preservation bypassed to keep compaction available. Raise summaryMaxTokens or start a new session to restore protection." });
+      if (preservation?.protectionUnavailable) runtimeWarnings?.push({ warning_kind: "historical_preservation_unavailable", source: "pi", trigger, reason: preservation.protectionUnavailableReason,
+        message: "Historical protection unavailable for this summary format. Compact manually or start a new session; review the summary format before relying on preservation." });
+      if (decision?.kind === "accepted") clearProactivePreservationRefusal(harness.compactionFailureKey, harness);
+      else if (decision?.kind === "summary_refused") preservationGuard?.refused(accounting.requests.some((row: any) => row.providerInvoked));
       failureGuard?.settle(decision?.kind, accounting.requests.length > 0, accounting.requests.at(-1)?.reason);
     }
   };
@@ -447,9 +553,23 @@ export function reportGuardedCompactionOutcome({
     reduced: boolean | null;
     nothingToCompact: boolean;
 } {
+  if (decision?.kind === "guard_skipped") {
+    emit(onEvent, { operationId, status: "skipped", trigger, model, reason: decision.reason });
+    return { applied: false, tokensBefore: null, tokensAfter: null, reduced: null, nothingToCompact: false };
+  }
+  if (decision?.kind === "preservation_waiting") {
+    emit(onEvent, { operationId, status: "skipped", trigger, model, reason: "preservation_growth_required" });
+    return { applied: false, tokensBefore: null, tokensAfter: null, reduced: null, nothingToCompact: false };
+  }
+  if (decision?.kind === "summary_refused") {
+    runtimeWarnings?.push({ warning_kind: "context_compaction_refused", source: "pi", trigger, reason: decision.reason,
+      message: "Compaction refused; history unchanged. Raise summaryMaxTokens, compact manually, or start a new session." });
+    emit(onEvent, { operationId, status: "skipped", trigger, model, reason: decision.reason });
+    return { applied: false, tokensBefore: null, tokensAfter: null, reduced: null, nothingToCompact: false };
+  }
   if (decision?.kind === "headroom_unavailable") {
     runtimeWarnings?.push({ warning_kind: "context_compaction_insufficient_headroom", source: "pi", trigger,
-      message: "Summary cannot fit a useful answer within the model/context ceiling; provider was not invoked." });
+      message: "A summary request cannot fit a useful answer within the model/context ceiling; that request was not dispatched." });
     emit(onEvent, { operationId, status: "skipped", trigger, model, reason: "insufficient_summary_headroom" });
     return { applied: false, tokensBefore: null, tokensAfter: null, reduced: null, nothingToCompact: false };
   }
@@ -524,21 +644,14 @@ export function reportGuardedCompactionOutcome({
       : busy
         ? "context_compaction_busy"
         : "context_compaction_failed";
-  runtimeWarnings?.push({ warning_kind: warningKind, source: "pi", trigger, message });
+  const diagnostic = decision?.diagnostic ?? classifyCompactionFailure(effectiveError);
+  runtimeWarnings?.push({ warning_kind: warningKind, source: "pi", trigger, message: trigger === "manual" ? `Manual compaction: ${diagnostic.reason}` : message });
   emit(onEvent, {
     operationId,
     status: nothingToCompact ? "skipped" : "failed",
     trigger,
     model,
-    reason: nothingToCompact
-      ? "nothing_to_compact"
-      : code === "auth"
-        ? "authentication"
-        : busy
-          ? "busy"
-          : code === "aborted"
-            ? "cancelled"
-            : "provider_error",
+    ...(nothingToCompact ? { reason: "nothing_to_compact" } : diagnostic),
     ...(nothingToCompact
       ? {}
       : {
@@ -570,6 +683,7 @@ export async function tryCompact(harness: any, {
   session,
   policy,
   fixedOverheadTokens = null,
+  abortSignal,
 }: {
     trigger: any;
     onEvent: any;
@@ -581,6 +695,7 @@ export async function tryCompact(harness: any, {
     session?: any;
     policy?: any;
     fixedOverheadTokens?: any;
+    abortSignal?: AbortSignal | undefined;
 }) {
   const operationId = randomUUID();
   const started = performance.now();
@@ -594,7 +709,7 @@ export async function tryCompact(harness: any, {
     model,
   });
   let effectivePolicy = policy || {};
-  let hookDecision: { kind: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; error?: any; } | null = null;
+  let hookDecision: { kind: string; reason?: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; error?: any; } | null = null;
   let removeHook = null;
   let readDecision = () => hookDecision;
   try {
@@ -621,7 +736,10 @@ export async function tryCompact(harness: any, {
       effectivePolicy,
       compactionSettings,
       accounting,
+      runtimeWarnings,
       fixedOverheadTokens,
+      abortSignal,
+      allowWarmDegradation: !continuityRecording,
     });
     readDecision = guarded.getDecision;
     removeHook = harness.on("session_before_compact", guarded.handler);
@@ -646,6 +764,7 @@ export async function tryCompact(harness: any, {
       model,
       tokensBefore,
       tokensAfter,
+      reason: hookDecision?.reason,
     });
     if (reduced === false) {
       runtimeWarnings?.push({
@@ -870,6 +989,7 @@ export async function runProactiveCompaction(runState: any, {
         model: reference,
         session: runState.session,
         policy,
+        abortSignal: options.abortSignal,
         fixedOverheadTokens: fixedOverhead.fixedOverheadTokens,
       });
       Object.assign(runState.compaction.diagnostics, {

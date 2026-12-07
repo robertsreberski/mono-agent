@@ -3,8 +3,10 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Socket } from "node:net";
-import { guardedLookupModels, LOOKUP_ASSUMPTIONS as A, LOOKUP_GUARD_CONTRACT as C, lookupInputEnvelope, lookupBodyDigest,
+import { guardedLookupModels, LOOKUP_GUARD_POLICY_REFUSALS, LOOKUP_PRE_SEND_REFUSALS, LOOKUP_ASSUMPTIONS as A, LOOKUP_GUARD_CONTRACT as C, lookupInputEnvelope, lookupBodyDigest,
   createTestOnlyLookupPermitSource, assertRealLookupPermitSource, assertLookupAuxiliaryCallersOff, assertLookupChildSafety, lookupSettledCost } from "../lib/continuity-lookup-guard.mjs";
+import { fauxLookupSafety, lookupForwardedObserver } from "../lib/continuity-lookup-pilot-runtime.mjs";
+import { lookupWitness } from "../lib/continuity-lookup.mjs";
 let network, fetch;
 beforeEach(() => {
   network = vi.spyOn(Socket.prototype, "connect").mockImplementation(() => { throw Error("egress_denied"); });
@@ -16,7 +18,7 @@ const payload = () => ({ model: C.model, store: false, stream: true, reasoning: 
 function sized(U) { const p = payload(); p.input[0].content += "x".repeat(U - lookupInputEnvelope(p).U); return p; }
 const message = (stopReason = "stop", text = "Fictional answer.") => ({ stopReason, content: [{ type: "text", text }] });
 const usage = (input_tokens = 1, output_tokens = 1) => ({ input_tokens, output_tokens });
-function fixture({ body = payload(), raw = usage(), tier = "default", event = "response.completed", final = message(), failure, mutate, noSend = false, doubleSend = false, duplicateTerminal = false, repeatedPayload = false, sendUrl, sendHeaders, skipPayload = false, contractPatch = {}, permitSource } = {}) {
+function fixture({ body = payload(), raw = usage(), tier = "default", event = "response.completed", final = message(), failure, mutate, noSend = false, doubleSend = false, duplicateTerminal = false, repeatedPayload = false, sendUrl, sendHeaders, skipPayload = false, contractPatch = {}, onForwarded, permitSource, resolvedSafety, sendBody = value => value } = {}) {
   const permit = permitSource ?? createTestOnlyLookupPermitSource(), send = vi.fn(async () => new Response(""));
   const underlying = { streamSimple: vi.fn((_m, _c, options) => {
     const result = (async () => {
@@ -26,8 +28,8 @@ function fixture({ body = payload(), raw = usage(), tier = "default", event = "r
         if (repeatedPayload) await options.onPayload(body, model);
         mutate?.(p);
         if (noSend) throw Error("fictional_before_send_abort");
-        await options.fetch(sendUrl ?? `${C.baseUrl}/codex/responses`, { method: "POST", headers: sendHeaders, body: JSON.stringify(p) });
-        if (doubleSend) await options.fetch(sendUrl ?? `${C.baseUrl}/codex/responses`, { method: "POST", headers: sendHeaders, body: JSON.stringify(p) });
+        await options.fetch(sendUrl ?? `${C.baseUrl}/codex/responses`, { method: "POST", headers: sendHeaders, body: sendBody(JSON.stringify(p)) });
+        if (doubleSend) await options.fetch(sendUrl ?? `${C.baseUrl}/codex/responses`, { method: "POST", headers: sendHeaders, body: sendBody(JSON.stringify(p)) });
         if (failure) { failure(options); throw Error("fictional_stream_failure"); }
         await options.onProviderStreamEvent({ type: event, response: { usage: raw, ...(tier !== "OMIT" ? { service_tier: tier } : {}) } }, model);
         if (duplicateTerminal) await options.onProviderStreamEvent({ type: event, response: { usage: raw, service_tier: tier } }, model);
@@ -36,9 +38,9 @@ function fixture({ body = payload(), raw = usage(), tier = "default", event = "r
     })();
     return { result: () => result, async *[Symbol.asyncIterator]() { yield { type: "done", message: await result }; } };
   }), getModel: () => model };
-  const guarded = guardedLookupModels(underlying, { contract: { ...C, slotId: "fictional-slot", runId: "fictional-run", ...contractPatch }, permit, send });
+  const guarded = guardedLookupModels(underlying, { contract: { ...C, slotId: "fictional-slot", runId: "fictional-run", ...contractPatch }, permit, send, resolvedSafety, onForwarded });
   const options = { reasoning: "high", transport: "sse", maxRetries: 0 };
-  return { guarded, permit, send, underlying, options, call: (overrides = {}) => guarded.streamSimple(model, {}, { ...options, ...overrides }).result() };
+  return { guarded, permit, send, underlying, options, call: (overrides = {}, context = {}) => guarded.streamSimple(model, context, { ...options, ...overrides }).result() };
 }
 const settles = f => f.permit.events.filter(e => e.type === "settle");
 it.each([271999, 272000, 272001])("gates final U=%i after all payload mutations", async U => {
@@ -51,6 +53,37 @@ it("counts H across input, reasoning, tools, nested schema properties and instru
   p.tools = [{ type: "function", parameters: { properties: { outer: { properties: { inner: {} } } } } }];
   const { H } = lookupInputEnvelope(p);
   expect(H).toBe(4096 + 2 * 256 + 1024 + 1024 + 2 * 256 + 4096);
+});
+const pi160Body = () => ({ model: C.model, store: false, stream: true, max_output_tokens: A.outputMax,
+  reasoning: { effort: "medium", summary: "auto" }, input: [
+    { role: "developer", content: "Fictional instructions." },
+    { role: "user", content: [{ type: "input_text", text: "Fictional input." }] },
+    { type: "configuration_update", reasoning: { effort: "high" } },
+  ] });
+it("admits Pi 1.6 Codex without changing the worst-case lookup hold", async () => {
+  const body = pi160Body(), f = fixture({ body });
+  expect(lookupInputEnvelope(body).H).toBe(A.framing.base + 3 * A.framing.inputItem + A.framing.instructions);
+  await f.call();
+  expect(f.send).toHaveBeenCalledOnce();
+  expect(f.permit.events[0]).toMatchObject({ type: "admit", rmax: A.rmax });
+});
+it.each([
+  ["unknown body key", p => { p.fictional_key = true; }],
+  ["unknown item type", p => { p.input.splice(1, 0, { type: "fictional_item", role: "user", content: "Fictional text." }); }],
+  ["malformed update", p => { p.input.at(-1).reasoning.summary = "auto"; }],
+  ["missing update effort", p => { p.input.at(-1).reasoning = {}; }],
+  ["unknown update effort", p => { p.input.at(-1).reasoning.effort = "fictional"; }],
+  ["wrong effective effort", p => { p.input.at(-1).reasoning.effort = "low"; }],
+  ["wrong cache anchor", p => { p.reasoning.effort = "high"; }],
+  ["update in user position", p => { p.input.splice(1, 0, { type: "configuration_update", reasoning: { effort: "low" } }); }],
+  ["no terminal update", p => { p.input.push({ type: "function_call", name: "Read", arguments: "{}" }); }],
+  ["fractional cap", p => { p.max_output_tokens = 16.5; }],
+  ["string cap", p => { p.max_output_tokens = "16"; }],
+  ["over-budget cap", p => { p.max_output_tokens = A.outputMax + 1; }],
+])("refuses Pi 1.6 Codex with %s before a hold or send", async (_name, mutate) => {
+  const body = pi160Body(); mutate(body); const f = fixture({ body });
+  await expect(f.call()).rejects.toThrow("lookup_payload_forbidden");
+  expect(f.permit.events).toEqual([]); expect(f.send).not.toHaveBeenCalled();
 });
 it("refuses initial reasoning without a hold", async () => {
   const body = payload(); body.input.push({ type: "reasoning", encrypted_content: "FAKE" }); const f = fixture({ body });
@@ -197,7 +230,8 @@ it("pins assumed-v1 rates, strict tier threshold and output max to the installed
   const { openaiCodexProvider } = await import(pathToFileURL(join(pi, pkg.exports["./providers/*"].import.replace("*", "openai-codex"))).href);
   const provider = openaiCodexProvider();
   const selected = provider.getModels().find(m => m.id === C.model);
-  expect(selected.contextWindow).toBe(A.inputMax); expect(selected.maxTokens).toBe(A.outputMax);
+  // Pi 1.5 serves 500K, but the frozen guarded payload envelope remains 272K.
+  expect(selected.contextWindow).toBe(500000); expect(A.inputMax).toBe(272000); expect(selected.maxTokens).toBe(A.outputMax);
   for (const [key, rate] of Object.entries(A.rates)) expect(selected.cost[key]).toBe(rate);
   expect(selected.cost.tiers.every(t => t.inputTokensAbove >= A.inputMax)).toBe(true);
   expect(2 * (A.inputMax * Math.max(A.rates.input, A.rates.cacheRead, A.rates.cacheWrite) + A.outputMax * A.rates.output) / 1000000).toBe(A.rmax);
@@ -317,13 +351,13 @@ it.each(["fictional", {}, [{ type: "input_text", text: "Fictional" }], [{ type: 
   await expect(f.call({ onPayload: p => ({ ...p, input: [...p.input, { type: "reasoning", content }] }) })).rejects.toThrow("lookup_payload_forbidden");
   expect(f.send).toHaveBeenCalledOnce();
 });
-it("requires a declared run-bound prompt cache key and rejects undeclared or shared keys", async () => {
+it("requires the declared exact transport cache key and rejects missing or mismatched keys", async () => {
   const key = "fictional-run-slot-arm";
-  const valid = fixture({ contractPatch: { promptCacheKey: key }, body: { ...payload(), prompt_cache_key: key } }); await valid.call();
+  const valid = fixture({ contractPatch: { promptCacheKey: key }, body: { ...payload(), prompt_cache_key: key }, sendHeaders: { "session-id": key, "x-client-request-id": key } }); await valid.call();
   for (const f of [fixture({ body: { ...payload(), prompt_cache_key: key } }), fixture({ contractPatch: { promptCacheKey: key }, body: { ...payload(), prompt_cache_key: "other-slot" } })]) {
     await expect(f.call()).rejects.toThrow("lookup_prompt_cache_key_forbidden"); expect(f.permit.events).toEqual([]); expect(f.send).not.toHaveBeenCalled();
   }
-  expect(() => fixture({ contractPatch: { promptCacheKey: "shared-key" } })).toThrow("lookup_prompt_cache_key_forbidden");
+  expect(() => fixture({ contractPatch: { promptCacheKey: "x".repeat(65) } })).toThrow("lookup_prompt_cache_key_forbidden");
 });
 it.each([
   [{ headers: { "x-fictional": "value" } }, "lookup_headers_forbidden"],
@@ -342,11 +376,11 @@ it.each([
 ])("rejects unexpected, malformed or shared send headers before consumption %j", async (sendHeaders, code) => {
   const source = createTestOnlyLookupPermitSource(), consume = vi.fn();
   // A declared run-bound key, so the shared-key cases exercise a real mismatch.
-  const f = fixture({ permitSource: { ...source, consume }, sendHeaders, contractPatch: { promptCacheKey: "fictional-run-slot-arm" } });
+  const f = fixture({ permitSource: { ...source, consume }, sendHeaders, body: { ...payload(), prompt_cache_key: "fictional-run-slot-arm" }, contractPatch: { promptCacheKey: "fictional-run-slot-arm" } });
   await expect(f.call()).rejects.toMatchObject({ code, outcome: "integrity_stop" }); expect(consume).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
 });
 it("accepts send headers that carry the declared run-bound key", async () => {
-  const f = fixture({ sendHeaders: { "session-id": "fictional-run-slot-arm", "x-client-request-id": "fictional-run-slot-arm" }, contractPatch: { promptCacheKey: "fictional-run-slot-arm" } });
+  const f = fixture({ body: { ...payload(), prompt_cache_key: "fictional-run-slot-arm" }, sendHeaders: { "session-id": "fictional-run-slot-arm", "x-client-request-id": "fictional-run-slot-arm" }, contractPatch: { promptCacheKey: "fictional-run-slot-arm" } });
   await f.call(); expect(f.send).toHaveBeenCalledOnce();
 });
 it("retains both settlement and stop failures", async () => {
@@ -367,4 +401,139 @@ it("fetch without admission awaits the sticky stop and cannot consume or send", 
   const assertion = expect(result).rejects.toMatchObject({ code: "lookup_permit_invalid", outcome: "integrity_stop" });
   await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce()); expect(finished).toBe(false); release(); await assertion;
   expect(source.events).toEqual([]); expect(f.send).not.toHaveBeenCalled();
+});
+
+it.each(["prompt_cache_key", "session-id", "x-client-request-id"])("requires assigned %s to be present and exact", async field => {
+  for (const value of [undefined, "wrong-key"]) {
+    const key = "lk-short-independent-nonce", body = { ...payload(), prompt_cache_key: key }, headers = { "session-id": key, "x-client-request-id": key };
+    const target = field === "prompt_cache_key" ? body : headers; if (value === undefined) delete target[field]; else target[field] = value;
+    const f = fixture({ body, sendHeaders: headers, contractPatch: { promptCacheKey: key } });
+    await expect(f.call()).rejects.toMatchObject({ code: "lookup_prompt_cache_key_forbidden" }); expect(f.send).not.toHaveBeenCalled();
+  }
+});
+
+it("rechecks resolved safety at every stream and after payload preparation", async () => {
+  const safety = fauxLookupSafety({ judge: null }, { midCheckpoint: null, ledgerUpkeep: false });
+  const f = fixture({ resolvedSafety: safety }); await f.call();
+  safety.config.runtime.session.modelSwitch = { enabled: true };
+  expect(() => f.call()).toThrow("lookup_model_switch_forbidden"); expect(f.send).toHaveBeenCalledOnce();
+  delete safety.config.runtime.session.modelSwitch;
+  const prepared = fixture({ resolvedSafety: safety });
+  await expect(prepared.call({ onPayload: payload => { safety.captureUpkeepOutput = {}; return payload; } })).rejects.toThrow("lookup_preparation_forbidden");
+  expect(prepared.permit.events).toEqual([]); expect(prepared.send).not.toHaveBeenCalled();
+});
+
+it("requires key and resolved safety for pilot and non-test permit sources without changing legacy callers", () => {
+  const legacy = createTestOnlyLookupPermitSource(), safety = fauxLookupSafety({ judge: null }, { midCheckpoint: null, ledgerUpkeep: false });
+  const base = { contract: { ...C, slotId: "fictional-slot", runId: "fictional-run" }, send: vi.fn() };
+  for (const permit of [{ ...legacy, pilot: true }, { ...legacy, testOnly: false }]) {
+    expect(() => guardedLookupModels({}, { ...base, permit, resolvedSafety: safety })).toThrow("lookup_prompt_cache_key_forbidden");
+    const assigned = { ...base, permit, contract: { ...base.contract, promptCacheKey: "lk-fictional-assigned" } };
+    expect(() => guardedLookupModels({}, assigned)).toThrow("lookup_auxiliary_callers_forbidden");
+    if (permit.testOnly === false) expect(() => guardedLookupModels({}, { ...assigned, resolvedSafety: safety })).toThrow("lookup_faux_permit_forbidden");
+    else expect(() => guardedLookupModels({}, { ...assigned, resolvedSafety: safety })).not.toThrow();
+    expect(base.send).not.toHaveBeenCalled();
+  }
+  expect(() => guardedLookupModels({}, { ...base, permit: legacy })).not.toThrow();
+});
+
+it("limits pilot continuation to the five capacity/terminal refusals", () => {
+  expect(LOOKUP_PRE_SEND_REFUSALS).toEqual(["not_admitted_input_envelope", "lookup_request_limit", "not_admitted_cap", "lookup_stopped", "lookup_slot_terminal"]);
+});
+
+it("keeps repeated payload refusal a fixed sticky policy code", async () => {
+  expect(LOOKUP_GUARD_POLICY_REFUSALS).toContain("lookup_payload_repeated");
+  const f = fixture({ repeatedPayload: true }); await expect(f.call()).rejects.toThrow("lookup_payload_repeated");
+  expect(settles(f)[0].outcome).toMatchObject({ kind: "integrity_stop", code: "lookup_payload_repeated" });
+  expect(f.permit.events.some(e => e.type === "stop" && e.code === "lookup_payload_repeated")).toBe(true);
+  expect(() => f.call()).toThrow("lookup_stopped"); expect(f.send).not.toHaveBeenCalled();
+});
+
+it.each(["string", "Uint8Array", "ArrayBuffer"])("guard consumes the same owned %s bytes sent by transports", async kind => {
+  const f = fixture({sendBody: text => kind === "string" ? text : kind === "Uint8Array" ? new Uint8Array(Buffer.from(text)) : Uint8Array.from(Buffer.from(text)).buffer});
+  await f.call();
+  expect(f.send).toHaveBeenCalledOnce(); const bytes = f.send.mock.calls[0][1].body;
+  expect(Buffer.isBuffer(bytes)).toBe(true);
+  expect(f.permit.events.find(e => e.type === "admit").payloadDigest).toBe(lookupBodyDigest(bytes));
+  expect(f.permit.events.filter(e => e.type === "consume")).toHaveLength(1);
+});
+it.each([new DataView(new ArrayBuffer(4)), new Uint16Array(2), new Int8Array(2), new Uint8ClampedArray(2), new FormData(), new URLSearchParams(), new Blob(["fictional"]), null, undefined])("guard refuses unsupported body %# before consume or send", async body => {
+  const f = fixture({sendBody: () => body});
+  await expect(f.call()).rejects.toMatchObject({code: "lookup_body_type_forbidden"});
+  expect(f.send).not.toHaveBeenCalled(); expect(f.permit.events.filter(e => e.type === "consume")).toHaveLength(0);
+  expect(f.permit.events).toContainEqual(expect.objectContaining({type: "stop", code: "lookup_body_type_forbidden"}));
+});
+
+it("observes each forwarded context synchronously after the persisted consume and before the single send", async () => {
+  const seen = [];
+  const f = fixture({ onForwarded: (context, round) => { seen.push({ context, round, events: f.permit.events.map(e => e.type), sends: f.send.mock.calls.length }); } });
+  const first = { messages: [{ role: "user", content: "Fictional first context." }] }, second = { messages: [] };
+  await f.call({}, first); await f.call({}, second);
+  expect(seen).toEqual([{ context: first, round: 1, events: ["admit", "consume"], sends: 0 },
+    { context: second, round: 2, events: ["admit", "consume", "settle", "admit", "consume"], sends: 1 }]);
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+it("still sends exactly once with the identical admitted body when the observer throws, leaving presence unknown", async () => {
+  const witness = lookupWitness({ availability: "retained" }, { value: "MORGAN-7Q4" }), observer = lookupForwardedObserver();
+  const attempted = vi.fn(context => witness.initial(context)); observer.register(attempted);
+  const f = fixture({ onForwarded: observer.notify });
+  // A BigInt makes the witness's own serialization throw before it records anything.
+  const context = { messages: [{ role: "user", content: "MORGAN-7Q4", unserializable: 1n }] };
+  await f.call({}, context);
+  expect(attempted).toHaveBeenCalledExactlyOnceWith(context, 1); expect(attempted.mock.results[0].type).toBe("throw");
+  expect(f.send).toHaveBeenCalledOnce();
+  const admitted = f.permit.events.find(e => e.type === "admit");
+  expect(lookupBodyDigest(Buffer.from(f.send.mock.calls[0][1].body))).toBe(admitted.payloadDigest);
+  expect(settles(f)[0].outcome.kind).toBe("settled");
+  expect(witness.snapshot()).toMatchObject({ initiallyPresent: "unknown", initialContextBytes: null });
+  const throwing = vi.fn(() => { throw Error("fictional_observer_failure"); }), raw = fixture({ onForwarded: throwing });
+  await raw.call(); expect(throwing).toHaveBeenCalledExactlyOnceWith({}, 1); expect(throwing.mock.results[0].type).toBe("throw");
+  expect(raw.send).toHaveBeenCalledOnce(); expect(settles(raw)[0].outcome.kind).toBe("settled");
+});
+it("never awaits or leaks a rejected thenable from an observer, directly or through the runtime channel", async () => {
+  const unhandled = []; const onUnhandled = reason => unhandled.push(reason); process.on("unhandledRejection", onUnhandled);
+  try {
+    const observer = lookupForwardedObserver(), rejecting = vi.fn(() => Promise.reject(Error("fictional_async_observer")));
+    observer.register(rejecting);
+    const viaChannel = fixture({ onForwarded: observer.notify }), direct = fixture({ onForwarded: () => Promise.reject(Error("fictional_direct_observer")) });
+    await viaChannel.call(); await direct.call();
+    const getter = lookupForwardedObserver(); getter.register(() => ({ get then() { throw Error("fictional_then_getter"); } }));
+    expect(() => getter.notify({}, 1)).not.toThrow();
+    for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve));
+    expect(rejecting).toHaveBeenCalledExactlyOnceWith({}, 1);
+    expect(viaChannel.send).toHaveBeenCalledOnce(); expect(direct.send).toHaveBeenCalledOnce(); expect(unhandled).toEqual([]);
+  } finally { process.off("unhandledRejection", onUnhandled); }
+});
+it("does not observe refused requests and refuses a non-function observer binding", async () => {
+  const onForwarded = vi.fn(), f = fixture({ body: sized(A.inputMax + 1), onForwarded });
+  await expect(f.call()).rejects.toThrow("not_admitted_input_envelope"); expect(onForwarded).not.toHaveBeenCalled();
+  expect(() => fixture({ onForwarded: "observer" })).toThrow("lookup_pilot_capability_invalid");
+});
+it("registers exactly one forwarded observer", () => {
+  const observer = lookupForwardedObserver(), fn = vi.fn();
+  expect(() => observer.register(null)).toThrow("lookup_pilot_capability_invalid");
+  observer.register(fn); expect(() => observer.register(fn)).toThrow("lookup_pilot_capability_invalid");
+  observer.notify("fictional-context", 1); expect(fn).toHaveBeenCalledExactlyOnceWith("fictional-context", 1);
+});
+
+it("counts native additional_tools schema framing without enlarging the frozen envelope", async () => {
+  const body = payload(), tool = { type: "function", name: "FictionalLookup", parameters: { type: "object", properties: { title: { type: "string" } } } };
+  body.input.unshift({ type: "additional_tools", role: "developer", tools: [tool] });
+  expect(lookupInputEnvelope(body).H).toBe(A.framing.base + 2 * A.framing.inputItem + A.framing.tool + A.framing.schemaProperty + A.framing.instructions);
+  const f = fixture({ body }); await f.call(); expect(f.send).toHaveBeenCalledOnce();
+  for (const item of [
+    { type: "additional_tools", role: "user", tools: [tool] },
+    { type: "additional_tools", role: "developer", tools: [{ type: "web_search" }] },
+    { type: "additional_tools", role: "developer", tools: [{ ...tool, unlisted: true }] },
+  ]) {
+    const refused = fixture({ body: { ...payload(), input: [item] } });
+    await expect(refused.call()).rejects.toThrow("lookup_payload_forbidden");
+    expect(refused.permit.events).toEqual([]); expect(refused.send).not.toHaveBeenCalled();
+  }
+});
+it("rejects custom identity and telemetry data before a hold or send", async () => {
+  for (const options of [{ identity: { userAgent: { custom: "Fictional custom identity" } } }, { telemetry: {} }]) {
+    const f = fixture(); expect(() => f.call(options)).toThrow("lookup_option_forbidden");
+    expect(f.permit.events).toEqual([]); expect(f.send).not.toHaveBeenCalled();
+  }
 });

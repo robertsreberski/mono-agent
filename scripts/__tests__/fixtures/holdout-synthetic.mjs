@@ -50,7 +50,11 @@ export async function writeSpec(dir, spec) {
 }
 
 export function fixtureGit(repo, args) {
-  return execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8" });
+  return execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], {
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    encoding: "utf8",
+  });
 }
 export function fixtureCommit(repo) { fixtureGit(repo, ["add", "--", "."]); fixtureGit(repo, ["commit", "-qm", "Fixture checkpoint"]); }
 export async function toolingRepository(directory, runtime = false, { isolatedDependencies = false } = {}) {
@@ -116,15 +120,16 @@ export async function syntheticContext(directory, design = {}, repositoryOptions
 }
 
 /** Content-free, arithmetically valid fixed-policy records for offline tests. */
-export async function fixtureLookupPolicy({ source, selection, lookupSelection, reader, codes, protocol } = {}) {
+export async function fixtureLookupPolicy({ source, selection, lookupSelection, reader, codes, protocol, eligibleRoles, nativeFeasible = false } = {}) {
   const { LOOKUP_BUDGET, LOOKUP_ROLES, FIXED_BUDGET_SHA256, externalPathFeasibility, referenceFeasibility } = await import("../../lib/continuity-lookup.mjs");
   const paths = LOOKUP_ROLES.flatMap(role => selection.flatMap(trace => trace.probes.map(probeId => {
     const path = { role: role.id, arm: role.arm, traceId: trace.id, probeId,
       initialContextBytes: role.arm === "native-lookup" ? 900000 : 12000,
-      initialTokens: role.arm === "native-lookup" ? 300000 : 12000, admissionCap: 400000000,
+      initialTokens: role.arm === "native-lookup" ? 300000 : 12000, admissionCap: eligibleRoles && !eligibleRoles.includes(role.id) ? 1 : 400000000,
       method: probeId === "p01" ? "identifier-reference" : "conservative-full-budget",
       calls: 2, bytes: 100, cumulativeBytes: 150, discovered: true, exhausted: null,
       referenceFailure: false, sourceAvailability: "retained", sourceReturned: true };
+    if (nativeFeasible && role.arm === "native-lookup") Object.assign(path, {initialTokens: 12000, initialContextBytes: 200000});
     if (path.method === "conservative-full-budget") Object.assign(path, { calls: LOOKUP_BUDGET.callBudget, bytes: LOOKUP_BUDGET.byteBudget, cumulativeBytes: 9 * LOOKUP_BUDGET.byteBudget });
     path.initialAdmission = referenceFeasibility({ calls: 0, bytes: 0, cumulativeBytes: 0, discovered: true }, LOOKUP_BUDGET, path);
     path.feasibility = externalPathFeasibility(path, LOOKUP_BUDGET); return path;

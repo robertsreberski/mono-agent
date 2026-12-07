@@ -5,46 +5,20 @@
 import {
   builtinModels,
   builtinProviders,
-  getBuiltinModel,
   getBuiltinModels,
   getBuiltinProviders,
+  type BuiltinProvider,
 } from "@earendil-works/pi-ai/providers/all";
 import { getPiOAuthAuth, resolveOAuthApiKey, toAuthInteraction } from "./oauth-compat.js";
 import { reasoningLevelsForPiModel as resolveReasoningLevels } from "./models.js";
+import { getNativePiModel, withGoogleAdapterThinkingLevels } from "./builtin-models.js";
 
-export type PiBuiltinModelSnapshot = {
-  id: string;
-  name: string;
-  api: string;
-  provider: string;
-  baseUrl: string;
-  reasoning: boolean;
-  input: Array<"text" | "image">;
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    tiers?: Array<{
-      inputTokensAbove: number;
-      input: number;
-      output: number;
-      cacheRead: number;
-      cacheWrite: number;
-    }>;
-  };
-  contextWindow: number;
-  maxTokens: number;
-  thinkingLevelMap?: {
-    [x: string]: string | null;
-  };
-  compat?: {
-    [x: string]: any;
-  };
-  headers?: {
-    [x: string]: string;
-  };
-  [key: string]: any;
+// Derive all catalog data fields from the pinned upstream model, including
+// optional thinking-map entries and new input/cache metadata. The facade has
+// an arbitrary API string, so use Pi's merged compat shape instead of Model's
+// API-conditional compat (which narrows to never for Model<string>).
+export type PiBuiltinModelSnapshot = Omit<import("@earendil-works/pi-ai").Model<string>, "compat"> & {
+  compat?: import("@earendil-works/pi-ai/providers/compat-schema").ProviderCompat;
 };
 
 export type PiReasoningLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -138,22 +112,15 @@ function cloneInteropValue<T>(value: T): T {
  * Callers cannot mutate the upstream catalog's shared state.
  */
 export function listPiBuiltinModels(providerId: string): PiBuiltinModelSnapshot[] {
-  return (cloneInteropValue(
-    getBuiltinModels((providerId) as any),
-  ));
+  return cloneInteropValue(getBuiltinModels(providerId as BuiltinProvider).map(withGoogleAdapterThinkingLevels));
 }
 
 /**
  * Read a defensive snapshot of one Pi built-in chat model.
  */
 export function getPiBuiltinModel(providerId: string, modelId: string): PiBuiltinModelSnapshot | undefined {
-  const model = getBuiltinModel(
- (providerId) as any,
- (modelId) as any,
-  );
-  return model === undefined
-    ? undefined
-    : (cloneInteropValue(model)) as PiBuiltinModelSnapshot;
+  const model = getNativePiModel(providerId, modelId);
+  return model === undefined ? undefined : cloneInteropValue(withGoogleAdapterThinkingLevels(model));
 }
 
 let builtinProviderLabels: Map<string, string> | undefined;

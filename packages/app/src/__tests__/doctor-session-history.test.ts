@@ -150,7 +150,7 @@ describe("sessionToolHistorySection", () => {
 
     const unsupported = await sessionToolHistorySection({ historyRoot: root, requestScopedToolSupported: false });
     expect(unsupported.status).toBe("waiting");
-    expect(unsupported.details.join("\n")).toMatch(/unsupported_route.*persist.*cold-project.*cannot expose SessionHistory/iu);
+    expect(unsupported.details.join("\n")).toMatch(/unsupported_route.*persist.*cold-project.*cannot expose History/iu);
   });
 
   it("reports message bytes separately from retained payload and physical tool-history bytes", async () => {
@@ -592,7 +592,7 @@ describe("sessionToolHistorySection", () => {
       const configPath = join(root, "..", "mono-agent.config.json");
       await writeFile(join(root, "..", "IDENTITY.md"), "# Example agent\n");
       await writeFile(configPath, JSON.stringify({
-        runtime: { model: "openai-codex:gpt-5.5" },
+        runtime: { model: "openai-codex:gpt-6.1-terra" },
         context: { identityPath: "./IDENTITY.md" },
         artifacts: { dir: join(root, "..", "artifacts") },
       }));

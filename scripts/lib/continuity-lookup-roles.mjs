@@ -11,7 +11,7 @@ import { lookupAuthorizationBinds } from "./continuity-lookup-authorization.mjs"
 import { BUILD_POLICY, prepareRealBuild, verifyRealBuild } from "./memory-e2e-build.mjs";
 
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/u, "");
-export const REGISTRATION_SCHEMA = "continuity-lookup-registration-v1";
+export const REGISTRATION_SCHEMA = "continuity-lookup-registration-v3";
 // Frozen guidance-only file list, not the squash merge's larger plumbing diff.
 export const GUIDANCE_FILES = Object.freeze([
   "CHANGELOG.md", "docs/context/assembly.md", "docs/runtime/sessions-concurrency.md", "docs/tools/mcp.md",
@@ -26,11 +26,87 @@ const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 const FULL_SHA = /^[a-f0-9]{40}$/u, HASH = /^[a-f0-9]{64}$/u;
 export function requireLookup(ok, code) { if (!ok) throw Object.assign(new Error(code), { code }); }
 const same = (a, b) => a !== undefined && b !== undefined && digest(a) === digest(b);
-const git = (root, args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] }).trim();
+const git = (root, args) => execFileSync("git", ["--no-optional-locks", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+  "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], {
+  env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"],
+}).trim();
 const json = async path => JSON.parse(await readFile(path, "utf8"));
 const save = (path, value, flag) => writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, ...(flag ? { flag } : {}) });
 
 export const LOOKUP_PILOT_PROTOCOL_FILES = Object.freeze([
+  "scripts/continuity-e2.mjs",
+  "scripts/lib/continuity-e2-authorization.mjs",
+  "scripts/lib/continuity-e2-checks.mjs",
+    "scripts/lib/continuity-e2-controller-policy.mjs",
+  "scripts/lib/continuity-e2-diagnostics.mjs",
+  "scripts/lib/continuity-e2-estimate.mjs",
+  "scripts/lib/continuity-e2-execution-policy.mjs",
+  "scripts/lib/continuity-e2-fixture.mjs",
+  "scripts/lib/continuity-e2-guarded-protocol.mjs",
+  "scripts/lib/continuity-e2-isolation.mjs",
+  "scripts/lib/continuity-e2-history.mjs",
+  "scripts/lib/continuity-e2-models.mjs",
+  "scripts/lib/continuity-e2-lineage.mjs", "scripts/lib/continuity-e2-compaction.mjs",
+  "scripts/lib/continuity-e2-journals.mjs", "scripts/lib/continuity-e2-protected.mjs",
+  "scripts/lib/continuity-e2-sizing-identity.mjs", "scripts/lib/continuity-e2-capacity.mjs",
+  "scripts/lib/continuity-e2-runtime.mjs",
+  "scripts/lib/continuity-e2-paid-models.mjs",
+  "scripts/lib/continuity-e2-cause.mjs", "scripts/lib/continuity-e2-retry.mjs", "scripts/lib/continuity-e2-progress.mjs",
+  "scripts/lib/continuity-e2-phase-child.mjs",
+  "scripts/lib/continuity-e2-paid-entry.mjs",
+  "scripts/lib/continuity-e2-policy.mjs",
+  "scripts/lib/continuity-e2-pricing.mjs",
+  "scripts/lib/continuity-e2-proofs.mjs",
+  "scripts/lib/continuity-e2-protocol.mjs",
+  "scripts/lib/continuity-e2-registration.mjs",
+  "scripts/lib/continuity-e2-replay.mjs",
+  "scripts/lib/continuity-e2-roles.mjs",
+  "scripts/lib/continuity-e2-routes.mjs",
+  "scripts/lib/continuity-e2-score.mjs",
+  "scripts/lib/continuity-e2-sizing.mjs",
+  "scripts/lib/continuity-e2-summary-receipts.mjs",
+  "scripts/lib/continuity-e2-tools.mjs",
+  "scripts/lib/continuity-guarded-controller.mjs",
+  "scripts/lib/continuity-guarded-faux-capability.mjs",
+  "scripts/lib/continuity-guarded-ipc.mjs",
+  "scripts/lib/continuity-guarded-models.mjs",
+  "scripts/lib/continuity-guarded-preflight.mjs",
+  "scripts/lib/continuity-guarded-real-capability.mjs",
+  "scripts/lib/continuity-guarded-snapshot.mjs",
+  "scripts/lib/continuity-lookup-guarded-controller-policy.mjs",
+  "scripts/lib/continuity-lookup-guarded-model-policy.mjs",
+  "scripts/lib/continuity-guarded-accounting.mjs",
+  "scripts/lib/continuity-guarded-authorization.mjs",
+  "scripts/lib/continuity-guarded-child-environment.mjs",
+  "scripts/lib/continuity-guarded-fictional-protocol.mjs",
+  "scripts/lib/continuity-guarded-lease.mjs",
+  "scripts/lib/continuity-guarded-protocols.mjs",
+  "scripts/lib/continuity-guarded-registry-readiness.mjs",
+  "scripts/lib/continuity-guarded-report.mjs",
+  "scripts/lib/continuity-guarded-state.mjs",
+  "scripts/lib/continuity-lookup-guarded-authorization-policy.mjs",
+  "scripts/lib/continuity-lookup-guarded-policy.mjs",
+  "scripts/lib/continuity-lookup-guarded-protocol.mjs",
+  "scripts/lib/continuity-lookup-child-environment.mjs",
+  "scripts/lib/continuity-lookup-faux-capability.mjs",
+  "scripts/lib/continuity-lookup-preflight.mjs",
+  "scripts/lib/continuity-lookup-registry-readiness.mjs",
+  "scripts/lib/continuity-lookup-preparation.mjs",
+  "scripts/lib/continuity-lookup-preparation-child.mjs",
+  "scripts/lib/continuity-lookup-pilot-runtime.mjs",
+  "scripts/lib/continuity-lookup-real-capability.mjs",
+  "scripts/lib/continuity-lookup-pilot-entry.mjs",
+  "scripts/lib/continuity-lookup-pilot-probe.mjs",
+  "scripts/lib/continuity-lookup-slot-record.mjs",
+  "scripts/lib/continuity-runner.mjs",
+  "scripts/lib/continuity-lookup-controller.mjs",
+  "scripts/lib/continuity-lookup-ipc.mjs",
+  "scripts/lib/continuity-lookup-pilot-accounting.mjs",
+  "scripts/lib/continuity-lookup-pilot-state.mjs",
+  "scripts/lib/continuity-lookup-pilot-report.mjs",
+  "scripts/lib/continuity-lookup-pilot-child.mjs",
+  "scripts/lib/continuity-holdout-controller.mjs",
   "scripts/lib/continuity-lookup-guard.mjs", "scripts/lib/continuity-lookup-pilot.mjs",
   "scripts/lib/continuity-lookup-authorization.mjs", "scripts/continuity-lookup-estimate.mjs",
   "scripts/lib/continuity-lookup-lease.mjs", "scripts/lib/continuity-process-identity.mjs",
@@ -45,7 +121,7 @@ export async function lookupProtocol(root = ROOT) {
   const hashFiles = async files => digest(await Promise.all(files.map(async path => [path, sha256(await readFile(join(root, path)))])));
   return { version: LOOKUP_ROLE_PROTOCOL, probeMode: LOOKUP_MODE,
     pilotSha256: await hashFiles(LOOKUP_PILOT_PROTOCOL_FILES),
-    budgetSha256: sha256(await readFile(join(root, "scripts/fixtures/continuity-lookup-budget-v1.json"))),
+    budgetSha256: sha256(await readFile(join(root, "scripts/fixtures/continuity-lookup-budget-v3.json"))),
     lockfileSha256: sha256(await readFile(join(root, "pnpm-lock.yaml"))),
     entrypointSha256: await hashFiles(["scripts/continuity-benchmark.mjs", "scripts/lib/continuity-lookup-roles.mjs", "scripts/lib/continuity-dataset.mjs", "scripts/lib/continuity-generator.mjs"]),
     readerSha256: await hashFiles(["scripts/lib/continuity-lookup.mjs", "scripts/lib/continuity-runner.mjs", "scripts/lib/continuity-probe-child.mjs", "scripts/lib/continuity-arms.mjs", "scripts/lib/continuity-tools.mjs"]),
@@ -113,7 +189,7 @@ function readerProfile(model, effort) {
 
 /** Compare complete Git trees by path/mode/type/blob, including independent local repositories. */
 export function guidanceDiff(r0, rpack) {
-  const tree = path => new Map(execFileSync("git", ["-C", path, "ls-tree", "-rz", "--full-tree", "HEAD"], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER }).split("\0").filter(Boolean).map(row => {
+  const tree = path => new Map(git(path, ["ls-tree", "-rz", "--full-tree", "HEAD"]).split("\0").filter(Boolean).map(row => {
     const tab = row.indexOf("\t"); return [row.slice(tab + 1), row.slice(0, tab)];
   }));
   const a = tree(r0), b = tree(rpack);
@@ -415,7 +491,7 @@ export async function aggregateLookupRoles(registration, observations, { availab
     const plan = { arms: [{ id: role.arm }], repeats: registration.common.repeats,
       corpus: { traces: registration.common.corpora.flatMap(c => c.traces.map(t => ({ ...t, id: `${c.suite}/${t.id}` }))) },
       lookup: { role: { id: role.id }, budget: { ...(registration.common.policy?.budget ?? LOOKUP_BUDGET),
-        paths: (registration.common.policy?.budget.paths.filter(path => path.role === role.id) ?? LOOKUP_BUDGET.paths).flatMap(path => registration.common.corpora.map(c => ({ ...path, traceId: `${c.suite}/${path.traceId}` }))) } } };
+        paths: (registration.common.policy?.budget.paths.filter(path => path.role === role.id) ?? LOOKUP_BUDGET.paths ?? []).flatMap(path => registration.common.corpora.map(c => ({ ...path, traceId: `${c.suite}/${path.traceId}` }))) } } };
     roles[role.id] = summarizeLookup(all, plan).arms[role.arm];
   }
   requireLookup(observations.every(row => slots.some(slot => slot.role === row.role && slot.suite === row.suite && slot.arm === row.arm

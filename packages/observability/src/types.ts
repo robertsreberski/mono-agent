@@ -109,7 +109,7 @@ export interface ArtifactAuditReport {
  * `subkind`) so the persisted shape is stable across router/runtime versions.
  */
 export interface FailoverAttempt {
-  /** Model reference tried, e.g. "openai-codex:gpt-5.5". */
+  /** Model reference tried, e.g. "openai-codex:gpt-6.1-terra". */
   readonly model?: string;
   /** Failure kind for this attempt, e.g. "provider_unavailable" or "skipped_capability_mismatch". */
   readonly failureKind?: string;
@@ -133,6 +133,8 @@ export interface InclusiveRunCost {
 }
 
 export interface RunSummary {
+  /** Host-stamped ownership; never infer bare History ownership for unmarked runs. */
+  readonly appOwnedHistory?: true;
   readonly turnDisposition?: "silent" | "visible";
   /** Empty only for a host-certified silent completion; not model-written prose. */
   readonly assistantText?: "";
@@ -262,6 +264,8 @@ export interface RunExporter {
 }
 
 export interface JsonlRunRecorderOptions {
+  /** Host-stamped ownership; never infer bare History ownership for unmarked runs. */
+  readonly appOwnedHistory?: true;
   readonly runId: string;
   readonly conversationId: string;
   readonly artifactDir: string;
@@ -306,6 +310,8 @@ export interface JsonlRunRecorderOptions {
 export type RecordedRunEventCategory = "tool" | "thinking" | "message" | "runtime" | "error";
 
 export interface RecordedRunListItem {
+  /** Host-stamped ownership; never infer bare History ownership for unmarked runs. */
+  readonly appOwnedHistory?: true;
   readonly runId: string;
   readonly conversationId: string;
   readonly status: RunSummaryStatus;

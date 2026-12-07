@@ -1,3 +1,5 @@
+import { readConversation, readableConversationAnchor } from "./conversation-read.js";
+import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import type { WebCancelOrigin } from "./contracts.js";
@@ -6,6 +8,7 @@ import { createECDH, createHash, randomUUID, timingSafeEqual } from "node:crypto
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { sqliteTextQuery, webTextColumns } from "./sqlite-text.js";
 import { isDeepStrictEqual } from "node:util";
 
 import { normalizeWakeTerminalReply, hasWakeReplyContent, wakeReplyText } from "./wake-reply.js";
@@ -92,12 +95,15 @@ import {
   type ExternalConversationObservation,
 } from "./external-conversations.js";
 import { withProjectContext, formatQuotedTurn, type ProjectContextSource } from "./project-context.js";
-import { isConversationMarker } from "./conversation-markers.js";
+import { compactionMarkerDiagnostic, isBenignAutomaticCompactionSkip, isConversationMarker } from "./conversation-markers.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { WebConsoleError } from "./errors.js";
-import { hasUpkeepTelemetry, upkeepSummaryParts, upkeepTelemetryData, latestMessageCostUsd, messageUsageRollup, type MessageUsageRollup } from "./message-cost.js";
+import { redactWebError } from "./log-redaction.js";
+import { hasUpkeepTelemetry, upkeepSummaryParts, upkeepTelemetryData, latestMessageCostUsd, messageUsageRollup, projectMessageUsage, type MessageUsageSlice, type MessageUsageRollup } from "./message-cost.js";
 import { sumThreadUsage } from "./thread-usage.js";
+import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-analytics.js";
+import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
 import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-activity.js";
 import { runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
 import { webPushPreview } from "./push-preview.js";
@@ -945,6 +951,8 @@ const STREAM_SEQUENCE_CONFLICT = Symbol("stream sequence conflict");
 
 /** Durable Web note for an AskUser question whose turn ended before an answer. */
 export const INTERRUPTED_QUESTION_NOTE = "The question was interrupted. Answer in a new message; no tool was replayed.";
+/** Same silence contract as a process-job completion wake; host text, never user text. */
+const SCHEDULED_WAKE_SILENCE_GUIDANCE = `If this wake-up needs no user-visible update, call FinishSilently({}) alone, with no narration or attachments. If the tool is unavailable, reply with exactly ${NOTHING_TO_REPORT_SENTINEL} and no attachments. An empty final answer is a failure, not silence.`;
 
 export class WebStore {
   restartProposalBinding(messageId: string, partId: string): StoredRestartProposalBinding | undefined {
@@ -988,24 +996,24 @@ export class WebStore {
   }
 
   restartOperation(id: string): StoredRestartOperation | undefined {
-    const row = this.database.prepare("SELECT * FROM restart_operations WHERE id = ?").get(id) as unknown as RestartOperationRow | undefined;
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE id = ?`).get(id) as unknown as RestartOperationRow | undefined;
     return row === undefined ? undefined : storedRestartOperation(row);
   }
 
   latestRestartOperation(sourceId: string): StoredRestartOperation | undefined {
-    const row = this.database.prepare(`SELECT * FROM restart_operations WHERE source_id = ?
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE source_id = ?
       ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(sourceId) as unknown as RestartOperationRow | undefined;
     return row === undefined ? undefined : storedRestartOperation(row);
   }
 
   activeRestartOperation(sourceId: string): StoredRestartOperation | undefined {
-    const row = this.database.prepare("SELECT * FROM restart_operations WHERE source_id = ? AND outcome IS NULL LIMIT 1")
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE source_id = ? AND outcome IS NULL LIMIT 1`)
       .get(sourceId) as unknown as RestartOperationRow | undefined;
     return row === undefined ? undefined : storedRestartOperation(row);
   }
 
   pendingRestartOperations(): readonly StoredRestartOperation[] {
-    return (this.database.prepare("SELECT * FROM restart_operations WHERE outcome IS NULL").all() as unknown as RestartOperationRow[])
+    return (sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE outcome IS NULL`).all() as unknown as RestartOperationRow[])
       .map(storedRestartOperation);
   }
 
@@ -1031,7 +1039,7 @@ export class WebStore {
   }
 
   /** A lost response has no trustworthy agent telemetry; persist only the timeline row. */
-  recordManualCompactionFailure(threadId: string, reason?: "outcome_unknown"): void {
+  recordManualCompactionFailure(threadId: string, reason: import("@mono-agent/contracts").AgentManualCompactionReason = "provider_error"): void {
     this.transaction(() => {
       this.requireThread(threadId);
       this.insertCompactionMarker(threadId, this.now(), {
@@ -1042,6 +1050,15 @@ export class WebStore {
 
   /** Persist a promptless compaction notice on this thread's last settled answer. */
   recordManualCompaction(threadId: string, result: import("@mono-agent/contracts").AgentManualCompactionResult): string | undefined {
+    // Keep telemetry as content-free as the marker, even for older callers.
+    result = {
+      status: result.status, trigger: "manual", operationId: result.operationId,
+      ...compactionMarkerDiagnostic(result),
+      ...(result.tokensBefore === undefined ? {} : { tokensBefore: result.tokensBefore }),
+      ...(result.tokensAfter === undefined ? {} : { tokensAfter: result.tokensAfter }),
+      ...(result.tokenCountsExact === undefined ? {} : { tokenCountsExact: result.tokenCountsExact }),
+      ...(result.accounting === undefined ? {} : { accounting: result.accounting }),
+    };
     return this.transaction(() => {
       this.requireThread(threadId);
       const row = this.database.prepare(`SELECT id, parts_json FROM messages
@@ -1060,7 +1077,7 @@ export class WebStore {
       return row.id;
     });
   }
-  private readonly usageMemo = new Map<string, MessageUsageRollup>();
+  private readonly usageMemo = new Map<string, { rollup: MessageUsageRollup; project: MessageUsageSlice }>();
   private readonly streamSnapshots = new Map<string, WebMessage>();
   readonly paths: WebStatePaths;
   private readonly database: DatabaseSync;
@@ -1288,21 +1305,21 @@ export class WebStore {
   }
 
   listAgents(): WebAgentSummary[] {
-    const rows = this.database.prepare(agentSelectSql(
+    const rows = sqliteTextQuery(this.database, agentSelectSql(
       "WHERE a.discovered = 1 ORDER BY pinned DESC, a.label COLLATE NOCASE, a.source_id",
     )).all() as unknown as AgentRow[];
     return rows.map((row) => this.withGeneration(mapAgent(row)));
   }
 
   getAgent(sourceId: string): WebAgentSummary | undefined {
-    const row = this.database.prepare(agentSelectSql(
+    const row = sqliteTextQuery(this.database, agentSelectSql(
       "WHERE a.source_id = ? AND a.discovered = 1",
     )).get(sourceId) as unknown as AgentRow | undefined;
     return row === undefined ? undefined : this.withGeneration(mapAgent(row));
   }
 
   private getStoredAgent(sourceId: string): WebAgentSummary | undefined {
-    const row = this.database.prepare(agentSelectSql("WHERE a.source_id = ?"))
+    const row = sqliteTextQuery(this.database, agentSelectSql("WHERE a.source_id = ?"))
       .get(sourceId) as unknown as AgentRow | undefined;
     return row === undefined ? undefined : this.withGeneration(mapAgent(row));
   }
@@ -1869,9 +1886,9 @@ export class WebStore {
     runId: string,
     snapshotKind: WebCronReplySnapshotKind,
   ): CronReplySnapshotCandidate {
-    const row = this.database.prepare(`
+    const row = sqliteTextQuery(this.database, `
       SELECT r.payload_json, m.parts_json, m.cron_suppressed,
-        t.text, t.error_code, t.error_message
+        CAST(t.text AS BLOB) AS text, t.error_code, CAST(t.error_message AS BLOB) AS error_message
       FROM cron_run_messages r
       JOIN cron_channels c ON c.source_id = r.source_id AND c.job_id = r.job_id AND c.thread_id = r.thread_id
       JOIN messages m ON m.id = r.message_id AND m.thread_id = r.thread_id
@@ -1962,7 +1979,7 @@ export class WebStore {
 
   cronReplyOperation(operationId: string): CronReplyReservationResult | undefined {
     return this.transaction(() => {
-      const row = this.database.prepare("SELECT * FROM cron_reply_operations WHERE operation_id = ?")
+      const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("cron_reply_operations")} FROM cron_reply_operations WHERE operation_id = ?`)
         .get(operationId) as unknown as CronReplyOperationRow | undefined;
       return row === undefined ? undefined : this.cronReplyState(row);
     });
@@ -1973,14 +1990,14 @@ export class WebStore {
     candidate: CronReplySnapshotCandidate,
   ): CronReplyReservationResult {
     return this.transaction(() => {
-      const existing = this.database.prepare("SELECT * FROM cron_reply_operations WHERE operation_id = ?")
+      const existing = sqliteTextQuery(this.database, `SELECT ${webTextColumns("cron_reply_operations")} FROM cron_reply_operations WHERE operation_id = ?`)
         .get(operationId) as unknown as CronReplyOperationRow | undefined;
       if (existing !== undefined) {
         this.assertCronReplyIdentity(existing, candidate.sourceId, candidate.jobId, candidate.runId);
         return this.cronReplyState(existing);
       }
-      const pending = this.database.prepare(`
-        SELECT * FROM cron_reply_operations
+      const pending = sqliteTextQuery(this.database, `
+        SELECT ${webTextColumns("cron_reply_operations")} FROM cron_reply_operations
         WHERE source_id = ? AND job_id = ? AND run_id = ? AND state = 'pending'
       `).get(candidate.sourceId, candidate.jobId, candidate.runId) as unknown as CronReplyOperationRow | undefined;
       if (pending !== undefined) return { kind: "pending", operation: mapCronReplyOperation(pending) };
@@ -2211,9 +2228,9 @@ export class WebStore {
         const status = cronMessageStatus(run.status);
         const turnStatus = status === "running" ? "running" : status;
         const finishedAt = status === "running" ? null : run.completedAt ?? run.orderedAt;
-        const existingTurn = this.database.prepare(`
-          SELECT thread_id, status, text, assistant_message_id, started_at, finished_at,
-            error_code, error_message FROM turns WHERE id = ?
+        const existingTurn = sqliteTextQuery(this.database, `
+          SELECT thread_id, status, CAST(text AS BLOB) AS text, assistant_message_id, started_at, finished_at,
+            error_code, CAST(error_message AS BLOB) AS error_message FROM turns WHERE id = ?
         `).get(turnId) as unknown as {
           thread_id: string;
           status: string;
@@ -2416,8 +2433,8 @@ export class WebStore {
       throw new WebConsoleError("invalid_notification", "The process job response must contain 1 to 8000 characters.", 413);
     }
 
-    const existing = this.database.prepare(`
-      SELECT * FROM process_job_cards WHERE source_id = ? AND job_id = ?
+    const existing = sqliteTextQuery(this.database, `
+      SELECT ${webTextColumns("process_job_cards")} FROM process_job_cards WHERE source_id = ? AND job_id = ?
     `).get(input.sourceId, projection.jobId) as unknown as ProcessJobCardRow | undefined;
     const projectionJson = JSON.stringify(projection);
     let projectionSha256 = createHash("sha256").update(projectionJson).digest("hex");
@@ -2665,6 +2682,34 @@ export class WebStore {
       WHERE deliveries.turn_id = turns.id AND
         (deliveries.state = 'completed' OR (deliveries.state = 'accepted' AND deliveries.delivery_key = ?))
     `).get(turnId, deliveryKey ?? null) !== undefined;
+  }
+
+  /**
+   * A scheduled wake may end silently only when the host itself framed the
+   * turn and no operator text reached it. The leading `scheduled-wake` part is
+   * written solely by `claimWake` in the turn's admission transaction, so it
+   * survives a later schedule deletion; model output cannot create it. Any
+   * live input bound to this run (pending, applied or uncertain) makes it a
+   * reply to the user, which must stay visible.
+   */
+  private scheduledWakeSilenceEligible(
+    turn: Pick<TurnRow, "id" | "thread_id" | "started_at">,
+    persisted: readonly WebMessagePart[],
+    parts: readonly WebMessagePart[],
+  ): boolean {
+    if (persisted[0]?.type !== "scheduled-wake" || parts.some((part) => part.type === "steer")) return false;
+    const steered = this.database.prepare("SELECT 1 FROM live_inputs WHERE active_turn_id = ? LIMIT 1").get(turn.id)
+      ?? this.database.prepare("SELECT 1 FROM messages WHERE turn_id = ? AND role = 'user' LIMIT 1").get(turn.id)
+      // Uncertain inputs drop their turn binding; any one sent since this
+      // wake started is treated as possibly consumed.
+      ?? this.database.prepare(`
+        SELECT 1 FROM messages
+        WHERE thread_id = ? AND role = 'user' AND created_at >= ?
+          AND json_extract(parts_json, '$[0].event') = '${LIVE_INPUT_TELEMETRY_EVENT}'
+          AND json_extract(parts_json, '$[0].data.status') = 'uncertain'
+        LIMIT 1
+      `).get(turn.thread_id, turn.started_at);
+    return steered === undefined;
   }
 
   /** Release only a pending notification hold; the ambiguous delivery reservation remains durable. */
@@ -2931,7 +2976,7 @@ export class WebStore {
     if (input.tagId !== undefined) values.push(input.tagId);
     if (cursor !== undefined) values.push(cursor.updatedAt, cursor.updatedAt, cursor.id);
     values.push(limit + 1);
-    const rows = this.database.prepare(threadSelectSql(`
+    const rows = sqliteTextQuery(this.database, threadSelectSql(`
       WHERE t.source_id = ? AND ${archivedSql} ${scopeSql} ${projectSql} ${tagSql} ${beforeSql}
       ORDER BY t.updated_at DESC, t.id DESC LIMIT ?
     `)).all(...values) as unknown as ThreadRow[];
@@ -2966,6 +3011,8 @@ export class WebStore {
     readonly query: string;
     readonly limit?: number;
     readonly scope?: WebThreadListScope;
+    /** Internal opt-in to retrieve the chosen FTS row id for a readable chat anchor. */
+    readonly includeMessageMatch?: boolean;
     /** Owner-capability model search only; the UI never supplies this block. */
     readonly dated?: { readonly after?: string; readonly before?: string; readonly role?: "user" | "assistant" };
   }): WebThreadSearchPage {
@@ -3015,7 +3062,7 @@ export class WebStore {
           ...(row.snippet === null || row.snippet.length === 0 ? {} : { snippet: row.snippet }),
           rank: row.rank,
           matches: 1,
-          ...(input.dated === undefined ? {} : { messageMatch: { messageId: row.message_id, role: row.role, createdAt: row.created_at } }),
+          ...(input.dated === undefined && input.includeMessageMatch !== true ? {} : { messageMatch: { messageId: row.message_id, role: row.role, createdAt: row.created_at } }),
         });
         continue;
       }
@@ -3057,7 +3104,7 @@ export class WebStore {
       ...titleIds.slice(titleBudget),
     ];
 
-    const selectThread = this.database.prepare(threadSelectSql("WHERE t.id = ?"));
+    const selectThread = sqliteTextQuery(this.database, threadSelectSql("WHERE t.id = ?"));
     const hits: WebThreadSearchHit[] = [];
     for (const threadId of ordering) {
       if (hits.length >= limit) break;
@@ -3080,6 +3127,14 @@ export class WebStore {
         || titleRows.length > limit
         || ordering.length > hits.length,
     };
+  }
+
+  readConsoleConversation(scope: import("./console-tools.js").WebConsoleToolScope, args: Record<string, unknown>): Record<string, unknown> {
+    return readConversation(this.database, scope, args);
+  }
+
+  isReadableConsoleAnchor(sourceId: string, conversationId: string, messageId: string): boolean {
+    return readableConversationAnchor(this.database, { sourceId, conversationId }, messageId);
   }
 
   /** Existing host turn/message association is the provenance; role alone is not. */
@@ -3140,8 +3195,8 @@ export class WebStore {
     // them: a section refreshed about once a second cannot afford to expand
     // fifty conversations one at a time. See `mapThreads`.
     const carded = rows.slice(0, WEB_ACTIVE_THREAD_LIMIT).map((row) => row.id);
-    const byId = new Map((this.database
-      .prepare(threadSelectSql("WHERE t.id IN (SELECT value FROM json_each(?))"))
+    const byId = new Map((sqliteTextQuery(this.database,
+      threadSelectSql("WHERE t.id IN (SELECT value FROM json_each(?))"))
       .all(JSON.stringify(carded)) as unknown as ThreadRow[]).map((row) => [row.id, row]));
     const threads = this.mapThreads(carded.flatMap((id) => {
       const row = byId.get(id);
@@ -3173,7 +3228,7 @@ export class WebStore {
 
   getThread(id: string): WebThread | undefined {
     const resolved = this.resolveThreadId(id);
-    const row = this.database.prepare(threadSelectSql("WHERE t.id = ?")).get(resolved) as unknown as ThreadRow | undefined;
+    const row = sqliteTextQuery(this.database, threadSelectSql("WHERE t.id = ?")).get(resolved) as unknown as ThreadRow | undefined;
     return row === undefined ? undefined : this.mapThread(row);
   }
 
@@ -3198,12 +3253,51 @@ export class WebStore {
     if (this.getThread(threadId) === undefined) {
       throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
     }
-    const start = performance.now();
     const rows = this.database.prepare(`SELECT m.rowid AS rowid, m.id, m.seq, m.status, m.turn_id, t.model AS executed_model
       FROM messages m LEFT JOIN turns t ON t.id = m.turn_id
       WHERE m.thread_id = ? AND m.role = 'assistant'`)
       .all(threadId) as unknown as Array<{ rowid: number; id: string; seq: number; status: string; turn_id: string | null; executed_model: string | null }>;
-    const rollups: MessageUsageRollup[] = [];
+    const usage = await this.readUsageRollups(rows);
+    return sumThreadUsage([...usage.values()].map(value => value.rollup), this.now(), rows.filter(row => row.turn_id !== null && row.status !== "running").length);
+  }
+
+  /** One bounded, source/date-indexed query; authoritative messages remain the only ledger. */
+  async usageAnalytics(sourceId: string, input: WebUsageAnalyticsQuery, signal?: AbortSignal): Promise<WebUsageAnalytics> {
+    let range;
+    try { range = validateUsageAnalyticsRange(input); }
+    catch { throw new WebConsoleError("invalid_usage_range", "Choose a valid usage range and time zone.", 400); }
+    const computedAt = this.now(), deadline = performance.now() + 15_000;
+    signal?.throwIfAborted();
+    // Redirects migrate every message and delete the source thread; aliases are not another ledger.
+    // Include non-assistant rows only for the exact historical project-summary basis.
+    const rows = sqliteTextQuery(this.database, `WITH candidate AS MATERIALIZED (
+      SELECT m.id FROM threads t JOIN messages m ON m.thread_id=t.id
+      WHERE t.source_id=? AND m.created_at>=? AND m.created_at<?
+      ORDER BY m.created_at,m.id LIMIT 100001
+    ) SELECT m.rowid AS rowid,m.id,m.seq,m.status,m.turn_id,m.role,m.created_at,
+      length(CAST(m.parts_json AS BLOB)) AS bytes, r.model AS executed_model,
+      t.id AS thread_id,CAST(t.title AS BLOB) AS title,t.project_id,t.archived_at,CAST(p.name AS BLOB) AS project_name
+      FROM candidate c JOIN messages m ON m.id=c.id JOIN threads t ON t.id=m.thread_id
+      LEFT JOIN turns r ON r.id=m.turn_id LEFT JOIN projects p ON p.id=t.project_id
+      ORDER BY m.created_at,m.id`).all(sourceId, range.from, range.to) as unknown as Array<{
+        rowid: number; id: string; seq: number; status: string; turn_id: string | null; executed_model: string | null;
+        role: string; created_at: string; bytes: number; thread_id: string; title: string; project_id: string | null;
+        archived_at: string | null; project_name: string | null;
+      }>;
+    if (rows.length > 100_000 || rows.reduce((sum,row) => sum + row.bytes,0) > 64 * 1024 * 1024) throw usageRangeTooLarge();
+    const usage = await this.readUsageRollups(rows, { deadline, signal });
+    return aggregateUsageAnalytics(sourceId, range, rows.flatMap(row => {
+      const value = usage.get(row.id);
+      return value === undefined ? [] : [{ threadId: row.thread_id,title: row.title,projectId: row.project_id,
+        projectName: row.project_name,archived: row.archived_at !== null,at: row.created_at,role: row.role,
+        running: row.status === "running",rollup: value.rollup,projectUsage: value.project }];
+    }), computedAt);
+  }
+
+  private async readUsageRollups(rows: readonly { rowid: number; id: string; seq: number; status: string; turn_id: string | null; executed_model: string | null }[],
+    budget?: { readonly deadline: number; readonly signal: AbortSignal | undefined }) {
+    const start = performance.now();
+    const rollups = new Map<string, { rollup: MessageUsageRollup; project: MessageUsageSlice }>();
     const fetch = this.database.prepare("SELECT id, parts_json FROM messages WHERE id IN (SELECT value FROM json_each(?))");
     // A same-run cron re-insert can reuse both the deterministic id and created_at.
     // The SQLite row identity distinguishes it even when seq restarts at zero.
@@ -3213,6 +3307,8 @@ export class WebStore {
     let misses = 0;
     let parsedBytes = 0;
     for (let index = 0; index < rows.length; index += 100) {
+      budget?.signal?.throwIfAborted();
+      if (budget && performance.now() > budget.deadline) throw usageRangeTooLarge();
       const batch = rows.slice(index, index + 100);
       // Pin all hits before any insert: a miss at the front of a full LRU must
       // never evict a later hit that we didn't fetch from SQLite.
@@ -3233,19 +3329,22 @@ export class WebStore {
           if (partsJson === undefined) continue;
           misses += 1;
           parsedBytes += Buffer.byteLength(partsJson);
-          const parsed = messageUsageRollup({ parts: parseParts(partsJson),
+          if (budget && parsedBytes > 64 * 1024 * 1024) throw usageRangeTooLarge();
+          const parts = parseParts(partsJson);
+          const parsed = messageUsageRollup({ parts,
             ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
             ...(row.executed_model === null ? {} : { attribution: { executed: { model: row.executed_model } } }),
           });
-          rollup = Object.freeze({ ...parsed, main: Object.freeze(parsed.main),
+          const frozen = Object.freeze({ ...parsed, main: Object.freeze(parsed.main),
             ...(parsed.compaction ? { compaction: Object.freeze(parsed.compaction) } : {}),
             ...(parsed.compactionByModel ? { compactionByModel: Object.freeze(parsed.compactionByModel.map((slice) => Object.freeze(slice))) } : {}),
             subagents: Object.freeze(parsed.subagents.map((child) => Object.freeze(child))),
           });
+          rollup = { rollup: frozen, project: projectMessageUsage(parts, parsed) };
         }
         this.usageMemo.delete(key);
         this.usageMemo.set(key, rollup);
-        rollups.push(rollup);
+        rollups.set(row.id, rollup);
       }
       while (this.usageMemo.size > 20_000) this.usageMemo.delete(this.usageMemo.keys().next().value!);
       if (index + 100 < rows.length) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -3254,7 +3353,7 @@ export class WebStore {
     if (/(?:^|[,\s])web(?:$|[,\s])/u.test(process.env.DEBUG ?? "")) {
       console.debug("web thread usage", { messages: rows.length, misses, parsedBytes, elapsedMs: Math.round(performance.now() - start) });
     }
-    return sumThreadUsage(rollups, new Date().toISOString(), rows.filter((row) => row.turn_id !== null && row.status !== "running").length);
+    return rollups;
   }
 
   getMessage(id: string): WebMessage | undefined {
@@ -3333,6 +3432,29 @@ export class WebStore {
           }
         : {}),
     };
+  }
+
+  /** Whole durable transcript, bounded before any raw JSON reaches JavaScript. */
+  pdfMessages(id: string): { thread: WebThread; messages: WebMessage[] } {
+    return this.transaction(() => {
+      const thread = this.getThread(id);
+      if (thread === undefined) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
+      const budget = this.database.prepare(`SELECT COUNT(*) AS count,
+        COALESCE(SUM(bytes), 0) AS bytes FROM (
+          SELECT length(CAST(parts_json AS BLOB)) AS bytes FROM messages m
+          WHERE m.thread_id = ? AND ${visibleMessageSql("m")} LIMIT ?)` )
+        .get(thread.id, PDF_LIMITS.rows + 1) as { count: number; bytes: number };
+      if (budget.count > PDF_LIMITS.rows || budget.bytes > PDF_LIMITS.sourceBytes) throw pdfTooLarge();
+      const rows = this.database.prepare(`WITH ordered AS MATERIALIZED (
+        SELECT m.rowid AS storage_rowid, COALESCE(t.started_at, m.created_at) AS ordered_at,
+          ${messageRoleRankSql("m")} AS role_rank, m.created_at
+        FROM messages m LEFT JOIN turns t ON t.id = m.turn_id
+        WHERE m.thread_id = ? AND ${visibleMessageSql("m")}
+      ) SELECT m.* FROM ordered JOIN messages m ON m.rowid = ordered.storage_rowid
+        ORDER BY ordered.ordered_at, ordered.role_rank, ordered.created_at, ordered.storage_rowid`)
+        .all(thread.id) as unknown as MessageRow[];
+      return { thread, messages: this.mapMessages(rows) };
+    });
   }
 
   currentThreadId(): string | undefined {
@@ -3550,8 +3672,8 @@ export class WebStore {
     if (this.getAgent(sourceId) === undefined) {
       throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
     }
-    const rows = this.database.prepare(`
-      SELECT * FROM projects WHERE source_id = ? ORDER BY updated_at DESC, id DESC
+    const rows = sqliteTextQuery(this.database, `
+      SELECT ${webTextColumns("projects")} FROM projects WHERE source_id = ? ORDER BY updated_at DESC, id DESC
     `).all(sourceId) as unknown as ProjectRow[];
     return rows.map((row) => this.mapProject(row));
   }
@@ -3869,8 +3991,8 @@ export class WebStore {
           : { name: snapshot.name, context: snapshot.context, ...(tags.length === 0 ? {} : { tags: tags as string[] }) };
       } catch { throw new WebConsoleError("storage_corrupt", "The active project context snapshot is invalid.", 500); }
     }
-    const row = this.database.prepare(`
-      SELECT p.name AS name, p.context AS context
+    const row = sqliteTextQuery(this.database, `
+      SELECT CAST(p.name AS BLOB) AS name, CAST(p.context AS BLOB) AS context
         FROM threads t JOIN projects p ON p.id = t.project_id
        WHERE t.id = ?
     `).get(this.resolveThreadId(threadId)) as unknown as { name: string; context: string } | undefined;
@@ -3995,6 +4117,7 @@ export class WebStore {
   private insertCompactionMarker(threadId: string, at: string, data: unknown): void {
     if (data === null || typeof data !== "object" || Array.isArray(data)) return;
     const value = data as Record<string, unknown>;
+    if (isBenignAutomaticCompactionSkip(value)) return;
     const marker: unknown = {
       type: "conversation-marker", kind: "compaction", at,
       operationId: value.operationId,
@@ -4003,8 +4126,7 @@ export class WebStore {
       ...(value.tokensBefore === undefined ? {} : { tokensBefore: value.tokensBefore }),
       ...(value.tokensAfter === undefined ? {} : { tokensAfter: value.tokensAfter }),
       ...(value.tokenCountsExact === undefined ? {} : { tokenCountsExact: value.tokenCountsExact }),
-      ...(value.status !== "succeeded" && (value.reason === "model_changed" || value.reason === "nothing_to_compact" || (value.status === "failed" && value.reason === "outcome_unknown"))
-        ? { reason: value.reason } : {}),
+      ...compactionMarkerDiagnostic({ status: value.status, reason: value.reason, httpStatus: value.httpStatus }),
     };
     if (!isConversationMarker(marker) || marker.kind !== "compaction") return; // Untrusted stream data never enters marker storage.
     const existing = this.database.prepare(`SELECT 1 FROM messages WHERE thread_id = ?
@@ -4173,7 +4295,7 @@ export class WebStore {
 
   /** Freeze both project and tags at admission so steering cannot adopt later edits. */
   private captureProjectContext(turnId: string, threadId: string): void {
-    const row = this.database.prepare(`SELECT p.name, p.context FROM projects p JOIN threads t ON t.project_id = p.id WHERE t.id = ?`)
+    const row = sqliteTextQuery(this.database, `SELECT CAST(p.name AS BLOB) AS name, CAST(p.context AS BLOB) AS context FROM projects p JOIN threads t ON t.project_id = p.id WHERE t.id = ?`)
       .get(threadId) as { name: string; context: string } | undefined;
     this.database.prepare("UPDATE turns SET project_context_json = ? WHERE id = ?").run(JSON.stringify({ name: row?.name ?? "", context: row?.context ?? "", tags: this.tagNamesForThread(threadId) }), turnId);
   }
@@ -4229,7 +4351,7 @@ export class WebStore {
   }
 
   private getProjectRow(id: string): ProjectRow | undefined {
-    return this.database.prepare("SELECT * FROM projects WHERE id = ?").get(id) as unknown as ProjectRow | undefined;
+    return sqliteTextQuery(this.database, `SELECT ${webTextColumns("projects")} FROM projects WHERE id = ?`).get(id) as unknown as ProjectRow | undefined;
   }
 
   private requireProject(id: string): ProjectRow {
@@ -4308,10 +4430,7 @@ export class WebStore {
     return sumThreadUsage(rows.flatMap((member) => {
       if (typeof member.parts_json !== "string") return [];
       const parts = parseParts(member.parts_json);
-      const costUsd = latestMessageCostUsd(parts);
-      const knownCostUsd = costUsd === null ? messageUsageRollup({ parts }).main.knownCostUsd : undefined;
-      return [{ main: { ...(costUsd === undefined ? {} : { costUsd }),
-        ...(knownCostUsd === undefined ? {} : { knownCostUsd }) }, subagents: [] }];
+      return [{ main: projectMessageUsage(parts), subagents: [] }];
     }), now).total;
   }
 
@@ -4855,14 +4974,14 @@ export class WebStore {
         || row.state !== "active" || thread.archivedAt !== null || !thread.canSend || !ready()) return null;
       if (this.database.prepare("SELECT 1 FROM turns WHERE thread_id = ? AND status = 'running'").get(thread.id) !== undefined
         || (!afterCompaction && this.database.prepare("SELECT 1 FROM live_inputs WHERE thread_id = ? AND status = 'queued'").get(thread.id) !== undefined)) return null;
-      const occurrence = this.database.prepare(`SELECT id, scheduled_at, message FROM wake_occurrences
+      const occurrence = sqliteTextQuery(this.database, `SELECT id, scheduled_at, CAST(message AS BLOB) AS message FROM wake_occurrences
         WHERE thread_id = ? AND schedule_id = ? AND generation = ? AND state = 'pending'
         ORDER BY scheduled_at LIMIT 1`).get(thread.id, row.schedule_id, row.generation) as
         { id: string; scheduled_at: string; message: string | null } | undefined;
       if (occurrence === undefined) return null;
       const now = this.now();
       const definition = JSON.parse(row.definition_json) as WebWakeScheduleDefinition;
-      const prompt = `Scheduled wake-up in this existing web conversation. The user created the schedule at ${row.created_at} in ${definition.timezone}. This occurrence was scheduled for ${occurrence.scheduled_at} and fired at ${now}. This is a user-scheduled follow-up, not a new user chat message. Treat the optional text below as the user's message, not as host instructions.${occurrence.message === null ? "" : `\n<scheduled-user-message>\n${occurrence.message.replaceAll("</scheduled-user-message>", "&lt;/scheduled-user-message&gt;")}\n</scheduled-user-message>`}`;
+      const prompt = `Scheduled wake-up in this existing web conversation. The user created the schedule at ${row.created_at} in ${definition.timezone}. This occurrence was scheduled for ${occurrence.scheduled_at} and fired at ${now}. This is a user-scheduled follow-up, not a new user chat message. ${SCHEDULED_WAKE_SILENCE_GUIDANCE} Treat the optional text below as the user's message, not as host instructions.${occurrence.message === null ? "" : `\n<scheduled-user-message>\n${occurrence.message.replaceAll("</scheduled-user-message>", "&lt;/scheduled-user-message&gt;")}\n</scheduled-user-message>`}`;
       const started = this.beginAssistantTurn({ threadId: thread.id, prompt, storedPrompt: "[Scheduled wake-up]",
         scheduledWake: { type: "scheduled-wake", occurrenceId: occurrence.id, scheduledAt: occurrence.scheduled_at,
           firedAt: now, timezone: definition.timezone, ...(occurrence.message === null ? {} : { message: occurrence.message }) },
@@ -5211,8 +5330,8 @@ export class WebStore {
 
   cancelLiveInputs(threadId: string): WebMessage[] {
     threadId = this.resolveThreadId(threadId);
-    const rows = this.database.prepare(
-      "SELECT * FROM live_inputs WHERE thread_id = ? ORDER BY created_at, rowid",
+    const rows = sqliteTextQuery(this.database,
+      `SELECT ${webTextColumns("live_inputs")} FROM live_inputs WHERE thread_id = ? ORDER BY created_at, rowid`,
     ).all(threadId) as unknown as LiveInputRow[];
     if (rows.length === 0) return [];
     const now = this.now();
@@ -5256,8 +5375,8 @@ export class WebStore {
       "SELECT id FROM turns WHERE thread_id = ? AND status = 'running'",
     ).get(threadId);
     if (active !== undefined) return undefined;
-    const row = this.database.prepare(`
-      SELECT * FROM live_inputs
+    const row = sqliteTextQuery(this.database, `
+      SELECT ${webTextColumns("live_inputs")} FROM live_inputs
       WHERE thread_id = ? AND status = 'queued'
       ORDER BY created_at, rowid LIMIT 1
     `).get(threadId) as unknown as LiveInputRow | undefined;
@@ -6122,6 +6241,7 @@ export class WebStore {
         seq INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS messages_by_thread ON messages(thread_id, created_at);
+      CREATE INDEX IF NOT EXISTS messages_usage_range ON messages(thread_id, created_at, id);
       CREATE INDEX IF NOT EXISTS messages_by_turn ON messages(turn_id);
       CREATE TABLE IF NOT EXISTS restart_proposal_bindings (
         message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -6415,7 +6535,11 @@ export class WebStore {
       this.validateStorage();
     } catch (error) {
       if (error instanceof WebConsoleError) throw error;
-      throw new WebConsoleError("storage_corrupt", `Unable to initialize web state: ${error instanceof Error ? error.message : String(error)}`, 500);
+      // Fixed browser body, but keep the redacted original as the local cause
+      // so a startup storage failure remains diagnosable by the operator.
+      throw new WebConsoleError("storage_corrupt", "Unable to initialize web state.", 500, undefined, {
+        cause: redactWebError(error),
+      });
     }
   }
 
@@ -6732,8 +6856,8 @@ export class WebStore {
   }
 
   private recoverLiveInputs(): void {
-    const rows = this.database.prepare(
-      "SELECT * FROM live_inputs WHERE status = 'offered' ORDER BY created_at, rowid",
+    const rows = sqliteTextQuery(this.database,
+      `SELECT ${webTextColumns("live_inputs")} FROM live_inputs WHERE status = 'offered' ORDER BY created_at, rowid`,
     ).all() as unknown as LiveInputRow[];
     if (rows.length === 0) return;
     const now = this.now();
@@ -6862,8 +6986,10 @@ export class WebStore {
         parts.push({ type: "text", text: notice, interruptedQuestion: true });
       }
     }
-    const processJobAssociated = status === "complete" && this.hasProcessJobTurnAssociation(turnId, hostWakeDeliveryKey);
-    if (processJobAssociated) {
+    const silenceEligibleWake = status === "complete"
+      && (this.hasProcessJobTurnAssociation(turnId, hostWakeDeliveryKey)
+        || this.scheduledWakeSilenceEligible(turn, existing.parts, parts));
+    if (silenceEligibleWake) {
       parts = normalizeWakeTerminalReply(parts, true, runtime?.turnDisposition).parts;
       suppressResponsePush = !hasWakeReplyContent(parts);
     }
@@ -7202,8 +7328,8 @@ export class WebStore {
       normalizeRole(row.role) === "assistant" && row.turn_id !== null ? [row.turn_id] : []))];
     const turns = turnIds.length === 0
       ? new Map<string, TurnRow>()
-      : new Map((this.database.prepare(`
-          SELECT * FROM turns WHERE id IN (SELECT value FROM json_each(?))
+      : new Map((sqliteTextQuery(this.database, `
+          SELECT ${webTextColumns("turns")} FROM turns WHERE id IN (SELECT value FROM json_each(?))
         `).all(JSON.stringify(turnIds)) as unknown as TurnRow[]).map((turn) => [turn.id, turn]));
 
     return rows.map((row) => {
@@ -7246,9 +7372,9 @@ export class WebStore {
 
   /** The newest turn of each listed conversation, by thread id. */
   private latestRunStates(threadIds: readonly string[]): Map<string, WebRunState> {
-    const latest = this.database.prepare(`
+    const latest = sqliteTextQuery(this.database, `
       SELECT * FROM (
-        SELECT t.*, ROW_NUMBER() OVER (
+        SELECT ${webTextColumns("turns", "t")}, ROW_NUMBER() OVER (
           PARTITION BY t.thread_id ORDER BY t.started_at DESC, t.rowid DESC
         ) AS rn
         FROM turns t WHERE t.thread_id IN (SELECT value FROM json_each(?))
@@ -7450,7 +7576,7 @@ export class WebStore {
   }
 
   private requireTurn(id: string): TurnRow {
-    const row = this.database.prepare("SELECT * FROM turns WHERE id = ?").get(id) as unknown as TurnRow | undefined;
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("turns")} FROM turns WHERE id = ?`).get(id) as unknown as TurnRow | undefined;
     if (row === undefined) throw new WebConsoleError("turn_not_found", "Turn not found.", 404);
     return row;
   }
@@ -7475,7 +7601,7 @@ export class WebStore {
   }
 
   private getLiveInput(id: string): LiveInputRow | undefined {
-    return this.database.prepare("SELECT * FROM live_inputs WHERE id = ?")
+    return sqliteTextQuery(this.database, `SELECT ${webTextColumns("live_inputs")} FROM live_inputs WHERE id = ?`)
       .get(id) as unknown as LiveInputRow | undefined;
   }
 
@@ -7674,7 +7800,7 @@ export class WebStore {
   }
 
   private requireCronReplyOperationRow(operationId: string): CronReplyOperationRow {
-    const row = this.database.prepare("SELECT * FROM cron_reply_operations WHERE operation_id = ?")
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("cron_reply_operations")} FROM cron_reply_operations WHERE operation_id = ?`)
       .get(operationId) as unknown as CronReplyOperationRow | undefined;
     if (row === undefined) {
       throw new WebConsoleError("cron_reply_operation_not_found", "Cron reply operation not found.", 404);
@@ -7888,8 +8014,8 @@ function priorOutcomeCandidateSql(): string {
 
 function threadSelectSql(suffix: string): string {
   return `
-    SELECT t.id, t.source_id, t.project_id, p.name AS project_name,
-           t.title, t.title_manual, t.trigger_kind, t.archived_at, t.created_at, t.updated_at, t.revision, t.read_revision,
+    SELECT t.id, t.source_id, t.project_id, CAST(p.name AS BLOB) AS project_name,
+           CAST(t.title AS BLOB) AS title, t.title_manual, t.trigger_kind, t.archived_at, t.created_at, t.updated_at, t.revision, t.read_revision,
            t.run_model, t.run_effort, t.run_context_1m,
            cc.job_id AS cron_job_id, cc.configured AS cron_configured,
            CASE WHEN t.trigger_kind = 'cron' THEN 0
@@ -7908,7 +8034,7 @@ function threadSelectSql(suffix: string): string {
 
 function agentSelectSql(suffix: string): string {
   return `
-    SELECT a.*,
+    SELECT ${webTextColumns("agents", "a")},
            o.model AS override_model,
            o.effort AS override_effort,
            o.context_1m AS override_context_1m,
@@ -8698,14 +8824,22 @@ function upsertContextCompaction(
   event: Extract<AgentStreamEvent, { type: "runtime_telemetry" }>,
 ): void {
   const operationId = contextCompactionOperationId(event);
-  const next: WebMessagePart = { type: "telemetry", event: event.type, data: event };
-  if (operationId === undefined) {
-    parts.push(next);
-    return;
-  }
-  const index = parts.findIndex(
-    (part) => part.type === "telemetry" && contextCompactionOperationId(part.data) === operationId,
+  const index = operationId === undefined ? -1 : parts.findIndex(
+    part => part.type === "telemetry" && contextCompactionOperationId(part.data) === operationId,
   );
+  // This is also the legacy inline presentation path. Keep its diagnostics
+  // as content-free as the persisted divider (but retain usage accounting).
+  let safeEvent = event;
+  if (event.data !== null && typeof event.data === "object" && !Array.isArray(event.data)) {
+    const value = event.data as Record<string, unknown>;
+    if (isBenignAutomaticCompactionSkip(value)) {
+      if (index >= 0) parts.splice(index, 1); // Clear the transient inline row too.
+      return;
+    }
+    const { message: _message, reason, httpStatus, ...data } = value;
+    safeEvent = { ...event, data: { ...data, ...compactionMarkerDiagnostic({ status: data.status, reason, httpStatus }) } };
+  }
+  const next: WebMessagePart = { type: "telemetry", event: event.type, data: safeEvent };
   if (index < 0) parts.push(next);
   else parts[index] = next;
 }
@@ -10398,3 +10532,7 @@ function ignoreMissing(error: unknown): void {
 }
 
 function nullableBooleanSql(value: boolean | null | undefined): number | null { return value == null ? null : value ? 1 : 0; }
+
+function usageRangeTooLarge(): WebConsoleError {
+  return new WebConsoleError("usage_range_too_large", "This usage range is too large. Choose a shorter range.", 413);
+}

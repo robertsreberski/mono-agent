@@ -1,6 +1,9 @@
+import type { WebCredentialSnapshot, WebCredentialSaveRequest, WebCredentialRequest, WebCredentialSaved } from "./types";
+import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabilityActionSaveInput, WebCapabilityActionPreview, WebCapabilityActionSaved } from "./types.js";
+import type { WebCapabilitySetupSnapshot } from "./types.js";
 import { normalizeBrowserCosts } from "../../src/cost-wire.js";
-import { parseProviderUsageSnapshot } from "@mono-agent/contracts/provider-usage";
-import type { WebThreadUsage, WebUsageSlice } from "../../src/contracts.js";
+import { parseProviderUsageSnapshot, parseProviderUsageHistory, parseUsageHistoryRange, type UsageHistoryRange } from "@mono-agent/contracts/provider-usage";
+import type { WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
 import type { TagSummary, TagColor, ProjectColor } from "./types";
 import type {
   ActiveThreads,
@@ -428,7 +431,88 @@ export function parseThreadUsage(value: unknown): WebThreadUsage {
   return usage as unknown as WebThreadUsage;
 }
 
+export function parseUsageAnalytics(value: unknown): WebUsageAnalytics {
+  normalizeBrowserCosts(value);
+  const fail = (): never => { throw new Error("Invalid usage analytics response."); };
+  const closed = (v: unknown, keys: readonly string[]) => {
+    const object = recordOf(v);
+    if (!object || Object.keys(object).some(key => !keys.includes(key))) return fail();
+    return object;
+  };
+  const fields = ["pending", "tokens", "costUsd", "knownCostUsd", "costUnknown", "tokensPartial", "costPartial"];
+  const slice = (v: unknown, extra: readonly string[] = []) => {
+    const object = closed(v, [...fields, ...extra]);
+    if (!validUsageSlice(object)) fail();
+    if (object.tokens !== undefined) closed(object.tokens, ["input", "output", "cacheRead", "cacheWrite"]);
+    return object;
+  };
+  const date = (v: unknown): v is string => typeof v === "string" && v.length <= 35 && Number.isFinite(Date.parse(v));
+  const text = (v: unknown, max = 4096): v is string => typeof v === "string" && v.length <= max;
+  const array = (v: unknown, max: number): unknown[] => Array.isArray(v) && v.length <= max && Object.keys(v).length === v.length ? v : fail();
+  const a = closed(value, ["schema", "sourceId", "from", "to", "bucket", "timeZone", "computedAt", "attribution", "scope", "total", "buckets", "topConversations", "topProjects", "unassignedUsage", "coverage"]);
+  if (a.schema !== "mono-agent.usage-analytics.v1" || !text(a.sourceId, 256) || a.scope !== "retained-conversations" || a.attribution !== "message-created-at" || !date(a.computedAt)) fail();
+  parseUsageHistoryRange({ from: a.from, to: a.to, bucket: a.bucket, timeZone: a.timeZone });
+  slice(a.total); slice(a.unassignedUsage);
+  for (const input of array(a.buckets, 169)) {
+    const b = closed(input, ["start", "end", "total", "models"]);
+    if (!date(b.start) || !date(b.end) || Date.parse(b.end) <= Date.parse(b.start)) fail();
+    slice(b.total);
+    for (const input of array(b.models, 21)) {
+      const m = slice(input, ["model", "provider", "other"]);
+      if (m.model !== null && !text(m.model, 512) || m.provider !== null && !text(m.provider, 128) || m.other !== undefined && m.other !== true) fail();
+    }
+  }
+  for (const input of array(a.topConversations, 10)) {
+    const t = closed(input, ["threadId", "title", "usage"]); if (!text(t.threadId, 256) || !text(t.title)) fail(); slice(t.usage);
+  }
+  for (const input of array(a.topProjects, 10)) {
+    const p = closed(input, ["projectId", "name", "usage", "projectSummaryUsage"]); if (!text(p.projectId, 256) || !text(p.name)) fail(); slice(p.usage); slice(p.projectSummaryUsage);
+  }
+  const c = closed(a.coverage, ["messages", "conversations", "projects", "containsRunningUsage", "tokensPartial", "costPartial"]);
+  for (const key of ["messages", "conversations", "projects"]) if (!Number.isSafeInteger(c[key]) || Number(c[key]) < 0 || Number(c[key]) > 100_000) fail();
+  for (const key of ["containsRunningUsage", "tokensPartial", "costPartial"]) if (typeof c[key] !== "boolean") fail();
+  return a as unknown as WebUsageAnalytics;
+}
+
 export const api = {
+  async exportPdf(threadId: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
+    const response = await fetch(`/api/v1/threads/${encodeURIComponent(threadId)}/export/pdf`, {
+      method: "POST", credentials: "same-origin", ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) throw await readError(response);
+    if (response.headers.get("content-type")?.split(";", 1)[0] !== "application/pdf") {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("The server did not return a PDF. Try again.");
+    }
+    const limit = 32 * 1024 * 1024;
+    if (Number(response.headers.get("content-length")) > limit || !response.body) {
+      await response.body?.cancel().catch(() => undefined); throw new Error("The PDF download is too large or unavailable.");
+    }
+    const reader = response.body.getReader(); const chunks: Uint8Array<ArrayBuffer>[] = []; let size = 0;
+    try {
+      while (true) {
+        const next = await reader.read(); if (next.done) break;
+        size += next.value.length;
+        if (size > limit) throw new Error("The PDF download is too large.");
+        chunks.push(Uint8Array.from(next.value));
+      }
+    } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    recordTransferredBody(size);
+    const blob = new Blob(chunks, { type: "application/pdf" });
+    const header = new Uint8Array(5); let copied = 0;
+    for (const chunk of chunks) {
+      const part = chunk.subarray(0, 5 - copied); header.set(part, copied); copied += part.length;
+      if (copied === 5) break;
+    }
+    if (new TextDecoder().decode(header) !== "%PDF-") throw new Error("The PDF download is invalid. Try again.");
+    const disposition = response.headers.get("content-disposition") ?? "";
+    let filename = /filename="([^"]+)"/u.exec(disposition)?.[1] ?? "conversation.pdf";
+    const encoded = /filename\*=UTF-8''([^;]+)/iu.exec(disposition)?.[1];
+    if (encoded) { try { filename = decodeURIComponent(encoded); } catch { /* ASCII fallback */ } }
+    filename = filename.replace(/[\x00-\x1f\x7f/\\]/gu, "_").slice(0, 150);
+    if (!filename.endsWith(".pdf")) filename = "conversation.pdf";
+    return { blob, filename };
+  },
   transcribe: (threadId: string, audio: Blob, signal: AbortSignal) => request<{ readonly text: string }>(`/api/v1/threads/${encodeURIComponent(threadId)}/transcriptions`, { method: "POST", body: audio, signal, cache: "no-store", headers: { "Content-Type": audio.type } }),
   threadUsage: async (threadId: string, signal?: AbortSignal): Promise<WebThreadUsage> => {
     const response = await request<{ usage: unknown }>(`/api/v1/threads/${encodeURIComponent(threadId)}/usage`, { signal });
@@ -771,6 +855,14 @@ export const api = {
     },
   ),
 
+  // Validated by host-update-validate before use: an older or newer server may answer another shape.
+  hostUpdate: (signal?: AbortSignal) => request<unknown>("/api/v1/host/update",
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) }),
+
+  checkHostUpdate: (signal?: AbortSignal) => request<unknown>("/api/v1/host/update/check",
+    { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
+      ...(signal === undefined ? {} : { signal }) }),
+
   requestAgentRestart: (sourceId: string, signal?: AbortSignal) => request<RestartOperation>(
     `/api/v1/agents/${encodeURIComponent(sourceId)}/restart`,
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
@@ -825,6 +917,16 @@ export const api = {
     return result.agent;
   },
 
+  credentials: (sourceId: string, signal?: AbortSignal) => request<WebCredentialSnapshot>(`/api/v1/agents/${encodeURIComponent(sourceId)}/credentials`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+  saveCredentials: (sourceId: string, input: WebCredentialSaveRequest) => request<WebCredentialSaved>(`/api/v1/agents/${encodeURIComponent(sourceId)}/credentials/save`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }),
+  retryCredentialConfig: (sourceId: string, input: WebCredentialRequest) => request<WebCredentialSaved>(`/api/v1/agents/${encodeURIComponent(sourceId)}/credentials/retry`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }),
+  capabilityActions: (sourceId: string, signal?: AbortSignal) => request<WebCapabilityActionsSnapshot>(`/api/v1/agents/${encodeURIComponent(sourceId)}/capability-actions`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal }),
+  previewCapabilityAction: (sourceId: string, input: WebCapabilityActionInput) => request<WebCapabilityActionPreview>(`/api/v1/agents/${encodeURIComponent(sourceId)}/capability-actions/preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input) }),
+  saveCapabilityAction: (sourceId: string, input: WebCapabilityActionSaveInput) => request<WebCapabilityActionSaved>(`/api/v1/agents/${encodeURIComponent(sourceId)}/capability-actions/save`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input) }),
+  capabilitySetup: (sourceId: string, signal?: AbortSignal) => request<WebCapabilitySetupSnapshot>(
+    `/api/v1/agents/${encodeURIComponent(sourceId)}/capabilities`,
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) },
+  ),
   providerUsage: (sourceId: string, signal?: AbortSignal) => request<unknown>(
     `/api/v1/agents/${encodeURIComponent(sourceId)}/provider-usage`,
     { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) },
@@ -834,6 +936,19 @@ export const api = {
     `/api/v1/agents/${encodeURIComponent(sourceId)}/provider-usage/refresh`,
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) },
   ).then(parseProviderUsageSnapshot),
+
+  usageAnalytics: (sourceId: string, range: UsageHistoryRange, signal?: AbortSignal) => request<unknown>(
+    `/api/v1/agents/${encodeURIComponent(sourceId)}/usage-analytics?${new URLSearchParams(Object.entries(range))}`,
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal ? { signal } : {}) },
+  ).then(value => { const parsed = parseUsageAnalytics(value); if (parsed.sourceId !== sourceId) throw new Error("Invalid usage analytics source."); return parsed; }),
+  providerUsageHistory: (sourceId: string, range: UsageHistoryRange, signal?: AbortSignal) => request<unknown>(
+    `/api/v1/agents/${encodeURIComponent(sourceId)}/provider-usage/history?${new URLSearchParams(Object.entries(range))}`,
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal ? { signal } : {}) },
+  ).then(parseProviderUsageHistory),
+  clearProviderUsageHistory: (sourceId: string, signal?: AbortSignal) => request<Record<string, never>>(
+    `/api/v1/agents/${encodeURIComponent(sourceId)}/provider-usage/history`,
+    { method: "DELETE", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal ? { signal } : {}) },
+  ),
 
   providerAuthStatus: (
     sourceId: string,

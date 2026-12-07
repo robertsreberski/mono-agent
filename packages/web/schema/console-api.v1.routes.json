@@ -96,6 +96,119 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/agents/:id/credentials",
+      "requestType": "NoBody",
+      "responseType": "ApiCredentials",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/credentials/save",
+      "requestType": "ApiCredentialSave",
+      "responseType": "ApiCredentialSaved",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/credentials/retry",
+      "requestType": "ApiCredentialRetry",
+      "responseType": "ApiCredentialSaved",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/capability-actions",
+      "requestType": "NoBody",
+      "responseType": "ApiCapabilityActions",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/capability-actions/preview",
+      "requestType": "ApiCapabilityActionInput",
+      "responseType": "ApiCapabilityActionPreview",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/capability-actions/save",
+      "requestType": "ApiCapabilityActionSaveInput",
+      "responseType": "ApiCapabilityActionSaved",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/capabilities",
+      "requestType": "NoBody",
+      "responseType": "ApiCapabilities",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/provider-usage/history",
+      "requestType": "NoBody",
+      "responseType": "ApiProviderUsageHistory",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "queryType": "ApiProviderUsageHistoryQuery"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/agents/:id/provider-usage/history",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiEmpty",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "queryType": "ApiProviderQuery"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/usage-analytics",
+      "requestType": "NoBody",
+      "responseType": "ApiUsageAnalytics",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "queryType": "ApiUsageAnalyticsQuery"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/agents/:id/provider-usage",
       "requestType": "NoBody",
       "responseType": "ApiProviderUsage",
@@ -105,6 +218,28 @@
       "requiresClaimedOrigin": true,
       "originPolicy": "exact",
       "queryType": "ApiProviderQuery"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/host/update",
+      "requestType": "NoBody",
+      "responseType": "ApiHostUpdate",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "claimed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/host/update/check",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiHostUpdateCheck",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
     },
     {
       "method": "POST",
@@ -506,6 +641,18 @@
       "requiresClaimedOrigin": false,
       "originPolicy": "host",
       "queryType": "ApiFullQuery"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/threads/:id/export/pdf",
+      "requestType": "NoBody",
+      "responseType": "Binary",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "responseContentType": "application/pdf"
     },
     {
       "method": "GET",

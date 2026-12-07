@@ -402,6 +402,7 @@ export interface MonoAgentConfig {
     };
     /** BuJo-only, owner-web dated conversation evidence; absent means disabled. */
     readonly conversationSearch?: { readonly datedSnippets: boolean };
+    readonly conversationRead?: { readonly enabled: boolean };
     /** Opt-in local desktop control via the separately installed cua-driver. */
     readonly computerUse?: {
       readonly backend: "cua-driver";
@@ -510,6 +511,8 @@ export interface PiNativeProviderConfig {
   readonly piMaxRetries?: number;
   /** Maximum delay between retry attempts, in milliseconds (default 60000). */
   readonly maxRetryDelayMs?: number;
+  /** Conversation assistant-request outage window (0–180000 ms, default 120000; 0 restores legacy). */
+  readonly requestRetryBudgetMs?: number;
   /**
    * Directory for durable JSONL session storage. When set, provider sessions
    * persist to disk and resume across restarts; unset keeps sessions in-memory.

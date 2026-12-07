@@ -20,6 +20,37 @@ function unavailableFetch(): Promise<Response> {
 
 // Pi 0.99.1 removes kimi-k2.6; test discovery against a currently listed chat model.
 describe("supported wizard model catalog", () => {
+  it("lists all four GPT-6.2 routes with sibling efforts in guided init", async () => {
+    const result = await discoverWizardModelCandidates({
+      inspectPiAuthStore: missingAuthStore,
+      execFile: async () => { throw new Error("fictional unavailable CLI"); },
+      fetch: unavailableFetch as never,
+    });
+    for (const provider of ["openai", "openai-codex"]) for (const variant of ["sol", "astra"]) {
+      const row = result.candidates.find((candidate) => candidate.value === `${provider}:gpt-6.2-${variant}`);
+      const sibling = result.candidates.find((candidate) => candidate.value === `${provider}:${variant === "sol" ? "gpt-6.1-sol" : "gpt-6-astra"}`);
+      expect(row).toMatchObject({ source: "pi", authState: "auth_required" });
+      expect(row?.supportedEfforts).toEqual(sibling?.supportedEfforts);
+    }
+  });
+  it("lists Gemini 4 Neon from Google and Copilot with route-specific effort and auth", async () => {
+    const result = await discoverWizardModelCandidates({
+      inspectPiAuthStore: missingAuthStore,
+      execFile: async () => { throw new Error("fictional unavailable CLI"); },
+      fetch: unavailableFetch as never,
+      persistedEnv: { GEMINI_API_KEY: "fictional-test-key" },
+    });
+    expect(result.candidates.find((row) => row.value === "google:gemini-4-neon")).toMatchObject({
+      label: "Pi Google · Gemini 4 Neon", source: "pi", authState: "credential_detected",
+      supportedEfforts: ["low", "medium", "high"],
+    });
+    expect(result.candidates.find((row) => row.value === "github-copilot:gemini-4-neon")).toMatchObject({
+      label: "Pi GitHub Copilot · Gemini 4 Neon", source: "pi", authState: "auth_required",
+      supportedEfforts: ["low", "medium", "high", "xhigh"],
+    });
+    expect(guidedPiProviderProblem("google")).toBeUndefined();
+    expect(guidedPiProviderProblem("google-vertex")).toBeDefined();
+  });
   it("rejects unsupported remote and undeclared custom providers in manual guided entry", () => {
     expect(guidedPiProviderProblem("cloudflare-workers-ai")).toMatch(/Configure other Pi providers manually/u);
     expect(guidedPiProviderProblem("amazon-bedrock")).toMatch(/Configure other Pi providers manually/u);
@@ -108,7 +139,7 @@ describe("supported wizard model catalog", () => {
     });
 
     const pi = result.candidates.filter((candidate) => candidate.source === "pi");
-    const guidedProviders = new Set(["anthropic", "github-copilot", "openai-codex", "openai", "opencode-go"]);
+    const guidedProviders = new Set(["anthropic", "github-copilot", "google", "openai-codex", "openai", "opencode-go"]);
     const expectedModels = listPiBuiltinProviders()
       .filter((provider) => guidedProviders.has(provider.id))
       .flatMap((provider) => listPiBuiltinModels(provider.id).map((model) => ({ provider, model })));
@@ -131,7 +162,7 @@ describe("supported wizard model catalog", () => {
     expect(pi.some((candidate) => candidate.value.startsWith("openai:"))).toBe(true);
     expect(pi.every((candidate) => candidate.availability === "catalog_available")).toBe(true);
     expect(pi.some((candidate) => candidate.supportedEfforts?.includes("minimal"))).toBe(true);
-    expect(pi.find((candidate) => candidate.value === "github-copilot:gemini-3.7-flash")).toMatchObject({
+    expect(pi.find((candidate) => candidate.value === "github-copilot:gemini-3.8-flash")).toMatchObject({
       authState: "auth_required",
       setupRequired: true,
     });

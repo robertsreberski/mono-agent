@@ -33,6 +33,8 @@ import {
   type ReplyArtifactService,
 } from "../artifacts/reply-artifacts.js";
 import { createReplyPartBudget } from "../delivery/reply-part-budget.js";
+import { REPLY_PRESENTATION_CONTRACT } from "../mcp/reply-presentation.js";
+import { REPLY_PRESENTATION_RESULT_FORBIDDEN_PHRASES } from "./fixtures/reply-presentation.js";
 
 const tempDirs: string[] = [];
 
@@ -158,8 +160,12 @@ describe("reply artifact publication", () => {
         name: PUBLISH_REPLY_FILE_TOOL_NAME,
         arguments: { path: "one.txt", name: "report.txt", mediaType: "text/plain" },
       });
-      expect(JSON.stringify(published.content)).toContain("beneath your reply text");
-      expect(JSON.stringify(published.content)).toContain("must still write your user-facing reply as normal assistant text");
+      expect(JSON.stringify(published.content)).toContain("beneath the reply");
+      const description = (await publisher.client.listTools()).tools.find((tool) => tool.name === PUBLISH_REPLY_FILE_TOOL_NAME)?.description;
+      // One fixed contract in the description; the result is a factual receipt only.
+      expect(description).toContain(REPLY_PRESENTATION_CONTRACT);
+      expect(description).toContain("never your reasoning");
+      for (const phrase of REPLY_PRESENTATION_RESULT_FORBIDDEN_PHRASES) expect(JSON.stringify(published.content).toLowerCase()).not.toContain(phrase);
       await publisher.client.callTool({
         name: PUBLISH_REPLY_FILE_TOOL_NAME,
         arguments: { path: "two.txt", name: "report.txt", mediaType: "text/plain" },

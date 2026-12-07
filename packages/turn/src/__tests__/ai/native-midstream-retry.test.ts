@@ -73,8 +73,11 @@ it.each(["WebSocket error", "WebSocket closed 1006", "WebSocket stream closed be
     expect(context).toHaveLength(1); expect(context[0]!.content).toEqual([{ type: "text", text: "Fictional final answer" }]);
     // Partial paid usage is still billed to the run.
     const sum = (key: "input" | "output") => assistants.reduce((total, message) => total + message.usage[key], 0);
-    expect(assistants[0]!.usage.input).toBeGreaterThan(0);
-    expect(result.usage.input_tokens).toBe(sum("input")); expect(result.usage.output_tokens).toBe(sum("output"));
+    // Pi 1.5 no longer double-counts faux cache writes as uncached input.
+    expect(assistants[0]!.usage.input).toBe(0);
+    expect(assistants[0]!.usage.cacheWrite).toBeGreaterThan(0);
+    expect(result.usage.cache_creation_tokens).toBe(assistants.reduce((total, message) => total + message.usage.cacheWrite, 0));
+    expect(result.usage.input_tokens).toBe(sum("input") || null); expect(result.usage.output_tokens).toBe(sum("output"));
     expect(retryWarnings(result)).toEqual([expect.objectContaining({ source: "pi", attempt: 2, max_attempts: 4, reason: expect.any(String) })]);
     expect(result.diagnostics.pi_request_retries).toBe(1);
   });
@@ -113,6 +116,31 @@ it.each([0, 120_000])("never re-runs an earlier tool or partial call (outage bud
   expect(f.contexts[2]!.messages).toEqual(f.contexts[1]!.messages);
   expect(f.contexts[2]!.messages.some((message) => message.role === "toolResult" && message.toolCallId === "executed-call")).toBe(true);
   expect(JSON.stringify(f.contexts[2])).not.toContain("partial-call");
+});
+
+it("does not consume live input again while recovering a failed request", async () => {
+  const f = await fixture([], { allowedTools: ["Read"], piRequestRetryBudgetMs: 120_000, maxRetryDelayMs: 1 });
+  f.options.piResolvedModel = { ...f.faux.getModel(), api: "anthropic-messages" };
+  await writeFile(join(f.root, "fictional.txt"), "Fictional contents");
+  let started!: () => void, accepted!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  const admitted = new Promise<void>((resolve) => { accepted = resolve; });
+  const acknowledge = vi.fn();
+  f.faux.setResponses([
+    async (context) => {
+      f.contexts.push(structuredClone(context)); started(); await admitted;
+      return fauxAssistantMessage([fauxToolCall("Read", { file_path: join(f.root, "fictional.txt") }, { id: "completed-call" })], { stopReason: "toolUse" });
+    },
+    (context) => { f.contexts.push(structuredClone(context)); return failed("WebSocket error"); },
+    (context) => { f.contexts.push(structuredClone(context)); return answer(); },
+  ]);
+  const result = await generateEngineTurnResponse("Fictional rules", { ...f.options,
+    liveInput: (async function* () { await ready; yield { id: "fictional-steer", body: "Fictional live guidance", accepted, acknowledge }; })(),
+  });
+  expect(result.error).toBeNull(); expect(f.faux.state.callCount).toBe(3);
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(f.contexts[2]!.messages).toEqual(f.contexts[1]!.messages);
+  expect(JSON.stringify(f.contexts[2]!.messages).split("Fictional live guidance")).toHaveLength(2);
 });
 
 it.each([
