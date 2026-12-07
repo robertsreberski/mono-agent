@@ -9,6 +9,8 @@ import { fail } from "./continuity-observation-input.mjs";
 import { digest } from "./continuity-recorded-schema.mjs";
 import { assertE2ProbeLookupRounds, e2ReplayArm } from "./continuity-e2-protocol.mjs";
 import { assertE2PhaseAdapter } from "./continuity-e2-runtime.mjs";
+import { proofRefusalCode } from "./continuity-e2-checks.mjs";
+import { knownRefusalCode } from "./continuity-e2-diagnostics.mjs";
 
 import { FACT, NEXT_ACTION } from "./continuity-e2-tools.mjs";
 
@@ -98,8 +100,8 @@ export function createE2Models({ pi, estimators, models, limits, summary = "faux
   const check = () => { if (sticky) throwSticky(); };
   const sourceCauseCode = error => {
     const code = error?.code;
-    // Compare the full match too: the end anchor alone permits a trailing newline.
-    return typeof code === "string" && code.match(/^[A-Z][A-Z0-9_]{2,63}$/)?.[0] === code ? code : "UNCODED";
+    // Even identifier-shaped codes can contain private text; publish only registered values.
+    return knownRefusalCode(code) ?? proofRefusalCode(code) ?? "UNCODED";
   };
   const sourceCodes = new Set(["E2_SOURCE_REQUEST_LIMIT", "E2_TOOL_CALL_MISMATCH", "E2_STEER_INVALID", "E2_STEER_REFUSED", "E2_STEER_NOT_DELIVERED"]);
   const keyOf = model => `${model?.provider}:${model?.id}`;

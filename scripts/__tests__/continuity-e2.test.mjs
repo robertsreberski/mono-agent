@@ -148,16 +148,20 @@ async function adapter(overrides = {}, routeOptions = {}) {
   const models = route.decorator({ getModel: () => model });
   return { route, models, model, soul };
 }
-it.each(["sourceReply", "sourceContext"])("names the coded %s refusal cause and keeps it sticky", async hook => {
-  const inner = Object.assign(new Error("Fictional inner text /fictional/private.txt"), { code: "E2_PROOF_RECOVERY_FAILED" });
+it.each([
+  ["sourceReply", "E2_PROOF_RECOVERY_FAILED"],
+  ["sourceContext", "E2_PROOF_RECOVERY_FAILED"],
+  ["sourceReply", "E2_DIAGNOSTICS_REFUSED"],
+  ["sourceContext", "E2_DIAGNOSTICS_REFUSED"],
+])("names the coded %s refusal cause %s and keeps it sticky", async (hook, code) => {
+  const inner = Object.assign(new Error("Fictional inner text /fictional/private.txt"), { code });
   const a = await adapter({}, { [hook]: () => { throw inner; } });
   const context = { systemPrompt: `## Core Guardrails\n\n${a.soul.text}`, messages: [] };
   const error = await (async () => {
     for await (const _event of a.models.streamSimple(a.model, context)) { /* drain the faux request */ }
     a.route.assertSettled();
   })().catch(error => error);
-  expect(() => { throw error; }).toThrow("E2_SOURCE_REPLY_REFUSED (cause: E2_PROOF_RECOVERY_FAILED)");
-  expect(error).toMatchObject({ code: "E2_SOURCE_REPLY_REFUSED", causeCode: "E2_PROOF_RECOVERY_FAILED" });
+  expect(error).toMatchObject({ code: "E2_SOURCE_REPLY_REFUSED", causeCode: code, message: `E2_SOURCE_REPLY_REFUSED (cause: ${code})` });
   expect(error.message).not.toContain(inner.message); expect(error.cause).toBeUndefined();
   inner.code = "E2_OTHER_FAILURE";
   for (const repeat of [() => a.route.assertSettled(), () => a.route.setPosition({}), () => a.models.stream()]) {
@@ -168,8 +172,8 @@ it.each(["sourceReply", "sourceContext"])("names the coded %s refusal cause and 
   expect(errorDiagnostic(error).errorCode).toBe("E2_SOURCE_REPLY_REFUSED");
   expect(diagnosticRecord({ routeRefusalCode: a.route.refusalCode() }).routeRefusalCode).toBe("E2_SOURCE_REPLY_REFUSED");
 });
-it.each(["sourceReply", "sourceContext"])("redacts uncoded and invalid %s refusal causes", async hook => {
-  for (const code of [undefined, "Fictional inner text /fictional/private.txt", "lowercase", "AB", "A".repeat(65), "E2_CODE\n", 123]) {
+it.each(["sourceReply", "sourceContext"])("redacts uncoded and unrecognized %s refusal causes", async hook => {
+  for (const code of [undefined, "PRIVATE_CASE_4827", "Fictional inner text /fictional/private.txt", "lowercase", "AB", "A".repeat(65), "E2_CODE\n", 123]) {
     const inner = Object.assign(new Error("Fictional inner text /fictional/private.txt"), { code });
     const a = await adapter({}, { [hook]: () => { throw inner; } });
     const context = { systemPrompt: `## Core Guardrails\n\n${a.soul.text}`, messages: [] };
