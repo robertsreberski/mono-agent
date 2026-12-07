@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix transient database locks making `History` report that retained
+  conversation text or tool history is unavailable.
+
 - Fix supervised restarts from the console timing out on agents with large
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.
