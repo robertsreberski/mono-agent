@@ -26,6 +26,7 @@ import {
   normalizePiErrorMessage,
   parseContextLimitFromError,
 } from "../../../providers/pi/errors.js";
+import { isRequestBodyByteLimitFailureText } from "../../../telemetry/failure.js";
 import { appendStructuredOutputInstruction } from "../structured-output.js";
 import { projectContext } from "../../../engine/request-projection.js";
 import { runHarnessPrompt } from "../prompt-operation.js";
@@ -1052,22 +1053,21 @@ export async function runReactiveCompaction(runState: any, {
   if (provisionalError && isReactiveCompactionCandidate(provisionalError, c.diagnostics)) {
     c.reactiveAttempted = true;
     c.diagnostics.context_compaction_reactive_attempted = true;
-    // Learn the real ceiling from the error so future runs trigger proactively
-    // even when provider metadata was wrong. Numeric limits are authoritative;
-    // a generic overflow lowers the process-local ceiling to 90% of the failed
-    // request estimate so the next run creates meaningful headroom.
-    const statedLimit = parseContextLimitFromError(provisionalError);
+    // A byte-limited request can still benefit from one compaction, but its
+    // token estimate says nothing about the window for future requests.
+    const byteLimit = isRequestBodyByteLimitFailureText(provisionalError);
+    const statedLimit = byteLimit ? null : parseContextLimitFromError(provisionalError);
     const failedEstimate = await estimateCurrentContextTokens(
       runState.session,
       Number(c.diagnostics.context_fixed_overhead_tokens) || 0,
     );
-    const learnedLimit = statedLimit
-      || (failedEstimate.tokens > 0 ? Math.floor(failedEstimate.tokens * 0.90) : null);
-    recordDiscoveredContextWindow(harness, runtime, resolved, learnedLimit);
+    const learnedLimit = byteLimit ? null : (statedLimit
+      || (failedEstimate.tokens > 0 ? Math.floor(failedEstimate.tokens * 0.90) : null));
+    if (learnedLimit !== null) recordDiscoveredContextWindow(harness, runtime, resolved, learnedLimit);
     Object.assign(c.diagnostics, {
       context_failed_request_estimate_tokens: failedEstimate.tokens,
       context_learned_window: learnedLimit,
-      context_learned_window_source: statedLimit ? "provider" : (learnedLimit ? "generic_overflow" : "unavailable"),
+      context_learned_window_source: byteLimit ? "byte_limit" : statedLimit ? "provider" : learnedLimit ? "generic_overflow" : "unavailable",
     });
     // A fresh compaction is almost always "nothing to compact". But a mid-run
     // cut can be many rounds old: meaningful growth since that cut restores

@@ -7,6 +7,9 @@ import { guardedLookupModels, LOOKUP_GUARD_POLICY_REFUSALS, LOOKUP_PRE_SEND_REFU
   createTestOnlyLookupPermitSource, assertRealLookupPermitSource, assertLookupAuxiliaryCallersOff, assertLookupChildSafety, lookupSettledCost } from "../lib/continuity-lookup-guard.mjs";
 import { fauxLookupSafety, lookupForwardedObserver } from "../lib/continuity-lookup-pilot-runtime.mjs";
 import { lookupWitness } from "../lib/continuity-lookup.mjs";
+import { fauxAssistantMessage, normalizeContext } from "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js";
+import { streamSimple as streamCodex } from "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/api/openai-codex-responses.js";
+import { getBuiltinModel } from "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/providers/all.js";
 let network, fetch;
 beforeEach(() => {
   network = vi.spyOn(Socket.prototype, "connect").mockImplementation(() => { throw Error("egress_denied"); });
@@ -54,26 +57,49 @@ it("counts H across input, reasoning, tools, nested schema properties and instru
   const { H } = lookupInputEnvelope(p);
   expect(H).toBe(4096 + 2 * 256 + 1024 + 1024 + 2 * 256 + 4096);
 });
-const codexChangedEffortBody = () => ({ model: C.model, store: false, stream: true, max_output_tokens: A.outputMax,
-  reasoning: { effort: "medium", summary: "auto" }, input: [
-    { role: "developer", content: "Fictional instructions." },
-    { role: "user", content: [{ type: "input_text", text: "Fictional input." }] },
-    { type: "configuration_update", reasoning: { effort: "high" } },
+async function codexChangedEffortBody({ historical = false } = {}) {
+  const user = (content, timestamp) => ({ role: "user", content, timestamp });
+  const assistant = (providerThinkingLevel, timestamp) => ({ ...fauxAssistantMessage("Fictional prior reply.", { timestamp }),
+    api: C.api, provider: C.provider, model: C.model, providerThinkingLevel });
+  const context = normalizeContext({ systemPrompt: "Fictional instructions.", messages: [
+    user("Fictional input.", 1), assistant("medium", 2), user("Fictional follow-up.", 3),
+    ...(historical ? [assistant("high", 4), user("Fictional final question.", 5)] : []),
   ] });
-it("admits Pi 1.8 Codex with changed effort without changing the worst-case lookup hold", async () => {
-  const body = codexChangedEffortBody(), f = fixture({ body });
-  expect(lookupInputEnvelope(body).H).toBe(A.framing.base + 3 * A.framing.inputItem + A.framing.instructions);
+  const encoded = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fictional-account" } })).toString("base64url");
+  let body;
+  const result = await streamCodex(getBuiltinModel(C.provider, C.model), context, {
+    apiKey: `fictional.${encoded}.fixture`, reasoning: "high", maxTokens: A.outputMax, transport: "sse", maxRetries: 0,
+    onPayload(value) { body = JSON.parse(JSON.stringify(value)); throw Error("offline serializer capture"); },
+  }).result();
+  expect(result.errorMessage).toContain("offline serializer capture");
+  return body;
+}
+const highUpdate = { type: "configuration_update", reasoning: { effort: "high" } };
+it("admits Pi 1.8 Codex with changed effort after replay without changing the worst-case lookup hold", async () => {
+  const body = await codexChangedEffortBody(), f = fixture({ body });
+  expect(body.reasoning.effort).toBe("medium");
+  expect(body.input.at(-1)).toEqual(highUpdate);
+  expect(lookupInputEnvelope(body).H).toBe(A.framing.base + 5 * A.framing.inputItem + A.framing.instructions);
   await f.call();
   expect(f.send).toHaveBeenCalledOnce();
   expect(f.permit.events[0]).toMatchObject({ type: "admit", rmax: A.rmax });
 });
 it("keeps a historical effort change active without a redundant final update", async () => {
-  const body = codexChangedEffortBody();
-  body.input.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: "Fictional prior reply." }] },
-    { role: "user", content: [{ type: "input_text", text: "Fictional follow-up." }] });
+  const body = await codexChangedEffortBody({ historical: true });
+  expect(body.reasoning.effort).toBe("medium");
+  expect(body.input.filter(item => item.type === "configuration_update")).toEqual([highUpdate]);
+  expect(body.input.at(-1).role).toBe("user");
   const f = fixture({ body });
   await f.call();
   expect(f.send).toHaveBeenCalledOnce();
+});
+it("rejects a terminal update in a history-free payload before any hold or send", async () => {
+  const body = { ...payload(), reasoning: { effort: "low" } };
+  body.input.push(highUpdate);
+  const f = fixture({ body });
+  await expect(f.call()).rejects.toThrow("lookup_payload_forbidden");
+  expect(f.permit.events).toEqual([]);
+  expect(f.send).not.toHaveBeenCalled();
 });
 it.each([
   ["unknown body key", p => { p.fictional_key = true; }],
@@ -83,13 +109,14 @@ it.each([
   ["unknown update effort", p => { p.input.at(-1).reasoning.effort = "fictional"; }],
   ["wrong effective effort", p => { p.input.at(-1).reasoning.effort = "low"; }],
   ["redundant effort update", p => { p.reasoning.effort = "high"; }],
-  ["update in user position", p => { p.input.splice(1, 0, { type: "configuration_update", reasoning: { effort: "low" } }); }],
+  ["update in user position", p => { p.input.splice(3, 0, { type: "configuration_update", reasoning: { effort: "low" } }); }],
+  ["update before first assistant output", p => { p.input.splice(2, 0, { type: "configuration_update", reasoning: { effort: "low" } }); }],
   ["missing initial effort", p => { delete p.reasoning; }],
   ["fractional cap", p => { p.max_output_tokens = 16.5; }],
   ["string cap", p => { p.max_output_tokens = "16"; }],
   ["over-budget cap", p => { p.max_output_tokens = A.outputMax + 1; }],
 ])("refuses Pi 1.8 Codex with changed effort with %s before a hold or send", async (_name, mutate) => {
-  const body = codexChangedEffortBody(); mutate(body); const f = fixture({ body });
+  const body = await codexChangedEffortBody(); mutate(body); const f = fixture({ body });
   await expect(f.call()).rejects.toThrow("lookup_payload_forbidden");
   expect(f.permit.events).toEqual([]); expect(f.send).not.toHaveBeenCalled();
 });

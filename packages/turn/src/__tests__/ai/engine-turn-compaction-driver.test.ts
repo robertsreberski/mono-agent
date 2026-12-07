@@ -778,7 +778,11 @@ describe("runReactiveCompaction — overflow recovery", () => {
     expect(out.state).toBe(overflowState);
   });
 
-  it("lowers a process-local ceiling to 90% of a failed estimate for a generic overflow", async () => {
+  it.each(["generic_overflow", "byte_limit"] as const)("recovers from %s without learning a token window from bytes", async (kind) => {
+    const byteLimit = kind === "byte_limit";
+    const state = byteLimit ? { stopReason: "error", lastAssistant: {
+      errorMessage: '400: {"error":{"message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"}}',
+    } } : overflowState;
     const fixture = hookHarness({
       sourceMessages: [
         userMessage("a".repeat(100_000)),
@@ -786,7 +790,7 @@ describe("runReactiveCompaction — overflow recovery", () => {
         userMessage("c".repeat(100_000)),
       ],
     });
-    const reference = "faux:generic-ceiling";
+    const reference = byteLimit ? "opencode-go:fictional-byte-limit-model" : "faux:generic-ceiling";
     const runState = freshRunState(fixture.session, {
       policy: { enabled: true, keepRecentTokens: 4_000, summaryMaxTokens: 2_000, compactionMinSavingsTokens: 0 },
     });
@@ -800,21 +804,28 @@ describe("runReactiveCompaction — overflow recovery", () => {
       reference,
       onEvent: () => {},
       runtimeWarnings: [],
-      state: overflowState,
+      state,
       runError: null,
       captureState: async () => ({ stopReason: "endTurn", lastAssistant: null }),
     });
+    expect(fixture.harness.compact).toHaveBeenCalledOnce();
+    expect(fixture.harness.prompt).toHaveBeenCalledOnce();
     const failedEstimate = runState.compaction.diagnostics.context_failed_request_estimate_tokens;
-    expect(runState.compaction.diagnostics.context_learned_window).toBe(Math.floor(failedEstimate * 0.90));
-    expect(runState.compaction.diagnostics.context_learned_window_source).toBe("generic_overflow");
-    const nextPolicy = (resolveLiveCompactionPolicy as ResolvePolicy)({
-      harness: fixture.harness,
+    expect(failedEstimate).toBeGreaterThan(0);
+    expect(failedEstimate).toBeLessThan(128_000);
+    const learnedLimit = byteLimit ? null : Math.floor(failedEstimate * 0.90);
+    expect(runState.compaction.diagnostics.context_learned_window).toBe(learnedLimit);
+    expect(runState.compaction.diagnostics.context_learned_window_source).toBe(kind);
+    const nextSession = hookHarness({ sourceMessages: [userMessage("Next text-only request")] });
+    const policyOptions = {
+      harness: nextSession.harness,
       runtime: { model: { id: "m", contextWindow: 128_000 } },
       resolved: { reference },
       compaction: {},
-      contextWindowOverride: 200_000,
-    });
-    expect(nextPolicy.contextWindow).toBe(Math.floor(failedEstimate * 0.90));
+    };
+    expect(resolveLiveCompactionPolicy(policyOptions).contextWindow).toBe(learnedLimit ?? 128_000);
+    expect(resolveLiveCompactionPolicy({ ...policyOptions, contextWindowOverride: 200_000 }).contextWindow)
+      .toBe(learnedLimit ?? 200_000);
   });
 
   it("does not fire on a non-overflow error", async () => {

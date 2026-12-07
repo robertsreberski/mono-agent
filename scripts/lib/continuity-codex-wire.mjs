@@ -11,21 +11,29 @@ export function validCodexOutputLimit(body, outputMax) {
     || Number.isSafeInteger(cap) && cap >= 16 && cap <= outputMax;
 }
 
+function isReplayedAssistantOutput(item) {
+  return item?.type === "reasoning" || item?.type === "function_call"
+    || item?.type === "message" && item.role === "assistant";
+}
+
 export function validCodexReasoning(body, expectedEffort) {
   const items = body.input;
   if (!Array.isArray(items)) return false;
   let effective = body.reasoning?.effort;
   if (effective !== undefined && !EFFORTS.has(effective)) return false;
+  let replayedAssistantOutput = false;
   for (const [index, item] of items.entries()) {
-    if (item?.type !== "configuration_update") continue;
-    if (!exactKeys(item, ["type", "reasoning"]) || !exactKeys(item.reasoning, ["effort"])
+    if (item?.type !== "configuration_update") {
+      if (isReplayedAssistantOutput(item)) replayedAssistantOutput = true;
+      continue;
+    }
+    // Pi puts the first effort at the top level, never in an update before
+    // replayed assistant output has established a baseline.
+    if (!replayedAssistantOutput || !exactKeys(item, ["type", "reasoning"]) || !exactKeys(item.reasoning, ["effort"])
       || effective === undefined || !EFFORTS.has(item.reasoning.effort) || effective === item.reasoning.effort) return false;
     // Historical updates prefix replayed assistant output. The last update
     // stays in force even if the request does not need a terminal update.
-    if (index < items.length - 1) {
-      const next = items[index + 1];
-      if (!(next?.type === "reasoning" || next?.type === "function_call" || next?.type === "message" && next.role === "assistant")) return false;
-    }
+    if (index < items.length - 1 && !isReplayedAssistantOutput(items[index + 1])) return false;
     effective = item.reasoning.effort;
   }
   if (expectedEffort === undefined) return true;

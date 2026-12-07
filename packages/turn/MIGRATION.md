@@ -41,7 +41,8 @@ Contributors: run `pnpm run clean` once after updating a checkout built before t
   validation read the last active effort without treating serialization as
   proof of backend enforcement. Admission bounds, pricing, and retry budgets
   are unchanged. An OpenCode Go decoded-body size limit is treated as request
-  context overflow, not a transient service failure.
+  context overflow, not a transient service failure. Reactive compaction can
+  recover the request without lowering the model's token window for later turns.
 - Pi removes retired catalog rows, including `anthropic:claude-sonnet-4-5`,
   `opencode-go:kimi-k2.7-code`, `openai:gpt-5-chat-latest`,
   `azure:gpt-5-chat-latest`, `groq:llama-3.1-8b-instant`, and
