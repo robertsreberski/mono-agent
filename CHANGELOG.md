@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let web console users collapse Activity while a turn is still running.
+
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
 - **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
