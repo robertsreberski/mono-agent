@@ -14,7 +14,7 @@ You need:
 - Two terminal windows and a browser on the same computer.
 
 :::note[All five steps work with the published release]
-The latest published release is `0.27.1`. These docs describe the current `main` source, and every feature in this tutorial is in the published release, so all five steps work with a published install. [Release status](/reference/release-status/) tracks what each published version contains.
+The latest published release is `0.28.0` (registry checked 2026-12-07; all 20 current catalog packages). These docs describe the current `main` source, and every feature in this tutorial is in the published release, so all five steps work with a published install. [Release status](/reference/release-status/) tracks what each published version contains.
 :::
 
 ## 1. Install the CLI
@@ -30,7 +30,7 @@ The installer downloads an official Node.js `24.15.0`, checks it against nodejs.
 **You should see** progress lines and then something like:
 
 ```text
-Installed mono-agent 0.27.1 with private Node 24.15.0 (ABI 137).
+Installed mono-agent 0.28.0 with private Node 24.15.0 (ABI 137).
 CLI: '/Users/example/.mono-agent/cli/bin/mono-agent'
 Activate in this shell: export PATH='/Users/example/.mono-agent/cli/bin':"$PATH"
 Next: '/Users/example/.mono-agent/cli/bin/mono-agent' init

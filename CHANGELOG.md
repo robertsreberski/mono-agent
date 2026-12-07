@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix supervised restarts from the console timing out on agents with large
+  tool-history databases. `mono-agent validate` still runs the full integrity
+  check.
 - Fix tool-call image previews that stay blank when viewport updates arrive
   together.
 
