@@ -4645,3 +4645,17 @@ describe("dated conversation evidence opt-in", () => {
     }
   });
 });
+
+describe("cross-conversation read opt-in", () => {
+  const resolve = (json: MonoAgentConfigJson) => resolveJsonMonoAgentConfig({ cwd: "/fixture", json });
+  it("preserves absent and explicit false while allowing explicit opt-in independently of memory", () => {
+    const baseline = resolve(baseJson);
+    expect(baseline.tools.conversationRead).toBeUndefined();
+    expect(resolve({ ...baseJson, tools: { conversationRead: {} } })).toEqual(baseline);
+    expect(resolve({ ...baseJson, tools: { conversationRead: { enabled: false } } })).toEqual(baseline);
+    expect(resolve({ ...baseJson, tools: { conversationRead: { enabled: true } } }).tools.conversationRead).toEqual({ enabled: true });
+  });
+  it.each([null, true, [], "true", { enabled: null }, { enabled: "true" }, { enabled: true, extra: true }])("rejects malformed configuration %j", (conversationRead) => {
+    expect(() => resolve({ ...baseJson, tools: { conversationRead } } as MonoAgentConfigJson)).toThrow(/conversation_read_invalid_config/u);
+  });
+});

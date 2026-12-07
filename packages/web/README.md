@@ -1048,6 +1048,12 @@ Web turns can use the app-owned console tools described in
 woken by a background process job advertise the same capability;
 cron and webhook channels do not.
 
+The separately opted-in `ReadConversation` tool is only for verified live owner
+web turns. It reads settled user and assistant prose (including wake replies)
+from another ordinary chat of the same agent, including archived chats, in
+bounded pages. This does not mark the target read or expose raw non-prose parts.
+See [reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
+
 Schema 38 adds channel conversations for
 [Telegram forum topics as projects](../../docs/channels/telegram.md#forum-topics-as-projects):
 the owning agent process reports what it observed over the owner-private

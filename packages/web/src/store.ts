@@ -1,3 +1,4 @@
+import { readConversation, readableConversationAnchor } from "./conversation-read.js";
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
@@ -3017,6 +3018,8 @@ export class WebStore {
     readonly query: string;
     readonly limit?: number;
     readonly scope?: WebThreadListScope;
+    /** Internal opt-in to retrieve the chosen FTS row id for a readable chat anchor. */
+    readonly includeMessageMatch?: boolean;
     /** Owner-capability model search only; the UI never supplies this block. */
     readonly dated?: { readonly after?: string; readonly before?: string; readonly role?: "user" | "assistant" };
   }): WebThreadSearchPage {
@@ -3066,7 +3069,7 @@ export class WebStore {
           ...(row.snippet === null || row.snippet.length === 0 ? {} : { snippet: row.snippet }),
           rank: row.rank,
           matches: 1,
-          ...(input.dated === undefined ? {} : { messageMatch: { messageId: row.message_id, role: row.role, createdAt: row.created_at } }),
+          ...(input.dated === undefined && input.includeMessageMatch !== true ? {} : { messageMatch: { messageId: row.message_id, role: row.role, createdAt: row.created_at } }),
         });
         continue;
       }
@@ -3131,6 +3134,14 @@ export class WebStore {
         || titleRows.length > limit
         || ordering.length > hits.length,
     };
+  }
+
+  readConsoleConversation(scope: import("./console-tools.js").WebConsoleToolScope, args: Record<string, unknown>): Record<string, unknown> {
+    return readConversation(this.database, scope, args);
+  }
+
+  isReadableConsoleAnchor(sourceId: string, conversationId: string, messageId: string): boolean {
+    return readableConversationAnchor(this.database, { sourceId, conversationId }, messageId);
   }
 
   /** Existing host turn/message association is the provenance; role alone is not. */

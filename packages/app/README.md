@@ -741,8 +741,8 @@ What older binaries see after an upgrade:
 Rolling back to an older binary on macOS: stop every upgraded agent first. An
 older binary quarantines a pending process-job transaction that carries new
 evidence and then refuses to open that store. Older binaries likewise cannot
-read newer job records that carry detached child steer evidence. Remove the process-job
-`stateDir` only if you accept discarding its job records and output.
+read newer job records that carry detached child steer evidence. Remove the
+process-job `stateDir` only if you accept discarding its job records and output.
 Web-control state is shared by every agent on the account, so mixed versions
 are normal there. If an agent reports web coordination as unavailable, run
 `mono-agent web-control reset` from the upgraded CLI once no web request is
@@ -1087,7 +1087,7 @@ Codex CLI credentials.
 
 ### Scoped history
 
-`History` is the only app-owned conversation-history tool. Scope is required:
+`History` reads retained evidence in the current conversation. Scope is required:
 `said` retrieves retained text/summaries and permitted tool text; `tools` retrieves
 prior calls/results; `runs` inspects settled outcomes. Use search/get and exact
 `navigation.nextActions`. Runs timeline continuations need only a cursor, not a
@@ -1222,6 +1222,13 @@ palette and belong to one agent; `UpdateConversationTags` idempotently adds/remo
 IDs on the current or named conversation without replacing other tags. Tag changes
 apply immediately and reach the next turn's context snapshot. The MCP server name
 and policy aliases remain `mono-agent-console-projects`. See [Console project tools](../../docs/tools/mcp.md#console-project-tools).
+
+With `tools.conversationRead.enabled: true` and a tool-policy grant, a verified
+owner web turn can use `ReadConversation` to page another ordinary same-agent
+web chat, including an archived chat. It reads settled prose, including assistant
+wake replies, not the underlying tools, attachments or run evidence. It does
+not require BuJo and is not offered to wakes or channel turns. See
+[reading another web conversation](../../docs/tools/mcp.md#read-another-web-conversation).
 
 With JSON-only `telegram.projects.enabled`, the Telegram channel opens an
 owner-private topic ledger (`.mono-agent/telegram-topics-v1/`), records the

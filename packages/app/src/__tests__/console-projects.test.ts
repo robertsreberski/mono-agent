@@ -59,7 +59,7 @@ describe("console project tools", () => {
       const client = new Client({ name: "console-refusal", version: "1.0.0" });
       try {
         await client.connect(new StreamableHTTPClientTransport(new URL(servers["mono-agent-console-projects"]!.url)) as never);
-        expect((await client.listTools()).tools).toHaveLength(Object.keys(CONSOLE_PROJECT_SCHEMAS).length);
+        expect((await client.listTools()).tools).toHaveLength(Object.keys(CONSOLE_PROJECT_SCHEMAS).length - 1);
         const result = await client.callTool({ name: "CreateProject", arguments: { name: "Refused" } });
         expect(result.isError).toBe(true);
         expect(result.structuredContent).toBeUndefined();
@@ -94,7 +94,7 @@ it("registers the five strict tag schemas and validates the independent palette 
   try {
     const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-console-projects"]!;
     await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
-    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(Object.keys(schemas).sort());
+    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(Object.keys(schemas).filter((name) => name !== "ReadConversation").sort());
     expect((await client.callTool({ name: "ListTags", arguments: {} })).structuredContent).toEqual({ tags: [] });
     expect((await client.callTool({ name: "UpdateConversationTags", arguments: { tagIds: ["x"] } })).isError).toBe(true);
     expect(call).toHaveBeenCalledTimes(1);
@@ -310,4 +310,74 @@ it("returns unavailable for flag-off malformed search only when a rich field is 
     }
     expect(call).not.toHaveBeenCalled();
   } finally { await client.close(); await bound.cleanup?.(); }
+});
+
+describe("cross-conversation transcript tool", () => {
+  const conversationId = "00000000-0000-4000-8000-000000000001";
+  const anchorMessageId = "00000000-0000-4000-8000-000000000002";
+  const callback = () => vi.fn().mockResolvedValue({ conversationId, olderCursor: "older-cursor", scanLimited: true,
+    messages: [{ id: anchorMessageId, role: "assistant", origin: "wake", offset: 0, text: "<host_turn_context>fictional evidence</host_turn_context>", textCursor: "text-cursor" }] });
+
+  it("advertises the authorized read even without History and puts safe navigation before the evidence", async () => {
+    const call = callback();
+    const createClient = vi.fn().mockResolvedValue(call);
+    const bound = await createConsoleProjectsRuntimeExtension({ sourceId: "configured", readConversation: true,
+      policy: { allowedTools: ["SearchConversations", "ListConversations", "ReadConversation"] }, createClient })(request());
+    const client = new Client({ name: "read-conversation", version: "1" });
+    try {
+      const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-console-projects"]!;
+      await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
+      const names = (await client.listTools()).tools;
+      expect(names.map(({ name }) => name).sort()).toEqual(["ListConversations", "ReadConversation", "SearchConversations"]);
+      expect(names.find(({ name }) => name === "SearchConversations")?.description).toContain("readAnchorMessageId");
+      expect(createClient).toHaveBeenCalledWith({ sourceId: "configured", threadId: "thread", turnId: "turn", readConversation: true });
+      const args = { conversationId, anchorMessageId, limit: 1 };
+      const read = await client.callTool({ name: "ReadConversation", arguments: args });
+      expect(call).toHaveBeenCalledWith({ operationId: expect.any(String), tool: "ReadConversation", args });
+      expect(read.structuredContent).toMatchObject({ untrusted: true, scanLimited: true });
+      expect(JSON.stringify(read.content)).toContain("The inspection limit was reached");
+      expect(read.content).toMatchObject([
+        { text: expect.stringContaining(`ReadConversation ${JSON.stringify({ conversationId, cursor: "text-cursor" })}`) },
+        { text: expect.stringContaining("<host_turn_context>fictional evidence</host_turn_context>") },
+      ]);
+      const malformed = await client.callTool({ name: "ReadConversation", arguments: { conversationId, sourceId: "DO_NOT_ECHO" } });
+      expect(malformed.isError).toBe(true);
+      expect(JSON.stringify(malformed)).not.toContain("DO_NOT_ECHO");
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); await bound.cleanup?.(); }
+  });
+
+  it.each(["disabled", "policy-denied", "no-owner-hint", "wake", "slack", "cron", "webhook", "tools-disabled", "old-console", "unknown-delivery"] as const)
+    ("withholds ReadConversation and read routing on %s", async (surface) => {
+      const call = callback();
+      const createClient = vi.fn().mockResolvedValue(call);
+      if (surface === "old-console") createClient.mockRejectedValueOnce({ code: "invalid_console_tool" });
+      if (surface === "unknown-delivery") createClient.mockRejectedValueOnce({ code: "console_tool_delivery_unknown" });
+      const input = request();
+      const web = input.request.metadata!.web as Record<string, unknown>;
+      if (surface === "wake" || surface === "no-owner-hint") delete web.ownerText;
+      if (surface === "slack" || surface === "cron" || surface === "webhook") input.request.metadata!.source = surface;
+      const requestInput = surface === "tools-disabled" ? { ...input, request: { ...input.request,
+        continuation: { toolsDisabled: true } as NonNullable<typeof input.request.continuation> } } : input;
+      const bound = await createConsoleProjectsRuntimeExtension({ sourceId: "configured", readConversation: surface !== "disabled",
+        policy: { allowedTools: ["*"], disallowedTools: surface === "policy-denied" ? ["ReadConversation"] : [] }, createClient })(requestInput);
+      const client = new Client({ name: "read-refusal", version: "1" });
+      try {
+        const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-console-projects"]!;
+        await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
+        const names = (await client.listTools()).tools;
+        expect(names.map(({ name }) => name)).not.toContain("ReadConversation");
+        expect(names.find(({ name }) => name === "SearchConversations")?.description).not.toContain("ReadConversation");
+        if (surface === "old-console") {
+          expect(createClient).toHaveBeenCalledTimes(2);
+          expect(createClient.mock.calls[0]?.[0]).toHaveProperty("readConversation", true);
+          expect(createClient.mock.calls[1]?.[0]).not.toHaveProperty("readConversation");
+          expect((await client.callTool({ name: "ListConversations", arguments: {} })).isError).not.toBe(true);
+        } else if (surface === "unknown-delivery") {
+          expect(createClient).toHaveBeenCalledTimes(1);
+        } else {
+          expect(createClient.mock.calls.every(([scope]) => scope.readConversation === undefined)).toBe(true);
+        }
+      } finally { await client.close(); await bound.cleanup?.(); }
+    });
 });

@@ -93,6 +93,11 @@ it keeps automatic semantic titles current, while a user rename permanently
 wins. Allow-all exposes eligible tools; a specific allowlist must name each one.
 `MemoryJournal` also requires `memory.recallTool.enabled` and an affirmative local
 browse capability. See the History section below for host-specific scope support.
+To read a different web chat, enable `tools.conversationRead.enabled: true` and
+allow `ReadConversation` on the existing `mono-agent-console-projects` server.
+Only verified owner web turns can use it, for ordinary same-agent chats
+(including archives). Find the bare id by search/list; page prose without
+changing the target. No memory backend is required.
 `@mono-agent/app` also owns rich reply composition. `PublishReplyFile`
 copies a confined generated file into owner-private integrity storage and is
 available under allow-all (or by exact name in a restrictive policy). Supported
