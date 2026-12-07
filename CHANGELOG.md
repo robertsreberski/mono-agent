@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix transient database locks making `History` report that retained
+  conversation text or tool history is unavailable.
+
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
 - **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
@@ -51,9 +54,6 @@
   homepage. Native Windows is untested and lacks POSIX-only features such as
   the Bash tool and background process jobs, so the docs no longer present
   `npm i -g create-mono-agent` as the Windows route.
-
-- Fix transient database locks making `History` report that retained
-  conversation text or tool history is unavailable.
 
 - Redesign the mono-agent.dev homepage as "The coworker in a folder": a real,
   validated example agent folder shown file by file, mixed model routes, the
