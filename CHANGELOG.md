@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
+
+- **Upgrade note:** 0.28.0 contains one breaking change. The single `History`
+  tool replaces `ConversationHistory`, `SessionHistory` and `RunHistory`, and
+  any `tools.history` config key is now rejected. Update allowlists,
+  denylists and custom souls as described in the "Remove the split
+  conversation-history tool surface" entry below, then run
+  `mono-agent validate` before restarting.
+
 - Let verified owner web turns opt in to `ReadConversation` to read another
   chat's user and assistant prose in pages, including archived chats of the
   same agent, without exposing tool results or changing the conversation.
