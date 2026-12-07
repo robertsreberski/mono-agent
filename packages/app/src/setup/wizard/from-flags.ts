@@ -1,5 +1,6 @@
 import type { EffortLevel } from "@mono-agent/config";
 
+import { needsProcessJobs, NO_BACKGROUND_WORK, type BackgroundWorkChoices } from "../background-work.js";
 import { defaultAnswers } from "./answers.js";
 import { type WizardAnswers, type WizardFallback } from "../wizard-types.js";
 import { findPreset } from "./presets.js";
@@ -29,6 +30,10 @@ const WITH_CHANNEL_MODULE_ID: Record<WithChannel, string> = {
 
 /** The non-interactive `init`/preset flags, before they are mapped onto answers. */
 interface AnswersFromCliArgs {
+  readonly backgroundJobs?: boolean;
+  readonly subagents?: boolean;
+  readonly backgroundSubagents?: boolean;
+  readonly unsafeBackgroundWithoutSrt?: boolean;
   readonly name?: string;
   readonly model?: string;
   readonly fallbacks?: readonly { readonly model: string; readonly effort?: EffortLevel }[];
@@ -82,8 +87,19 @@ export function answersFromCli(args: AnswersFromCliArgs): WizardAnswers {
 
   const memory = args.memory === undefined ? basePartial.memory : `memory:${args.memory}`;
 
+  const backgroundWork: BackgroundWorkChoices = {
+    ...(basePartial.backgroundWork ?? NO_BACKGROUND_WORK),
+    ...(args.backgroundJobs ? { shellJobs: true } : {}),
+    ...(args.backgroundSubagents ? { subagents: "persistent" }
+      : args.subagents && basePartial.backgroundWork?.subagents !== "persistent" ? { subagents: "stateless" } : {}),
+    ...(args.unsafeBackgroundWithoutSrt ? { unsafeWithoutSrt: true } : {}),
+  };
+  if (backgroundWork.unsafeWithoutSrt && !needsProcessJobs(backgroundWork)) {
+    throw new Error("--unsafe-background-without-srt requires --background-jobs or --background-subagents.");
+  }
   return defaultAnswers({
     ...basePartial,
+    ...(needsProcessJobs(backgroundWork) || backgroundWork.subagents !== "off" ? { backgroundWork } : {}),
     ...(name === undefined ? {} : { name }),
     ...(model === undefined ? {} : { model }),
     ...(fallbacks === undefined ? {} : { fallbacks }),

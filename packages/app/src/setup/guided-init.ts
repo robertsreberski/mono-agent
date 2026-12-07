@@ -41,7 +41,8 @@ import type {
   ReadinessProbeResult,
   ReadinessRouteResult,
 } from "./readiness-probe.js";
-import { setupManagedSrt } from "../service/sandbox/sandbox-manager.js";
+import { backgroundWorkSrtSource, needsProcessJobs } from "./background-work.js";
+import { runInitSandboxPreflight } from "./sandbox-preflight.js";
 import { composeWizardPlan, referencedSetupModelRefs } from "./wizard/answers.js";
 import type { WizardAnswers, WizardPlan } from "./wizard-types.js";
 import { runInitWizard, runSetupRepairWizard } from "./wizard/run.js";
@@ -274,8 +275,11 @@ export async function runGuidedInit(args: ParsedCliArgs, environment: RunInitEnv
     }
 
     if (failure === undefined) {
-      if (answers.sandbox) {
-        const sandboxPreflight = await runGuidedSandboxPreflight(sandboxMutationCompleted);
+      if (plan.configJson.sandbox?.mode === "native") {
+        const sandboxPreflight = await runInitSandboxPreflight(sandboxMutationCompleted, {
+          source: answers.backgroundWork !== undefined && needsProcessJobs(answers.backgroundWork)
+            ? backgroundWorkSrtSource() : "managed",
+        });
         sandboxMutationCompleted = sandboxMutationCompleted || sandboxPreflight.ok;
         if (!sandboxPreflight.ok) failure = sandboxPreflight;
       }
@@ -1288,42 +1292,6 @@ function mergeReadinessProgress(
   };
 }
 
-async function runGuidedSandboxPreflight(
-  installedEarlier: boolean,
-): Promise<ReadinessProbeResult> {
-  process.stdout.write("\n" + ui.heading("Sandbox preflight"));
-  return await withScopedPreflightCancellation(async (signal) => {
-    try {
-      process.stdout.write(ui.style.dim(
-        installedEarlier
-          ? "Rechecking the pinned managed SRT copy and its functional enforcement postcondition.\n"
-          : "Installing the pinned managed SRT copy in the private user cache, then running the functional enforcement check.\n",
-      ));
-      const setup = await setupManagedSrt({ signal, verify: true });
-      if (setup.status.source !== "managed" || setup.status.state !== "ready" || setup.check === undefined) {
-        throw new Error("Managed SRT setup did not return a ready managed functional-check result.");
-      }
-      process.stdout.write(`${ui.badge("ok")}Managed SRT ${setup.repaired ? "repaired" : setup.installed ? "installed" : "verified"}; functional postcondition passed.\n`);
-      return { ok: true };
-    } catch (error) {
-      if (signal.aborted || isAbortLike(error)) {
-        process.stderr.write(ui.errorLine("Preflight was interrupted."));
-        return {
-          ok: false,
-          kind: "cancelled",
-          message: "Sandbox preflight was interrupted. No agent files were written.",
-          interrupted: true,
-        };
-      }
-      return {
-        ok: false,
-        kind: "provider_failed",
-        message: `[sandbox_preflight_failed] ${reasonOf(error)} No agent files were written; retry setup or edit the sandbox choice.`,
-      };
-    }
-  });
-}
-
 async function runReadinessProbeWithSpinner(options: {
   readonly plan: ReturnType<typeof composeWizardPlan>;
   readonly effectiveEnv: Record<string, string | undefined>;
@@ -1403,6 +1371,7 @@ function focusedConfigurationRepairStep(sectionIds: readonly string[]): number |
     else if (id === "context" || id.startsWith("channel:")) mapped.add(5);
     else if (id === "tools") mapped.add(6);
     else if (id === "sandbox") mapped.add(7);
+    else if (id === "process-jobs") mapped.add(8);
   }
   return mapped.size === 1 ? [...mapped][0] : undefined;
 }
@@ -1412,7 +1381,7 @@ async function selectSandboxPreflightRecovery(): Promise<SandboxPreflightRecover
     message: "Sandbox preflight did not pass. How would you like to recover?",
     initialValue: "retry",
     options: [
-      { value: "retry", label: "Retry sandbox setup and check" },
+      { value: "retry", label: "Retry sandbox preflight" },
       { value: "edit", label: "Change safety or other choices" },
       { value: "cancel", label: "Cancel without writing" },
     ],

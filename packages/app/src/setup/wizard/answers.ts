@@ -10,6 +10,15 @@ import { ADAPTER_SEND_TOOL_NAMES, APP_TOOL_NAMES, ALLOW_ALL_TOOLS, baseConfig, B
 import { type GeneratedFile } from "../types.js";
 import { CHILD_ONLY_TOOL_NAMES } from "../../tools/known-tools.js";
 import { managedProjectSkillFiles } from "../../skills/project-skills.js";
+import {
+  BACKGROUND_WORK_UNSAFE_WARNING,
+  NO_BACKGROUND_WORK,
+  backgroundWorkFragment,
+  backgroundWorkToolNames,
+  checkBackgroundWorkRoutes,
+  needsProcessJobs,
+  withRequiredSetupTools,
+} from "../background-work.js";
 
 /**
  * Every runtime/LLM reference that generic provider setup must account for.
@@ -80,7 +89,8 @@ function selectedModuleIds(answers: WizardAnswers): readonly string[] {
   if (answers.memory !== undefined) {
     ids.push(answers.memory);
   }
-  if (answers.sandbox) {
+  const background = answers.backgroundWork ?? NO_BACKGROUND_WORK;
+  if (!background.unsafeWithoutSrt && (answers.sandbox || needsProcessJobs(background))) {
     ids.push("sandbox");
   }
   return ids;
@@ -267,6 +277,7 @@ export function composeWizardPlan(answers: WizardAnswers, ctx: ComposeContext): 
   const modules = selectedModules(answers);
   const agentName = answers.name?.trim() || humanizeAgentName(ctx.dirBasename);
   const fallbacks = effectiveFallbacks(answers);
+  const background = answers.backgroundWork ?? NO_BACKGROUND_WORK;
   const config: Record<string, unknown> = {
     ...baseConfig(ctx, agentName, answers.model, fallbacks, answers.effort),
   };
@@ -302,9 +313,14 @@ export function composeWizardPlan(answers: WizardAnswers, ctx: ComposeContext): 
     }
   }
 
+  applyFragment(config, backgroundWorkFragment(background));
+  const allowedTools = withRequiredSetupTools(
+    answers.allowedTools.filter((name) => !CHILD_ONLY_TOOL_NAMES.includes(name)),
+    backgroundWorkToolNames(background),
+  );
   config.tools = {
     ...((config.tools as Record<string, unknown> | undefined) ?? {}),
-    allowedTools: answers.allowedTools.filter((name) => !CHILD_ONLY_TOOL_NAMES.includes(name)),
+    allowedTools,
     disallowedTools: [],
   };
 
@@ -312,7 +328,14 @@ export function composeWizardPlan(answers: WizardAnswers, ctx: ComposeContext): 
 
   const configJson = monoAgentConfigWithSchema(config as unknown as MonoAgentConfigJson);
   const envExample = envLines.length > 0 ? `${envLines.join("\n")}\n` : undefined;
-  const warnings = answers.allowedTools.length === 0 ? [ZERO_TOOLS_WARNING] : [];
+  if (needsProcessJobs(background)) {
+    checkBackgroundWorkRoutes(configJson, [answers.model, ...fallbacks.map(({ model }) => model)]);
+    validateExpectations.push({ sectionId: "process-jobs", mustBe: "ok" });
+  }
+  const warnings = [
+    ...(allowedTools.length === 0 ? [ZERO_TOOLS_WARNING] : []),
+    ...(background.unsafeWithoutSrt ? [BACKGROUND_WORK_UNSAFE_WARNING] : []),
+  ];
 
   const planWithoutExpectations: WizardPlan = {
     configJson,

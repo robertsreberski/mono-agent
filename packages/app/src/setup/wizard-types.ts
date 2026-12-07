@@ -1,4 +1,5 @@
 import type { MonoAgentConfigJson } from "@mono-agent/config";
+import type { BackgroundWorkChoices } from "./background-work.js";
 import type { GeneratedFile } from "./types.js";
 import type { ModuleInputValues, CapabilityModule, ModuleValidateExpectation } from "./modules/types.js";
 /**
@@ -25,7 +26,9 @@ export interface WizardAnswers {
   readonly channels: readonly string[];
   /** Memory module id, or `undefined` for no memory section. */
   readonly memory?: string;
+  /** General sandbox preference; background work selects its own protection posture. */
   readonly sandbox: boolean;
+  readonly backgroundWork?: BackgroundWorkChoices;
   /** Final tool selection written into `tools.allowedTools`. */
   readonly allowedTools: readonly string[];
   /** Per module id → non-secret input overrides. Secret inputs are stripped by the composer. */

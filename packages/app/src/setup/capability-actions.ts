@@ -8,10 +8,11 @@ import {
   type CapabilityActionId, type CapabilityActionInput, type CapabilityActionPreview,
   type CapabilityActionReason, type CapabilityActionsService,
 } from "@mono-agent/channel-operator";
-import { isAgentToolAllowed, isAgentToolDenied, isAllowAllTools } from "../tools/known-tools.js";
+import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
 import type { ValidateMonoAgentFolderOptions } from "../doctor/options.js";
 import { processRuntimeProvenanceDetail, type RuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
+import { withRequiredSetupTools } from "./background-work.js";
 import { CAPABILITY_MODULES } from "./modules/catalog.js";
 
 const processIdentity = () => ({ pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() });
@@ -211,8 +212,8 @@ export function createCapabilityActionsService(
     if (action === "cron-controls") return { cron: { operatorActions: { enabled: true } } };
     const patch: SettingsJson = { subagents: { enabled: true } };
     const list = rawAllowlist(json);
-    if (list !== undefined && !isAllowAllTools([...list]) && !list.includes("Agent")) {
-      (patch as Record<string, unknown>).tools = { allowedTools: [...list, "Agent"] };
+    if (list !== undefined && withRequiredSetupTools(list, ["Agent"]) !== list) {
+      (patch as Record<string, unknown>).tools = { allowedTools: withRequiredSetupTools(list, ["Agent"]) };
     }
     return patch;
   };
@@ -222,7 +223,7 @@ export function createCapabilityActionsService(
       const changes: { readonly field: "subagents.enabled" | "tools.allowedTools"; readonly value: string }[] = [];
       if (record(json.subagents)?.enabled !== true) changes.push({ field: "subagents.enabled", value: "true" });
       const list = rawAllowlist(json);
-      if (list !== undefined && !isAllowAllTools([...list]) && !list.includes("Agent")) {
+      if (list !== undefined && withRequiredSetupTools(list, ["Agent"]) !== list) {
         changes.push({ field: "tools.allowedTools", value: "Append \"Agent\"; existing entries and deny rules are unchanged." });
       }
       return changes;
