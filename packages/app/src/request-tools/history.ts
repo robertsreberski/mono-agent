@@ -125,13 +125,12 @@ async function retryHistoryRead<T, F>(read: () => T, unavailable: () => F, signa
   }
 }
 
-// Match conversation's internal isToolHistorySqliteBusy without adding a
-// package export for this implementation detail.
 function isHistorySqliteBusy(error: unknown): boolean {
-  const code = (error as { code?: unknown })?.code;
-  if (code !== "ERR_SQLITE_ERROR") return false;
-  const reason = error instanceof Error ? error.message : String(error);
-  return /busy|locked/u.test(reason.toLocaleLowerCase());
+  const { code, errcode } = (error ?? {}) as { code?: unknown; errcode?: unknown };
+  if (code !== "ERR_SQLITE_ERROR" || typeof errcode !== "number" || !Number.isInteger(errcode)) return false;
+  // Extended result codes retain the primary SQLite code in the low byte.
+  const primary = errcode & 0xff;
+  return primary === 5 /* SQLITE_BUSY */ || primary === 6 /* SQLITE_LOCKED */;
 }
 
 export function createHistoryRuntimeExtension(options: Options): RuntimeOptionsExtension | undefined {

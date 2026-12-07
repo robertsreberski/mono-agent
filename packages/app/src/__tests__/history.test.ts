@@ -322,6 +322,31 @@ describe.each(sqliteScopes)("$scope SQLite reads", ({ scope, search, anchor, una
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("returns unavailable without retrying corrupt SQLite data even if the message mentions a lock", async () => {
+    const f = await fixture();
+    const corrupt = Object.assign(new Error("malformed database schema (busy_idx)"), { code: "ERR_SQLITE_ERROR", errcode: 11 });
+    const read = vi.spyOn(f.reader, search).mockImplementationOnce(() => { throw corrupt; });
+    cleanup.push(() => read.mockRestore());
+    let yielded = false;
+    const nextTurn = yieldToEventLoop().then(() => { yielded = true; });
+    const result = await handleHistoryRequest(f.binding, { scope });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(yielded).toBe(false);
+    expect(result.isError).toBe(true);
+    expect(body(result)).toMatchObject({ scope, error: { code: "history_unavailable", message: unavailable } });
+    await nextTurn;
+  });
+
+  it.each([517, 262])("retries extended SQLite result %i regardless of message text", async errcode => {
+    const f = await fixture();
+    const expected = await handleHistoryRequest(f.binding, { scope });
+    const failure = Object.assign(new Error("Fictional database error."), { code: "ERR_SQLITE_ERROR", errcode });
+    const read = vi.spyOn(f.reader, search).mockImplementationOnce(() => { throw failure; });
+    cleanup.push(() => read.mockRestore());
+    expect(await handleHistoryRequest(f.binding, { scope })).toEqual(expected);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("does not start another read after MCP cancellation during the retry yield", async () => {
     const f = await sqliteFixture();
     const server = createHistoryServer(f.binding);
