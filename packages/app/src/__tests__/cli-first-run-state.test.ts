@@ -175,7 +175,7 @@ vi.mock("../setup/init.js", async (importOriginal) => {
 });
 
 import { runCli } from "../cli.js";
-import { BROWSER_CONSOLE_HOST, BROWSER_CONSOLE_PORT } from "../setup/render.js";
+import { BROWSER_CONSOLE_HOST, BROWSER_CONSOLE_PORT, readinessRouteStatusLabel } from "../setup/render.js";
 import { DEFAULT_MODEL } from "../setup/modules/index.js";
 import { DEFAULT_WEB_PORT } from "../service/web/web-service-definition.js";
 import { defaultAnswers } from "../setup/wizard/answers.js";
@@ -1031,6 +1031,92 @@ describe("guided init state transitions", () => {
     expect(rendered).toContain("Route 1/2: openai-codex:gpt-5.6-terra");
     expect(rendered).toContain("Route 2/2: anthropic:claude-sonnet-5");
     expect(rendered).toContain("effort: high");
+    expect(rendered).toContain("openai-codex:gpt-5.6-terra (effort: provider-default) — already verified");
+    expect(rendered).not.toContain("skipped verified");
+    expect(readinessRouteStatusLabel("skipped_verified")).toBe("already verified");
+    expect(readinessRouteStatusLabel("verified")).toBe("verified");
+  });
+
+  it("repairs authentication only for the provider whose readiness route failed", async () => {
+    mocks.runInitWizard.mockResolvedValue({
+      status: "answers",
+      answers: defaultAnswers({
+        model: "openai-codex:gpt-5.6-terra",
+        fallbacks: [{ model: "anthropic:claude-sonnet-5", effort: "high" }],
+      }),
+      moduleSecrets: {},
+      providerSetupSecrets: {},
+      piApiKeyPersistenceByProvider: {},
+      runProviderSetup: false,
+    });
+    mocks.runAllRouteReadinessProbe
+      .mockResolvedValueOnce({
+        ok: false,
+        kind: "provider_failed",
+        message: "1 of 2 runtime route checks failed.",
+        planFingerprint: "route-plan",
+        routes: [
+          { key: "primary-key", index: 0, model: "openai-codex:gpt-5.6-terra", status: "verified" },
+          {
+            key: "fallback-key", index: 1, model: "anthropic:claude-sonnet-5", effort: "high",
+            status: "failed", kind: "provider_failed", message: "401 fictional",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ ok: true, planFingerprint: "route-plan" });
+    mocks.selectAnswers.push("auth");
+    mocks.executeProviderSetupPlan.mockImplementation(async (plan: { actions: readonly Record<string, unknown>[] }) =>
+      plan.actions.map((action) => ({ action, status: "ok", detail: "saved" })));
+
+    await expect(runCli(["init"])).resolves.toBe(0);
+
+    expect(mocks.executeProviderSetupPlan).toHaveBeenCalledOnce();
+    const repairPlan = mocks.executeProviderSetupPlan.mock.calls[0]?.[0] as { actions: Array<{ id: string }> };
+    expect(repairPlan.actions.map((action) => action.id)).toEqual(["pi-login:anthropic"]);
+    const recovery = mocks.selectCalls.find(
+      (call) => call.message === "Runtime readiness did not pass. What would you like to do?",
+    );
+    expect((recovery?.options as Array<{ value: string; hint?: string }>).find((option) => option.value === "auth"))
+      .toMatchObject({ label: "Repair authentication", hint: "re-authenticates anthropic only" });
+  });
+
+  it("repairs authentication only for the provider whose login action failed", async () => {
+    mocks.runInitWizard.mockResolvedValue({
+      status: "answers",
+      answers: defaultAnswers({
+        model: "openai-codex:gpt-5.6-terra",
+        fallbacks: [{ model: "anthropic:claude-sonnet-5", effort: "high" }],
+      }),
+      moduleSecrets: {},
+      providerSetupSecrets: {},
+      piApiKeyPersistenceByProvider: {},
+      credentialStates: { "openai-codex": "auth_required", anthropic: "auth_required" },
+      runProviderSetup: true,
+    });
+    mocks.detectProviderCredentialStatesOverride = async () => ({
+      "openai-codex": "auth_required",
+      anthropic: "auth_required",
+    });
+    mocks.runAllRouteReadinessProbe.mockResolvedValue({ ok: true });
+    mocks.selectAnswers.push("auth");
+    let attempt = 0;
+    mocks.executeProviderSetupPlan.mockImplementation(async (plan: { actions: readonly { id: string }[] }) => {
+      attempt += 1;
+      return plan.actions.map((action) => ({
+        action,
+        status: attempt === 1 && action.id === "pi-login:openai-codex" ? "failed" : "ok",
+        detail: "fixture",
+      }));
+    });
+
+    await expect(runCli(["init"])).resolves.toBe(0);
+
+    expect(mocks.executeProviderSetupPlan).toHaveBeenCalledTimes(2);
+    const plans = mocks.executeProviderSetupPlan.mock.calls.map(
+      (call) => (call[0] as { actions: Array<{ id: string }> }).actions.map((action) => action.id),
+    );
+    expect(plans[0]).toEqual(expect.arrayContaining(["pi-login:openai-codex", "pi-login:anthropic"]));
+    expect(plans[1]).toEqual(["pi-login:openai-codex"]);
   });
 
   it("interrupts provider authentication safely and resumes through the shared preflight recovery menu", async () => {

@@ -37,6 +37,8 @@ interface RunProviderSetupBeforeInitOptions {
   readonly piAuthMethods?: Readonly<Record<string, "oauth" | "api-key" | undefined>>;
   readonly abortSignal?: AbortSignal;
   readonly execute?: (plan: ProviderSetupPlan) => Promise<readonly ProviderSetupResult[]>;
+  /** Observes per-action outcomes, e.g. to scope a later authentication repair. */
+  readonly onResults?: (results: readonly ProviderSetupResult[]) => void;
 }
 
 export async function runProviderSetupBeforeInit(
@@ -94,6 +96,7 @@ export async function runProviderSetupBeforeInit(
     ...(options.apiKeys === undefined ? {} : { apiKeys: options.apiKeys }),
     ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
   })))(plan);
+  options.onResults?.(results);
   const interrupted = options.abortSignal?.aborted === true;
   for (const result of results) {
     const badge = interrupted && result.status === "failed"
