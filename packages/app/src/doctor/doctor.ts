@@ -126,7 +126,7 @@ export async function validateMonoAgentFolder(
       historyRoot: join(coreConfig.artifacts.dir, "..", "history"),
       artifactRoot: join(coreConfig.artifacts.dir, "tool-output"),
       requestScopedToolSupported: true,
-
+      skipIntegrityCheck: options.supervisedRestartPreflight === true,
     }));
     sections.push(await webToolsSection(coreConfig, options, liveness));
     sections.push(await continuationSection(coreConfig, options));
