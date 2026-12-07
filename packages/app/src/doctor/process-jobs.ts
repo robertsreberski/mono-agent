@@ -104,7 +104,7 @@ export async function processJobsSection(
     ...protectionDetail,
     `Owner-only local state: ${settings.stateDir}.`,
     `Running slots: ${String(settings.maxConcurrent)} global, ${String(settings.maxActivePerConversation)} per conversation (nested descendants exempt); ${String(settings.maxQueued)} global waiting slots, including conversation-limited work.`,
-    `Caps: runtime=${String(settings.maxRuntimeMs)}ms, queue-age=${String(settings.maxQueueAgeMs)}ms, output=${String(settings.maxOutputBytes)} bytes, chain-depth=${String(settings.maxChainDepth)}.`,
+    `Caps: runtime=${String(settings.maxRuntimeMs)}ms${settings.nativeSubagentRuntimeFromRequest ? " for Bash/Exec and PeerAgent; detached Agent/AgentManage use their requested turn budget plus settlement" : " for all jobs"}, queue-age=${String(settings.maxQueueAgeMs)}ms, output=${String(settings.maxOutputBytes)} bytes, chain-depth=${String(settings.maxChainDepth)}.`,
     `Runtime availability: Pi-native Exec/Bash and enabled persistent Agent/AgentManage; configured primary provider is ${displayText(config.runtime.model.provider)}.`,
   ];
   const inspection = await inspectProcessJobState(input.cwd, settings.stateDir);
