@@ -17,6 +17,8 @@
 - Let web console users collapse Activity while a turn is still running.
 - Fix tool-call image previews that stay blank when viewport updates arrive
   together.
+- Keep restart proposal cards settled when reopening a conversation, including
+  suggestions superseded by a restart made elsewhere.
 
 - Fix provider OAuth setup in `mono-agent init` and `mono-agent auth login`
   hanging after a successful browser login: the bundled login helper now exits

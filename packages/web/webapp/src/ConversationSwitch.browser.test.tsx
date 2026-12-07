@@ -14,7 +14,7 @@ import {
 import { createThreadPersistence } from "./thread-persistence";
 import { WebRuntimeProvider } from "./runtime";
 import { agent, bootstrap, thread, uploadLimits } from "./test/fixtures";
-import type { CronOverview, ThreadDetail, ThreadSummary, WebMessage } from "./types";
+import type { CronOverview, RestartOperation, RestartProposalPart, ThreadDetail, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
 
 vi.mock("./api", async (importOriginal) => ({
@@ -40,6 +40,8 @@ vi.mock("./api", async (importOriginal) => ({
     cronRun: vi.fn(),
     toolCallPart: vi.fn(),
     message: vi.fn(),
+    restartFromProposal: vi.fn(),
+    restartStatus: vi.fn(),
     threadIfChanged: vi.fn(),
     liveInput: vi.fn(),
     threadJob: vi.fn(),
@@ -655,6 +657,93 @@ describe("conversation switching through the real Chromium store and runtime", (
     )).toBe(false);
     await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width));
     consoleError.mockRestore();
+  });
+});
+
+describe("restart proposals in cached conversations", () => {
+  it.each([
+    { width: 1_280, height: 800, label: "desktop" },
+    { width: 390, height: 844, label: "mobile" },
+  ])("restores a used and a superseded proposal at $label size", async ({ width, height, label }) => {
+    await page.viewport(width, height);
+    const mobile = label === "mobile";
+    const summary = { ...alphaThread, messageCount: 2 };
+    const settled: RestartOperation = {
+      id: "fixture-restart", sourceId: "alpha", stage: "back_online", outcome: "success",
+      requestedAt: "2026-09-08T08:01:00Z", deadline: "2026-09-08T08:03:00Z",
+    };
+    const make = (id: string, text: string, restartable: RestartProposalPart["restartable"]): WebMessage => {
+      const message = detail(summary, text).messages[0]!;
+      return { ...message, id, parts: [...message.parts, { type: "restart_proposal", id, restartable }] };
+    };
+    let restarted = false;
+    const proposals = () => [
+      make("apply-change", "Apply a local configuration change.", restarted
+        ? { state: "used", operationId: settled.id } : { state: "available" }),
+      make("alternate-suggestion", "An earlier restart suggestion.", restarted
+        ? { state: "stale", reason: "The agent has restarted since this suggestion." } : { state: "available" }),
+    ];
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap(
+      [agent("alpha", { label: "Alpha" })], [summary, olderAlphaThread], summary.id,
+      { threadsSourceId: "alpha" },
+    ));
+    vi.mocked(api.thread).mockImplementation(async (id) => id === summary.id
+      ? { thread: summary, messages: proposals() } : detail(olderAlphaThread, "Other conversation"));
+    let warmReadGate: Promise<void> | undefined;
+    vi.mocked(api.message).mockImplementation(async (_threadId, id) => {
+      await warmReadGate;
+      return proposals().find((item) => item.id === id)!;
+    });
+    vi.mocked(api.restartFromProposal).mockImplementation(async () => {
+      restarted = true;
+      return settled;
+    });
+    vi.mocked(api.restartStatus).mockResolvedValue(settled);
+    const openConsole = () => render(<ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>);
+    const openThread = async (title: string) => {
+      const surface = await dashboard(mobile);
+      await userEvent.click(within(surface).getByRole("button", { name: `Open ${title}` }));
+    };
+    const assertSettled = async () => {
+      expect(await screen.findByText("Restarted — agent is back online.")).toBeVisible();
+      expect(await screen.findByText("The agent has restarted since this suggestion.")).toBeVisible();
+      for (const card of screen.getAllByRole("region", { name: "Agent restart" })) {
+        expect(within(card).queryByRole("button")).toBeNull();
+      }
+    };
+
+    const first = openConsole();
+    await enterConversation(summary.title, mobile);
+    const actions = await screen.findAllByRole("button", { name: "Restart Alpha" });
+    await userEvent.click(actions[0]!);
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm restart" }));
+    expect(await screen.findByText("Restarted — agent is back online.")).toBeVisible();
+    expect(api.restartFromProposal).toHaveBeenCalledExactlyOnceWith(summary.id, "apply-change", "apply-change");
+    await openThread(olderAlphaThread.title);
+    expect(await screen.findByText("Other conversation")).toBeVisible();
+    const priorThreadReads = vi.mocked(api.thread).mock.calls.length;
+    let releaseWarmReads!: () => void;
+    warmReadGate = new Promise((resolve) => { releaseWarmReads = resolve; });
+    await openThread(summary.title);
+    // The full transcript is held with its original availability and is not
+    // reread just because the user switches conversations.
+    expect(await screen.findByText("Apply a local configuration change.")).toBeVisible();
+    expect(screen.queryAllByRole("button", { name: "Restart Alpha" })).toHaveLength(0);
+    expect(screen.getAllByText("Checking restart status…")).toHaveLength(2);
+    await act(async () => releaseWarmReads());
+    await assertSettled();
+    expect(api.thread).toHaveBeenCalledTimes(priorThreadReads);
+    const shots = import.meta.env.VITE_RESTART_PROPOSAL_SHOTS;
+    if (shots) await page.screenshot({ path: `${shots}/restart-proposals-synthetic-${label}.png` });
+
+    first.unmount();
+    await persistence.clearAll();
+    window.history.replaceState(null, "", "/");
+    openConsole();
+    await expectEntrance(mobile);
+    await enterConversation(summary.title, mobile);
+    await assertSettled();
+    expect(api.restartFromProposal).toHaveBeenCalledTimes(1);
   });
 });
 

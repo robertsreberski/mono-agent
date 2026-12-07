@@ -1174,10 +1174,12 @@ binding and exact-origin checks. These small status DTOs show
 `requesting → restarting → back_online` and one terminal `success`, `failure`
 or `not_confirmed`, with a bounded reason. No adapter bearer, adapter operation
 id or raw generation is in the browser DTO. A used proposal carries only the
-**web** operation id so progress survives a reload. Active conversation counts
-are approximate warnings and never admission gates. The console does not add
-human login: its existing trusted-network/OS boundary and browser exact-origin
-checks still apply.
+**web** operation id so progress survives a reload. Before offering a restart
+from a reopened transcript, the card rechecks the exact stored proposal. A
+suggestion from an earlier process generation is shown as superseded, with no
+restart action. Active conversation counts are approximate warnings and never
+admission gates. The console does not add human login: its existing
+trusted-network/OS boundary and browser exact-origin checks still apply.
 
 ### Non-blocking quick replies
 

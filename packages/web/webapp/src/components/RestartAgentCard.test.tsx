@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "../api";
-import type { RestartOperation, RestartProposalPart } from "../types";
-import { RestartAgentCard } from "./RestartAgentCard";
+import type { RestartOperation, RestartProposalPart, WebMessage } from "../types";
+import { PersistedRestartProposalCard, RestartAgentCard } from "./RestartAgentCard";
 
 const startAt = "2026-09-23T10:00:00.000Z";
 const deadline = "2026-09-23T10:02:00.000Z";
@@ -64,16 +64,26 @@ describe("RestartAgentCard", () => {
     expect(screen.queryByRole("button", { name: /Confirm restart/u })).toBeNull();
   });
 
-  it.each(["stale", "offline", "unsupported", "in_progress"] as const)("disables %s cards with the server reason", (state) => {
+  it.each(["offline", "unsupported", "in_progress"] as const)("disables %s cards with the server reason", (state) => {
     render(<RestartAgentCard {...base} proposal={proposal(state)} />);
     expect(screen.getByRole("button", { name: "Restart Agent One" })).toBeDisabled();
     expect(screen.getByText(`${state} reason`)).toBeVisible();
   });
 
+  it("renders an unused proposal from a previous agent generation as superseded, with no restart controls", () => {
+    const stale = proposal("stale");
+    render(<RestartAgentCard {...base} proposal={{ ...stale, restartable: {
+      ...stale.restartable, reason: "The agent has restarted since this suggestion.",
+    } }} />);
+    expect(screen.getByText("The agent has restarted since this suggestion.")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByLabelText("Restart progress")).toBeNull();
+  });
+
   it("fails closed on a malformed used card without a pollable web id", () => {
     render(<RestartAgentCard {...base} proposal={proposal("used")} />);
-    expect(screen.getByRole("button", { name: "Restart Agent One" })).toBeDisabled();
-    expect(screen.getByText("Restart status is unavailable.")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("This proposal was used, but its restart status is unavailable.")).toBeVisible();
   });
 
   it("rehydrates a used card from the linked WEB id and polls after remount", async () => {
@@ -90,6 +100,29 @@ describe("RestartAgentCard", () => {
     await act(async () => { await Promise.resolve(); });
     expect(status).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Restarted — agent is back online.")).toBeVisible();
+  });
+
+  it("never reopens a used proposal when its exact operation is temporarily unavailable", async () => {
+    vi.useFakeTimers();
+    const status = vi.spyOn(api, "restartStatus").mockRejectedValueOnce(new ApiError("Not found", 404))
+      .mockResolvedValue(operation("back_online", "success"));
+    render(<RestartAgentCard {...base} proposal={proposal("used", "web-op")} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("Restart status is temporarily unavailable.")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(2_000); await Promise.resolve(); });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Restarted — agent is back online.")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("keeps Restart again available in settings and requires a fresh confirmation", () => {
+    const post = vi.spyOn(api, "requestAgentRestart");
+    render(<RestartAgentCard {...base} initialOperation={operation("back_online", "success")} allowRestartAgain />);
+    expect(screen.getByText("Restarted — agent is back online.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Restart Agent One again" }));
+    expect(screen.getByRole("button", { name: "Confirm restart" })).toBeVisible();
+    expect(post).not.toHaveBeenCalled();
   });
 
   it("recovers a lost settings POST from the server's freshly recorded operation", async () => {
@@ -157,5 +190,39 @@ describe("RestartAgentCard", () => {
     expect(screen.queryByText(/Restart not confirmed/u)).toBeNull();
     expect(screen.getByRole("button", { name: "Restart Agent One" })).toBeEnabled();
     expect(post).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("PersistedRestartProposalCard", () => {
+  const persistedMessage = (id: string, operationId: string): WebMessage => ({
+    id: "message-one", threadId: "thread-one", role: "assistant", status: "complete",
+    createdAt: startAt, updatedAt: startAt, attachments: [],
+    parts: [{ type: "restart_proposal", id, restartable: { state: "used", operationId } }],
+  });
+
+  it("fails closed when the cached card cannot be checked and retries the exact persisted part", async () => {
+    const read = vi.spyOn(api, "message").mockRejectedValueOnce(new TypeError("Offline"))
+      .mockResolvedValue(persistedMessage("part-one", "web-op"));
+    const status = vi.spyOn(api, "restartStatus").mockResolvedValue(operation("back_online", "success"));
+    const post = vi.spyOn(api, "restartFromProposal");
+    render(<PersistedRestartProposalCard {...base} proposal={proposal("available")} />);
+    expect(screen.getByText("Checking restart status…")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restart Agent One" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Check restart status" }));
+    expect(await screen.findByText("Restarted — agent is back online.")).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith("thread-one", "message-one", expect.any(AbortSignal));
+    expect(status).toHaveBeenCalledExactlyOnceWith("agent-one", "web-op", expect.any(AbortSignal));
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("never adopts a different proposal's latest operation from the same message", async () => {
+    vi.spyOn(api, "message").mockResolvedValue(persistedMessage("another-part", "other-op"));
+    const status = vi.spyOn(api, "restartStatus");
+    render(<PersistedRestartProposalCard {...base} proposal={proposal("available")} />);
+    expect(await screen.findByText("This restart proposal is unavailable.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Restart Agent One" })).toBeDisabled();
+    expect(status).not.toHaveBeenCalled();
   });
 });
