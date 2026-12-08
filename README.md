@@ -84,6 +84,8 @@ In a separate shell, run `mono-agent web run --loopback`. Leave it running and o
 
 Prefer a background console? Use `mono-agent web start`. On macOS, it can reuse an existing owned Tailscale route; `--share-tailnet` opts in to a new one. There is no application login. See [Setup security and managed runtime](./docs/reference/setup-security.md).
 
+A fresh console listens on `127.0.0.1`, so your phone won't reach it by default. To open it from a phone, start it with `--host <addr>` on a network you trust, or on macOS publish a Tailscale route with `mono-agent web start --share-tailnet`. Read the [console's security boundary](./docs/observability/web-console.md#security-boundary-trusted-network-no-login) first.
+
 ## Safety and privacy
 
 - **The web console has no application login.** Anyone who can reach it can operate your agents. The published 0.28.0 release and current source bind a fresh console to `127.0.0.1:5050`. Proxies or routes can still expose it. Read the [console's security boundary](./docs/observability/web-console.md#security-boundary-trusted-network-no-login) before widening access.
