@@ -3,7 +3,7 @@ import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabil
 import type { WebCapabilitySetupSnapshot } from "./types.js";
 import { normalizeBrowserCosts } from "../../src/cost-wire.js";
 import { parseProviderUsageSnapshot, parseProviderUsageHistory, parseUsageHistoryRange, type UsageHistoryRange } from "@mono-agent/contracts/provider-usage";
-import type { WebConsoleAppearance, WebConsoleIdentity, WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
+import type { PatchWebConsoleAppearance, WebConsoleIdentity, WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
 import type { TagSummary, TagColor, ProjectColor } from "./types";
 import type {
   ActiveThreads,
@@ -855,9 +855,9 @@ export const api = {
     },
   ),
 
-  saveConsoleAppearance: (input: WebConsoleAppearance, signal?: AbortSignal) => request<WebConsoleIdentity>(
+  saveConsoleAppearance: (input: PatchWebConsoleAppearance, signal?: AbortSignal) => request<WebConsoleIdentity>(
     "/api/v1/console/appearance", {
-      method: "PUT", body: JSON.stringify(input), headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
+      method: "PATCH", body: JSON.stringify(input), headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
       ...(signal === undefined ? {} : { signal }),
     }),
 

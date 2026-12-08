@@ -110,9 +110,9 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     const startServer = deps.startServer ?? defaultStartWebServer;
     const platform = deps.platform ?? process.platform;
     const intent = options.env[WEB_APPEARANCE_STARTUP_ENV];
-    const managed = options.env[MANAGED_WEB_WORKER_ENV] === "1"
-      || (intent === undefined && platform === "linux" && await inLinuxWebServiceCgroup(deps.readLinuxSelfCgroup));
-    const appearanceStartupMode = parseAppearanceStartup(intent, managed);
+    const managed = platform === "darwin" ? options.env[MANAGED_WEB_WORKER_ENV] === "1"
+      : platform === "linux" && await inLinuxWebServiceCgroup(deps.readLinuxSelfCgroup);
+    const appearanceStartupMode = await parseAppearanceStartup(intent, managed);
     const appearanceSeed = appearanceStartupMode === undefined && (theme === undefined || consoleName === undefined)
       ? await readForegroundAppearanceSeed(paths, deps).catch(() => undefined)
       : undefined;

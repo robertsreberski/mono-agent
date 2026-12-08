@@ -14,16 +14,16 @@ export function resolveWebConsoleName(value: unknown): string | undefined {
   if (typeof value !== "string") {
     throw new WebConsoleError("invalid_console_name", "Web console name must be a string.", 400);
   }
-  const name = value.trim();
-  if (name.length === 0) {
-    throw new WebConsoleError("invalid_console_name", "Web console name must not be empty.", 400);
-  }
-  if (/[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/u.test(name)) {
+  if (/[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/u.test(value)) {
     throw new WebConsoleError(
       "invalid_console_name",
       "Web console name must not contain control characters, line separators, or bidirectional overrides.",
       400,
     );
+  }
+  const name = value.trim();
+  if (name.length === 0) {
+    throw new WebConsoleError("invalid_console_name", "Web console name must not be empty.", 400);
   }
   if ([...name].length > WEB_CONSOLE_NAME_MAX_CHARACTERS) {
     throw new WebConsoleError(
@@ -71,6 +71,21 @@ export function parseConsoleAppearance(value: unknown): WebConsoleAppearance {
   return { theme: resolveWebTheme(theme), ...fields(resolveWebConsoleName(name), resolveWebMonogram(monogram)) };
 }
 
+/** Merge selected edits with the appearance live at the point of mutation. */
+export function applyConsoleAppearancePatch(saved: WebConsoleAppearance, value: unknown): WebConsoleAppearance {
+  const { theme, name, monogram, ...rest } = record(value);
+  if (Object.keys(rest).length !== 0) {
+    throw new WebConsoleError("invalid_appearance", "Supply only a theme, name, or monogram.", 400);
+  }
+  return {
+    theme: theme === undefined ? saved.theme : resolveWebTheme(theme),
+    ...fields(
+      name === undefined ? saved.name : name === null ? undefined : resolveWebConsoleName(name),
+      monogram === undefined ? saved.monogram : monogram === null ? undefined : resolveWebMonogram(monogram),
+    ),
+  };
+}
+
 function fields(name?: string, monogram?: string) {
   return { ...(name === undefined ? {} : { name }), ...(monogram === undefined ? {} : { monogram }) };
 }
@@ -89,6 +104,21 @@ export type WebConsoleStartupMode = "seed" | {
   readonly replaceTheme: boolean;
   readonly replaceName: boolean;
 };
+
+function isAppearanceRequestId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
+}
+
+/** Decode a one-shot intent carried by an already identified managed worker. */
+export function parseManagedWebAppearanceStartup(raw: string): Exclude<WebConsoleStartupMode, "seed"> {
+  try {
+    const { requestId, previousRequestId, replaceTheme, replaceName } = record(JSON.parse(raw));
+    if (isAppearanceRequestId(requestId) && (previousRequestId === null || isAppearanceRequestId(previousRequestId))
+      && requestId !== previousRequestId && typeof replaceTheme === "boolean" && typeof replaceName === "boolean"
+      && (replaceTheme || replaceName)) return { requestId, previousRequestId, replaceTheme, replaceName };
+  } catch { /* Do not include an env value or parser diagnostic. */ }
+  throw new Error("Invalid managed console appearance startup request.");
+}
 
 export function selectStartupAppearance(
   stored: StoredWebConsoleAppearance | undefined,
@@ -122,7 +152,7 @@ export function readAppearanceSetting(database: DatabaseSync, onInvalid?: () => 
   if (row === undefined) return undefined;
   try {
     const { appearance, requestId } = record(JSON.parse(String(row.value)));
-    if (requestId !== null && (typeof requestId !== "string" || requestId.length !== 36)) throw new TypeError();
+    if (requestId !== null && !isAppearanceRequestId(requestId)) throw new TypeError();
     return { appearance: parseConsoleAppearance(appearance), requestId };
   } catch {
     // A downgraded or damaged settings row is never allowed to prevent the

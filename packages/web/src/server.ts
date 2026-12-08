@@ -1,4 +1,4 @@
-import { parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
+import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
 import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
 import { registerCredentialRoutes } from "./credential-routes.js";
 import { registerCapabilityActionRoutes } from "./capability-action-routes.js";
@@ -383,9 +383,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   app.get("/api/v1/console/appearance", (_req, res) => {
     res.json(consoleIdentity());
   });
-  app.put("/api/v1/console/appearance", (req, res) => {
-    exactRequestOrigin(req);
-    const appearance = parseConsoleAppearance(req.body);
+  const saveConsoleAppearance = (appearance: WebConsoleAppearance): WebConsoleIdentity => {
     const nextVersion = consoleIconVersion(appearance);
     if (nextVersion !== iconVersion) {
       const next = { ...stored, appearance };
@@ -393,7 +391,15 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       stored = next;
       iconVersion = nextVersion;
     }
-    res.json(consoleIdentity());
+    return consoleIdentity();
+  };
+  app.put("/api/v1/console/appearance", (req, res) => {
+    exactRequestOrigin(req);
+    res.json(saveConsoleAppearance(parseConsoleAppearance(req.body)));
+  });
+  app.patch("/api/v1/console/appearance", (req, res) => {
+    exactRequestOrigin(req);
+    res.json(saveConsoleAppearance(applyConsoleAppearancePatch(stored.appearance, req.body)));
   });
 
   if (webManifest !== undefined) {

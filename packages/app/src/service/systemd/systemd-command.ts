@@ -33,6 +33,7 @@ import {
   DEFAULT_WEB_PORT,
   DEFAULT_WEB_THEME,
   decodeManagedWebDefinition,
+  managedWebEnvironmentValue,
   LEGACY_DEFAULT_WEB_HOST,
 } from "../web/web-service-definition.js";
 
@@ -280,7 +281,7 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
     }
     if (action !== "start" && action !== "restart") throw new Error(`Unsupported systemd web action: ${action}`);
     const environment = operationalEnvironment(options.env);
-    const previousAllowed = installed?.argv.find((arg) => arg.startsWith("MONO_AGENT_WEB_ALLOWED_HOSTS="))?.slice("MONO_AGENT_WEB_ALLOWED_HOSTS=".length);
+    const previousAllowed = managedWebEnvironmentValue(installed?.argv ?? [], "MONO_AGENT_WEB_ALLOWED_HOSTS");
     const allowed = options.env.MONO_AGENT_WEB_ALLOWED_HOSTS ?? previousAllowed;
     if (allowed !== undefined) environment.MONO_AGENT_WEB_ALLOWED_HOSTS = allowed;
     await withSystemdLock(identity, deps, async () => {
@@ -292,8 +293,8 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
       if (!ownedServiceMayAnswer && await ready()) throw new Error("A web console already answers at this address. Stop its existing supervisor before installing this service.");
       if (action === "start" && service.activeState === "active") {
         // Keep an idempotent start byte-for-byte identical, including on legacy units.
-        const existingIntent = installed?.argv.find((arg) => arg.startsWith(`${WEB_APPEARANCE_STARTUP_ENV}=`));
-        if (existingIntent !== undefined) environment[WEB_APPEARANCE_STARTUP_ENV] = existingIntent.slice(WEB_APPEARANCE_STARTUP_ENV.length + 1);
+        const existingIntent = managedWebEnvironmentValue(installed?.argv ?? [], WEB_APPEARANCE_STARTUP_ENV);
+        if (existingIntent !== undefined) environment[WEB_APPEARANCE_STARTUP_ENV] = existingIntent;
       } else {
         environment[WEB_APPEARANCE_STARTUP_ENV] = await managedAppearanceStartup(stateDir, options);
       }

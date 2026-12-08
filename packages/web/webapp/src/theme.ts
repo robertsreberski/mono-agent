@@ -29,9 +29,13 @@ export function applyConsolePresentation(identity: ConsoleIdentity): () => void 
   const metas = THEME_COLOR_MEDIA.map((media) =>
     document.head.querySelector<HTMLMetaElement>(`meta[name="theme-color"][media="${media}"]`));
   const previousMetaColors = metas.map((meta) => meta?.getAttribute("content"));
+  const previousIcons: { link: HTMLLinkElement; href: string | null }[] = [];
   if (identity.iconVersion !== undefined) {
     for (const [rel, file] of [["icon", "favicon.ico"], ["apple-touch-icon", "apple-touch-icon.png"]]) {
-      document.head.querySelector(`link[rel="${rel}"]`)?.setAttribute("href", `/${file}?v=${encodeURIComponent(identity.iconVersion)}`);
+      const link = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (link === null) continue;
+      previousIcons.push({ link, href: link.getAttribute("href") });
+      link.setAttribute("href", `/${file}?v=${encodeURIComponent(identity.iconVersion)}`);
     }
   }
 
@@ -44,6 +48,10 @@ export function applyConsolePresentation(identity: ConsoleIdentity): () => void 
     if (previousTheme === undefined) delete root.dataset.consoleTheme;
     else root.dataset.consoleTheme = previousTheme;
     document.title = previousTitle;
+    for (const { link, href } of previousIcons) {
+      if (href === null) link.removeAttribute("href");
+      else link.setAttribute("href", href);
+    }
     metas.forEach((meta, index) => {
       const previous = previousMetaColors[index];
       if (previous === null || previous === undefined) meta?.removeAttribute("content");

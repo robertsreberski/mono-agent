@@ -2,6 +2,14 @@
   "version": 1,
   "fixtures": [
     {
+      "name": "console-appearance-patch",
+      "type": "ApiPatchConsoleAppearance",
+      "value": {
+        "name": null,
+        "monogram": "G"
+      }
+    },
+    {
       "name": "console-appearance-input",
       "type": "ApiConsoleAppearance",
       "value": {
@@ -2409,10 +2417,9 @@
         "id": "event-12",
         "version": 1,
         "type": "console.appearance.changed",
-        "at": "2030-01-02T12:00:00.000Z",
-        "threadId": "thread-example"
+        "at": "2030-01-02T12:00:00.000Z"
       },
-      "frame": "id: event-12\nevent: console.appearance.changed\ndata: {\"id\":\"event-12\",\"version\":1,\"type\":\"console.appearance.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"threadId\":\"thread-example\"}\n\n"
+      "frame": "id: event-12\nevent: console.appearance.changed\ndata: {\"id\":\"event-12\",\"version\":1,\"type\":\"console.appearance.changed\",\"at\":\"2030-01-02T12:00:00.000Z\"}\n\n"
     },
     {
       "name": "event-agent-pin",

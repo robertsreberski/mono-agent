@@ -203,6 +203,18 @@ describe("Linux web command composition", () => {
     expect(mocks.health).not.toHaveBeenCalled();
   });
 
+  it.each([WEB_APPEARANCE_STARTUP_ENV, "MONO_AGENT_WEB_ALLOWED_HOSTS"])("does not treat a console name as a %s assignment", async (key) => {
+    const name = `${key}=Garden`;
+    const installed = managedWebArgv("web", "run", "--host", "127.0.0.1", "--port", "5050", "--theme", "plum", "--name", name);
+    mocks.health.mockResolvedValue(true);
+
+    mocks.read.mockResolvedValue({ argv: installed });
+    expect(await runSystemdWebCommand({ positionals: ["start"], env: {} }, output())).toBe(0);
+    const replacement = mocks.start.mock.calls[0]![0].argv as string[];
+    expect(replacement.filter((arg) => arg === name)).toEqual([name]);
+    expect(replacement.at(-1)).toBe(name);
+  });
+
   it("preserves installed endpoint, theme, and allowed hosts on restart", async () => {
     mocks.read.mockResolvedValue({
       argv: [
@@ -246,7 +258,7 @@ describe("Linux web command composition", () => {
     const argv = mocks.start.mock.calls[0]![0].argv as string[];
     expect(argv).not.toContain("--name");
     const request = argv.find((arg) => arg.startsWith(`${WEB_APPEARANCE_STARTUP_ENV}=`));
-    expect(parseAppearanceStartup(request?.slice(WEB_APPEARANCE_STARTUP_ENV.length + 1), false)).toMatchObject({
+    expect(await parseAppearanceStartup(request?.slice(WEB_APPEARANCE_STARTUP_ENV.length + 1), true)).toMatchObject({
       requestId: expect.any(String), replaceName: true, replaceTheme: false,
     });
   });

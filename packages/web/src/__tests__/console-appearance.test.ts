@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CONSOLE_APPEARANCE_KEY, inspectWebConsoleAppearance } from "../console-appearance.js";
+import { CONSOLE_APPEARANCE_KEY, inspectWebConsoleAppearance, parseManagedWebAppearanceStartup } from "../console-appearance.js";
 import { CONSOLE_GLYPHS, loadConsoleIconGlyphs } from "../console-icon-glyphs.js";
 import { ICON_TYPES } from "../console-icons.js";
 import { startWebServer, type StartWebServerOptions, type WebServerHandle } from "../server.js";
@@ -96,7 +96,11 @@ describe("console appearance", () => {
     expect(await inspectWebConsoleAppearance({ stateDir })).toBeUndefined();
   });
 
-  it("warns and repairs malformed or future appearance settings without refusing startup", async () => {
+  it.each([
+    ["unknown theme", { theme: "future-theme", name: "Garden" }, null],
+    ["unknown field", { theme: "plum", name: "Garden", future: true }, null],
+    ["invalid receipt", { theme: "plum", name: "Garden" }, "z".repeat(36)],
+  ] as const)("warns and repairs %s settings without refusing startup", async (_case, appearance, requestId) => {
     const original = await start({ theme: "plum", name: "Garden" });
     const { stateDir } = original;
     await original.stop();
@@ -113,7 +117,10 @@ describe("console appearance", () => {
     expect(warn.mock.calls[0]?.[0]).toContain("Saved console appearance is invalid");
     await seeded.stop();
 
-    corrupt(JSON.stringify({ appearance: { theme: "future-theme", name: "Garden", future: true }, requestId: null }));
+    corrupt(JSON.stringify({ appearance, requestId }));
+    if (requestId !== null) expect(() => parseManagedWebAppearanceStartup(JSON.stringify({
+      requestId: randomUUID(), previousRequestId: requestId, replaceTheme: true, replaceName: false,
+    }))).toThrow("Invalid managed console appearance startup request");
     // This is the predecessor that web restart reads when publishing its
     // explicit request. An unknown theme is not a storage access failure.
     const prior = await inspectWebConsoleAppearance({ stateDir });
@@ -129,6 +136,7 @@ describe("console appearance", () => {
     const handle = await start({ name: "Garden" });
     for (const body of [null, [], {}, { theme: "mint" }, { theme: "plum", name: " " },
       { theme: "plum", name: "x".repeat(81) }, { theme: "plum", name: "a\u202eb" },
+      { theme: "plum", name: "\tGarden" }, { theme: "plum", name: "Garden\n" }, { theme: "plum", name: "Garden\u2028" },
       { theme: "plum", monogram: "ABC" }, { theme: "plum", monogram: "×" },
       { theme: "plum", monogram: "ß" }, { theme: "plum", monogram: 42 }, { theme: "plum", extra: true }]) {
       expect((await save(handle, body)).status).toBe(400);
@@ -147,6 +155,24 @@ describe("console appearance", () => {
     });
     expect(await untrustedHost).toBe(421);
     expect(await getAppearance(handle)).toMatchObject({ appearance: { theme: "evergreen", name: "Garden" } });
+  });
+
+  it("atomically preserves another tab’s edits when patching, and validates before writing", async () => {
+    const handle = await start({ name: "Garden" });
+    const patch = (body: unknown, origin = new URL(handle.url).origin) => fetch(appearanceUrl(handle), {
+      method: "PATCH", body: JSON.stringify(body), headers: { "content-type": "application/json", origin },
+    });
+    expect((await patch({ name: "Kiln", monogram: "k2" })).status).toBe(200);
+    expect(await (await patch({ theme: "terracotta" })).json()).toMatchObject({
+      appearance: { name: "Kiln", theme: "terracotta", monogram: "K2" },
+    });
+    expect((await patch({ name: null, theme: "mint" })).status).toBe(400);
+    expect((await patch({ unexpected: true })).status).toBe(400);
+    expect((await patch({ name: null }, "https://fictional.example")).status).toBe(403);
+    expect(await getAppearance(handle)).toMatchObject({ appearance: { name: "Kiln", theme: "terracotta", monogram: "K2" } });
+    const cleared = await patch({ name: null, monogram: null });
+    expect(await cleared.json()).toMatchObject({ displayName: hostname(), appearance: { theme: "terracotta" } });
+    expect(await getAppearance(handle)).toHaveProperty("appearance", { theme: "terracotta" });
   });
 
   it("updates the install manifest and every theme icon, revalidating changed and unchanged renders", async () => {

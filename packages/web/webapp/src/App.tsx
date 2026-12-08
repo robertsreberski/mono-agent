@@ -779,11 +779,11 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [actionError, clearActionError, notice]);
 
-  const consoleIdentity = bootstrap?.console;
+  const { hostName, displayName, theme, iconVersion } = bootstrap?.console ?? {};
   useEffect(() => {
-    if (consoleIdentity === undefined) return;
-    return applyConsolePresentation(consoleIdentity);
-  }, [consoleIdentity]);
+    if (hostName === undefined || displayName === undefined || theme === undefined) return;
+    return applyConsolePresentation({ hostName, displayName, theme, iconVersion });
+  }, [hostName, displayName, theme, iconVersion]);
 
   /**
    * Whether the ordinary shell is what is on screen.

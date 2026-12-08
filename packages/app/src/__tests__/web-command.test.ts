@@ -1,7 +1,8 @@
 import { readServiceRecord } from "../service/web/record.js";
 import type { ManagedBackgroundRuntimeInput } from "../service/managed-runtime/types.js";
-import { createHash } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { WebConsoleStartupMode } from "@mono-agent/web";
+import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -299,12 +300,13 @@ describe("runWebCommand", () => {
     const { startWebServer } = await import("@mono-agent/web");
     const options = { positionals: ["run"], host: "127.0.0.1", port: 5051, theme: "plum", name: "Garden",
       env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir } } as const;
-    async function launch(cgroup: string, mode: "seed" | undefined, whileRunning: (url: string) => Promise<void>) {
+    async function launch(cgroup: string, mode: WebConsoleStartupMode | undefined, whileRunning: (url: string) => Promise<void>, intent?: string) {
       let url = "";
-      expect(await runWebCommand(options, {
+      expect(await runWebCommand({ ...options, env: { ...options.env,
+        ...(intent === undefined ? {} : { MONO_AGENT_WEB_APPEARANCE_STARTUP: intent }) } }, {
         platform: "linux", homeDir: home, readLinuxSelfCgroup: async () => cgroup,
         startServer: async (worker) => {
-          expect(worker.appearanceStartupMode).toBe(mode);
+          expect(worker.appearanceStartupMode).toEqual(mode);
           const server = await startWebServer({ ...worker, port: 0, staticDir: home, discoverImpl: async () => [],
             discoveryIntervalMs: 0, purgeIntervalMs: 0 });
           url = server.url;
@@ -326,12 +328,18 @@ describe("runWebCommand", () => {
         appearance: { theme: "ocean", name: "Studio", monogram: "S" },
       });
     });
+    const managedIntent = { requestId: randomUUID(), previousRequestId: null, replaceTheme: false, replaceName: true };
+    await launch("0::/user.slice/user-501.slice/user@501.service/app.slice/mono-agent-web.service\n", managedIntent, async (url) => {
+      expect(await (await fetch(new URL(appearance, url))).json()).toMatchObject({
+        appearance: { theme: "ocean", name: "Garden", monogram: "S" },
+      });
+    }, JSON.stringify(managedIntent));
     // Identical argv in a shell must still be a deliberate foreground override.
     await launch("0::/user.slice/user-501.slice/session-3.scope\n", undefined, async (url) => {
       expect(await (await fetch(new URL(appearance, url))).json()).toMatchObject({
         appearance: { theme: "plum", name: "Garden", monogram: "S" },
       });
-    });
+    }, "seed");
   });
 
   it("keeps Linux foreground startup independent of unreadable legacy unit files", async () => {
@@ -339,13 +347,20 @@ describe("runWebCommand", () => {
     const registryDir = join(home, "registry");
     await mkdir(registryDir, { mode: 0o700 });
     const systemd = await import("../service/systemd/systemd.js");
+    const configDir = join(home, "config");
+    const unitPath = systemd.systemdUnitPath(systemd.SYSTEMD_WEB_IDENTITY, { configDir });
+    await mkdir(join(configDir, "systemd", "user"), { recursive: true, mode: 0o700 });
+    const foreign = join(home, "foreign.service");
+    await writeFile(foreign, "[Service]\nExecStart=/bin/false\n", { mode: 0o600 });
+    await symlink(foreign, unitPath);
+    await expect(systemd.readSystemdDefinition(systemd.SYSTEMD_WEB_IDENTITY, { configDir })).rejects.toThrow("Refusing unsafe service file");
     const inspect = vi.spyOn(systemd, "readSystemdDefinition");
     const { startWebServer } = await import("@mono-agent/web");
     const startServer = vi.fn(async (worker: Parameters<NonNullable<RunWebCommandDeps["startServer"]>>[0]) =>
       await startWebServer({ ...worker, port: 0, staticDir: home, discoverImpl: async () => [], discoveryIntervalMs: 0, purgeIntervalMs: 0 }));
     const run = () => runWebCommand({ positionals: ["run"], loopback: true, env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir } }, {
       platform: "linux", homeDir: home, prepareState, startServer,
-      systemd: { configDir: "relative-unit-config" }, readLinuxSelfCgroup: async () => "0::/session-3.scope",
+      systemd: { configDir }, readLinuxSelfCgroup: async () => "0::/session-3.scope",
       waitForShutdown: async () => undefined, stdout: { write: () => undefined },
     });
     // Ensure the real web state is structurally prepared, not just its parent.
@@ -500,6 +515,8 @@ describe("runWebCommand", () => {
     for (const [name, expected] of [
       ["   ", "must not be empty"],
       ["bad\u0007name", "control characters"],
+      ["\tGarden", "control characters"],
+      ["Garden\u2028", "line separators"],
       ["bad\u2028name", "line separators"],
       ["bad\u202ename", "bidirectional overrides"],
       ["x".repeat(81), "at most 80 characters"],
@@ -1604,10 +1621,11 @@ describe("runWebCommand", () => {
       await server.stop();
       const database = new DatabaseSync(join(paths.stateDir, "state.sqlite"));
       try {
-        database.prepare("UPDATE settings SET value = ? WHERE key = 'console_appearance_v1'").run("invalid appearance");
+        database.prepare("UPDATE settings SET value = ? WHERE key = 'console_appearance_v1'")
+          .run(JSON.stringify({ appearance: { theme: "ocean" }, requestId: "z".repeat(36) }));
       } finally { database.close(); }
       const repairIntent = await managedAppearanceStartup(paths.stateDir, { theme: "terracotta" });
-      expect(parseAppearanceStartup(repairIntent, true)).toMatchObject({ previousRequestId: null, replaceTheme: true });
+      expect(await parseAppearanceStartup(repairIntent, true)).toMatchObject({ previousRequestId: null, replaceTheme: true });
       stdout = "";
       expect(await runWebCommand({ positionals: ["status"], env: {}, json: true }, {
         platform: "darwin", homeDir: home, getuid: () => 501,

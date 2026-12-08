@@ -54,8 +54,14 @@ try {
   assert.equal(await nameInput.inputValue(), "Garden");
   assert.equal(await desktop.getByRole("radio", { name: "Evergreen" }).isChecked(), true);
   await nameInput.fill("Harbor");
-  await desktop.getByRole("radio", { name: "Ocean" }).check();
-  await monogram.fill("h7");
+  // Save from the other tab while the name draft is open. Untouched fields
+  // must update immediately and be preserved when the local name is saved.
+  await mobile.getByRole("radio", { name: "Ocean" }).check();
+  await mobile.locator("#console-monogram").fill("h7");
+  await mobile.getByRole("button", { name: "Save appearance" }).click();
+  await title(desktop, "Garden", "ocean");
+  assert.equal(await nameInput.inputValue(), "Harbor");
+  assert.equal(await monogram.inputValue(), "H7");
   await saveButton.click();
   await desktop.getByRole("status").filter({ hasText: "Appearance saved." }).waitFor();
   await title(desktop, "Harbor", "ocean");
@@ -72,10 +78,19 @@ try {
   await mobile.getByRole("heading", { name: "Appearance", exact: true }).waitFor({ state: "hidden" });
   assert.equal(new URL(mobile.url()).searchParams.has("settings"), false);
 
-  const sw = await (await get("sw.js")).text();
-  for (const file of ["manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico"]) {
-    assert.equal(sw.includes(`url:"${file}"`), false, `${file} must not be precached`);
-  }
+  const assertNoDynamicPrecache = (source) => {
+    // Workbox can emit shorthand JS, or quoted JSON keys. Resolve both with
+    // URL semantics so relative, absolute and versioned forms are checked.
+    const precached = new Set([...source.matchAll(/(?:\burl|"url"|'url')\s*:\s*["']([^"']+)["']/gu)]
+      .map(([, url]) => new URL(url, server.url).pathname));
+    assert.ok(precached.has("/index.html"), "Failed to locate Workbox precache entries");
+    for (const file of ["manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico", "console-icon-preview.png"]) {
+      assert.equal(precached.has(`/${file}`), false, `${file} must not be precached`);
+    }
+  };
+  assert.throws(() => assertNoDynamicPrecache('[{url:"index.html"},{"url":"./manifest.webmanifest?v=test"}]'), /manifest\.webmanifest must not be precached/u);
+  assert.throws(() => assertNoDynamicPrecache('[{"url":"index.html"},{url:"/icon.svg?v=test"}]'), /icon\.svg must not be precached/u);
+  assertNoDynamicPrecache(await (await get("sw.js")).text());
   const icon = await browser.newPage({ viewport: { width: 600, height: 600 } });
   const seen = new Set();
   for (const [theme, name, mark] of [["ocean", "Harbor", "H7"], ["terracotta", "Kiln", "K2"]]) {

@@ -10,6 +10,7 @@ export interface WebApiDtos {
   readonly ApiHealth: { readonly status: "ok"; readonly version: 1; readonly push: "ok" | "degraded" };
   readonly ApiConsoleIdentity: W.WebConsoleIdentity;
   readonly ApiConsoleAppearance: W.WebConsoleAppearance;
+  readonly ApiPatchConsoleAppearance: W.PatchWebConsoleAppearance;
   readonly ApiBootstrap: W.WebBootstrap;
   readonly ApiBootstrapQuery: W.WebBootstrapScope;
   readonly ApiAgent: { readonly agent: W.WebAgentSummary };

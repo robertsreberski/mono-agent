@@ -1,4 +1,4 @@
-import type { WebConsoleAppearance } from "../../src/contracts.js";
+import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
 /** Immutable destination/settings for an admitted attachment send, not UI selection. */
 export interface AttachmentSubmissionSnapshot {
@@ -194,7 +194,7 @@ export interface ActiveThreadsState {
 }
 
 interface ConsoleStoreValue {
-  readonly saveConsoleAppearance: (input: WebConsoleAppearance) => Promise<void>;
+  readonly saveConsoleAppearance: (input: PatchWebConsoleAppearance) => Promise<void>;
   readonly bootstrap: Bootstrap | null;
   readonly agents: readonly AgentSummary[];
   readonly visibleAgents: readonly AgentSummary[];
@@ -7432,7 +7432,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     };
   }, [context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
 
-  const saveConsoleAppearance = useCallback(async (input: WebConsoleAppearance) => {
+  const saveConsoleAppearance = useCallback(async (input: PatchWebConsoleAppearance) => {
     const identity = await boundedRequest((signal) => api.saveConsoleAppearance(input, signal), THREAD_READ_TIMEOUT_MS);
     setBootstrap((current) => current === null ? current : { ...current, console: identity });
     // Even if disconnected, re-read after admission (and after any older

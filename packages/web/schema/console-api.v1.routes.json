@@ -242,6 +242,17 @@
       "originPolicy": "exact"
     },
     {
+      "method": "PATCH",
+      "path": "/api/v1/console/appearance",
+      "requestType": "ApiPatchConsoleAppearance",
+      "responseType": "ApiConsoleIdentity",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/host/update",
       "requestType": "NoBody",

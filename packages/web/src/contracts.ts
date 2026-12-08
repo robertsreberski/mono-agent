@@ -1123,6 +1123,13 @@ export interface WebConsoleAppearance {
   readonly monogram?: string;
 }
 
+/** Update only supplied fields. Null clears the name or monogram. */
+export interface PatchWebConsoleAppearance {
+  readonly name?: string | null;
+  readonly theme?: WebTheme;
+  readonly monogram?: string | null;
+}
+
 export interface WebConsoleIdentity {
   /** Build of the running console server, not its service worker. */
   readonly build?: BuildIdentity;

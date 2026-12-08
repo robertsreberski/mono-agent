@@ -97,6 +97,7 @@ function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebAp
 }
 
 export const FIXTURES = [
+  fixture("console-appearance-patch", "ApiPatchConsoleAppearance", { name: null, monogram: "G" }),
   fixture("console-appearance-input", "ApiConsoleAppearance", { name: "Garden", theme: "ocean", monogram: "G" }),
   fixture("console-appearance-read", "ApiConsoleIdentity", { hostName: "fictional", displayName: "Garden", theme: "ocean",
     iconVersion: "0123456789abcdef", appearance: { name: "Garden", theme: "ocean", monogram: "G" } }),
@@ -170,7 +171,7 @@ export const FIXTURES = [
   fixture("cron-overview", "ApiCronOverview", { generatedAt: at, actionsEnabled: true, jobs: [{ jobId: "cron-example", conversationId: "cron-conversation-example", threadId: "cron-thread-example",
     expression: "0 9 * * 1", timezone: "UTC", configured: true, declaredEnabled: true, effectiveEnabled: true, health: "healthy" }] }),
   ...Object.entries(payloads).map(([type, payload], index) => ({ name: `event-${type}`, type: "ApiEvent" as const,
-    value: { id: `event-${index}`, version: 1, type, at, ...(type === "ready" || type === "agents.changed" ? {} : { threadId: thread.id }),
+    value: { id: `event-${index}`, version: 1, type, at, ...(type === "ready" || type === "agents.changed" || type === "console.appearance.changed" ? {} : { threadId: thread.id }),
       ...(payload === undefined ? {} : { payload }) } })),
   fixture("event-agent-pin", "ApiEvent", { id: "event-pin", version: 1, type: "agents.changed", at, payload: { sourceId: thread.sourceId, pinned: true } }),
   fixture("event-tag-removed", "ApiEvent", { id: "event-tag-remove", version: 1, type: "tags.changed", at, payload: { tagId: tag.id, removed: true } }),

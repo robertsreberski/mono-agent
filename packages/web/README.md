@@ -579,13 +579,16 @@ any republish step. Explicit `--theme` and `--name` on `start`, `restart`, or `r
 override only those choices; omitted flags preserve settings. An explicit
 change remains applied if the worker saves it before a restart is rolled back.
 Use `--name -` to restore the hostname. `web status` reports
-the saved theme and name. The existing `web reset --all --yes` clears saved
+the effective theme and name, using service options or defaults when no
+saved appearance exists. The existing `web reset --all --yes` clears saved
 appearance with the other web settings; the next launch uses its configured
 CLI defaults or legacy service options for its initial appearance.
 
 `GET /api/v1/console/appearance` returns the console identity and current
 appearance. `PUT` replaces appearance (requires the theme and exact origin;
-omit name and monogram to clear them). Bootstrap and SSE keep clients in sync.
+omit name and monogram to clear them). `PATCH` changes only supplied fields
+(use `null` to clear the name or monogram), so settings edits in different tabs
+can coexist. Bootstrap and SSE keep clients in sync.
 
 Install this package directly only when embedding the server in another host:
 
@@ -1530,6 +1533,7 @@ OperatorInfo
 OperatorTurnInput
 OperatorTurnResult
 PatchWebAgentInput
+PatchWebConsoleAppearance
 PatchWebProjectInput
 PatchWebTagInput
 PatchWebThreadInput
@@ -1660,6 +1664,7 @@ inspectWebConsoleAppearance
 isTrustedOperatorBaseUrl
 markWebExternalConversationGone
 operatorBaseUrlFromMetadata
+parseManagedWebAppearanceStartup
 prepareWebState
 prepareWebStatePaths
 resetWebState

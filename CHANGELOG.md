@@ -14,9 +14,6 @@
 - Show providers that are declared and enabled in `providers`, and providers
   used by enabled subagent routes, in Agent settings and subscription usage,
   without adding them to the runtime fallback chain.
-- Let operators change the web console’s name, theme, and home-screen icon
-  from Settings without restarting the service. Add an optional icon monogram.
-  Existing managed services, including Linux units, need no reconfiguration.
 - Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs
@@ -59,6 +56,10 @@
 - Show Anthropic's own prompt for copy-code login instead of the browser
   callback wording, and label routes verified in an earlier readiness attempt
   as "already verified".
+- Let operators change the web console’s name, theme, and home-screen icon
+  from Settings without restarting the service. Add an optional icon monogram.
+  Reinstall the PWA to refresh an icon already on the home screen. Existing
+  managed services, including Linux units, need no reconfiguration.
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 
