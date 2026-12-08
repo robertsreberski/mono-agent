@@ -479,6 +479,7 @@ renamedToolMessage
 renamedToolName
 resolveConfiguredProviders
 resolveJsonMonoAgentConfig
+subagentProviderRoutes
 writeMonoAgentConfigJson
 ```
 

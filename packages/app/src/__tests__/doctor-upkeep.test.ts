@@ -38,5 +38,8 @@ it("ignores disabled extraction overrides and requires no extra credentials", as
   expect((await credentialsSection(config, env)).status).toBe("ok");
   expect((await collectUsedProviderReferences(config, [], input)).some(a => a.usage.kind === "continuity_upkeep")).toBe(false);
   const snapshot = await providerAuthStatusSnapshot({ config, env, drivers: [], input, observations: createProviderAuthObservationTracker() });
-  expect(snapshot.providers.some(p => p.providerId === "extractor")).toBe(false); expect(fetch).not.toHaveBeenCalled();
+  // Its provider declaration is still selectable; it is not an upkeep route
+  // and its missing credential does not affect doctor readiness.
+  expect(snapshot.providers.find(p => p.providerId === "extractor")).toMatchObject({ state: "missing", usages: [] });
+  expect(fetch).not.toHaveBeenCalled();
 });

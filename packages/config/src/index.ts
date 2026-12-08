@@ -32,7 +32,7 @@ export { modelReferenceFromConfigJson } from "./json-types.js";
 export { assertNoRetiredMonoAgentConfig, hasRetiredPiSessionsRoot } from "./retired-fields.js";
 export { MonoAgentConfigError } from "./errors.js";
 
-export { resolveConfiguredProviders } from "./parse/providers.js";
+export { resolveConfiguredProviders, subagentProviderRoutes } from "./parse/providers.js";
 
 export { MAX_AGENT_NAME_LENGTH } from "./parse/agent.js";
 
