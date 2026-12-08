@@ -1,0 +1,20 @@
+# macOS managed worker launcher
+
+`launcher` is the unsigned universal input for the per-service app bundles. It
+supports arm64 and x86_64 with a macOS 13 deployment target. End users do not
+build it: the managed runtime ships these bytes and macOS signs each staged
+bundle using `/usr/bin/codesign` with hardened runtime enabled.
+
+Rebuild with Xcode 27.2 (build 27B52, macOS 27.2 SDK):
+
+```bash
+/bin/bash packages/app/resources/macos-launcher/build.sh ./launcher.rebuilt
+cmp packages/app/resources/macos-launcher/launcher ./launcher.rebuilt
+```
+
+The linker generates content-based UUIDs and omits the linker signature. CI selects
+this Xcode build, checks both slices, and compares the distributable input byte
+for byte. The installed signature instead binds each bundle's own metadata and
+resources. Do not copy new launcher bytes into an existing bundle: that changes
+its ad-hoc code identity. Changes to the native argument or binding contract
+must account for the installed launcher ABI before rollout.

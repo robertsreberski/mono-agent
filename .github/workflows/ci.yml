@@ -26,6 +26,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos-launcher:
+    name: Rebuild macOS worker launcher
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check launcher slices, executable mode, digest and reproducibility
+        run: |
+          set -euo pipefail
+          resources=packages/app/resources/macos-launcher
+          rebuilt="$RUNNER_TEMP/mono-agent-launcher"
+          /bin/bash "$resources/build.sh" "$rebuilt"
+          test -x "$resources/launcher"
+          test "$(/usr/bin/xcrun lipo -archs "$rebuilt")" = "x86_64 arm64"
+          cmp "$resources/launcher" "$rebuilt"
+          test "$(/usr/bin/shasum -a 256 "$rebuilt" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$resources/SHA256")"
+
   verify:
     name: Verify (${{ matrix.suite }})
     # Separate the long-running script/continuity proofs and app suite from
