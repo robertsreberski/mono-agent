@@ -115,11 +115,6 @@ async function stopObservingDurableSettlement(store: Awaited<ReturnType<typeof o
   } finally { vi.useRealTimers(); }
 }
 
-// Registry latency that holds the late-settlement publication window open.
-const SLOW_REGISTRY_WRITE_MS = 150;
-// About forty registry transactions at that latency, with headroom for load.
-const SLOW_REGISTRY_TIMEOUT_MS = 45_000;
-
 /**
  * Starts one job with the product's runtime clocks frozen and waits in real
  * time for its durable wake delivery, so a test-configured short runtime limit
@@ -176,7 +171,8 @@ describe("parent stop", () => {
     try {
       await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
       const queued = await agent.execute("queue", { id: "helper", persist: true, background: true, prompt: "queue" });
-      const stopped = await send.execute("stop", { id: "helper", stop: true });
+      const stopped = await stopObservingDurableSettlement(f.store, queued.details.jobId,
+        () => send.execute("stop", { id: "helper", stop: true }));
       expect(stopped.details.stop).toMatchObject({ status: "stopped", turns: 0, resumable: true, jobId: queued.details.jobId });
       expect(run).toHaveBeenCalledOnce();
       expect(await f.instances.get("helper")).toMatchObject({ status: "closed", turns: 0 });
@@ -233,28 +229,55 @@ describe("parent stop", () => {
   }, 40_000);
   it.each([true, false])("a late parent-stopped result is published with its final disposition while registry writes are slow (retained evidence=%s)", async (retained) => {
     // True settlement used to bump the publication while the disposition was
-    // still the cancellation grace's provisional unknown one. A publication
-    // queued in that window released the old sequence, dropped the registry's
-    // active turn and left the retained publication stale for good. Slow
-    // registry writes hold that window open deterministically.
-    const slowRegistry: typeof writeJsonAtomic = async (...args: Parameters<typeof writeJsonAtomic>) => { await realDelay(SLOW_REGISTRY_WRITE_MS); return await writeJsonAtomic(...args); };
-    const f = await managedFixture(undefined, {}, false, slowRegistry); const gate = deferred<any>(); let request: any;
-    const run = vi.fn(async (input: any) => { request ??= input; return gate.promise; }); const { agent, send } = tools(f, run);
+    // still the cancellation grace's provisional one. Hold the final registry
+    // confirmation explicitly instead of adding latency to every registry write.
+    const f = await managedFixture();
+    const gate = deferred<any>();
+    const providerEntered = deferred<{ turnToken: string }>();
+    const confirmationEntered = deferred<number>();
+    const releaseConfirmation = deferred<void>();
+    const run = vi.fn(async (input: any) => { providerEntered.resolve(input); return gate.promise; });
+    const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
+    let provisionalSequence: number | undefined;
+    f.service.bindManagedSubagents!({
+      root: resolve(f.root, "children"),
+      verify: async (identity) => await (await f.registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
+      publish: async (phase, publication) => {
+        if (phase === "confirm" && publication.identity.jobId === first.details.jobId &&
+            provisionalSequence !== undefined && publication.sequence > provisionalSequence) {
+          confirmationEntered.resolve(publication.sequence);
+          await releaseConfirmation.promise;
+        }
+        await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
+      },
+    });
     try {
-      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), { timeout: SLOW_REGISTRY_TIMEOUT_MS });
+      const request = await providerEntered.promise;
+      expect(run).toHaveBeenCalledOnce();
       await send.execute("stop", { id: "helper", stop: true });
       // The cancellation grace has published its provisional disposition.
-      await vi.waitFor(async () => expect((await f.store.get(first.details.jobId))?.subagentOwnership).toMatchObject({
-        owner: { settlement: "running" }, disposition: { continuity: "unknown", reason: "cancelled" }, publication: { state: "confirmed" } }), { timeout: SLOW_REGISTRY_TIMEOUT_MS });
+      await vi.waitFor(async () => {
+        const ownership = (await f.store.get(first.details.jobId))?.subagentOwnership;
+        expect(ownership).toMatchObject({
+          owner: { settlement: "running" }, disposition: { continuity: "unknown", reason: "cancelled" }, publication: { state: "confirmed" },
+        });
+        provisionalSequence = ownership!.publication.sequence;
+      }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
       gate.resolve({ text: "late", subagentContinuity: { turnToken: retained ? request.turnToken : "wrong", state: "retained" } });
+      const sequence = await confirmationEntered.promise;
+      // Terminal bookkeeping can already have superseded the held confirmation.
+      const pending = (await f.store.get(first.details.jobId))?.subagentOwnership?.publication;
+      expect(pending?.state).toBe("pending");
+      expect(pending?.sequence).toBeGreaterThanOrEqual(sequence);
+      releaseConfirmation.resolve();
       await vi.waitFor(async () => {
         const job = await f.store.get(first.details.jobId);
         expect(job !== undefined && isTerminalProcessJobState(job.state) && !hasSubagentObligation(job)).toBe(true);
         expect(job?.subagentOwnership).toMatchObject({ owner: { settlement: "settled" },
           disposition: retained ? { continuity: "retained", resumeAfterStop: true } : { continuity: "unknown", reason: "cancelled" },
           publication: { state: "confirmed", receiptPending: false, receiptRecorded: job?.subagentOwnership?.publication.sequence } });
-      }, { timeout: SLOW_REGISTRY_TIMEOUT_MS });
+      }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
       expect((await done(f.service, first.details.jobId)).state).toBe("cancelled");
       const record = await f.instances.get("helper");
       expect(record).toMatchObject({ status: "idle", turns: 1 });
@@ -273,10 +296,11 @@ describe("parent stop", () => {
       await done(f.service, next.details.jobId);
       expect(run).toHaveBeenCalledTimes(2);
       expect(f.wake).toHaveBeenCalledTimes(2);
-    } finally { gate.resolve({ text: "cleanup" }); }
-    // Inner waits: three slow-registry waits, two durable deliveries and the
-    // six-second stop receipt; the enclosing budget must exceed them.
-  }, 3 * SLOW_REGISTRY_TIMEOUT_MS + 2 * DURABLE_DELIVERY_TIMEOUT_MS + 15_000);
+    } finally {
+      releaseConfirmation.resolve();
+      gate.resolve({ text: "cleanup" });
+    }
+  }, 4 * DURABLE_DELIVERY_TIMEOUT_MS + 15_000);
   it("reopen recovers a stop certificate stranded behind an older provisional release", async () => {
     // Reproduces the on-disk state the earlier race left: the registry settled
     // this turn from an older release with provisional unknown continuity, while

@@ -1301,16 +1301,20 @@ describe("agent host composition helpers", () => {
     const config = monoConfig({ dir, identityPath, artifactDir });
     const { maxTurns: _maxTurns, ...unlimitedRuntime } = config.runtime;
     const unlimitedConfig = { ...config, runtime: unlimitedRuntime } as MonoAgentConfig;
-    let turn = 0;
+    const conversationId = "conversation-restart";
+    // Stage history at the cap in one real commit. The two overflowing turns
+    // still execute through the configured app harness before it restarts.
+    const seed = conversation.createDurableHistoryStore({ root: join(dir, ".mono-agent", "history"), maxMessages: 64 });
+    const messages = Array.from({ length: 32 }, (_, offset): HistoryMessage[] => [
+      { role: "user", content: `question-${offset + 1}` },
+      { role: "assistant", content: `answer-${offset + 1}` },
+    ]).flat();
+    await seed.append(conversationId, messages);
+    let turn = 32;
     const firstRuntime = createFakeRuntime(async () => ({ text: `answer-${++turn}` }));
     const firstHarness = await createConfiguredConversationHarness({ config: unlimitedConfig, runtime: firstRuntime.runtime });
-
-    for (let index = 1; index <= 34; index += 1) {
-      await firstHarness.run({
-        conversationId: "conversation-restart",
-        userMessage: `question-${index}`,
-        abortSignal: new AbortController().signal,
-      });
+    for (const index of [33, 34]) {
+      await firstHarness.run({ conversationId, userMessage: `question-${index}`, abortSignal: new AbortController().signal });
     }
 
     const restartedRuntime = createFakeRuntime(async () => ({ text: "answer-after-restart" }));
