@@ -961,14 +961,28 @@ describe("cron control store", () => {
       code: "artifact_integrity_failed" as const,
       message: "Reply part failed before destination delivery.",
     }));
-    for (let index = 1; index <= 101; index += 1) {
-      const at = new Date(Date.parse("2026-08-14T10:00:00.000Z") + index * 1_000).toISOString();
-      const firing = store.allocateFiring({ jobId: "digest", scheduledAt: at, observedAt: at, trigger: "scheduled" });
-      store.recordResult({ ...succeeded(firing), replyPartOutcomes } as CronJobResult);
-    }
+    const epoch = Date.parse("2026-08-14T10:00:00.000Z");
+    const at = new Date(epoch + 1_000).toISOString();
+    const firing = store.allocateFiring({ jobId: "digest", scheduledAt: at, observedAt: at, trigger: "scheduled" });
+    store.recordResult({ ...succeeded(firing), replyPartOutcomes } as CronJobResult);
 
     const database = new DatabaseSync(resolveCronControlPaths(await realpath(cwd)).database);
     try {
+      // Pagination needs 101 hostile stored summaries, not 202 separately
+      // committed admissions and completions. Seed from a real result row so
+      // its encoded reply-part payload stays on the production format.
+      database.exec("BEGIN IMMEDIATE");
+      const insert = database.prepare(`
+        INSERT INTO cron_runs (
+          run_id, job_id, scheduled_at, ordered_at, sequence, trigger, status,
+          started_at, completed_at, reply_part_outcomes_json, created_at
+        ) SELECT ?, job_id, ?, ?, ?, trigger, status, ?, ?, reply_part_outcomes_json, ?
+          FROM cron_runs WHERE sequence = 1
+      `);
+      for (let sequence = 2; sequence <= 101; sequence += 1) {
+        const at = new Date(epoch + sequence * 1_000).toISOString();
+        insert.run(`seed-${sequence}`, at, at, sequence, at, at, at);
+      }
       const update = database.prepare(`
         UPDATE cron_runs SET run_id = ?, artifact_run_id = ?, text = ?, error = ?, failure_kind = ?,
           blocked_by_run_id = ?, blocked_by_trigger = 'manual', queue_depth = ?, event_count = 256,
@@ -987,6 +1001,7 @@ describe("cron control store", () => {
           sequence,
         );
       }
+      database.exec("COMMIT");
     } finally {
       database.close();
     }
