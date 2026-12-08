@@ -1038,11 +1038,13 @@ describe("BujoMemoryStore strict tiers and background Journal indexing", () => {
         conversationId: `c-${index}`,
         summary: `Journal fact ${index} is durable.`,
       })));
+      expect(calls).toEqual([]);
       expect(writes.every((write) => write.bytesWritten > 0)).toBe(true);
       // All 65 writes share one intake queue. Observe its projection once, not
       // with one polling loop (and one snapshot read) per admitted summary.
       await vi.waitFor(() => expect(store.queueSnapshot().intake).toMatchObject({ pending: 0, dead: 0 }), { timeout: 20_000 });
-      expect(calls).toEqual([]);
+      // Indexing may already have started. Keep the provider gated while
+      // checking that every admission reached the canonical daily file.
       expect(parseDailyFile(readFileSync(dailyFilePath(root, now), "utf8")).bullets).toHaveLength(65);
 
       flushing = store.flush();

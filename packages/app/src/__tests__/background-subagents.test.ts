@@ -23,7 +23,7 @@ import { writeJsonAtomic } from "../durable-state/private-files.js";
 import { createSubagentInstanceRegistry, subagentConversationRoot } from "../subagents/subagent-instances.js";
 import { openProcessJobsService, type ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
 import { loadProcessJobsSettings, PROCESS_JOBS_DEFAULTS, type ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
-import { isTerminalProcessJobState, openProcessJobStore, PROCESS_JOB_TRANSACTION_FILE } from "../process-jobs/process-jobs-store.js";
+import { isTerminalProcessJobState, openProcessJobStore, PROCESS_JOB_TRANSACTION_FILE, type DurableProcessJobRecord } from "../process-jobs/process-jobs-store.js";
 import { hasSubagentObligation } from "../subagents/subagent-execution-ownership.js";
 import { launchInternalProcessJob } from "../process-jobs/process-jobs-internal.js";
 const toolsEntry = pathToFileURL(createRequire(import.meta.url).resolve("@mono-agent/turn/tools"));
@@ -77,6 +77,15 @@ const done = async (service: ProcessJobsServiceHandle, id: string) => {
 
 // Captured before any case fakes timers: these waits measure real durable I/O.
 const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+async function withinDurableDelivery<T>(result: Promise<T>, observation: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([result, new Promise<never>((_resolve, reject) => {
+      timer = realSetTimeout(() => reject(new Error(`${observation} did not arrive within ${DURABLE_DELIVERY_TIMEOUT_MS}ms.`)), DURABLE_DELIVERY_TIMEOUT_MS);
+    })]);
+  } finally { realClearTimeout(timer); }
+}
 const realDelay = (ms: number) => new Promise<void>((done) => { realSetTimeout(done, ms); });
 // The parent-stop proof polls the store every 20ms for at most 4s.
 const STOP_PROOF_POLL_MS = 20;
@@ -97,6 +106,8 @@ async function stopObservingDurableSettlement(store: Awaited<ReturnType<typeof o
   try {
     let answered = false;
     const stopping = stop().finally(() => { answered = true; });
+    // A real-time observation can fail before the receipt is awaited.
+    void stopping.catch(() => {});
     const deadline = performance.now() + DURABLE_DELIVERY_TIMEOUT_MS;
     for (;;) {
       const record = await store.get(jobId);
@@ -105,6 +116,7 @@ async function stopObservingDurableSettlement(store: Awaited<ReturnType<typeof o
       await realDelay(STOP_PROOF_POLL_MS);
     }
     while (!answered) {
+      if (performance.now() >= deadline) throw new Error(`Stop receipt for ${jobId} did not arrive within ${DURABLE_DELIVERY_TIMEOUT_MS}ms.`);
       // With only the 6s tool deadline pending, the proof is in real I/O: advance nothing.
       if (vi.getTimerCount() > 1) await vi.advanceTimersByTimeAsync(STOP_PROOF_POLL_MS);
       await realDelay(STOP_PROOF_POLL_MS);
@@ -177,7 +189,8 @@ describe("parent stop", () => {
       expect(run).toHaveBeenCalledOnce();
       expect(await f.instances.get("helper")).toMatchObject({ status: "closed", turns: 0 });
       expect((await f.instances.get("helper"))?.recovery).toBeUndefined();
-    } finally { gate.resolve({ text: "done" }); await done(f.service, first.details.jobId); }
+    } finally { gate.resolve({ text: "done" }); }
+    await done(f.service, first.details.jobId);
   }, 30_000);
   it("cooperative stop permits ordinary resume and close", async () => {
     const f = await managedFixture(); const entered = deferred<void>(); const sessions: string[] = [];
@@ -240,6 +253,23 @@ describe("parent stop", () => {
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
     let provisionalSequence: number | undefined;
+    type Ownership = NonNullable<DurableProcessJobRecord["subagentOwnership"]>;
+    const trueSettlement = deferred<Ownership>();
+    const mutate = f.store.mutate.bind(f.store);
+    const mutationObserver = vi.spyOn(f.store, "mutate").mockImplementation(async (operation) => {
+      let snapshot: Ownership | undefined;
+      const result = await mutate(async (records) => {
+        const before = records.get(first.details.jobId)?.subagentOwnership?.owner.settlement;
+        const value = await operation(records);
+        const after = records.get(first.details.jobId)?.subagentOwnership;
+        // Record the exact transition, not a later observation that may see
+        // the repaired disposition from reportManaged. Wait for commit below.
+        if (before === "running" && after?.owner.settlement === "settled") snapshot = structuredClone(after);
+        return value;
+      });
+      if (snapshot) trueSettlement.resolve(snapshot);
+      return result;
+    });
     f.service.bindManagedSubagents!({
       root: resolve(f.root, "children"),
       verify: async (identity) => await (await f.registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
@@ -253,7 +283,7 @@ describe("parent stop", () => {
       },
     });
     try {
-      const request = await providerEntered.promise;
+      const request = await withinDurableDelivery(providerEntered.promise, "Provider entry");
       expect(run).toHaveBeenCalledOnce();
       await send.execute("stop", { id: "helper", stop: true });
       // The cancellation grace has published its provisional disposition.
@@ -265,7 +295,14 @@ describe("parent stop", () => {
         provisionalSequence = ownership!.publication.sequence;
       }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
       gate.resolve({ text: "late", subagentContinuity: { turnToken: retained ? request.turnToken : "wrong", state: "retained" } });
-      const sequence = await confirmationEntered.promise;
+      const [settled, sequence] = await withinDurableDelivery(
+        Promise.all([trueSettlement.promise, confirmationEntered.promise]), "True settlement and registry confirmation",
+      );
+      expect(settled.disposition).toMatchObject(retained
+        ? { continuity: "retained", resumeAfterStop: true }
+        : { continuity: "unknown", reason: "cancelled" });
+      expect(settled.publication.state).toBe("pending");
+      expect(settled.publication.sequence).toBeGreaterThan(provisionalSequence!);
       // Terminal bookkeeping can already have superseded the held confirmation.
       const pending = (await f.store.get(first.details.jobId))?.subagentOwnership?.publication;
       expect(pending?.state).toBe("pending");
@@ -299,6 +336,7 @@ describe("parent stop", () => {
     } finally {
       releaseConfirmation.resolve();
       gate.resolve({ text: "cleanup" });
+      mutationObserver.mockRestore();
     }
   }, 4 * DURABLE_DELIVERY_TIMEOUT_MS + 15_000);
   it("reopen recovers a stop certificate stranded behind an older provisional release", async () => {
