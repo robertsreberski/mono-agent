@@ -5,44 +5,51 @@ on:
     tags:
       - "v*"
 
-permissions:
-  # contents: write (up from read) so the workflow can create the GitHub
-  # Release for the tag after publication. No other permission is widened:
-  # provenance and npm publishing still ride on id-token: write plus NPM_TOKEN.
-  contents: write
-  # Static OIDC readiness. The current staged all-package promotion still uses
-  # NPM_TOKEN for `npm dist-tag add`, which npm trusted publishing does not
-  # support; release docs keep the tokenless/public-provenance item blocked.
-  id-token: write
+permissions: {}
 
 concurrency:
   group: npm-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish npm packages
+  verify-frozen:
+    name: Verify frozen release tarballs
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.freeze.outputs.manifest-sha256 }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify tag points at current main
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main:refs/remotes/origin/main
+          git fetch --no-tags origin main:refs/remotes/origin/main \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
-          test "$(git rev-parse "${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git rev-parse --verify 'refs/remote-tag/release^{commit}')" = "$(git rev-parse HEAD)"
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "24.15.0"
-          registry-url: "https://registry.npmjs.org"
+          node-version-file: .nvmrc
+
+      # The release PR typically tests a synthetic merge, not the tagged SHA.
+      # Require the completed push verdict on main before any release work.
+      - name: Require CI verdict for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/require-main-ci.mjs
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0
@@ -50,13 +57,8 @@ jobs:
       - name: Check pnpm release-age policy
         run: node scripts/pnpm-release-age-policy.mjs
 
-      - name: Install npm with trusted-publishing support
-        # Trusted publishing requires npm >=11.5.1. Keep the release runner on
-        # the exact minimum Node while pinning a qualifying npm CLI explicitly.
-        run: npm install --global npm@11.12.1
-
       - name: Check Node support floor
-        run: pnpm run check:node
+        run: node scripts/node-version.mjs
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -67,39 +69,129 @@ jobs:
       - name: Check package architecture
         run: pnpm run check:architecture
 
-      - name: Build packages
-        run: pnpm run build
-
-      - name: Typecheck packages
-        run: pnpm run typecheck
-
-      - name: Run tests
-        run: pnpm test
-
-      - name: Validate package contents
-        run: pnpm run release:pack -- --tag "$GITHUB_REF_NAME"
-
-      - name: Install packed consumer at the minimum Node version
-        run: pnpm run release:consumer -- --tag "$GITHUB_REF_NAME" --require-minimum
-
       - name: Check whitespace
         run: git diff --check
 
-      - name: Publish packages
+      - name: Build, freeze, and verify tarballs at minimum Node
+        id: freeze
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/frozen-release"
+          node scripts/release/publish-release.mjs --tag "$GITHUB_REF_NAME" --prepare-frozen "$DIR"
+          digest="$(sha256sum "$DIR/manifest.json" | cut -d ' ' -f1)"
+          echo "manifest-sha256=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified release tarballs
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: frozen-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frozen-release
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish npm packages
+    needs: verify-frozen
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      # Preserve OIDC readiness; the staged promotion still needs NPM_TOKEN.
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Check the pinned npm CLI
+        # Already bundled with Node 24.15.0. Fail closed on version drift
+        # instead of installing anything in the privileged publish job.
+        run: test "$(npm --version)" = '11.12.1'
+
+      - name: Check artifact proof
         env:
+          FROZEN_ARTIFACT_ID: ${{ needs.verify-frozen.outputs.artifact-id }}
+          FROZEN_MANIFEST_SHA256: ${{ needs.verify-frozen.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$FROZEN_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$FROZEN_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+      - name: Download verified release tarballs
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.verify-frozen.outputs.artifact-id }}
+          path: ${{ runner.temp }}/frozen-release
+          # Selection by ID otherwise extracts to an artifact-named subdirectory.
+          merge-multiple: true
+
+      - name: Verify tag points at current main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          test "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git rev-parse --verify 'refs/remote-tag/release^{commit}')" = "$(git rev-parse HEAD)"
+
+      # A publish-only retry may reuse the artifact, not the earlier verdict.
+      - name: Require CI verdict for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/require-main-ci.mjs
+
+      - name: Publish verified release tarballs
+        env:
+          FROZEN_MANIFEST_SHA256: ${{ needs.verify-frozen.outputs.manifest-sha256 }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm run release:publish -- --tag "$GITHUB_REF_NAME"
+        run: node scripts/release/publish-release.mjs --tag "$GITHUB_REF_NAME" --from-verified "$RUNNER_TEMP/frozen-release"
+
+  verify-published:
+    name: Verify published npm packages
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check the pinned npm CLI
+        run: test "$(npm --version)" = '11.12.1'
 
       - name: Verify public npm metadata
         env:
           NPM_CONFIG_USERCONFIG: /dev/null
-        run: pnpm run release:verify -- --tag "$GITHUB_REF_NAME"
+        run: |
+          unset NODE_AUTH_TOKEN NPM_TOKEN NPM_DEV_TOKEN
+          node scripts/release/verify-release.mjs --tag "$GITHUB_REF_NAME"
 
       - name: Smoke test published CLIs
         env:
           NPM_CONFIG_USERCONFIG: /dev/null
         run: |
           set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN NPM_DEV_TOKEN
           retry() {
             for _ in $(seq 1 30); do
               "$@" && return 0
@@ -175,6 +267,25 @@ jobs:
           run_create_info_smoke version-short version -v
           "$TMP_ROOT/create/bin/mono-agent" --help
 
+  github-release:
+    name: Create GitHub Release
+    needs: verify-published
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -183,4 +294,6 @@ jobs:
           BODY_FILE="$(mktemp)"
           trap 'rm -f -- "$BODY_FILE"' EXIT
           node scripts/release/changelog-section.mjs --version "${GITHUB_REF_NAME#v}" > "$BODY_FILE"
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"
+          git fetch --no-tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"
+          test "$(git rev-parse --verify 'refs/remote-tag/release^{commit}')" = "$(git rev-parse HEAD)"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"

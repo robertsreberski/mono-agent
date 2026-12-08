@@ -1,6 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
 
@@ -30,8 +33,10 @@ import {
   isAlreadyPublishedRejection,
   freezeReleaseTarballs,
   publicNpmEnvironment,
+  readVerifiedReleaseTarballs,
   runWorkspaceBuild,
   stagingDistTagForRelease,
+  writeFrozenReleaseManifest,
 } from "../publish-release.mjs";
 import { SUPPORTED_NODE_ENGINE } from "../../node-version.mjs";
 
@@ -696,9 +701,9 @@ describe("current launch manifest", () => {
     );
 
     expect(workflow).toContain("id-token: write");
-    expect(workflow).toContain("npm install --global npm@11.12.1");
+    expect(workflow).toContain(`test "$(npm --version)" = '11.12.1'`);
     expect(workflow).toContain("NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}");
-    expect(workflow).toContain("pnpm run release:publish -- --tag \"$GITHUB_REF_NAME\"");
+    expect(workflow).toContain('node scripts/release/publish-release.mjs --tag "$GITHUB_REF_NAME" --from-verified');
   });
 });
 
@@ -888,6 +893,86 @@ describe("hardened local release publish", () => {
       expect(env[authKey]).toBeUndefined();
       expect(env.PATH).toBe("/bin");
     }
+  });
+
+  test("refuses to prepare artifacts when the launching process has an npm credential", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-prepare-no-auth-"));
+    const { version } = JSON.parse(fs.readFileSync(new URL("../../../packages/app/package.json", import.meta.url), "utf8"));
+    try {
+      const result = spawnSync(process.execPath, [fileURLToPath(new URL("../publish-release.mjs", import.meta.url)),
+        "--tag", `v${version}`, "--prepare-frozen", path.join(directory, "artifact")], {
+        env: { ...process.env, NODE_AUTH_TOKEN: "fictional-token" }, encoding: "utf8",
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("preparation must run without npm credentials");
+      expect(result.stdout).not.toContain("pnpm run build");
+      expect(fs.existsSync(path.join(directory, "artifact/manifest.json"))).toBe(false);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  function withFrozenArtifact(testArtifact) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-frozen-artifact-"));
+    try {
+      const source = path.join(root, "upload");
+      const directory = path.join(root, "download");
+      fs.mkdirSync(source);
+      const tag = "v1.2.3";
+      const publishablePackages = [packageRecord({ name: "@mono-agent/z" }), packageRecord({ name: "@mono-agent/a" })];
+      const frozenPackages = publishablePackages.map((pkg, index) => {
+        const tarballPath = path.join(source, `package-${index}.tgz`);
+        fs.writeFileSync(tarballPath, `fixture content ${index}`);
+        return { ...pkg, tarballPath, integrity: computeTarballIntegrity(tarballPath) };
+      });
+      const expectedDigest = writeFrozenReleaseManifest(source, { tag, head, frozenPackages });
+      fs.cpSync(source, directory, { recursive: true });
+      testArtifact({ source, directory, options: { tag, head, expectedDigest, publishablePackages }, frozenPackages });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("checks a transferred artifact against its independent digest and local dependency order", () => {
+    withFrozenArtifact(({ directory, options, frozenPackages }) => {
+      const loaded = readVerifiedReleaseTarballs(directory, options);
+      expect(loaded).toEqual(frozenPackages.map((pkg) => ({
+        ...pkg, tarballPath: path.join(directory, path.basename(pkg.tarballPath)),
+      })));
+      expect(Object.isFrozen(loaded)).toBe(true);
+      expect(() => readVerifiedReleaseTarballs(directory, { ...options, expectedDigest: undefined }))
+        .toThrow(/Expected a SHA-256 manifest digest/u);
+      expect(() => readVerifiedReleaseTarballs(directory, { ...options, head: other }))
+        .toThrow(/exact tagged release/u);
+      expect(() => readVerifiedReleaseTarballs(directory, { ...options, tag: "v1.2.4" }))
+        .toThrow(/exact tagged release/u);
+      expect(() => readVerifiedReleaseTarballs(directory, { ...options, publishablePackages: [...options.publishablePackages].reverse() }))
+        .toThrow(/Unexpected package/u);
+      fs.writeFileSync(path.join(directory, "extra.tgz"), "not verified");
+      expect(() => readVerifiedReleaseTarballs(directory, options)).toThrow(/exactly the expected files/u);
+    });
+  });
+
+  test("rejects corruption of the tarballs, a symlink, and tampering with the manifest itself", () => {
+    withFrozenArtifact(({ source, directory, options }) => {
+      const tgz = path.join(directory, "package-0.tgz");
+      fs.writeFileSync(tgz, "changed");
+      expect(() => readVerifiedReleaseTarballs(directory, options)).toThrow(/frozen tarball changed/u);
+      fs.unlinkSync(tgz);
+      fs.symlinkSync(path.join(source, "package-0.tgz"), tgz);
+      expect(() => readVerifiedReleaseTarballs(directory, options)).toThrow(/frozen tarball changed/u);
+
+      const manifestFile = path.join(directory, "manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+      manifest.packages[0].file = "../upload/package-0.tgz";
+      fs.chmodSync(manifestFile, 0o644);
+      const bytes = JSON.stringify(manifest);
+      fs.writeFileSync(manifestFile, bytes);
+      expect(() => readVerifiedReleaseTarballs(directory, options)).toThrow(/manifest digest mismatch/u);
+      const tamperedDigest = createHash("sha256").update(bytes).digest("hex");
+      expect(() => readVerifiedReleaseTarballs(directory, { ...options, expectedDigest: tamperedDigest }))
+        .toThrow(/Invalid filename/u);
+    });
   });
 
   test("fails a partial retry on integrity mismatch before any registry mutation", async () => {

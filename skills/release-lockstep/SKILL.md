@@ -90,8 +90,13 @@ Never tag a failed preflight.
 
 ## 4. Merge, tag, and watch once
 
-Merge the version PR, confirm `main` is clean and at the intended release
-commit, then:
+Merge the version PR and confirm the clean current `main` is at the intended
+release commit. Before tagging, wait for the **Required verdict** job and its
+`ci.yml` run to succeed on the exact `main` push SHA. A green release PR is
+not a substitute (it can have tested a different commit). Identify the run
+with `gh run list --workflow ci.yml --branch main --event push --commit "$(git rev-parse HEAD)"`
+and check that run's jobs. Reconfirm `main` is still at the release commit,
+then:
 
 ```bash
 git tag vX.Y.Z
@@ -100,20 +105,46 @@ gh run list --workflow "npm release" --limit 1
 gh run watch <run-id>
 ```
 
+The tag workflow refuses to publish unless the latest `ci.yml` push run on
+`main` for the tag SHA and its **Required verdict** are both green. If the tag
+arrived too early, rerun the tag workflow only after that exact push CI is
+successful and the tag still points at current `main`. Keep `main` on the
+release commit through verification: before staging, the publish job rechecks
+the exact tag against current `main` and its latest CI verdict, even when a
+publish-only retry reuses frozen artifacts. Credential-free verification builds
+once and runs the packed-consumer check at the minimum Node version. The publish
+job accepts only that verified artifact and rechecks its digests; it does not
+install workspace dependencies, rebuild, or repack.
+
 Use one watcher. If the run fails immediately for an account or billing
 condition, inspect it once, stop polling, and report the external failure.
-After publication succeeds the workflow creates the GitHub Release for the
-tag, using the filed `## X.Y.Z` section as the body.
+After npm publication, a read-only job verifies public metadata and runs the
+published CLI smoke tests without npm credentials or OIDC permission. Only
+after those checks pass does a fresh job create the GitHub Release, using the
+filed `## X.Y.Z` section as the body. `main` may advance after npm publication,
+but the remote version tag must still point at that same release commit.
 
 The supported publisher is the tag workflow. A local fallback is allowed only
 when the user supplied or explicitly authorized `NPM_DEV_TOKEN`, the tag points
-at the clean current `main` commit, and the release build marker is valid:
+at the clean current `main` commit, and the release build marker is valid.
+First prepare the artifacts on the minimum Node version, before loading any npm
+publish credential into the shell:
+
+```bash
+FROZEN_DIR="$(mktemp -d)/frozen-release"
+node scripts/release/publish-release.mjs --tag vX.Y.Z --prepare-frozen "$FROZEN_DIR"
+FROZEN_MANIFEST_SHA256="$(shasum -a 256 "$FROZEN_DIR/manifest.json" | cut -d ' ' -f1)"
+```
+
+Only after successful preparation, load the authorized token and publish the
+same directory and digest without another build or install:
 
 ```bash
 test -n "${NPM_DEV_TOKEN:-}"
 NPM_CONFIG_USERCONFIG=/dev/null \
   NODE_AUTH_TOKEN="$NPM_DEV_TOKEN" \
-  pnpm run release:publish -- --tag vX.Y.Z
+  FROZEN_MANIFEST_SHA256="$FROZEN_MANIFEST_SHA256" \
+  node scripts/release/publish-release.mjs --tag vX.Y.Z --from-verified "$FROZEN_DIR"
 ```
 
 Never print the token, persist it in the repository, or retry publishing with a

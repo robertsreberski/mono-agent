@@ -15,12 +15,15 @@ import {
   declaredInternalPackageClosure,
   declaredInternalPackageNames,
   parsePackedConsumerArgs,
+  runPackedConsumerVerification,
   verifyPackedHostTypes,
 } from "../verify-packed-consumer.mjs";
 import {
   parsePackedSmokeArgs,
   publicExportSpecifiers,
 } from "../fixtures/packed-consumer/public-exports.mjs";
+
+import { validateRelease } from "../validate-release.mjs";
 
 const temporaryDirectories = [];
 
@@ -84,6 +87,31 @@ describe("packed consumer verification", () => {
     expect(() => buildPackedConsumerManifest({ engines: { node: ">=20" } }, [])).toThrow(
       /template engines\.node must be >=24\.15\.0/u,
     );
+  });
+
+  test("installs the full supplied frozen tarball set without repacking or falling back", () => {
+    const { version } = JSON.parse(fs.readFileSync(new URL("../../../packages/app/package.json", import.meta.url), "utf8"));
+    const tag = `v${version}`;
+    const { publishablePackages } = validateRelease({ tag, silent: true });
+    const packedPackages = publishablePackages.map((pkg, index) => ({
+      name: pkg.name, version: pkg.version, tarballPath: `/frozen/${index}.tgz`,
+    }));
+    const options = {
+      parsed: { tag, requireMinimum: false },
+      packOptions: { spawn: () => { throw new Error("must not repack"); } },
+      spawn: (command, args, { cwd }) => {
+        expect([command, args[0]]).toEqual(["npm", "install"]);
+        const consumer = JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8"));
+        expect(consumer.dependencies).toEqual(Object.fromEntries(packedPackages.map((pkg) => [pkg.name, `file:${pkg.tarballPath}`])));
+        throw new Error("observed exact install inputs");
+      },
+    };
+    expect(() => runPackedConsumerVerification({ ...options, packedPackages })).toThrow(/observed exact install inputs/u);
+    expect(() => runPackedConsumerVerification({ ...options, packedPackages: packedPackages.slice(1) }))
+      .toThrow(/one distinct frozen tarball/u);
+    const [first, ...rest] = packedPackages;
+    expect(() => runPackedConsumerVerification({ ...options, packedPackages: [{ ...first, version: "0.0.0" }, ...rest] }))
+      .toThrow(/invalid frozen tarball/u);
   });
 
   test("derives every concrete runtime export from a packed manifest", () => {
