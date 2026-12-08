@@ -188,6 +188,7 @@ it("delegates an argv-spoofing warm wrapper to a genuinely clean sizing child", 
   const preload = join(root,"fictional-preload.mjs");
   await writeFile(preload, 'if(process.argv[1]?.endsWith("continuity-e2-sizing-child.mjs")) throw Error("Preload leaked into sizing child");');
   const cli = join(ROOT, "scripts/continuity-e2.mjs"), output = join(root,"delegated");
+  const diagnosticPath = join(root, "diagnostic.json"), proofPath = join(root, "child-proof.json");
   const code = `
     const {loadE2Estimators} = await import(${JSON.stringify(pathToFileURL(join(ROOT,"scripts/lib/continuity-e2-models.mjs")).href)});
     const estimators = await loadE2Estimators();
@@ -198,7 +199,7 @@ it("delegates an argv-spoofing warm wrapper to a genuinely clean sizing child", 
     childProcess.fork = (entry, args, options) => {
       if (!entry.endsWith("continuity-e2-sizing-child.mjs") || args.length || options.execPath !== process.execPath || options.execArgv.length || Object.hasOwn(options.env,"NODE_OPTIONS")) throw Error("Sizing fork not clean");
       const child = nativeFork(entry,args,options);
-      writeFileSync(${JSON.stringify(join(root,"child-proof.json"))},JSON.stringify({child:child.pid,parent:process.pid}));
+      writeFileSync(${JSON.stringify(proofPath)},JSON.stringify({child:child.pid,parent:process.pid}));
       return child;
     };
     syncBuiltinESMExports();
@@ -206,13 +207,24 @@ it("delegates an argv-spoofing warm wrapper to a genuinely clean sizing child", 
     await productionModules(${JSON.stringify(ROOT)});
     estimators.estimateTokens = () => {throw Error("Warm parent estimator reused");};
     process.execArgv.length = 0;
-    process.argv = [process.execPath, ${JSON.stringify(cli)}, "size", "--source", ${JSON.stringify(input)}, "--protocol", ${JSON.stringify(join(input,"protocol.json"))}, "--output", ${JSON.stringify(output)}, "--summary", "faux-short"];
+    process.argv = [process.execPath, ${JSON.stringify(cli)}, "size", "--source", ${JSON.stringify(input)}, "--protocol", ${JSON.stringify(join(input,"protocol.json"))}, "--output", ${JSON.stringify(output)}, "--summary", "faux-short", "--diagnostics", ${JSON.stringify(diagnosticPath)}];
     await import(${JSON.stringify(pathToFileURL(cli).href)});
   `;
+  const sizingPath = join(output, "sizing.json");
   await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code], { cwd: ROOT,
-    env: { ...process.env, HOME: root, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }, maxBuffer: 1024 * 1024 });
-  const record = JSON.parse(await readFile(join(output,"sizing.json"), "utf8"));
-  const proof = JSON.parse(await readFile(join(root,"child-proof.json"),"utf8"));
+    env: { ...process.env, HOME: root, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }, maxBuffer: 1024 * 1024 }).catch(async error => {
+    // Read only the CLI's allow-listed refusal record, after the process has
+    // exited. Don't change the child stdio or install extra IPC listeners.
+    const present = path => access(path).then(() => true, () => false);
+    console.error("Sizing wrapper refusal", {
+      childProofWritten: await present(proofPath),
+      sizingWritten: await present(sizingPath),
+      diagnostic: await readFile(diagnosticPath, "utf8").then(value => value.trim(), () => "missing"),
+    });
+    throw error;
+  });
+  const record = JSON.parse(await readFile(sizingPath, "utf8"));
+  const proof = JSON.parse(await readFile(proofPath, "utf8"));
   expect(proof.child).not.toBe(proof.parent); expect(proof.child).toBeGreaterThan(1);
   expect(record.qualification).toBe(true); // Measurement was in the clean child, not the spoofing process.
   expect(record.sizingIdentity).toMatchObject({ sourceHead: expect.stringMatching(/^[a-f0-9]{40}$/u), buildOutputSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
