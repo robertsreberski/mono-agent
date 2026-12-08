@@ -13,7 +13,8 @@ import {
 } from "./console-store";
 import { createThreadPersistence } from "./thread-persistence";
 import { WebRuntimeProvider } from "./runtime";
-import { agent, bootstrap, thread, uploadLimits } from "./test/fixtures";
+import { agentTurn, launchCall, parentMessage } from "./test/agent-group-fixtures";
+import { agent, bootstrap, processJob, thread, uploadLimits } from "./test/fixtures";
 import type { CronOverview, RestartOperation, RestartProposalPart, ThreadDetail, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
 
@@ -268,6 +269,146 @@ afterEach(async () => {
   await persistence.clearAll();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
+});
+
+describe("background jobs in the real chat layout", () => {
+  it.each([
+    { width: 1280, height: 800, label: "desktop" },
+    { width: 390, height: 844, label: "mobile" },
+    { width: 390, height: 844, label: "mobile-keyboard", visualHeight: 390 },
+  ])("keeps row disclosures inside the background jobs shelf at $label size", async ({ width, height, label, visualHeight }) => {
+    await page.viewport(width, height);
+    const baseJob = processJob();
+    const command = processJob({
+      jobId: "garden-index", summary: "Index seed varieties", state: "running",
+      origin: { ...baseJob.origin, conversationId: `web:${alphaThread.id}`, historyBoundary: `web:${alphaThread.id}` },
+      timestamps: { ...baseJob.timestamps, completedAt: null },
+      output: { ...baseJob.output, preview: "" },
+    });
+    const turn = agentTurn("garden-plan", "garden-helper", 1, { threadId: alphaThread.id, summary: "Draft a planting calendar" });
+    const prompt = "Compare the spring sowing dates for peas, radishes and lettuce. List early and late options for each crop, and explain how to adjust the dates if the weather stays cool. Include one row per crop and finish with a list of the garden supplies needed.";
+    vi.mocked(api.thread).mockResolvedValue({
+      thread: alphaThread,
+      messages: [
+        parentMessage("garden-launch", 0, [
+          { type: "text", text: "Synthetic garden fixture: The planting guide is in progress." },
+          launchCall(turn, { prompt, persist: true, background: true }),
+        ], alphaThread.id),
+        parentMessage("garden-jobs", 1, [
+          { type: "process-job", job: turn },
+          { type: "process-job", job: command },
+        ], alphaThread.id),
+      ],
+    });
+    vi.mocked(api.threadJob).mockImplementation(() => new Promise(() => undefined));
+
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    try {
+      render(
+        <ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>,
+        { container: root },
+      );
+      await enterConversation(alphaThread.title, width < 900);
+      await waitForLiveConsole();
+      expect(await screen.findByText(/Synthetic garden fixture/u)).toBeVisible();
+      const get = <T extends HTMLElement = HTMLElement>(selector: string) => {
+        const node = root.querySelector<T>(selector);
+        if (!node) throw new Error(`Missing ${selector}`);
+        return node;
+      };
+      const shelf = get(".process-job-stack");
+      const shelfBody = get(".process-job-stack-body");
+      const footer = get(".thread-footer");
+      const measure = () => ({
+        composerBottom: get(".composer-root").getBoundingClientRect().bottom,
+        footerBottom: footer.getBoundingClientRect().bottom,
+        transcriptHeight: get(".message-column").getBoundingClientRect().height,
+        exposedTranscript: footer.getBoundingClientRect().top - get(".thread-viewport").getBoundingClientRect().top,
+        shelfHeight: shelf.getBoundingClientRect().height,
+        shelfBodyScroll: [shelfBody.scrollTop, shelfBody.clientHeight, shelfBody.scrollHeight],
+        ancestors: (() => {
+          const scrolls = [];
+          for (let node: HTMLElement | null = shelf; node; node = node.parentElement) {
+            scrolls.push({ name: node.className || node.id || node.tagName, overflow: getComputedStyle(node).overflowY, top: node.scrollTop });
+          }
+          return scrolls;
+        })(),
+      });
+      const frames = async () => {
+        for (let frame = 0; frame < 4; frame += 1) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      };
+      const click = async (target: HTMLElement) => { await userEvent.click(target); await frames(); };
+      // Synthetic keyboard geometry: exercise the same reduced shell box the
+      // visual viewport tracker applies, without pretending to open an OS keyboard.
+      if (visualHeight !== undefined) {
+        document.documentElement.classList.add("keyboard-viewport");
+        document.documentElement.style.setProperty("--app-viewport-height", `${visualHeight}px`);
+        document.documentElement.style.setProperty("--app-viewport-top", "0px");
+        await frames();
+      }
+      const dockBottom = visualHeight ?? height;
+      const shots = import.meta.env.VITE_JOB_DOCK_SHOTS as string | undefined;
+      const inspect = (state: string) => {
+        const geometry = measure();
+        if (shots) console.log(`${label} ${state}`, JSON.stringify(geometry));
+        expect.soft(Math.abs(geometry.footerBottom - dockBottom), state).toBeLessThanOrEqual(1);
+        const padding = Number.parseFloat(getComputedStyle(footer).paddingBottom);
+        expect.soft(Math.abs(geometry.composerBottom - (dockBottom - padding)), state).toBeLessThanOrEqual(1);
+        for (const { name, overflow, top } of geometry.ancestors) {
+          if (overflow === "hidden") expect.soft(top, `${state}: ${name}`).toBe(0);
+        }
+        return geometry;
+      };
+      const unchanged = (before: ReturnType<typeof measure>, state: string) => {
+        const after = inspect(state);
+        for (const key of ["composerBottom", "transcriptHeight", "exposedTranscript"] as const) {
+          expect.soft(Math.abs(before[key] - after[key]), `${state}: ${key}`).toBeLessThanOrEqual(1);
+        }
+        for (const [index, ancestor] of after.ancestors.entries()) {
+          expect.soft(Math.abs(ancestor.top - before.ancestors[index]!.top), `${state}: ${ancestor.name} scroll`).toBeLessThanOrEqual(1);
+        }
+      };
+
+      await click(screen.getByRole("button", { name: /^Background jobs/u }));
+      const card = get<HTMLDetailsElement>(".process-job-card[data-kind='command']");
+      const summary = card.querySelector("summary")!;
+      const beforeCard = inspect("before card");
+      expect(beforeCard.exposedTranscript).toBeGreaterThan(0);
+      await click(summary);
+      expect(card.open).toBe(true);
+      unchanged(beforeCard, "opened card");
+      if (shots && visualHeight === undefined) await page.screenshot({ path: `${shots}/synthetic-${label}-card-open.png` });
+      await click(summary);
+      expect(card.open).toBe(false);
+      unchanged(beforeCard, "closed card");
+
+      await click(get(".process-job-group > summary"));
+      const call = get("button.process-job-call-head");
+      const beforeCall = inspect("before call");
+      await click(call);
+      expect(call).toHaveAttribute("aria-expanded", "true");
+      unchanged(beforeCall, "opened call");
+      expect(shelfBody.scrollHeight).toBeGreaterThan(shelfBody.clientHeight);
+      const previousShelfTop = shelfBody.scrollTop;
+      shelfBody.scrollTop = shelfBody.scrollHeight;
+      await frames();
+      expect(shelfBody.scrollTop).toBeGreaterThan(previousShelfTop);
+      unchanged(beforeCall, "scrolled shelf body");
+      await click(call);
+      expect(call).toHaveAttribute("aria-expanded", "false");
+      unchanged(beforeCall, "closed call");
+    } finally {
+      if (visualHeight !== undefined) {
+        document.documentElement.classList.remove("keyboard-viewport");
+        document.documentElement.style.removeProperty("--app-viewport-height");
+        document.documentElement.style.removeProperty("--app-viewport-top");
+      }
+      cleanup();
+      root.remove();
+    }
+  });
 });
 
 describe("conversation switching through the real Chromium store and runtime", () => {
