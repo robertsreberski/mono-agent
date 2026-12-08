@@ -71,3 +71,30 @@ it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))
     }
   },
 );
+
+it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))(
+  "keeps the socket outside the effective SRT 0.0.64 write roots",
+  async () => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "srt-glob-test-")));
+    try {
+      const engine = createSrtSandboxEngine();
+      const command = { command: "/bin/echo", cwd, env: { TMPDIR: join(cwd, "x".repeat(110)) } };
+      const primary = "/private/tmp/**";
+      const alternate = "/private/var/tmp/**";
+      const prepared = await engine.prepareCommand(command, createSandboxPolicy({ root: cwd, writableRoots: [cwd, primary] }));
+      try {
+        expect(prepared.env?.TMPDIR).toMatch(/^\/private\/var\/tmp\/mono-srt-/u);
+        const settings = JSON.parse(await readFile(prepared.sandboxSettingsPath!, "utf8"));
+        expect(settings.filesystem.allowWrite).toContain(primary);
+      } finally {
+        await prepared.cleanup?.();
+      }
+      await expect(engine.prepareCommand(command, createSandboxPolicy({ root: cwd, writableRoots: [cwd, primary, alternate] })))
+        .rejects.toMatchObject({ code: "sandbox_unavailable", message: expect.stringMatching(/outside sandbox writable roots/u) });
+      await expect(engine.prepareCommand(command, createSandboxPolicy({ root: cwd, writableRoots: [cwd, "/private/t?p/**"] })))
+        .rejects.toMatchObject({ code: "sandbox_unavailable", message: expect.stringMatching(/glob in sandbox writable roots/u) });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);

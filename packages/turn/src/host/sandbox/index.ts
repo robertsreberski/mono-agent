@@ -897,11 +897,23 @@ async function writeSrtLaunchFiles(
   let socketTemp: Awaited<ReturnType<typeof prepareSrtSocketTemp>>;
   try {
     if (launch.source === "managed" && process.platform === "darwin") {
-      const writableRoots = policy.writableRoots.map(canonicalPolicyPath);
+      let writableRoots: readonly string[] | undefined;
       socketTemp = await prepareSrtSocketTemp(
         process.platform,
         { ...process.env, ...env },
-        (candidate) => writableRoots.some((root) => pathContains(root, candidate)),
+        (candidate) => {
+          // SRT 0.0.64 strips one trailing `/**` from the serialized write
+          // roots, then interprets any remaining glob syntax in Seatbelt.
+          // Never place a host socket under a grant we cannot prove literal.
+          writableRoots ??= policy.writableRoots.map((root) => {
+            const stripped = canonicalPolicyPath(root).replace(/\/\*\*$/u, "") || "/";
+            if (/[*?\[\]]/u.test(stripped)) {
+              throw new Error("Cannot select a safe SRT socket directory with a glob in sandbox writable roots");
+            }
+            return canonicalPolicyPath(stripped).normalize("NFC").toLowerCase();
+          });
+          return writableRoots.some((root) => pathContains(root, candidate.toLowerCase()));
+        },
       );
     }
   } catch (error) {
