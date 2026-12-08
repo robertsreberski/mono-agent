@@ -232,7 +232,8 @@ channel sends. There is no separate config key or background/wake behavior.
 The app automatically exposes `ProviderUsage` on policy-permitted turns and
 usage meters under matching provider-auth rows in Agent settings. Only providers
 activated by this agent’s enabled `providers` declarations or effective model
-routes (including enabled subagents) qualify; credentials alone do not activate
+routes (primary, fallbacks, continuity upkeep, agent-host memory and capture
+models, enabled subagents, and enabled cron/webhook overrides) qualify; credentials alone do not activate
 a provider. Declaring a provider does not add it to failover.
 It reads usable credentials in `providers.piAuthPath`:
 Claude/Codex OAuth, OpenCode Go's static key, or GitHub Copilot OAuth/API key.
