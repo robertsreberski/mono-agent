@@ -15,6 +15,7 @@ import { ledgerHash, selectLedgerSources, spanKey, validateLedgerOutput } from "
 import type { UpkeepReservation } from "../continuity/admission.js";
 import { retainContinuity } from "../tool-history/continuity-storage.js";
 import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
+import { seedPurgedTerminalUpkeepTail } from "./fixtures/continuity-journal-tail.js";
 
 const word = (n: number) => String.fromCharCode(97 + Math.floor(n / 676) % 26, 97 + Math.floor(n / 26) % 26, 97 + n % 26);
 const scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "next" };
@@ -246,19 +247,23 @@ it("uses one identity allowance across working and packed state and validates th
 });
 
 it("keeps current-fence acknowledgements until ownership changes, then safely trims the old journal tail", async () => {
-  const x = await fixture("Neutral.", 72); let old: UpkeepReservation | undefined;
-  for (let ordinal = 1; ordinal <= 70; ordinal++) {
-    const r = await x.reserve(x.choose([ordinal])); await x.dispatch(r); await x.finish(r); if (ordinal === 2) old = r;
-  }
+  const x = await fixture("Neutral.", 72);
+  const first = await x.reserve(x.choose([1])); await x.dispatch(first); await x.finish(first);
+  const old = await x.reserve(x.choose([2])); await x.dispatch(old); await x.finish(old);
+  // Populate the historical tail in one fixture transaction. A real operation
+  // afterward still exercises reclamation while the old fence is current.
+  x.db(d => seedPurgedTerminalUpkeepTail(d, old.operationId, 67));
+  const last = await x.reserve(x.choose([70])); await x.dispatch(last); await x.finish(last);
   expect(x.db(d => d.prepare("SELECT count(*) n FROM continuity_upkeep_operations").get())).toEqual({ n: 70 });
-  await x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old! });
+  await x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old });
   await expect(x.dispatch(old!)).rejects.toThrow("upkeep_admission_conflict");
   expect(x.counts().every(s => s.count === 1)).toBe(true);
   const expected = (await x.f.writer.mutateUpkeep({ kind: "inspect", scope: { logicalId: "fictional", conversationId: "fictional" } }))!;
   await x.f.writer.mutateUpkeep({ kind: "claim", expected, ownerToken: "new-owner" });
   const next = await x.reserve(x.choose([71])); await x.dispatch(next); await x.finish(next);
   expect(x.db(d => d.prepare("SELECT count(*) n FROM continuity_upkeep_operations").get())).toEqual({ n: 64 });
-  await expect(x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old! })).rejects.toThrow("upkeep_admission_conflict");
+  expect(x.db(d => d.prepare("SELECT 1 FROM continuity_upkeep_operations WHERE operation_id=?").get(old.operationId))).toBeUndefined();
+  await expect(x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old })).rejects.toThrow("upkeep_admission_conflict");
   expect(x.counts().every(s => s.count === 1)).toBe(true);
 });
 

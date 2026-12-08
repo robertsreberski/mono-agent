@@ -7,6 +7,8 @@ import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
 import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
 import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
+import { canonicalHistoryRoot } from "../tool-history/paths.js";
+import { mutateUpkeep } from "../continuity/admission.js";
 import { renderLedger, ledgerHash, fitLedgerSelection, LEDGER_VALUE_JSON_BYTES, LEDGER_ENTRY_JSON_BYTES, projectedLedgerPayloadBytes, LEDGER_PAYLOAD_BYTES, LEDGER_LINEAGE_BYTES, selectLedgerSources, validateLedgerOutput, type LedgerSelection } from "../continuity/ledger.js";
 import { createContinuityPackSupplier as createPackSupplier, renderContinuityPack } from "../continuity/pack.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
@@ -328,11 +330,33 @@ it("preserves durable paid-failure suppression beyond the old 256-scope LRU", as
   vi.spyOn(f.reader, "snapshotContinuity").mockReturnValue(source);
   vi.spyOn(f.reader, "continuitySnapshotVisible").mockReturnValue(true); // Explicit synthetic source seam across 257 fake physical scopes.
   const complete = vi.fn(async (_prompt, _signal, budget) => ({ receipt: { operationId: budget.operationId, model: "bound-completion", status: "invalid", providerInvoked: true } }));
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
-  const prepare = async (i: number) => await createContinuityPackSupplier(options, { conversationId: `fictional-${i}`, userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", () => {});
-  for (let i = 0; i < 256; i++) await prepare(i);
-  await prepare(0); await prepare(256); await prepare(0); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(257);
-  await prepare(1); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(257);
+  const prepare = async (i: number, mutate: ToolHistoryWriter["mutateUpkeep"], writer = f.writer) => {
+    const options = { toolHistory: { writer, reader: f.reader, mutateUpkeep: mutate,
+      logicalConversationId: (id: string) => id, continuityEnabled: true,
+      upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete },
+      publishLedger: writer.publishLedger.bind(writer) } } as unknown as ConversationHarnessOptions;
+    await createContinuityPackSupplier(options, { conversationId: `fictional-${i}`, userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", () => {});
+  };
+  // Exercise all 256 purchases through the supplier and real admission logic,
+  // but batch the fixture's historical writes with no competing worker. This
+  // test proves persisted suppression, not a thousand individual FULL commits.
+  await f.writer.close();
+  const root = canonicalHistoryRoot(f.root), db = new DatabaseSync(f.reader.databasePath);
+  try {
+    db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
+    const inBatch: ToolHistoryWriter["mutateUpkeep"] = async input => mutateUpkeep(db, root, input);
+    for (let i = 0; i < 256; i++) await prepare(i, inBatch);
+    expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(256);
+    expect(db.prepare("SELECT count(DISTINCT conversation_id) n FROM continuity_upkeep_operations WHERE state='terminal'").get()).toEqual({ n: 256 });
+    // Synthetic history has no recorder; leave no export jobs from this setup.
+    db.exec("DELETE FROM continuity_upkeep_accounting; COMMIT");
+  } finally { db.close(); }
+  const reopened = await ToolHistoryWriter.open({ root, continuityEnabled: true });
+  try {
+    const afterRestart = (i: number) => prepare(i, reopened.mutateUpkeep.bind(reopened), reopened);
+    await afterRestart(0); await afterRestart(256); await afterRestart(0); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(257);
+    await afterRestart(1); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(257);
+  } finally { await reopened.close(); }
 });
 
 it.each(["ledger", "stats", "snapshotContinuity", "continuitySnapshotVisible"] as const)("retries an actual export-style exclusive lock during %s without losing upkeep admission", async method => {
