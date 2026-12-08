@@ -53,40 +53,30 @@ mirror their own package version:
 grep -rnE "_VERSION\s*[:=]\s*[\"'][0-9]" packages/*/src extras/*/src --include="*.ts" | grep -v __tests__
 ```
 
-## 3. Run one preflight path
+## 3. Let hosted CI be the preflight
 
-First check whether the exact parent SHA already has successful hosted CI.
+Do not run release checks locally. Commit the cut and the bump, push the
+branch, and open the version PR. Its `ci.yml` run is the release gate.
+Before it reaches **Required verdict**, it runs `release:validate`,
+`check:architecture`, a fresh build, `release:pack`, the minimum-Node
+`release:consumer`, typecheck, the changelog check, whitespace and the test
+suites, all for the release tag. A fresh runner checkout has no stale `dist/`
+output, so the tarballs match the sources. The tag workflow then repeats the
+graph validation and tarball verification on the exact tagged commit before it
+publishes.
 
-When it does, run only the release-specific mechanical checks:
+Run a focused command locally only to diagnose a failed CI job. Do not run
+`pnpm run verify:all` or the mechanical release checks as a precondition.
+They duplicate the hosted gates, and on a developer machine they are slower
+and prone to load-related flakes that do not reflect the release diff. If you
+do build locally, run `pnpm run clean` first. `dist/` is gitignored and
+never cleared, so a reused checkout can still pack compiled output for deleted
+sources. That is how `@mono-agent/telegram-adapter@0.15.3` shipped
+`dist/ask.js` two releases after `src/ask.ts` was removed. `release:pack`
+fails closed and names the offending files.
 
-```bash
-pnpm run release:test
-pnpm run release:validate -- --tag vX.Y.Z
-pnpm run check:architecture
-pnpm run clean
-pnpm run build
-pnpm run release:pack -- --tag vX.Y.Z
-pnpm run release:consumer -- --tag vX.Y.Z --require-minimum
-git diff --check
-```
-
-`clean` precedes the build because `dist/` is gitignored and never cleared, so a
-reused checkout still holds compiled output for deleted sources and packs it —
-that is how `@mono-agent/telegram-adapter@0.15.3` shipped `dist/ask.js` two
-releases after `src/ask.ts` was removed. `release:pack` fails closed and names
-the offending files if the clean was skipped; do not work around it by editing
-the tarball.
-
-When the base is not proven or Actions is unavailable, run the single broad
-local gate instead:
-
-```bash
-pnpm run verify:all
-```
-
-`verify:all` already covers the release graph, architecture, build, tarballs,
-and packed consumer. Do not rerun its overlapping commands at the same SHA.
-Never tag a failed preflight.
+Never merge the version PR or tag the release before the PR's required CI is
+green at its exact head.
 
 ## 4. Merge, tag, and watch once
 
