@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.29.0 — Resilient history, Pi 1.8.0 and console polish (2026-12-08)
+
 - Keep cold-turn continuity evidence, retained summaries, and startup accounting
   recovery available through brief tool-history database locks. Persistent locks
   still fall back after a bounded wait.
