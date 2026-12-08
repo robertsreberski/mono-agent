@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers";
 import { fileURLToPath } from "node:url";
@@ -180,66 +180,51 @@ it("allows paragraph and tag re-wrapping without flattening their structure", ()
   expect(compare("export function run(): void;", "/** @deprecated Use replacement. */ export function run(): void;")).toEqual([]);
 });
 
+// Use the original build as the read-only baseline. The candidate must retain
+// the real import graph, but the checker doesn't consume emitted JS or maps.
+function realDeclarationFixture(entry: "./host/types" | "./tools") {
+  const baseline = fileURLToPath(new URL("../../", import.meta.url));
+  const candidate = comparisonDirectory();
+  const manifest = JSON.parse(readFileSync(join(baseline, "package.json"), "utf8")) as { exports: Record<string, { types: string }> };
+  cpSync(join(baseline, "dist"), join(candidate, "dist"), {
+    recursive: true,
+    filter: (path) => /\.d\.[cm]?ts$/u.test(path) || statSync(path).isDirectory(),
+  });
+  writeFileSync(join(candidate, "package.json"), JSON.stringify({ ...manifest, name: "@mutation/candidate" }));
+  symlinkSync(join(baseline, "node_modules"), join(candidate, "node_modules"), "dir");
+  return {
+    candidate,
+    compare: () => compareGraphs(baseline, candidate, [{ key: entry, types: manifest.exports[entry]!.types }]),
+  };
+}
+
 it.each(["any", "Record<string, any>"])("detects the real host runtime-options intersection changed to %s", (replacement) => {
-  const turn = fileURLToPath(new URL("../../", import.meta.url));
-  const directory = comparisonDirectory();
-  const manifest = JSON.parse(readFileSync(join(turn, "package.json"), "utf8")) as { name: string; exports: Record<string, { types: string }> };
-  for (const label of ["baseline", "candidate"]) {
-    const target = join(directory, label);
-    mkdirSync(target);
-    cpSync(join(turn, "dist"), join(target, "dist"), { recursive: true });
-    writeFileSync(join(target, "package.json"), JSON.stringify({ ...manifest, name: `@mutation/${label}` }));
-    symlinkSync(join(turn, "node_modules"), join(target, "node_modules"), "dir");
-  }
-  const path = join(directory, "candidate/dist/host/runtime-options.d.ts");
+  const { candidate, compare } = realDeclarationFixture("./host/types");
+  const path = join(candidate, "dist/host/runtime-options.d.ts");
   const before = readFileSync(path, "utf8");
   expect(before).toContain("Readonly<Record<string, unknown>>");
   const expression = /Readonly<Record<string, unknown>> & \{[^}]+\}/u;
   expect(before).toMatch(expression);
   writeFileSync(path, before.replace(expression, replacement));
-  const rows = compareGraphs(join(directory, "baseline"), join(directory, "candidate"),
-    [{ key: "./host/types", types: manifest.exports["./host/types"]!.types }]);
-  expect(rows.some((row) => row.errors.some((error) => error.includes("introduced any")))).toBe(true);
+  expect(compare().some((row) => row.errors.some((error) => error.includes("introduced any")))).toBe(true);
 });
 
 it("rejects making the real WebFetch output limit required", () => {
-  const turn = fileURLToPath(new URL("../../", import.meta.url));
-  const directory = comparisonDirectory();
-  const manifest = JSON.parse(readFileSync(join(turn, "package.json"), "utf8")) as { exports: Record<string, { types: string }> };
-  for (const label of ["baseline", "candidate"]) {
-    const target = join(directory, label);
-    mkdirSync(target);
-    cpSync(join(turn, "dist"), join(target, "dist"), { recursive: true });
-    writeFileSync(join(target, "package.json"), JSON.stringify({ ...manifest, name: `@mutation/${label}` }));
-    symlinkSync(join(turn, "node_modules"), join(target, "node_modules"), "dir");
-  }
-  const path = join(directory, "candidate/dist/tools/web/web-fetch.d.ts");
+  const { candidate, compare } = realDeclarationFixture("./tools");
+  const path = join(candidate, "dist/tools/web/web-fetch.d.ts");
   const before = readFileSync(path, "utf8");
   expect(before).toContain("max_output_chars?: number;");
   writeFileSync(path, before.replaceAll("max_output_chars?: number;", "max_output_chars: number;"));
-  const rows = compareGraphs(join(directory, "baseline"), join(directory, "candidate"),
-    [{ key: "./tools", types: manifest.exports["./tools"]!.types }]);
-  expect(rows.some((row) => row.errors.some((error) => error.includes("max_output_chars: optional became required")))).toBe(true);
+  expect(compare().some((row) => row.errors.some((error) => error.includes("max_output_chars: optional became required")))).toBe(true);
 });
 
 it("rejects making a real type-only host retry policy member required", () => {
-  const turn = fileURLToPath(new URL("../../", import.meta.url));
-  const directory = comparisonDirectory();
-  const manifest = JSON.parse(readFileSync(join(turn, "package.json"), "utf8")) as { exports: Record<string, { types: string }> };
-  for (const label of ["baseline", "candidate"]) {
-    const target = join(directory, label);
-    mkdirSync(target);
-    cpSync(join(turn, "dist"), join(target, "dist"), { recursive: true });
-    writeFileSync(join(target, "package.json"), JSON.stringify({ ...manifest, name: `@mutation/${label}` }));
-    symlinkSync(join(turn, "node_modules"), join(target, "node_modules"), "dir");
-  }
-  const path = join(directory, "candidate/dist/host/runtime-options.d.ts");
+  const { candidate, compare } = realDeclarationFixture("./host/types");
+  const path = join(candidate, "dist/host/runtime-options.d.ts");
   const before = readFileSync(path, "utf8");
   expect(before).toContain("readonly backoffMs?: number;");
   writeFileSync(path, before.replace("readonly backoffMs?: number;", "readonly backoffMs: number;"));
-  const rows = compareGraphs(join(directory, "baseline"), join(directory, "candidate"),
-    [{ key: "./host/types", types: manifest.exports["./host/types"]!.types }]);
-  expect(rows.some((row) => row.errors.some((error) => error.includes("backoffMs: optional became required")))).toBe(true);
+  expect(compare().some((row) => row.errors.some((error) => error.includes("backoffMs: optional became required")))).toBe(true);
 });
 
 it.each([
