@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fireOwnerTimer } from "./managed-crash-owner-timers.mjs";
+import { ownerTimers } from "./managed-crash-owner-timers.mjs";
 
 // Keep transitive public/private self imports on the same built graph too.
 const turnSourceRoot = new URL("../../../../turn/src/", import.meta.url).href;
@@ -30,7 +30,7 @@ registerHooks({
     const source = typeof loaded.source === "string" ? loaded.source : Buffer.from(loaded.source).toString("utf8");
     // Only the Agent module's owner deadline/grace use the test clock. Its
     // imports (including Exec, process jobs and their cleanup) keep real time.
-    return { ...loaded, source: `import { scheduleOwnerTimer as setTimeout, clearOwnerTimer as clearTimeout } from ${JSON.stringify(ownerTimerModule)};\n${source}` };
+    return { ...loaded, source: `import { ownerTimers as proofOwnerTimers } from ${JSON.stringify(ownerTimerModule)};\nconst { setTimeout, clearTimeout } = proofOwnerTimers;\n${source}` };
   },
 });
 const { JournalReader } = await import("../../../../turn/dist/engine/journal-reader.js");
@@ -207,8 +207,8 @@ async function owner(root, scenario) {
     // production timeout and its grace; the wake, certificate and reopen still
     // use real storage and OS ownership.
     await until("native result held", () => providerResultHeld);
-    fireOwnerTimer(timeoutMs);
-    fireOwnerTimer(5_000); // Agent's post-abort grace for a still-pending runner.
+    ownerTimers.fire(timeoutMs);
+    ownerTimers.fire(5_000); // Agent's post-abort grace for a still-pending runner.
   }
   phaseProgress("waiting for durable crash boundary");
   const record = await until("owner durable crash boundary", async () => {
