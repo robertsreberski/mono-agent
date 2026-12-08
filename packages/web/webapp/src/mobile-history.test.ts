@@ -57,3 +57,11 @@ it("keeps usage settings owned when a route writer replaces the URL", () => {
   const next = routeWriteState(state, "?thread=fictional", "replace");
   expect((next as { monoAgentMobileNavigation: { href: string } }).monoAgentMobileNavigation.href).toContain("thread=fictional");
 });
+
+it.each([
+  ["index", null], ["new-conversations", "new-conversations"], ["providers", "providers"], ["usage", "usage"],
+  ["agent", "agent"], ["restart", "agent"], ["capabilities", "capabilities"], ["console", "console"], ["updates", "updates"],
+  ["unknown", undefined], ["agent-about", undefined], ["console-about", undefined],
+])("decodes the external %s link to %s", (parameter, section) => {
+  expect(parseSettingsParam(`http://localhost/?settings=${parameter}`)).toBe(section);
+});

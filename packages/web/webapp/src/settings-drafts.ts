@@ -6,6 +6,11 @@ export interface SettingsDraft {
   readonly context1M?: boolean | null;
 }
 
+export function hasSettingsDraft(draft: SettingsDraft | null, saved: { readonly model?: string | null; readonly effort?: string | null; readonly context1M?: boolean | null } | null | undefined): boolean {
+  return draft !== null && (draft.model !== (saved?.model ?? "") || draft.effort !== (saved?.effort ?? "")
+    || (draft.context1M ?? null) !== (saved?.context1M ?? null));
+}
+
 const drafts = new Map<string, SettingsDraft>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void): (() => void) => {

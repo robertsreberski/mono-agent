@@ -1,7 +1,7 @@
 import { ThreadListPrimitive } from "@assistant-ui/react";
 import { useConsoleStore } from "../../console-store";
 import { Icon } from "../Icon";
-import { useSettingsDraft } from "../../settings-drafts";
+import { hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
 import { NotificationBell } from "../../notifications";
 import { HostUpdateIndicator } from "../host-updates/HostUpdateIndicator";
 
@@ -24,9 +24,8 @@ export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly
   } = useConsoleStore();
   const draft = useSettingsDraft(selectedAgent?.sourceId ?? "");
   const saved = selectedAgent?.runSettings.override;
-  const hasDraft = draft !== null && (draft.model !== (saved?.model ?? "") || draft.effort !== (saved?.effort ?? ""));
-  const consoleOnly = selectedAgent === null && bootstrap?.console.appearance !== undefined;
-  const settingsLabel = consoleOnly ? "Console appearance" : "Agent settings";
+  const hasDraft = hasSettingsDraft(draft, saved);
+  const settingsLabel = "Settings";
   const consoleName = bootstrap?.console.displayName ?? "mono-agent";
 
   return (
@@ -49,12 +48,11 @@ export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly
           aria-label={settingsLabel}
           title={settingsLabel}
           aria-expanded={settingsOpen}
-          disabled={!selectedAgent && !consoleOnly}
           // The dialog is not a destination: it opens over the screen the
           // operator is on, and closing it leaves them there. Navigating first
           // pushed the phone's conversation underneath it, and popping the
           // dialog revealed a conversation nobody asked for.
-          onClick={() => { window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: consoleOnly ? { section: "console" } : undefined })); }}
+          onClick={() => { window.dispatchEvent(new CustomEvent("mono-agent:agent-settings")); }}
         >
           <Icon name="settings" size={16} />
           {hasDraft && <span className="settings-dot" aria-hidden="true" />}

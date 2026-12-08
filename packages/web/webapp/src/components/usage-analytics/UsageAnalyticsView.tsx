@@ -20,6 +20,7 @@ export interface UsageAnalyticsViewProps {
   readonly busy?: boolean;
   readonly onRange: (range: AnalyticsRange) => void;
   readonly onRefresh: () => void;
+  readonly embedded?: boolean;
   readonly onClose: () => void;
   readonly onOpenConversation?: (id: string) => void;
   readonly onOpenProject?: (id: string) => void;
@@ -245,9 +246,10 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
     : props.loading ? "Loading usage analytics…"
       : props.feedback ?? (data ? "Usage analytics loaded." : "");
 
+  const Body = props.embedded ? "div" : "main";
   return (
     <section className="usage-analytics" data-modal-surface="settings" aria-label="Usage analytics">
-      <header className="usage-header">
+      {!props.embedded && <header className="usage-header">
         <div>
           <p className="eyebrow">{props.agentLabel} · Agent settings</p>
           <h1 tabIndex={-1}>Usage analytics</h1>
@@ -255,8 +257,8 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
         <button type="button" className="settings-button" onClick={props.onClose}>
           Close analytics
         </button>
-      </header>
-      <main className="usage-content">
+      </header>}
+      <Body className="usage-content">
         <RangeToolbar {...props} />
         <p className="usage-muted">
           Retained conversations for this agent, across sign-ins. Day buckets use the viewer
@@ -312,7 +314,7 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
             </p>
           </>
         )}
-      </main>
+      </Body>
     </section>
   );
 }

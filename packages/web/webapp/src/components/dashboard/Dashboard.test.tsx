@@ -155,7 +155,7 @@ describe("Dashboard header", () => {
     // The dialog opens over this screen. Pushing the conversation under it
     // meant closing the dialog landed the operator in a conversation they had
     // not asked for.
-    fireEvent.click(screen.getByRole("button", { name: "Agent settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(settings).toHaveBeenCalledTimes(1);
     expect(onNavigate).not.toHaveBeenCalled();
 
@@ -167,7 +167,7 @@ describe("Dashboard header", () => {
   it("shows the gear's unsaved dot only for the selected agent (A9)", () => {
     setSettingsDraft("agent-one", { model: "atlas/other", effort: "low" });
     const view = render(<Dashboard settingsOpen />);
-    const gear = screen.getByRole("button", { name: "Agent settings" });
+    const gear = screen.getByRole("button", { name: "Settings" });
     expect(gear).toHaveAttribute("aria-expanded", "true");
     expect(gear.querySelector(".settings-dot")).not.toBeNull();
     storeMock.current = { ...createStore(), selectedAgent: agent("agent-two"), selectedAgentId: "agent-two" };
@@ -178,12 +178,12 @@ describe("Dashboard header", () => {
     expect(gear.querySelector(".settings-dot")).not.toBeNull();
   });
 
-  it("has nothing to configure without a settled agent", () => {
+  it("still opens shared settings without a settled agent", () => {
     storeMock.current = { ...createStore(), selectedAgent: null };
     render(<Dashboard />);
 
     expect(screen.getByRole("heading", { name: "No agent" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Agent settings" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "New conversation" })).toBeDisabled();
   });
 });

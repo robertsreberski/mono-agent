@@ -112,9 +112,9 @@ describe("settings screen navigation", () => {
     expect(document.querySelector(".dashboard-panel")!.hasAttribute("inert")).toBe(true);
     expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(true);
     expect(surface.contains(document.elementFromPoint(8, 400))).toBe(true);
-    const back = screen.getByRole("button", { name: "Back from agent settings" }).getBoundingClientRect();
-    const title = screen.getByRole("heading", { name: "Atlas", level: 1 }).getBoundingClientRect();
-    const pin = screen.getByRole("switch", { name: "Pin Atlas first" }).getBoundingClientRect();
+    const back = screen.getByRole("button", { name: "Back from settings" }).getBoundingClientRect();
+    const title = screen.getByRole("heading", { name: "Settings", level: 1 }).getBoundingClientRect();
+    const pin = screen.getByRole("button", { name: "Pin Atlas first" }).getBoundingClientRect();
     expect(back.width).toBeGreaterThanOrEqual(44);
     expect(title.top).toBeLessThan(pin.top);
     expect(pin.bottom).toBeLessThan(780);
@@ -137,24 +137,23 @@ describe("settings screen navigation", () => {
     const start = position();
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    expect(screen.getByRole("heading", { name: "Atlas", level: 1 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Restart & status" }));
     await screen.findByText("No recent restart");
+    expect(screen.getByText("Running now")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "About this agent" }));
     const rows = [...document.querySelectorAll(".settings-agent-fact-row")];
-    const labels = rows.map((row) => row.querySelector(".settings-row-title")!);
-    expect(labels.map((label) => label.textContent)).toEqual(["Running now", "Last restart", "Agent build", "Console build", "Source"]);
-    const factValues = rows.map((row) => row.querySelector(".settings-row-value")!);
-    const valueColumns = factValues.map((value) => Math.round(value.getBoundingClientRect().left));
-    expect(new Set(valueColumns).size).toBe(1);
-    for (const [i, label] of labels.entries()) {
-      expect(valueColumns[i]).toBeGreaterThan(label.getBoundingClientRect().left + 100);
-    }
-    for (const value of factValues.slice(0, -1)) expect(getComputedStyle(value).fontSize).toBe("12px");
-    expect(getComputedStyle(factValues[4]!).fontFamily).toContain("mono");
+    expect(rows.map(row => row.querySelector(".settings-row-title")?.textContent)).toEqual(["Agent build", "Source"]);
+    const columns = rows.map(row => Math.round(row.querySelector(".settings-row-value")!.getBoundingClientRect().left));
+    expect(new Set(columns).size).toBe(1);
+    expect(getComputedStyle(rows[1]!.querySelector("code")!).fontFamily).toContain("mono");
     const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
     const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
     expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
-    expect(Math.round(agentBuild.left)).toBe(valueColumns[2]);
-    expect(Math.round(mismatch.left)).toBe(valueColumns[2]);
+    expect(Math.round(mismatch.left)).toBe(columns[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Console Shared by all agents/, expanded: false }));
+    fireEvent.click(screen.getByRole("button", { name: "About this console" }));
+    expect(screen.getByText("Console build")).toBeVisible();
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(document.querySelector(".dashboard-panel")!.hasAttribute("inert")).toBe(false);
     expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(true);
@@ -174,7 +173,7 @@ describe("settings screen navigation", () => {
     expect(document.activeElement).toBe(search);
     storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true }, generation: "next-generation" }) as never;
     view.rerender(<App />);
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Atlas", level: 1 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible());
     expect(document.activeElement).toBe(search);
     expect(document.querySelectorAll('.settings-screen [role="status"]')).toHaveLength(1);
   });
@@ -182,6 +181,7 @@ describe("settings screen navigation", () => {
     await page.viewport(1200, 800);
     const view = render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "New conversations" }));
     fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
     await waitFor(() => expect(document.querySelector('[data-slot="model-selector-content"]')).not.toBeNull());
     const picker = document.querySelector('[data-slot="model-selector-content"]');
@@ -194,35 +194,36 @@ describe("settings screen navigation", () => {
     await page.viewport(1200, 800);
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "New conversations" }));
     fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
     await waitFor(() => expect(document.querySelector('[data-slot="model-selector-content"]')).not.toBeNull());
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(document.querySelector('[data-slot="model-selector-content"]')).toBeNull());
-    expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
   });
   it("pushes one page on a phone, then Back and Forward restore it", async () => {
     await page.viewport(390, 844);
     const start = position();
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     expect(position()).toBe(start + 1);
     window.history.back();
     await waitFor(() => expect(document.querySelector(".settings-screen")).toBeNull());
     window.history.forward();
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible());
     expect(position()).toBe(start + 1);
   });
-  it("shows one scroller and no rail at desktop and tablet widths", async () => {
+  it("shows independently scrolling directory and page at desktop and tablet widths", async () => {
     await page.viewport(1200, 800);
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    for (const width of [901, 1100, 1101, 1440]) {
+    for (const width of [901, 1024, 1440]) {
       await page.viewport(width, 800);
       expect(document.querySelectorAll(".settings-content")).toHaveLength(1);
-      expect(document.querySelector(".settings-rail")).toBeNull();
+      expect(screen.getByRole("navigation", { name: "Settings" })).toBeVisible();
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     }
   });
@@ -233,7 +234,7 @@ describe("settings screen navigation", () => {
     const before = position();
     await page.viewport(390, 844);
     await waitFor(() => expect(position()).toBe(before + 1));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     window.history.back();
     await waitFor(() => expect(document.querySelector(".settings-screen")).toBeNull());
   });
@@ -260,7 +261,7 @@ describe("settings screen navigation", () => {
     view.unmount();
     render(<App />);
     expect(position()).toBe(settingsPosition);
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     window.history.back();
     await waitFor(() => expect(position()).toBe(projectPosition));
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("project");
@@ -270,18 +271,18 @@ describe("settings screen navigation", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     await page.viewport(1200, 800);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
     const url = "/agents/atlas/cron/fictional";
     window.history.pushState(routeWriteState(window.history.state, url, "push"), "", url);
     const index = position();
-    fireEvent.click(screen.getByRole("button", { name: "Close agent settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     expect(position()).toBe(index);
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation");
     window.history.back();
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Restart", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible());
     window.history.forward();
     await waitFor(() => expect(position()).toBe(index));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
   });
   it("keeps a covered phone conversation unread until the conversation is visible (A8)", async () => {
     await page.viewport(390, 844);
@@ -299,12 +300,12 @@ describe("settings screen navigation", () => {
     const start = position();
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Atlas", level: 1 }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Settings", level: 1 }));
     window.history.back();
     await waitFor(() => expect(position()).toBe(start));
     expect(document.querySelector(".settings-screen")).toBeNull();
     window.history.forward();
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible());
     expect(position()).toBe(start + 1);
   });
   it("closes with Escape and right swipe in one step", async () => {
@@ -314,7 +315,7 @@ describe("settings screen navigation", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(document.querySelector(".settings-screen")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    const scroll = document.querySelector(".settings-content")!;
+    const scroll = document.querySelector(".settings-directory-scroll")!;
     const startTouch = new Touch({ identifier: 1, target: scroll, clientX: 20, clientY: 250 });
     const endTouch = new Touch({ identifier: 1, target: scroll, clientX: 200, clientY: 251 });
     fireEvent.touchStart(scroll, { touches: [startTouch] });
@@ -329,7 +330,7 @@ describe("settings screen navigation", () => {
     view.unmount();
     render(<App />);
     expect(position()).toBe(detail);
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     window.history.back();
     await waitFor(() => expect(position()).toBe(detail - 1));
   });
@@ -338,31 +339,33 @@ describe("settings screen navigation", () => {
     window.history.replaceState(null, "", "/?settings=providers");
     const start = position();
     render(<App />);
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 1 })).toBeVisible());
     expect(position()).toBe(start + 1);
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers");
     expect(location.search).toBe("");
     window.history.back();
     await waitFor(() => expect(document.querySelector(".settings-screen")).toBeNull());
     window.history.forward();
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Providers" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Providers" })));
   });
   it("does not shift the targeted Restart section when capability cards arrive late", async () => {
     await page.viewport(390, 844);
     let release!: (snapshot: typeof capabilitySnapshot) => void;
     const read = vi.spyOn(api, "capabilitySetup").mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true }, supportsCapabilitySetup: true }) as never;
-    window.history.replaceState(null, "", "/?settings=agent");
+    window.history.replaceState(null, "", "/?settings=capabilities");
     try {
       render(<App />);
-      await waitFor(() => expect(screen.getByRole("button", { name: "Restart Atlas" })).toBeVisible());
-      const restart = screen.getByRole("region", { name: "Restart" });
+      await waitFor(() => expect(read).toHaveBeenCalled());
+      window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "agent" } }));
+      const restart = await screen.findByRole("heading", { name: "Restart & status" });
+      await waitFor(() => expect(document.activeElement).toBe(restart));
       const top = restart.getBoundingClientRect().top;
-      const focus = document.activeElement;
       release(capabilitySnapshot);
-      await screen.findByRole("heading", { name: "MCP / tools" });
+      await new Promise(resolve => setTimeout(resolve, 220));
       expect(Math.abs(restart.getBoundingClientRect().top - top)).toBeLessThan(2);
-      expect(document.activeElement).toBe(focus);
+      expect(document.activeElement).toBe(restart);
+      expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
     } finally { read.mockRestore(); }
   });
   it("opens the Capabilities cold link with owned mobile history and keyboard focus", async () => {
@@ -370,7 +373,7 @@ describe("settings screen navigation", () => {
     window.history.replaceState(null, "", "/?settings=capabilities");
     const start = position();
     render(<App />);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Capabilities" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Capabilities" })));
     expect(position()).toBe(start + 1);
     expect(screen.getByText(/doesn't report capabilities/)).toBeVisible();
     window.history.back();
@@ -381,12 +384,12 @@ describe("settings screen navigation", () => {
     window.history.replaceState(null, "", "/?settings=providers");
     const start = position();
     const view = render(<App />);
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 1 })).toBeVisible());
     expect(position()).toBe(start);
     expect(location.search).toBe("");
     view.unmount();
     render(<App />);
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
   });
   it("pops both owned entries on a phone-to-desktop close and does not reopen on Back (N17)", async () => {
     await page.viewport(390, 844);
@@ -395,10 +398,10 @@ describe("settings screen navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     expect(position()).toBe(start + 1);
     await page.viewport(1200, 800);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: "Close agent settings" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     await waitFor(() => expect(position()).toBe(start));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("dashboard");
   });
 
@@ -407,7 +410,7 @@ describe("settings screen navigation", () => {
     window.history.replaceState(null, "", "/agents/atlas/cron/garden-daily?settings=agent");
     const start = position();
     render(<App />);
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Restart", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Restart & status", level: 1 })).toBeVisible());
     expect(position()).toBe(start + 2);
     expect(location.search).toBe("");
     window.history.back();
@@ -425,10 +428,10 @@ describe("settings screen navigation", () => {
     window.dispatchEvent(new Event("mono-agent:open-conversation"));
     await waitFor(() => expect(position()).toBe(detail + 1));
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation");
-    expect(screen.queryByRole("heading", { name: "Providers", level: 2 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Settings", level: 1 })).toBeNull();
     window.history.back();
     await waitFor(() => expect(position()).toBe(detail));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   });
   it("a cron notification reuses the route writer's conversation entry without duplicating it (N10)", async () => {
     await page.viewport(390, 844);
@@ -442,34 +445,35 @@ describe("settings screen navigation", () => {
     expect(position()).toBe(detail + 1);
     window.history.back();
     await waitFor(() => expect(position()).toBe(detail));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   });
   it("shows one store-owned error toast when pinning fails and reverts the switch (A17a)", async () => {
     await page.viewport(1200, 800);
     storeMock.setAgentPinned.mockImplementationOnce(async () => { storeMock.actionError = "Example pin unavailable"; throw new Error("Example pin unavailable"); });
     const view = render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    const pin = screen.getByRole("switch", { name: "Pin Atlas first" });
+    const pin = screen.getByRole("button", { name: "Pin Atlas first" });
     fireEvent.click(pin);
     await waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("atlas", true));
     view.rerender(<App />); // The real store subscription re-renders when actionError changes.
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Example pin unavailable"));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(pin).toHaveAttribute("aria-checked", "false");
+    expect(pin).toHaveAttribute("aria-pressed", "false");
   });
   it("restores focus to the Dashboard when a palette invoker unmounts (A18)", async () => {
     await page.viewport(1200, 800);
     render(<App />);
     window.dispatchEvent(new Event("mono-agent:command"));
     fireEvent.click(await screen.findByRole("option", { name: /Agent settings · Atlas/ }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: "Close agent settings" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".dashboard-panel")));
   });
   it("does not treat a swipe in the model picker as a settings-back gesture (A18)", async () => {
     await page.viewport(390, 844);
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "New conversations" }));
     fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
     const picker = await waitFor(() => {
       const element = document.querySelector('[data-slot="model-selector-content"]');
@@ -480,7 +484,7 @@ describe("settings screen navigation", () => {
     fireEvent.touchStart(picker, { touches: [new Touch({ identifier: 1, target: picker, clientX: 20, clientY: 250 })] });
     fireEvent.touchEnd(picker, { touches: [], changedTouches: [new Touch({ identifier: 1, target: picker, clientX: 210, clientY: 251 })] });
     expect(position()).toBe(start);
-    expect(screen.getByRole("heading", { name: "New conversations", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "New conversations", level: 1 })).toBeVisible();
   });
   it("opens from the palette over a phone conversation and returns to it with Back (N8)", async () => {
     await page.viewport(390, 844);
@@ -489,7 +493,7 @@ describe("settings screen navigation", () => {
     const conversation = position();
     window.dispatchEvent(new Event("mono-agent:command"));
     fireEvent.click(await screen.findByRole("option", { name: /Agent settings · Atlas/ }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible());
     expect(position()).toBe(conversation + 1);
     window.history.back();
     await waitFor(() => expect(position()).toBe(conversation));
@@ -504,16 +508,16 @@ describe("settings screen navigation", () => {
     window.history.pushState({ preceding: true }, "", "/?earlier=1");
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible();
     window.history.back();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull());
   });
   it.each(["Open a conversation", "Open a running card", "Open an automation", "New conversation"])("closes before %s shows and focuses the desktop conversation (N14)", async (destination) => {
     await page.viewport(1200, 800);
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     fireEvent.click(screen.getByRole("button", { name: destination }));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".chat-region")));
   });
   it("only unwinds owned settings depth, not an unrelated earlier entry (N17)", async () => {
@@ -523,13 +527,13 @@ describe("settings screen navigation", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     await page.viewport(1200, 800);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: "Close agent settings" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     await waitFor(() => expect(position()).toBe(original));
     expect(window.location.search).toBe("?earlier=1");
     window.history.back();
     await waitFor(() => expect(position()).toBe(original - 1));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
   });
   it("restores a project entry through breakpoint changes and Forward", async () => {
     await page.viewport(390, 844);
@@ -540,7 +544,7 @@ describe("settings screen navigation", () => {
     const project = position();
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     await page.viewport(1200, 800);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
     await page.viewport(390, 844);
     expect(position()).toBe(project + 1);
     window.history.back();
@@ -548,7 +552,7 @@ describe("settings screen navigation", () => {
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("project");
     window.history.forward();
     await waitFor(() => expect(position()).toBe(project + 1));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   });
 
   it("targets an open section without adding history and restores the latest section on Forward", async () => {
@@ -556,16 +560,16 @@ describe("settings screen navigation", () => {
     render(<App />);
     const start = position();
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Providers" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Providers" })));
     expect(position()).toBe(start + 1);
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers");
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "agent" } }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Restart" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Restart & status" })));
     expect(position()).toBe(start + 1);
     window.history.back();
     await waitFor(() => expect(document.querySelector(".settings-screen")).toBeNull());
     window.history.forward();
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Restart" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Restart & status" })));
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("agent");
   });
   it("repeats the same section intent after a user scrolls away without pushing history", async () => {
@@ -574,15 +578,14 @@ describe("settings screen navigation", () => {
     const start = position();
     const request = () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } }));
     request();
-    const target = await screen.findByRole("region", { name: "Providers" });
+    const target = await screen.findByRole("heading", { name: "Providers" });
     await waitFor(() => expect(document.activeElement).toBe(target));
     const scroller = document.querySelector<HTMLElement>(".settings-content")!;
-    scroller.scrollTop = 0;
-    fireEvent.wheel(scroller);
+    screen.getByRole("button", { name: "Back from settings" }).focus();
     expect(scroller.scrollTop).toBe(0);
     request();
     await waitFor(() => expect(document.activeElement).toBe(target));
-    await waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0));
+    expect(scroller.scrollTop).toBe(0);
     expect(position()).toBe(start + 1);
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers");
   });
@@ -593,8 +596,8 @@ describe("settings screen navigation", () => {
     window.history.pushState({ monoAgentMobileNavigation: { version: 1, surface: "settings", section: null, depth: 1, href: location.href } }, "", location.href);
     window.history.pushState({ monoAgentMobileNavigation: { version: 1, surface: "settings", section: "agent", depth: 2, href: location.href } }, "", location.href);
     window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Restart", level: 2 })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: "Back from agent settings" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Restart & status", level: 1 })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Back from settings" }));
     await waitFor(() => expect(position()).toBe(start));
     expect(document.querySelector(".settings-screen")).toBeNull();
   });
@@ -605,9 +608,9 @@ describe("settings screen navigation", () => {
     try {
       render(<App />);
       fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-      expect(screen.getByRole("heading", { level: 1 }).getBoundingClientRect().right).toBeLessThan(screen.getByText("online", { selector: ".settings-header .chat-status" }).getBoundingClientRect().left);
+      expect(screen.getByText(/An extraordinarily long fictional/, { selector: ".settings-agent-switch-name" })).toBeVisible();
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
-      expect(screen.getByRole("switch", { name: /Pin An extraordinarily long/ }).getBoundingClientRect().bottom).toBeLessThan(720);
+      expect(screen.getByRole("button", { name: /Pin An extraordinarily long/ }).getBoundingClientRect().bottom).toBeLessThan(720);
     } finally { document.documentElement.style.fontSize = ""; }
   });
 
@@ -628,7 +631,7 @@ it("opens the usage settings handoff without mounting the live provider owner", 
     await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
     expect(history).toHaveBeenCalledTimes(1); expect(vendor).not.toHaveBeenCalled();
     expect(document.querySelector('[data-modal-surface="settings"]')).not.toBeNull();
-    expect(document.querySelector(".settings-content")).toBeNull();
+    expect(document.querySelectorAll(".settings-content")).toHaveLength(1);
   } finally { local.mockRestore(); history.mockRestore(); vendor.mockRestore(); }
 });
 
@@ -682,7 +685,8 @@ describe("console Updates navigation", () => {
       await page.viewport(390, 844);
       const view = render(<App />);
       fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Console updates" }));
+      fireEvent.click(screen.getByRole("button", { name: /Console Shared by all agents/, expanded: false }));
+      fireEvent.click(await screen.findByRole("button", { name: "Updates" }));
       await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
       await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("updates"));
       const updatesPosition = position();
@@ -699,9 +703,10 @@ describe("console Updates navigation", () => {
       const gear = screen.getByRole("button", { name: "Agent settings gear" });
       gear.focus();
       fireEvent.click(gear);
-      fireEvent.click(await screen.findByRole("button", { name: "Console updates" }));
+      fireEvent.click(screen.getByRole("button", { name: /Console Shared by all agents/, expanded: false }));
+      fireEvent.click(await screen.findByRole("button", { name: "Updates" }));
       await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
-      fireEvent.click(screen.getByRole("button", { name: "Close updates" }));
+      fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
       await waitFor(() => expect(document.activeElement).toBe(gear));
     } finally { read.mockRestore(); }
   });
@@ -717,7 +722,7 @@ it("restores focus to a visible, non-inert target after palette-opened Updates c
     window.dispatchEvent(new Event("mono-agent:command"));
     fireEvent.click(await screen.findByRole("option", { name: "Console updates" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: "Back from updates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back from settings" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
     await waitFor(() => {
       const focused = document.activeElement as HTMLElement | null;
@@ -727,4 +732,36 @@ it("restores focus to a visible, non-inert target after palette-opened Updates c
       expect(focused!.closest("[inert]")).toBeNull();
     });
   } finally { read.mockRestore(); }
+});
+
+it("drills from the mobile directory, replaces sibling leaves and restores the invoking row", async () => {
+  await page.viewport(390, 844);
+  render(<App />);
+  const start = position();
+  fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+  const providers = screen.getByRole("button", { name: "Providers" });
+  fireEvent.click(providers);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Providers" }));
+  expect(position()).toBe(start + 2);
+  expect(window.history.state.monoAgentMobileNavigation).toMatchObject({ depth: 2, directoryChild: true });
+  expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
+  window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } }));
+  expect(position()).toBe(start + 2);
+  fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+  await waitFor(() => expect(document.activeElement).toBe(providers));
+  expect(position()).toBe(start + 1);
+  window.history.forward();
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Providers" })).toBeVisible());
+});
+
+it("replaces a direct mobile leaf with All settings, without adding a Back step", async () => {
+  await page.viewport(390, 844);
+  window.history.replaceState(null, "", "/?settings=providers");
+  const origin = position();
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "All settings" }));
+  expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+  expect(position()).toBe(origin + 1);
+  fireEvent.click(screen.getByRole("button", { name: "Back from settings" }));
+  await waitFor(() => expect(position()).toBe(origin));
 });

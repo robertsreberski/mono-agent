@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Switch } from "@base-ui/react/switch";
 import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
 import { Icon } from "../Icon";
@@ -18,11 +17,9 @@ export function AgentPinRow({ agent }: { readonly agent: AgentSummary }) {
     setRequestedPin(next); setPinPending(true);
     void Promise.resolve().then(() => store.setAgentPinned(agent.sourceId, next)).catch(() => undefined).finally(() => { setPinPending(false); setRequestedPin(null); });
   };
-  return <div className="settings-group settings-pin"><label className="settings-row settings-switch-row">
-    <Icon name="star" size={18} />
-    <span className="settings-row-copy"><span id="settings-pin-label" className="settings-row-title">Pin {agent.label} first</span><span className="settings-row-note">Pinned agents sort first on the agent strip.</span></span>
-    <Switch.Root className="settings-switch" aria-labelledby="settings-pin-label" checked={requestedPin ?? Boolean(agent.pinned)} disabled={pinPending} aria-busy={pinPending} onCheckedChange={togglePin}><Switch.Thumb className="settings-switch-thumb" /></Switch.Root>
-  </label></div>;
+  return <button type="button" className="settings-agent-switch-pin" aria-label={`Pin ${agent.label} first`}
+    title={`Pin ${agent.label} first`} aria-pressed={requestedPin ?? Boolean(agent.pinned)} aria-busy={pinPending || undefined}
+    aria-disabled={pinPending || undefined} onClick={togglePin}><Icon name="star" size={14} /></button>;
 }
 
 export function AgentSection({ agent, runningCount, restart }: { readonly agent: AgentSummary; readonly runningCount: number | undefined; readonly restart: ReturnType<typeof useRestartOwner> }) {
@@ -84,7 +81,7 @@ function buildsDiffer(agent: Build, console: Build): boolean {
     || (agent.sourceState !== undefined && console.sourceState !== undefined && agent.sourceState !== console.sourceState);
 }
 
-export function AgentAbout({ agent, consoleBuild }: { readonly agent: AgentSummary; readonly consoleBuild: Build }) {
+export function AgentAbout({ agent, consoleBuild, includeConsoleBuild = true }: { readonly agent: AgentSummary; readonly consoleBuild: Build; readonly includeConsoleBuild?: boolean }) {
   const capabilities = [
     [agent.supportsAttachments, "Attachments"], [agent.supportsManualCompaction, "Manual compaction"],
     [agent.cron?.read, "Automations"], [agent.supportsProviderAuth, "Provider sign-in"],
@@ -93,7 +90,7 @@ export function AgentAbout({ agent, consoleBuild }: { readonly agent: AgentSumma
   const agentBuild = agent.status === "offline" ? undefined : agent.build;
   return <div className="settings-group">
     <BuildRow label="Agent build" build={agentBuild} differs={buildsDiffer(agentBuild, consoleBuild)} />
-    <BuildRow label="Console build" build={consoleBuild} />
+    {includeConsoleBuild && <BuildRow label="Console build" build={consoleBuild} />}
     <div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Source</b></span><code className="settings-row-value">{agent.sourceId}</code></div>
     <div className="settings-row"><span className="settings-row-copy"><b className="settings-row-title">Supports</b></span><span className="settings-chips">{capabilities.filter(([available]) => available === true).map(([, label]) => <span className="settings-chip" key={label}>{label}</span>)}</span></div>
   </div>;

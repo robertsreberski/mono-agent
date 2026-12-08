@@ -93,7 +93,7 @@ const credentialCardsFor: Readonly<Record<string, readonly WebCredentialSaveRequ
   "channel:a2a": ["a2a"], memory: ["embeddings"], tools: ["parallel-search", "parallel-fetch", "ollama-search"],
 };
 
-export function CapabilitiesSection({ agent, restart = null }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState }) {
+export function CapabilitiesSection({ agent, restart = null, active = true }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean }) {
   const identity = JSON.stringify([agent.sourceId, agent.generation]);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
@@ -120,16 +120,16 @@ export function CapabilitiesSection({ agent, restart = null }: { readonly agent:
     const controller = new AbortController();
     if (identityRef.current !== identity) { setReport(null); identityRef.current = identity; }
     setError(false);
-    if (agent.status === "online" && agent.supportsCapabilitySetup === true) {
+    if (active && agent.status === "online" && agent.supportsCapabilitySetup === true) {
       void api.capabilitySetup(agent.sourceId, controller.signal).then((result) => {
         if (!controller.signal.aborted) setReport({ identity, snapshot: result });
       }).catch(() => { if (!controller.signal.aborted) setError(true); });
     }
     return () => controller.abort();
-  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilitySetup, revision]);
+  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilitySetup, revision, active]);
   useEffect(() => {
     const controller = new AbortController(); setActionsError(false); setActions(null);
-    if (agent.status === "online" && agent.supportsCapabilityActions === true) {
+    if (active && agent.status === "online" && agent.supportsCapabilityActions === true) {
       void api.capabilityActions(agent.sourceId, controller.signal).then((snapshot) => { if (!controller.signal.aborted) {
         setActions({ identity, snapshot });
         setSaved((prior) => Object.fromEntries(Object.entries(prior).filter(([id, value]) => value.uncertain || id === "config-undo" || snapshot.actions.some((action) => action.id === id && (action.active || action.reason === "already-configured")))));
@@ -137,7 +137,8 @@ export function CapabilitiesSection({ agent, restart = null }: { readonly agent:
         .catch(() => { if (!controller.signal.aborted) setActionsError(true); });
     }
     return () => controller.abort();
-  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision]);
+  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision, active]);
+  if (!active) return null;
   const actionSnapshot = agent.supportsCapabilityActions === true && actions?.identity === identity ? actions.snapshot : null;
   if (agent.status === "offline") return <>{credentialWarning}<div className="settings-notice">This agent is offline. Capability status is unavailable; no readiness is assumed.</div></>;
   if (agent.status === "degraded") return <>{credentialWarning}<div className="settings-notice">This agent’s connection is degraded. Capability status cannot be confirmed; check the connection and try again. No readiness is assumed.</div></>;

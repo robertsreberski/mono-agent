@@ -1,0 +1,180 @@
+/* ---- A. Workspace: directory column + page ------------------------------ */
+.settings-workspace {
+  --settings-directory-width: 256px;
+  width: 100%; height: 100%; min-width: 0; overflow: clip;
+  display: grid; grid-template-columns: var(--settings-directory-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  color: var(--text); background: var(--panel);
+}
+.settings-directory { --gutter-left: 17px; --gutter-right: 17px; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+.settings-directory-header { gap: 4px; }
+.settings-directory-header .settings-back { display: none; }
+/* The column label, not the page title: the conversation title's 14px/650. */
+.settings-directory-title { min-width: 0; margin: 0 -6px; padding: 3px 6px; color: var(--text); background: transparent; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 650; line-height: 1.2; text-align: left; }
+.settings-directory-title:hover { background: var(--surface-hover); }
+.settings-directory-scroll { min-height: 0; flex: 1; padding: 12px var(--gutter-right) 28px var(--gutter-left); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.settings-scopes, .settings-leaves { margin: 0; padding: 0; list-style: none; }
+
+/* ---- B. Scope: the Dashboard's section label as a disclosure ------------- */
+.settings-scope + .settings-scope { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.settings-scope-head.dashboard-section-label { --settings-scope-row: 28px; height: var(--settings-scope-row); justify-content: space-between; gap: 10px; margin: 0; }
+/* One line, by construction: a description that does not fit beside the badge
+   wraps to a second line and is clipped whole. It is never cut mid-word. */
+.settings-scope-toggle.dashboard-section-toggle { min-width: 0; height: var(--settings-scope-row); flex: 1; flex-wrap: wrap; align-content: flex-start; overflow: hidden; line-height: var(--settings-scope-row); text-align: left; }
+.settings-scope-toggle .dashboard-section-chevron { height: var(--settings-scope-row); align-items: center; }
+.settings-scope-toggle:focus-visible { border-radius: 6px; }
+/* What the scope applies to: `.dashboard-section-count`'s measure, in words. */
+.settings-scope-note { flex: none; color: var(--text-muted); font-size: 10px; font-weight: 500; letter-spacing: 0; line-height: inherit; text-transform: none; white-space: nowrap; }
+/* An agent's name is identity, so it shortens instead of yielding. */
+.settings-scope-note.is-name { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; }
+/* 18px = the 12px chevron + the label's 6px gap: children start under the scope's name. */
+.settings-scope-body { padding: 2px 0 4px 18px; }
+.settings-scope-empty { padding: 2px 0 6px; }
+.settings-leaf-group.thread-search-group { margin: 12px 0 4px; }
+
+/* ---- C. Leaf row -------------------------------------------------------- */
+.settings-leaves { display: flex; flex-direction: column; gap: 1px; }
+.settings-leaf-item { position: relative; margin: 0 -8px; }
+.settings-leaf { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--text-soft); background: transparent; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 500; line-height: 1.3; text-align: left; transition: background 130ms ease; }
+.settings-leaf:hover { color: var(--text); background: var(--surface-hover); }
+.settings-leaf:focus-visible { outline-offset: -2px; }
+/* Selected is the Dashboard's open row (`.thread-item.is-active`), not an accent fill. */
+.settings-leaf[aria-current="page"] { color: var(--text); background: var(--surface-raised); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--line); font-weight: 650; }
+.settings-leaf-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-leaf-chevron { display: none; flex: none; color: var(--text-muted); opacity: 0.7; }
+
+/* ---- D. Badge: words in a tone, never a pill ---------------------------- */
+.settings-nav-badge { flex: none; color: var(--text-muted); font-size: 10px; font-weight: 600; letter-spacing: 0; line-height: 1.2; text-transform: none; white-space: nowrap; }
+.settings-nav-badge.is-warning { color: var(--warning); }
+.settings-nav-badge.is-accent { color: var(--accent); }
+
+/* ---- E. Agent switcher + favorite: one 32px row ------------------------- */
+.settings-agent-switch { position: relative; display: flex; align-items: center; gap: 2px; margin: 0 -8px 6px; }
+.settings-agent-switch-trigger { min-width: 0; height: 32px; flex: 1; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 7px; color: var(--text); background: var(--surface-subtle); border: 1px solid var(--line-strong); border-radius: 9px; cursor: pointer; text-align: left; transition: background 150ms ease; }
+.settings-agent-switch-trigger:hover, .settings-agent-switch-trigger[aria-expanded="true"] { background: var(--surface-hover); }
+/* `.running-card-agent` at 22px. */
+.settings-agent-switch-tile { width: 22px; height: 22px; display: grid; place-items: center; flex: none; color: var(--text); background: var(--surface-raised); box-shadow: inset 0 0 0 1px var(--line); border-radius: 6px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.02em; }
+.settings-agent-switch-tile.is-offline { opacity: 0.55; }
+.settings-agent-switch-name { min-width: 0; flex: 1; overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.settings-agent-switch-trigger .chat-status { display: inline-flex; }
+.settings-agent-switch-pin { width: 32px; height: 32px; display: grid; place-items: center; flex: none; padding: 0; color: var(--text-muted); background: transparent; border-radius: 9px; cursor: pointer; }
+.settings-agent-switch-pin:hover { color: var(--text); background: var(--surface-hover); }
+/* The agent strip's pin mark: the same amber, the same filled star. */
+.settings-agent-switch-pin[aria-pressed="true"] { color: var(--warning); }
+.settings-agent-switch-pin[aria-pressed="true"] svg { fill: currentColor; }
+
+/* ---- F. Page: the existing settings header + content, left-aligned ------ */
+.settings-page { --gutter-left: 28px; }
+.settings-page .settings-back { display: none; }
+.settings-page .settings-content { padding: 20px var(--gutter-right) 40px var(--gutter-left); }
+.settings-page .settings-pane { max-width: 680px; margin-inline: 0; gap: 16px; }
+.settings-page[data-leaf="capabilities"] .settings-pane, .settings-page[data-leaf="usage"] .settings-pane { max-width: 1040px; }
+.settings-page .settings-section-summary { margin: 0; }
+.settings-page .settings-page-section { gap: 12px; }
+/* With the page title in the header, an in-page heading drops to the row scale. */
+.settings-page .settings-section-title, .settings-page .host-update-headline { font-size: 13px; font-weight: 650; letter-spacing: 0; line-height: 1.3; }
+
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .settings-page { --gutter-left: 20px; }
+}
+/* Compact split: the app's two-column shell starts at 901px, where the settings region is only 561px wide. */
+@media (min-width: 901px) and (max-width: 1023px) {
+  .settings-workspace { --settings-directory-width: 208px; }
+  .settings-page { --gutter-left: 17px; }
+}
+
+/* Touch at any width: 44px targets, drawn at the compact size. The switcher keeps
+   its drawn height; a transparent band makes up the difference to 44px. */
+@media (hover: none), (pointer: coarse) {
+  .settings-scope { --settings-switch-hit: 6px; }
+  .settings-scope-head.dashboard-section-label { --settings-scope-row: 44px; }
+  .settings-scope-body { padding-top: var(--settings-switch-hit); }
+  .settings-leaf { min-height: 44px; }
+  .settings-agent-switch-pin { width: 44px; height: 44px; }
+  .settings-agent-switch-trigger { position: relative; }
+  .settings-agent-switch-trigger::after { content: ""; position: absolute; inset: calc(-1 * var(--settings-switch-hit)) 0; }
+}
+
+/* Stacked, at the app's own drawer breakpoint: the directory is the entrance, a leaf is pushed over it. */
+@media (max-width: 900px) {
+  .settings-workspace { grid-template-columns: minmax(0, 1fr); }
+  .settings-workspace[data-view="page"] .settings-directory, .settings-workspace[data-view="directory"] .settings-page { display: none; }
+  .settings-directory { --gutter-left: max(17px, env(safe-area-inset-left)); --gutter-right: max(17px, env(safe-area-inset-right)); border-right: 0; }
+  .settings-directory-header .settings-back, .settings-page .settings-back { display: grid; margin-left: -15px; }
+  .settings-directory-title { margin: 0; padding: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; cursor: default; }
+  .settings-directory-title:hover { background: transparent; }
+  .settings-directory-scroll { padding: 4px var(--gutter-right) max(28px, env(safe-area-inset-bottom)) var(--gutter-left); overscroll-behavior: contain; }
+  .settings-scope { --settings-switch-hit: 2px; }
+  .settings-scope + .settings-scope { margin-top: 0; padding-top: 0; }
+  .settings-scope-head.dashboard-section-label { --settings-scope-row: 44px; }
+  .settings-scope-body { padding: 2px 0 10px 18px; }
+  .settings-agent-switch { margin: 0 0 4px; gap: 0; }
+  .settings-agent-switch-trigger { height: 40px; padding: 0 10px 0 7px; border-radius: 11px; }
+  .settings-agent-switch-tile { width: 26px; height: 26px; border-radius: 7px; font-size: 9px; }
+  .settings-agent-switch-name { font-size: 13px; }
+  .settings-agent-switch-pin { width: 44px; height: 44px; margin-right: -12px; }
+  .settings-leaves { gap: 0; }
+  .settings-leaf-item { margin: 0; }
+  .settings-leaf-item + .settings-leaf-item::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--line); }
+  .settings-leaf { min-height: 44px; padding: 0; color: var(--text); border-radius: 0; font-size: 13px; }
+  .settings-leaf:hover { background: transparent; }
+  .settings-leaf-chevron { display: block; margin-right: -3px; }
+  .settings-leaf-group.thread-search-group { margin: 14px 0 2px; }
+  .settings-nav-badge { font-size: 11px; }
+  .settings-scope-note { font-size: 11px; }
+  .settings-page { --gutter-left: max(17px, env(safe-area-inset-left)); --gutter-right: max(17px, env(safe-area-inset-right)); }
+  .settings-page .settings-header-actions { display: none; }
+  .settings-page .settings-content { padding: 14px var(--gutter-right) max(32px, env(safe-area-inset-bottom)) var(--gutter-left); }
+  .settings-page .settings-pane { max-width: none; }
+}
+/* A tap must not leave a row or a scope label looking hovered. */
+@media (hover: none) {
+  .settings-scope-toggle.dashboard-section-toggle:hover { color: inherit; }
+  .settings-scope-toggle.dashboard-section-toggle:hover .dashboard-section-chevron { color: var(--text-muted); }
+  .settings-leaf:hover { background: transparent; }
+  .settings-agent-switch-trigger:hover:not([aria-expanded="true"]) { background: var(--surface-subtle); }
+  .settings-agent-switch-pin:hover { background: transparent; }
+  .settings-agent-switch-pin:hover:not([aria-pressed="true"]) { color: var(--text-muted); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-leaf, .settings-agent-switch-trigger, .settings-scope-toggle .dashboard-section-chevron { transition: none; }
+}
+
+.settings-agent-switch-trigger[aria-label] { cursor: default; }
+.settings-agent-switch-trigger[aria-label]:hover { background: var(--surface-subtle); }
+.settings-workspace .settings-title-block { flex: 1; }
+.settings-workspace .settings-directory-header.settings-header { min-height: 64px; }
+.settings-workspace .settings-content { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.settings-page .settings-group > button.settings-row { width: 100%; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.settings-page .settings-group > button.settings-row:hover:not(:disabled) { background: var(--surface-hover); }
+.settings-page .settings-group > button.settings-row:disabled { opacity: .6; cursor: default; }
+.settings-page .usage-content { padding: 0; overflow: visible; }
+.settings-page .usage-analytics, .settings-page .usage-screen { height: auto; }
+.settings-page .appearance-field { min-width: 0; }
+@media (max-width: 900px) { .settings-workspace .settings-directory-header.settings-header { min-height: 58px; } }
+@media (max-width: 900px) and (prefers-reduced-motion: no-preference) {
+  @keyframes settings-return { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+  .settings-workspace[data-dir-motion="back"] .settings-directory { animation: settings-return 180ms ease-out; }
+  .settings-page[data-leaf]:not([data-leaf="overview"]) { animation: settings-enter 180ms ease-out; }
+}
+
+.settings-page .host-update-pane { display: grid; gap: 16px; }
+.settings-page .settings-title-block .eyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Appearance fields use the same compact scale as the settings directory. */
+.settings-page[data-leaf="console"] .appearance-fields { gap: 12px; }
+.settings-page[data-leaf="console"] .appearance-group { gap: 16px; padding: 14px; }
+.settings-page[data-leaf="console"] .appearance-field, .settings-page[data-leaf="console"] .appearance-themes legend { color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; line-height: 1; text-transform: uppercase; }
+.settings-page[data-leaf="console"] .appearance-themes legend { margin-bottom: 8px; }
+.settings-page[data-leaf="console"] .appearance-field input { min-height: 44px; margin-block: 8px 6px; padding: 0 14px; color: var(--text); background: var(--surface-subtle); border: 1px solid var(--line-strong); border-radius: 12px; outline: 0; font-size: 12.5px; font-weight: 400; letter-spacing: 0; text-transform: none; transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease; }
+.settings-page[data-leaf="console"] .appearance-field input:focus { background: var(--surface-raised); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.settings-page[data-leaf="console"] .appearance-field span, .settings-page[data-leaf="console"] .appearance-reinstall, .settings-page[data-leaf="console"] .appearance-status { color: var(--text-muted); font-size: 11px; font-weight: 400; letter-spacing: 0; line-height: 1.45; text-transform: none; }
+.settings-page[data-leaf="console"] .appearance-swatches { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+.settings-page[data-leaf="console"] .appearance-swatches label { min-height: 32px; gap: 7px; padding: 0 10px 0 8px; color: var(--text-soft); border-radius: 9px; font-size: 11px; font-weight: 650; letter-spacing: 0; line-height: 1; text-transform: none; }
+.settings-page[data-leaf="console"] .appearance-swatches label:has(:checked) { color: var(--text); background: var(--surface-subtle); }
+.settings-page[data-leaf="console"] .appearance-swatch { width: 10px; height: 10px; border: 0; }
+.settings-page[data-leaf="console"] .appearance-preview img { width: 56px; height: 56px; }
+.settings-page[data-leaf="console"] .appearance-actions { margin-top: 12px; }
+@media (hover: none), (pointer: coarse) {
+  .settings-page[data-leaf="console"] .appearance-field input { font-size: 16px; }
+  .settings-page[data-leaf="console"] .appearance-swatches label { min-height: 44px; font-size: 12px; }
+}

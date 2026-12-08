@@ -479,7 +479,7 @@ describe("the dashboard as the mobile entrance screen", () => {
     openConsole();
     await loaded();
 
-    await userEvent.click(within(panel()).getByRole("button", { name: "Agent settings" }));
+    await userEvent.click(within(panel()).getByRole("button", { name: "Settings" }));
     await waitFor(() => expect(document.querySelector(".settings-screen[data-section='index']")).not.toBeNull());
     expect(chatRegion()).toHaveAttribute("inert");
     expect(panel()).toHaveAttribute("inert");
@@ -884,8 +884,9 @@ describe.each(keyboardViewports)("synthetic keyboard at $name", (viewport) => {
   it("pins the real settings screen to the same box", async () => {
     await page.viewport(viewport.width, viewport.height);
     openConsole();
-    await userEvent.click(await screen.findByRole("button", { name: "Agent settings" }));
-    await waitFor(() => expect(element(".settings-screen")).toBeVisible());
+    const settings = await screen.findByRole("button", { name: "Settings" });
+    settings.click();
+    await waitFor(() => expect(element(".settings-directory")).toBeVisible());
     await waitFor(() => expect(element(".settings-region").getBoundingClientRect().left).toBeCloseTo(0, 0));
     simulateKeyboard(viewport.visualHeight, viewport.top);
     await waitFor(() => expectKeyboardBox(element(".settings-region"), viewport.visualHeight, viewport.top));

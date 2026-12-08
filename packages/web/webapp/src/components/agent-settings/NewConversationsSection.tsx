@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
-import { clearSettingsDraftIfEqual, discardSettingsDraft, setSettingsDraft, useSettingsDraft } from "../../settings-drafts";
+import { clearSettingsDraftIfEqual, discardSettingsDraft, hasSettingsDraft, setSettingsDraft, useSettingsDraft } from "../../settings-drafts";
 import { ModelSelector } from "../assistant-ui/ModelSelector";
 import { buildSelectorModels, effectiveModelForAgent, effortLevelsForAgentModel, findCatalogModel, providerOfModel } from "../model-catalog";
 import { settingsEffortName, settingsModelName } from "./settings-labels";
@@ -13,7 +13,7 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
   const model = draft?.model ?? saved.model;
   const effort = draft?.effort ?? saved.effort;
   const storedContext1M = draft === null ? saved.context1M : draft.context1M ?? null;
-  const dirty = draft !== null && (draft.model !== saved.model || draft.effort !== saved.effort || storedContext1M !== saved.context1M);
+  const dirty = hasSettingsDraft(draft, saved);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pickerFieldRef = useRef<HTMLDivElement>(null);
@@ -21,7 +21,11 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
   const sourceRef = useRef(agent.sourceId);
   sourceRef.current = agent.sourceId;
   const pendingCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => pendingCleanupRef.current?.(), []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; pendingCleanupRef.current?.(); };
+  }, []);
   const catalogModels = useMemo(() => Object.fromEntries(Object.entries(store.catalogByProvider).map(([provider, state]) => [provider, state.models])), [store.catalogByProvider]);
   const models = useMemo(() => buildSelectorModels({ agent, modelOptions: agent.models ?? [], defaultEffort: agent.runSettings.config.effort ?? agent.defaultEffort ?? "", catalogByProvider: catalogModels, selectedModel: model }), [agent, catalogModels, model]);
   const selectedRow = models.find((row) => row.id === model);
@@ -76,16 +80,16 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
       else await store.setAgentRunDefaults(model || null, effort || null, context1M);
       // Do not remove a newer draft made while this request was in flight.
       clearSettingsDraftIfEqual(sourceId, { model, effort, context1M: storedContext1M ?? null });
-      if (sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId) onNotice(`New conversations will start with ${startModel} · ${startEffort}.`);
+      if (mounted.current && sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId) onNotice(`New conversations will start with ${startModel} · ${startEffort}.`);
       restoreQueued = true;
       window.setTimeout(() => {
-        if (!moved && sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId
+        if (mounted.current && !moved && sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId
           && pickerFieldRef.current?.isConnected && (document.activeElement === button || !button?.isConnected && document.activeElement === document.body)) {
           pickerFieldRef.current.querySelector<HTMLElement>(".model-selector__trigger")?.focus();
         }
         cleanup();
       }, 0);
-    } catch (caught) { const detail = caught instanceof Error ? caught.message : String(caught); setError(detail); onSaveError?.(`Saving failed. ${detail}`); }
+    } catch (caught) { const detail = caught instanceof Error ? caught.message : String(caught); setError(detail); if (mounted.current) onSaveError?.(`Saving failed. ${detail}`); }
     finally { setSaving(false); if (!restoreQueued) cleanup(); }
   };
   const saveBar = <div className={`settings-savebar${error ? " is-error" : ""}`}><div className="settings-savebar-text">{error ? `Couldn't save: ${error}` : <><span className="settings-dot" /> Unsaved <b>{startModel} · {startEffort}</b></>}</div>

@@ -209,11 +209,13 @@ describe("real route writers under mounted App settings", () => {
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation");
     window.history.back();
     await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers"));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Providers", level: 1 })).toBeVisible();
     expect(currentStore?.selectedAgent?.sourceId).toBe("beta");
     act(() => currentStore!.selectAgent("alpha"));
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("alpha"));
     expect(getSettingsDraft("alpha")).toEqual({ model: "provider/other", effort: "" });
+    screen.getByRole("button", { name: "All settings" }).click();
+    (await screen.findByRole("button", { name: /New conversations/ })).click();
     expect(await screen.findByRole("button", { name: "Save for new conversations" })).toBeVisible();
   });
   it("reverts a rejected pin and displays the one real store-owned toast (A17a)", async () => {
@@ -222,11 +224,11 @@ describe("real route writers under mounted App settings", () => {
     renderApp();
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("alpha"));
     act(() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "agent" } })));
-    const pin = await screen.findByRole("switch", { name: "Pin Console demo first" });
-    expect(pin).toHaveAttribute("aria-checked", "false");
+    const pin = await screen.findByRole("button", { name: "Pin Console demo first" });
+    expect(pin).toHaveAttribute("aria-pressed", "false");
     pin.click();
     await waitFor(() => expect(api.patchAgent).toHaveBeenCalledExactlyOnceWith("alpha", true));
-    await waitFor(() => expect(pin).toHaveAttribute("aria-checked", "false"));
+    await waitFor(() => expect(pin).toHaveAttribute("aria-pressed", "false"));
     await waitFor(() => expect(screen.getAllByRole("alert").filter((item) => item.textContent?.includes("Fictional pin refusal"))).toHaveLength(1));
     expect(currentStore?.actionError).toBe("Fictional pin refusal");
     expect(currentStore?.selectedAgent?.pinned).toBe(false);
@@ -237,18 +239,18 @@ describe("real route writers under mounted App settings", () => {
     renderApp();
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("alpha"));
     act(() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "agent" } })));
-    await screen.findByRole("heading", { name: "Restart", level: 2 });
+    await screen.findByRole("heading", { name: "Restart & status", level: 1 });
     act(() => currentStore!.selectAgent("beta"));
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("beta"));
-    expect(screen.getByText("Pin Beta first")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Pin Beta first" })).toBeVisible();
     expect(window.location.pathname).toBe("/agents/beta/cron/fictional-cron");
     expect(window.history.state?.monoAgentMobileNavigation?.surface).not.toBe("settings");
     window.history.back();
     await waitFor(() => expect(window.location.pathname).toBe("/"));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
     window.history.forward();
     await waitFor(() => expect(window.location.pathname).toBe("/agents/beta/cron/fictional-cron"));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
   });
   it("does not use copied depth to close after a real phone-to-desktop agent switch (N18/N19)", async () => {
     await page.viewport(390, 844);
@@ -256,22 +258,22 @@ describe("real route writers under mounted App settings", () => {
     renderApp();
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("alpha"));
     act(() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "agent" } })));
-    await screen.findByRole("heading", { name: "Restart", level: 2 });
+    await screen.findByRole("heading", { name: "Restart & status", level: 1 });
     await page.viewport(1200, 800);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Close agent settings" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
     act(() => currentStore!.selectAgent("beta"));
-    await waitFor(() => expect(screen.getByText("Pin Beta first")).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin Beta first" })).toBeVisible());
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation");
     const destination = window.location.href;
-    screen.getByRole("button", { name: "Close agent settings" }).click();
+    screen.getByRole("button", { name: "Close settings" }).click();
     expect(window.location.href).toBe(destination);
     window.history.back();
     await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("agent"));
-    expect(screen.getByText("Pin Beta first")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Pin Beta first" })).toBeVisible();
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("agent");
     window.history.forward();
     await waitFor(() => expect(window.location.href).toBe(destination));
-    expect(screen.queryByRole("button", { name: "Close agent settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close settings" })).toBeNull();
   });
   it("returns to the phone settings section after the real cron route writer (N20)", async () => {
     await page.viewport(390, 844);
@@ -279,13 +281,13 @@ describe("real route writers under mounted App settings", () => {
     renderApp();
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("alpha"));
     act(() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } })));
-    await screen.findByRole("heading", { name: "Providers", level: 2 });
+    await screen.findByRole("heading", { name: "Providers", level: 1 });
     act(() => currentStore!.selectCronJob("alpha", "fictional-cron", alphaCron.id));
     await waitFor(() => expect(window.location.pathname).toBe("/agents/alpha/cron/fictional-cron"));
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation");
     window.history.back();
     await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers"));
-    expect(screen.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Providers", level: 1 })).toBeVisible();
   });
 });
 
@@ -303,13 +305,13 @@ describe.each([
       await waitFor(() => expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(false));
     }
     await waitFor(() => expect(currentStore?.selectedThread?.id).toBe(selected.id));
-    act(() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings")));
-    await screen.findByRole("heading", { name: "Providers", level: 2 });
+    act(() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } })));
+    await screen.findByRole("heading", { name: "Providers", level: 1 });
     await waitFor(() => expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(true));
     act(() => SyntheticEventSource.changed({ ...selected, revision: 2 }));
     await waitFor(() => expect(currentStore?.unreadThreadIds.has(selected.id)).toBe(true));
     expect(currentStore?.selectedThread?.id).toBe(selected.id);
-    const close = screen.getByRole("button", { name: label === "phone" ? "Back from agent settings" : "Close agent settings" });
+    const close = screen.getByRole("button", { name: label === "phone" ? "Back from settings" : "Close settings" });
     await act(async () => { close.click(); });
     await waitFor(() => expect(document.querySelector(".chat-region")!.hasAttribute("inert")).toBe(false));
     await waitFor(() => expect(currentStore?.unreadThreadIds.has(selected.id)).toBe(false));

@@ -519,8 +519,8 @@ describe("SettingsHarness", () => {
   it("pins the selected agent from a switch row", async () => {
     storeMock.setAgentPinned.mockResolvedValue(undefined);
     render(<SettingsHarness section="agent" open onClose={vi.fn()} />);
-    const pin = screen.getByRole("switch", { name: "Pin Alpha first" });
-    expect(pin).toHaveAttribute("aria-checked", "false");
+    const pin = screen.getByRole("button", { name: "Pin Alpha first" });
+    expect(pin).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(pin);
     await vi.waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("alpha", true));
   });
@@ -528,7 +528,7 @@ describe("SettingsHarness", () => {
   it("pins without assuming the store action returns a promise", async () => {
     storeMock.setAgentPinned.mockReturnValue(undefined as never);
     render(<SettingsHarness section="agent" open onClose={vi.fn()} />);
-    expect(() => { fireEvent.click(screen.getByRole("switch", { name: "Pin Alpha first" })); }).not.toThrow();
+    expect(() => { fireEvent.click(screen.getByRole("button", { name: "Pin Alpha first" })); }).not.toThrow();
     await vi.waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("alpha", true));
   });
 

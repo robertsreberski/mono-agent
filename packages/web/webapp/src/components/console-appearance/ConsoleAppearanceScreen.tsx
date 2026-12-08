@@ -23,9 +23,10 @@ function draftValue<T>(field: DraftField<T> | undefined, latest: T, normalize: (
   return field !== undefined && (latest === field.basedOn || normalize(field.value) !== field.basedOn) ? field.value : latest;
 }
 
-export function ConsoleAppearanceScreen({ layout, onClose }: {
+export function ConsoleAppearanceScreen({ layout, onClose, embedded = false }: {
   readonly layout: "stacked" | "split";
   readonly onClose: () => void;
+  readonly embedded?: boolean;
 }) {
   const { bootstrap, saveConsoleAppearance } = useConsoleStore();
   const identity = bootstrap?.console;
@@ -35,7 +36,7 @@ export function ConsoleAppearanceScreen({ layout, onClose }: {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const titleRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { titleRef.current?.focus({ preventScroll: true }); }, []);
+  useEffect(() => { if (!embedded) titleRef.current?.focus({ preventScroll: true }); }, [embedded]);
 
   const latest: AppearanceFields = { name: saved?.name ?? "", theme: saved?.theme ?? "evergreen", monogram: saved?.monogram ?? "" };
   const nameInput = draftValue(draft?.name, latest.name, normalizeName);
@@ -76,14 +77,7 @@ export function ConsoleAppearanceScreen({ layout, onClose }: {
     } finally { setBusy(false); }
   }
 
-  return <div className="settings-screen console-appearance" data-modal-surface="settings" data-section="console">
-    <header className="settings-header">
-      {layout === "stacked" && <button type="button" className="project-back settings-back" aria-label="Back from appearance" onClick={onClose}><Icon name="chevron-left" size={18} /></button>}
-      <div className="settings-identity"><div className="settings-title-block"><span className="eyebrow">Console</span><h1 ref={titleRef} tabIndex={-1} className="settings-agent-name">Appearance</h1></div></div>
-      {layout === "split" && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close appearance" onClick={onClose}><Icon name="close" size={16} /></button></span>}
-    </header>
-    <main className="settings-content">
-      <div className="settings-pane appearance-pane">
+  const content = <>
         <p className="settings-section-summary">Personalize this console across all your devices. You don’t need to restart it.</p>
         {saved === undefined ? <p>{identity === undefined ? "Loading appearance…" : "Appearance settings aren’t available on this console version."}</p> :
           <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
@@ -125,6 +119,17 @@ export function ConsoleAppearanceScreen({ layout, onClose }: {
             {error && <p className="settings-notice" role="alert">{error}</p>}
             <p className="appearance-status" role="status">{status}</p>
           </form>}
+  </>;
+  if (embedded) return <div className="console-appearance appearance-pane">{content}</div>;
+  return <div className="settings-screen console-appearance" data-modal-surface="settings" data-section="console">
+    <header className="settings-header">
+      {layout === "stacked" && <button type="button" className="project-back settings-back" aria-label="Back from appearance" onClick={onClose}><Icon name="chevron-left" size={18} /></button>}
+      <div className="settings-identity"><div className="settings-title-block"><span className="eyebrow">Console</span><h1 ref={titleRef} tabIndex={-1} className="settings-agent-name">Appearance</h1></div></div>
+      {layout === "split" && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close appearance" onClick={onClose}><Icon name="close" size={16} /></button></span>}
+    </header>
+    <main className="settings-content">
+      <div className="settings-pane appearance-pane">
+        {content}
       </div>
     </main>
   </div>;

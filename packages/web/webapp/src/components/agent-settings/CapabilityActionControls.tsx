@@ -83,7 +83,6 @@ export function CapabilityActionControls({ agent, action, process, restart, refr
       {agent.restart?.supported === true && !restarting && <button className="settings-button" type="button" disabled={restart?.readState !== "ready"} onClick={() => {
         setSaved({ ...saved, startedAt: saved?.startedAt ?? process.startedAt, restartId: restart?.operationId ?? null, restartAttempted: true, ...(!confirmedSave ? { configuredOnly: true } : {}) });
         restart?.restartAgain();
-        const target = document.querySelector<HTMLElement>('[data-settings-target="agent"]'); target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true });
       }}>Restart to apply…</button>}
       {newRestart && restart?.outcome === "success" && <p>Back online. Refresh capability status to verify activation at the new start.</p>}
     </> : <>
