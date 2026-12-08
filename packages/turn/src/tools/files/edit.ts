@@ -1,3 +1,4 @@
+import { permissionFailureHint } from "../shared/sandbox-diagnostics.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   isPathAllowed,
@@ -49,7 +50,7 @@ export async function editToolImpl({ file_path, old_string, new_string, replace_
     || !isWritablePathAllowed(target, workdir, pathOptions)) {
     return `Error: Path not allowed: ${file_path}`;
   }
-  if (!protectedExecution && !existsSync(target)) return `Error: File not found: ${file_path}`;
+  if (!protectedExecution && ctx.localPermissionHelp === undefined && !existsSync(target)) return `Error: File not found: ${file_path}`;
   if (protectedExecution) {
     try {
       const protectedResult = await runProtectedFilesystemCommand({
@@ -63,21 +64,28 @@ export async function editToolImpl({ file_path, old_string, new_string, replace_
         input: JSON.stringify({ oldString: old_string, newString: new_string, replaceAll: replace_all }),
       });
       if (!protectedCommandSucceeded(protectedResult)) {
-        return "Error: Protected filesystem edit was denied.";
+        return "Error: Protected filesystem edit was denied." + permissionFailureHint(ctx, protectedResult?.stderr, true, target);
       }
       const result = JSON.parse(protectedResult.stdout);
       if (result.status === "missing") return `Error: old_string not found in ${target}`;
       if (result.status === "ambiguous") return `Error: old_string found ${result.count} times`;
       if (result.status !== "edited") return "Error: Protected filesystem edit was denied.";
       return `Successfully edited ${target}`;
-    } catch {
-      return "Error: Protected filesystem edit was denied.";
+    } catch (error) {
+      return "Error: Protected filesystem edit was denied." + permissionFailureHint(ctx, error, protectedExecution, target);
     }
   }
-  const content = readFileSync(target, "utf8");
-  const count = content.split(old_string).length - 1;
-  if (count === 0) return `Error: old_string not found in ${target}`;
-  if (!replace_all && count > 1) return `Error: old_string found ${count} times`;
-  writeFileSync(target, replace_all ? content.replaceAll(old_string, new_string) : content.replace(old_string, new_string), "utf8");
-  return `Successfully edited ${target}`;
+  try {
+    const content = readFileSync(target, "utf8");
+    const count = content.split(old_string).length - 1;
+    if (count === 0) return `Error: old_string not found in ${target}`;
+    if (!replace_all && count > 1) return `Error: old_string found ${count} times`;
+    writeFileSync(target, replace_all ? content.replaceAll(old_string, new_string) : content.replace(old_string, new_string), "utf8");
+    return `Successfully edited ${target}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return `Error: File not found: ${file_path}`;
+    const hint = permissionFailureHint(ctx, error, false, target);
+    if (hint !== "" && error instanceof Error) error.message += hint;
+    throw error;
+  }
 }

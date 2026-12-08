@@ -1,3 +1,4 @@
+import { permissionFailureHint } from "../shared/sandbox-diagnostics.js";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -113,7 +114,7 @@ export async function globToolImpl({ pattern, path, limit, offset = 0, max_match
     });
     return result === "No files found matching pattern." ? result : `${result}\n\n${excludedPathSummary()}`;
   } catch (err: any) {
-    if (protectedExecution) return "Error: Protected filesystem search was denied.";
+    if (protectedExecution) return "Error: Protected filesystem search was denied." + permissionFailureHint(ctx, err, true, cwd);
     if (err.code === 1) return "No files found matching pattern.";
     if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || /maxBuffer/i.test(err.message || "")) {
       return `${capLines(err.stdout || "", {
@@ -125,6 +126,6 @@ export async function globToolImpl({ pattern, path, limit, offset = 0, max_match
         ctx,
       })}\n\n${excludedPathSummary()}`;
     }
-    return `Error: ${err.message}`;
+    return `Error: ${err.message}` + permissionFailureHint(ctx, err, false, cwd);
   }
 }

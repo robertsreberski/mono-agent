@@ -800,6 +800,8 @@ export type CompactionRecordedPayload = {
  * host-integration callbacks (bound once, applied to every run via hostDefaults).
  */
 export type TurnHostOptions = {
+  /** Optional host-owned help for a failed local permission operation. */
+  readonly localPermissionHelp?: (failure: string) => string | undefined;
   workspace?: string;
   repoRoot?: string;
   additionalReadRoots?: ReadonlyArray<string>;

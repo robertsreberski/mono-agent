@@ -1,3 +1,4 @@
+import { permissionFailureHint } from "../shared/sandbox-diagnostics.js";
 // MCP tool invocation, progress/timeouts and run teardown.
 import { createMcpToolPolicyGuard } from "./tool-policy.js";
 import { MAX_TOOL_RESULT_BYTES, wrapToolsWithBloatGuard } from "../../agent/tool-bloat.js";
@@ -198,6 +199,10 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
             if (connected.privateCapabilityUrl) {
               throw new Error("Private request-scoped MCP tool call failed.");
             }
+            const hint = connected.localSandbox === undefined ? "" : permissionFailureHint(ctx, error, connected.localSandbox);
+            if (hint && error instanceof Error) {
+              try { error.message += hint; } catch { /* Preserve immutable transport errors. */ }
+            }
             throw error;
           });
           const out = await withTimeout(
@@ -225,8 +230,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
             });
           }
           const imageTruncations: { original_bytes?: unknown; saved_paths?: string[] }[] = [];
-          return {
-            content: await coerceMcpContent(out, {
+          const content = await coerceMcpContent(out, {
               textLimit,
               imageInlineMaxBytes,
               persistArtifact,
@@ -236,7 +240,13 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
                 imageTruncations.push(event);
                 onTruncate?.(event);
               },
-            }),
+            });
+          if (out?.isError === true && connected.localSandbox !== undefined) {
+            const hint = permissionFailureHint(ctx, content.flatMap((part: { type: string; text?: string }) => part.type === "text" ? [part.text] : []).join("\n"), connected.localSandbox);
+            if (hint) content.push({ type: "text", text: hint.trim() });
+          }
+          return {
+            content,
             details: {
               server: serverName,
               tool: sourceTool.name,

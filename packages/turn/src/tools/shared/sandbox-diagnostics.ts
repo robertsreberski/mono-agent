@@ -15,3 +15,17 @@ export function sandboxFailureDiagnostic(sandboxed: boolean | undefined, diagnos
         : "Command ran sandboxed. ",
   };
 }
+
+/** Only tested denied operations qualify; never treat successful command stdout as a denial. */
+export function permissionFailureHint(ctx: import("./tool-context.js").ToolContext | undefined, failure: unknown,
+  sandboxed?: boolean, path?: string): string {
+  if (ctx?.localPermissionHelp === undefined) return "";
+  const text = typeof failure === "string" ? failure : failure instanceof Error
+    ? `${failure.message} ${"code" in failure ? String(failure.code) : ""}` : "";
+  if (!/operation not permitted|\bEPERM\b/iu.test(text)
+    || sandboxFailureDiagnostic(sandboxed, text)?.code === "sandbox_denied") return "";
+  try {
+    const hint = ctx.localPermissionHelp(path === undefined ? text : `${text} ${path}`);
+    return hint === undefined ? "" : `\n\n${sandboxed ? "If this was not a sandbox denial: " : ""}${hint}`;
+  } catch { return ""; }
+}

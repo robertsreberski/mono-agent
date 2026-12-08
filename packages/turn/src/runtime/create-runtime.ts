@@ -123,7 +123,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
   // two runtimes in one process now keep independent workspace/brand/sandbox
   // config instead of clobbering a shared singleton. `configureTools` mutates
   // THIS object so later runs of this instance observe the update.
-  const toolContext = createToolContext({ ...toolRuntime, runtimeBrand });
+  const toolContext = createToolContext({ ...toolRuntime, runtimeBrand, localPermissionHelp: host.localPermissionHelp });
 
   let self: any;
 

@@ -645,6 +645,21 @@ describe("pi MCP tool helpers", () => {
     },
   );
 
+  it("adds only fixed privacy guidance to local stdio startup permission failures", async () => {
+    const root = tempWorkspace();
+    const operatorWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const denied = await initPiMcpTools({ broken: { command: process.execPath,
+        args: ["-e", "process.stderr.write('EPERM: fixture private path');process.exit(13)"] } }, new Set(), {
+        cwd: root, ctx: { ...ctx, localPermissionHelp: () => "Check the shared privacy app." },
+      });
+      expect(denied.clients).toEqual([]);
+      expect(denied.warnings[0]?.message).toContain("Stdio MCP startup failed.");
+      expect(denied.warnings[0]?.message).toContain("Check the shared privacy app.");
+      expect(JSON.stringify(denied.warnings)).not.toContain("fixture private path");
+    } finally { operatorWrite.mockRestore(); }
+  });
+
   it("does not publish raw transport errors for sandboxed stdio startup failures", async () => {
     const root = tempWorkspace();
     const connect = vi.spyOn(McpClient.prototype, "connect")

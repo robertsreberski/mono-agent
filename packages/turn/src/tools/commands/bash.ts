@@ -3,7 +3,7 @@
 import { commandAdmission, commandWorkdir } from "./command-admission.js";
 import { runForegroundCommand } from "./foreground-command.js";
 import { normalizeBashTimeoutMs, normalizeProcessTimeoutMs, normalizeBackgroundTimeoutMs, normalizeBackgroundBashTimeoutMs } from "./command-timeouts.js";
-import { sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
+import { permissionFailureHint, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 
 import { passthroughSandbox } from "../../agent/sandbox-seam.js";
 import { DEFAULT_MAX_BASH_OUTPUT_CHARS } from "../shared/constants.js";
@@ -143,11 +143,13 @@ export async function bashToolRun(
       resolvedCtx,
     );
   }
-  const sandboxDiagnostic = sandboxFailureDiagnostic(prepared.sandboxed,
-    `${result.stderr ?? ""}\n${result.spawnError?.message ?? ""}`);
+  const diagnostic = `${result.stderr ?? ""}\n${result.spawnError?.message ?? ""} ${(result.spawnError as NodeJS.ErrnoException | undefined)?.code ?? ""}`;
+  const sandboxDiagnostic = sandboxFailureDiagnostic(prepared.sandboxed, diagnostic);
+  const withDiagnostic = (message: string) => withPartial(`${sandboxDiagnostic?.prefix ?? ""}${message}`, partial)
+    + permissionFailureHint(resolvedCtx, diagnostic, prepared.sandboxed);
   if (result.spawnError) {
     return failedWithOutcome(
-      withPartial(`${sandboxDiagnostic?.prefix ?? ""}Exit code 1:\n${result.spawnError.message}`, partial),
+      withDiagnostic(`Exit code 1:\n${result.spawnError.message}`),
       { ...baseOutcome, status: "error", code: sandboxDiagnostic?.code ?? "spawn_error", retryable: false, exitCode: 1 },
       maxChars,
       resolvedCtx,
@@ -155,7 +157,7 @@ export async function bashToolRun(
   }
   if (result.code !== null && result.code !== 0) {
     return failedWithOutcome(
-      withPartial(`${sandboxDiagnostic?.prefix ?? ""}Exit code ${result.code}`, partial),
+      withDiagnostic(`Exit code ${result.code}`),
       { ...baseOutcome, status: "error", code: sandboxDiagnostic?.code ?? "nonzero_exit", retryable: false },
       maxChars,
       resolvedCtx,
@@ -163,7 +165,7 @@ export async function bashToolRun(
   }
   if (result.signal) {
     return failedWithOutcome(
-      withPartial(`${sandboxDiagnostic?.prefix ?? ""}Exit code 1:\nCommand terminated by ${result.signal}`, partial),
+      withDiagnostic(`Exit code 1:\nCommand terminated by ${result.signal}`),
       { ...baseOutcome, status: "error", code: sandboxDiagnostic?.code ?? "signal", retryable: false, exitCode: 1 },
       maxChars,
       resolvedCtx,

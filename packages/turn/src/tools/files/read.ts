@@ -1,3 +1,4 @@
+import { permissionFailureHint } from "../shared/sandbox-diagnostics.js";
 import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import {
@@ -49,7 +50,7 @@ export async function readToolImpl({ file_path, offset = 0, start_line, limit, m
   } else if (!isPathAllowed(target, workdir, { sandboxPolicy, ctx })) {
     return `Error: Path not allowed: ${file_path}`;
   }
-  if (!protectedExecution && !existsSync(target)) return `Error: File not found: ${file_path}`;
+  if (!protectedExecution && ctx.localPermissionHelp === undefined && !existsSync(target)) return `Error: File not found: ${file_path}`;
   let source;
   try {
     if (protectedExecution) {
@@ -59,14 +60,15 @@ export async function readToolImpl({ file_path, offset = 0, start_line, limit, m
         cwd: protectedTarget.cwd,
       }, { sandboxPolicy, sandboxEngine, ctx, maxBufferBytes: PROTECTED_READ_MAX_BUFFER_BYTES });
       if (!protectedCommandSucceeded(protectedResult)) {
-        return "Error: Protected filesystem read was denied.";
+        return "Error: Protected filesystem read was denied." + permissionFailureHint(ctx, protectedResult?.stderr, true, target);
       }
       source = Buffer.from(protectedResult.stdout, "base64");
     } else {
       source = readFileSync(target);
     }
-  } catch {
-    return "Error: Protected filesystem read was denied.";
+  } catch (error) {
+    if (!protectedExecution && (error as NodeJS.ErrnoException).code === "ENOENT") return `Error: File not found: ${file_path}`;
+    return "Error: Protected filesystem read was denied." + permissionFailureHint(ctx, error, protectedExecution, target);
   }
   // Image files are returned as an image result so vision models see pixels
   // rather than the raw bytes decoded (and garbled) as utf8 text. The builtin

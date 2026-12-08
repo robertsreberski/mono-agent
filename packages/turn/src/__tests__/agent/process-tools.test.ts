@@ -30,6 +30,34 @@ afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop(), { recursive: true, force: true });
 });
 
+it.each(["Exec", "Bash"] as const)("keeps %s failures intact and only adds host help for ambiguous macOS permissions", async (tool) => {
+  const localPermissionHelp = vi.fn(() => "Check the shared privacy app.");
+  const workspace = tempWorkspace();
+  const run = (message: string, sandboxed: boolean, code = 13, withHelp = true) => {
+    const nodeArgs = ["-e", `process.stderr.write(${JSON.stringify(message)});process.exit(${code});`];
+    const ctx = createToolContext({ workspace, ...(withHelp ? { localPermissionHelp } : {}), sandbox: {
+      ...passthroughSandbox,
+      async prepareCommand({ command }) { return { ...command, command: process.execPath, args: nodeArgs, cwd: workspace, sandboxed }; },
+    } });
+    return tool === "Exec" ? execToolRun({ executable: process.execPath, args: nodeArgs }, { ctx }) : bashToolRun({ command: "fixture" }, { ctx });
+  };
+  const unsandboxed = await run("Operation not permitted: file", false);
+  expect(unsandboxed).toMatchObject({ error: true, outcome: { code: "nonzero_exit", exitCode: 13 } });
+  expect(unsandboxed.text).toContain("Exit code 13");
+  expect(unsandboxed.text).toContain("Operation not permitted: file");
+  expect(unsandboxed.text).toContain("Check the shared privacy app.");
+  const ambiguous = await run("EPERM", true);
+  expect(ambiguous.text).toContain("Command ran sandboxed.");
+  expect(ambiguous.text).toContain("If this was not a sandbox denial");
+  const sandbox = await run("blocked by sandbox: Operation not permitted", true);
+  expect(sandbox.outcome.code).toBe("sandbox_denied");
+  expect(sandbox.text).not.toContain("shared privacy app");
+  expect((await run("EPERM", false, 0)).text).not.toContain("shared privacy app");
+  expect((await run("EPERM", false, 13, false)).text).not.toContain("shared privacy app");
+  expect((await run("unrelated error", false)).text).not.toContain("shared privacy app");
+  expect(localPermissionHelp).toHaveBeenCalledTimes(2);
+});
+
 describe("Exec", () => {
   it("does not place an exhausted request budget in tool definitions", () => {
     for (const tool of getPiBuiltinTools(["Exec", "Bash"], { ctx,

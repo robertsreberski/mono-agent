@@ -10,6 +10,10 @@
 - Include changes to the 1M context option in the unsaved defaults indicator.
 - Keep linked Usage analytics and Capabilities on the requested agent, even if
   the Dashboard selection changes. Show an unavailable message if the agent goes away.
+- Use one signed `Mono Agent` app for managed macOS agents and the console,
+  so privacy prompts and background notices share a name. Migrate on explicit
+  agent start or restart, or `mono-agent web restart`. Grants apply to every
+  managed service; agents can explain how to grant access when needed.
 
 - Raise the default `runtime.compaction.maxInputTokens` ceiling to 400,000
   tokens. Explicit overrides and `0` (off) are unchanged.

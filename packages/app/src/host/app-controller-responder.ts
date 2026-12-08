@@ -205,6 +205,7 @@ export async function buildResponder(
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
   }, {
     suppressSandboxEngine: !boundary.requiresEngine,
+    configPath: controller.configPath,
   });
   if (!controller.activeRuntimes.includes(runtime)) {
     controller.activeRuntimes.push(runtime);
@@ -491,6 +492,7 @@ export function buildRuntimeForModel(
       ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
     }, {
       suppressSandboxEngine,
+      configPath: controller.configPath,
     });
     cache.set(key, runtime);
     controller.activeRuntimes.push(runtime);
