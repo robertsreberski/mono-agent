@@ -310,7 +310,7 @@ export async function forceRestartBackground(
       try {
         const runtime = await deps.ensureManagedRuntime({ currentCliPath: target.cliPath, nodePath: target.nodePath,
           additionalPackages: await deps.resolveManagedRuntimePackages?.(target) ?? [] });
-        await prepareAgentLauncher(target, deps, runtime.cliPath);
+        await prepareAgentLauncher(target, deps, runtime.cliPath, runtime.nodePath);
       } catch (error) {
         reportLifecycleException(target, deps, "prepare the macOS privacy identity before clearing sessions", error);
         return 1;
@@ -533,12 +533,12 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
 
   try {
     if (deps.prepareLauncher !== undefined) {
-      const existing = await publishedLauncherForm(target.paths.plistPath, target.label,
-        workerOptions(target, deps).home, await readWorker(target, deps, uid));
       const automatic = options.preserveMaintenanceService === true;
+      const existing = await publishedLauncherForm(target.paths.plistPath, target.label,
+        workerOptions(target, deps).home, await readWorker(target, deps, uid), !automatic);
       if (automatic && existing === "absent") throw new Error("Scheduled recovery has no worker launch form to preserve.");
-      if (existing === "bundled" || (!automatic && (existing === "absent" || options.migrateLauncher === true))) {
-        launchTarget = { ...launchTarget, launcherPath: await prepareAgentLauncher(target, deps, launchTarget.cliPath) };
+      if (existing === "bundled" || (!automatic && (existing === "absent" || existing === "unrecognized" || options.migrateLauncher === true))) {
+        launchTarget = { ...launchTarget, launcherPath: await prepareAgentLauncher(target, deps, launchTarget.cliPath, launchTarget.nodePath) };
       }
     }
   } catch (error) {
@@ -555,7 +555,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
   }
 
   try {
-    const conflict = await findOwnershipConflict(launchTarget, deps, uid);
+    const conflict = await findOwnershipConflict(launchTarget, deps, uid, options.preserveMaintenanceService !== true);
     if (conflict !== undefined) {
       reportOwnershipConflict(launchTarget, deps, conflict);
       return { ok: false, action: "start", reason: "ownership" };
@@ -610,7 +610,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
         // Runtime preparation can outlast startup. The override belongs to the
         // current launchd PID's readiness NOW, not the reconciliation-entry trace.
         const current = await readWorker(launchTarget, deps, uid);
-        if (current.loaded && current.workerPid === undefined && current.cleanDormant !== true) {
+        if (current.pid !== undefined && current.workerPid === undefined) {
           throw new MaintenanceDeferred();
         }
         const currentSource = (await findInstances(launchTarget, deps)).find((source) => source.pid === current.workerPid);
@@ -838,7 +838,7 @@ async function bootstrapOrRestart(
       uid,
       poll,
       beforeMainBootout,
-      workerOptions(target, deps),
+      options.preserveMaintenanceService === true ? workerOptions(target, deps) : explicitWorkerStopOptions(target, deps),
     );
     if (!mainStopped.ok) {
       const restoreFailure = options.preserveMaintenanceService === true
@@ -944,6 +944,7 @@ async function findOwnershipConflict(
   target: InstanceTarget,
   deps: BackgroundDeps,
   uid: number,
+  explicit: boolean,
 ): Promise<string | undefined> {
   const [service, sources] = await Promise.all([
     readWorker(target, deps, uid),
@@ -952,7 +953,9 @@ async function findOwnershipConflict(
   const live = sources.filter(
     (source) => source.health !== "stopped" && source.pid !== undefined && deps.isAlive(source.pid),
   );
-  if (live.length === 0) return undefined;
+  // An explicit repair may control an unrecognized job by its raw launchd
+  // identity. The stop window still waits for every matching trace PID to die.
+  if (live.length === 0 || (explicit && service.loaded && service.form === undefined)) return undefined;
   if (!service.loaded || service.workerPid === undefined || !deps.isAlive(service.workerPid)) {
     return `live matching trace pid(s) ${live.map((source) => source.pid).join(", ")} are not owned by a live ${target.label} launchd job`;
   }
@@ -1048,7 +1051,7 @@ async function stopBackgroundWithSharedLogLock(
   const liveTracePids = uniquePids(existing
     .filter((source) => source.health !== "stopped" && source.pid !== undefined && deps.isAlive(source.pid))
     .map((source) => source.pid));
-  if (liveTracePids.some((pid) => pid !== service.workerPid)) {
+  if (!(service.loaded && service.form === undefined) && liveTracePids.some((pid) => pid !== service.workerPid)) {
     deps.stderr(ui.errorLine(
       `Refusing to stop ${target.label}: matching live trace pid(s) ${liveTracePids.join(", ")} are not owned by that launchd job.`,
     ));
@@ -1086,7 +1089,7 @@ async function stopBackgroundWithSharedLogLock(
         maintenanceIntent = await deps.markLaunchdLogMaintenanceStopping(target.paths, stoppedIntent);
       }
     },
-    workerOptions(target, deps),
+    explicitWorkerStopOptions(target, deps),
     writers,
   );
   if (!mainStopped.ok) {
@@ -1271,13 +1274,19 @@ function workerOptions(target: BackgroundLifecycleTarget, deps: Pick<BackgroundD
   return { home: dirname(dirname(target.paths.logDir)), ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }) };
 }
 
+function explicitWorkerStopOptions(target: BackgroundLifecycleTarget, deps: BackgroundDeps) {
+  return { ...workerOptions(target, deps), onUnrecognized: () => deps.stderr(ui.hint(
+    `Unrecognized cached worker definition for ${target.label}; controlling it by the launchd service PID only.`,
+  )) };
+}
+
 async function readWorker(target: BackgroundLifecycleTarget, deps: BackgroundDeps, uid: number) {
   return await launchdWorkerInfo(deps.runner, target.label, uid, workerOptions(target, deps));
 }
 
-async function prepareAgentLauncher(target: InstanceTarget, deps: BackgroundDeps, runtimeCliPath: string): Promise<string> {
+async function prepareAgentLauncher(target: InstanceTarget, deps: BackgroundDeps, runtimeCliPath: string, runtimeNodePath: string): Promise<string> {
   const { json } = await readMonoAgentConfigJson(target.configPath);
-  return await deps.prepareLauncher!({ runtimeCliPath, identity: {
+  return await deps.prepareLauncher!({ runtimeCliPath, runtimeNodePath, identity: {
     kind: "agent", configPath: target.configPath, name: typeof json.agent?.name === "string" ? json.agent.name : "",
   } });
 }

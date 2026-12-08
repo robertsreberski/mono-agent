@@ -298,6 +298,7 @@ export function parseLaunchdProgramArguments(value, trusted) {
     const parsed = parseManagedLaunchdProgramArguments(value.slice(1));
     if (parsed === null || resolve(parsed.configPath) !== parsed.configPath
       || deriveLaunchdLabel(parsed.configPath) !== trusted.label
+      || parsed.nodePath.includes("=") || parsed.cliPath.includes("=")
       || resolve(parsed.nodePath) !== parsed.nodePath || basename(parsed.nodePath) !== "node"
       || resolve(parsed.cliPath) !== parsed.cliPath
       || !parsed.cliPath.startsWith(`${resolve(trusted.home, ".mono-agent", "runtimes", "agent-app")}/`)

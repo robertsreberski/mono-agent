@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
@@ -19,6 +19,7 @@ type Identity = { readonly kind: "agent"; readonly configPath: string; readonly 
 
 export interface PrepareLaunchdLauncherInput {
   readonly runtimeCliPath: string;
+  readonly runtimeNodePath?: string;
   readonly identity: Identity;
 }
 
@@ -51,6 +52,12 @@ export async function prepareLaunchdLauncher(
   const paths = launcherPaths(home, label);
   const codesign = deps.codesign ?? runCodesign;
   try {
+    if (await realpath(home) !== home) {
+      throw new Error("The account home must use its canonical filesystem path; correct the macOS account home setting before restarting");
+    }
+    if (input.runtimeCliPath.includes("=") || input.runtimeNodePath?.includes("=") === true) {
+      throw new Error("Managed Node and runtime paths cannot contain '='; use an installation path without '=' before restarting");
+    }
     await ownerDirectory(home, uid, false);
     for (const dir of [dirname(paths.root), paths.root, paths.directory]) {
       await mkdir(dir, { mode: 0o700 }).catch((error: unknown) => {
@@ -143,8 +150,12 @@ async function availableDisplayName(home: string, root: string, identity: Identi
   const names = new Set<string>();
   for (const label of await readdir(root)) {
     if (!isLauncherLabel(label) || label === WEB_LAUNCHD_LABEL) continue;
-    const installed = readInstalledLauncher(home, label, undefined, uid);
-    if (installed !== undefined) names.add(installed.displayName.toLowerCase());
+    try {
+      const installed = readInstalledLauncher(home, label, undefined, uid);
+      if (installed !== undefined) names.add(installed.displayName.toLowerCase());
+    } catch (error) {
+      throw new Error(`Cannot check the privacy name already installed for ${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
   }
   if (!names.has(base.toLowerCase())) return base;
   const suffix = ` (${launcherConfigHash(identity.configPath).slice(0, 8)})`;

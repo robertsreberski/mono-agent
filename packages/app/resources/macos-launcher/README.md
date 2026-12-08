@@ -21,5 +21,9 @@ resources. The `.app` filename matches the bundle display name so macOS can
 show it even on prompt surfaces that use the filename. The unique, private
 per-label directory and signed identity still anchor the executable lookup.
 Do not rename an installed bundle or copy new launcher bytes into it: that changes
-its ad-hoc code identity. Changes to the native argument or binding contract
-must account for the installed launcher ABI before rollout.
+its ad-hoc code identity. The installed launcher freezes the environment
+allowlists, web themes and worker argument grammar. Keep them compatible with installed launchers, or
+bump the ABI and ship an explicit restart migration that verifies the new
+bundle before stopping the old job, retains the old identity until the paired
+publication succeeds, and explains the fresh macOS prompt. Scheduled recovery
+must not perform that migration.

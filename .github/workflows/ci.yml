@@ -28,8 +28,9 @@ concurrency:
 jobs:
   macos-launcher:
     name: Rebuild macOS worker launcher
+    # GitHub-hosted arm64 Xcode 27 image (actions/runner-images #15397).
     runs-on: xcode-27
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -44,6 +45,18 @@ jobs:
           test "$(/usr/bin/xcrun lipo -archs "$rebuilt")" = "x86_64 arm64"
           cmp "$resources/launcher" "$rebuilt"
           test "$(/usr/bin/shasum -a 256 "$rebuilt" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$resources/SHA256")"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@11.18.0
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the app dependency closure
+        run: pnpm --filter @mono-agent/app... run build
+      - name: Sign and exercise the real launcher
+        run: pnpm exec vitest run packages/app/src/__tests__/launchd-launcher.test.ts
 
   verify:
     name: Verify (${{ matrix.suite }})

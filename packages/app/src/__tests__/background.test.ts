@@ -1701,6 +1701,20 @@ describe("LaunchAgent private filesystem boundary", () => {
 });
 
 describe("maintainLaunchdController", () => {
+  it("revives a loaded legacy worker with no PID through unattended recovery", async () => {
+    const target = makeTarget();
+    const { runner, calls } = makeRunner({ loaded: true, initialPid: 0, bootstrapPid: 4321,
+      maintenanceLoaded: true, maintenancePid: process.pid, mainPrintOutput: managedLaunchctlPrint(target) });
+    const harness = makeHarness({ runner, currentPid: () => process.pid, list: listReturning(() => [makeSource(target)]) });
+    const allowUnattendedStop = vi.fn(async () => true);
+    const status = await maintainLaunchdController(target, { ...harness.deps, allowUnattendedStop },
+      { sourceAvailable: false, controlPoll: POLL, readinessPoll: POLL });
+    expect(status, harness.err.join(" ")).toBe(0);
+    expect(allowUnattendedStop).toHaveBeenCalledWith(expect.objectContaining({ label: target.label }), expect.objectContaining({ override: "worker-unready" }));
+    expect(calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
+    expect(calls).toContainEqual(["bootstrap", "gui/501", target.paths.plistPath]);
+  });
+
   const recoveryKinds = ["unhealthy worker", "snapshot drift", "definition drift", "runtime upgrade"] as const;
   const checkoutStates = ["complete dirty build", ...checkoutBlockers, "marker replaced during staging",
     "lock appears during staging", "hold appears during staging", "staging failed with changed fingerprint",
@@ -2901,6 +2915,30 @@ describe("restartBackground", () => {
       expect(migration.prepareLauncher).toHaveBeenCalledOnce();
       expect(migration.harness.written[0]?.data).toContain("Mono Agent – Morgan.app/Contents/MacOS/launcher");
       expect(migration.harness.written[1]?.data).not.toContain("MonoAgent.app");
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it("explicitly restarts a worker whose previous cached definition cannot be recognized", async () => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-historical-")));
+    try {
+      const configPath = join(fixture, "mono-agent.config.json");
+      await writeFile(configPath, '{"agent":{"name":"Morgan"}}');
+      const target = makeTarget({ configPath, label: deriveLaunchdLabel(configPath) });
+      let published = false;
+      const fake = makeRunner({ loaded: true, get mainPrintOutput() {
+        return published ? managedLaunchctlPrint(target) : "\tprogram = /mock/historical-worker\n\tpid = 4321\n";
+      } });
+      const harness = makeHarness({ runner: fake.runner, isAlive: fake.runner.isAlive, list: listReturning(() => [makeSource(target)]) });
+      const prepareLauncher = vi.fn(async () => `/home/u/.mono-agent/launchers/${target.label}/Mono Agent – Morgan.app/Contents/MacOS/launcher`);
+      const result = await restartBackground(target, { ...harness.deps, prepareLauncher, writeFile: async (path, data) => {
+        published ||= path === target.paths.plistPath;
+        await harness.deps.writeFile(path, data);
+      } }, POLL);
+      expect(result, harness.err.join(" ")).toBe(0);
+      expect(prepareLauncher).toHaveBeenCalledOnce();
+      expect(fake.calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
+      expect(harness.err.join(" ")).toContain("controlling it by the launchd service PID only");
+      expect(harness.written[0]?.data).toContain("Mono Agent – Morgan.app");
     } finally { await rm(fixture, { recursive: true, force: true }); }
   });
 

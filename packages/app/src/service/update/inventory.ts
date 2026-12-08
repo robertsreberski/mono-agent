@@ -517,7 +517,8 @@ async function inventoryWorkerPid(
 
 function agentRunningBuild(main: PrintState, configPath: string | undefined, sources: readonly RunningSource[] | undefined, pid: number | undefined): UpdateRunningBuild {
   if (main.state !== "loaded") return { state: "unknown", reason: main.state === "not-loaded" ? "not_running" : "build_identity_unavailable" };
-  if (pid === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
+  if (pid === undefined) return { state: "unknown", reason: main.output !== undefined && !/^\tpid = /mu.test(main.output)
+    ? "not_running" : "build_identity_unavailable" };
   if (sources === undefined || configPath === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
   // Bound to the live launchd PID and the same config: a stale manifest, a
   // reused PID from another agent or a stopped generation never matches.

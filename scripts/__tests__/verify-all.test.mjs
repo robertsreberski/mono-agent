@@ -319,13 +319,20 @@ describe("verify-all", () => {
     expect(Object.keys(launcher).sort()).toEqual(["env", "name", "runs-on", "steps", "timeout-minutes"]);
     expect(launcher["runs-on"]).toBe("xcode-27");
     expect(launcher.env).toEqual({ DEVELOPER_DIR: "/Applications/Xcode_27.2.app/Contents/Developer" });
-    expect(launcher.steps).toHaveLength(2);
+    expect(launcher.steps).toHaveLength(7);
     expect(launcher.steps[0]).toEqual({ uses: "actions/checkout@v4" });
     expect(Object.keys(launcher.steps[1]).sort()).toEqual(["name", "run"]);
     expect(launcher.steps[1].run).toContain('"$resources/build.sh" "$rebuilt"');
     expect(launcher.steps[1].run).toContain('lipo -archs "$rebuilt"');
     expect(launcher.steps[1].run).toContain('cmp "$resources/launcher" "$rebuilt"');
     expect(launcher.steps[1].run).toContain('shasum -a 256 "$rebuilt"');
+    expect(launcher.steps[2]).toEqual({ uses: "actions/setup-node@v4", with: { "node-version-file": ".nvmrc" } });
+    expect(launcher.steps.slice(3).map((step) => step.run)).toEqual([
+      "npm install --global pnpm@11.18.0",
+      "pnpm install --frozen-lockfile",
+      "pnpm --filter @mono-agent/app... run build",
+      "pnpm exec vitest run packages/app/src/__tests__/launchd-launcher.test.ts",
+    ]);
   });
 
   it("caches apt archives without dropping Playwright system dependencies", () => {

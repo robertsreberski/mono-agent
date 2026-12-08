@@ -9,6 +9,8 @@ import { probeLaunchdLauncher, type LaunchdLauncherProcesses, type LaunchdProces
 export interface LaunchdWorkerOptions {
   readonly home?: string;
   readonly probe?: ProbeLaunchdLauncher;
+  /** Explicit CLI only: report a control-only fallback for a historical job. */
+  readonly onUnrecognized?: () => void;
   readonly isProcessLive?: (identity: LaunchdProcessIdentity) => Promise<boolean>;
 }
 
@@ -37,13 +39,15 @@ export async function launchdWorkerInfo(runner: LaunchctlRunner, label: string, 
   const definition = parseWorker(result.stdout, label, home);
   const info: LaunchdWorkerServiceInfo = {
     loaded: true, ...(pid === undefined ? {} : { pid }),
-    ...(definition !== undefined && "configPath" in definition ? { definition, relaunchOnFailure: launchdRelaunchesOnFailure(result.stdout) } : {}),
+    ...(definition !== undefined && "configPath" in definition ? { definition } : {}),
+    ...(definition === undefined ? {} : { relaunchOnFailure: launchdRelaunchesOnFailure(result.stdout) }),
   };
   if (definition === undefined) return info;
-  if (definition.launcherPath === undefined) return { ...info, form: "legacy", ...(pid === undefined ? {} : { workerPid: pid }) };
-  if (pid === undefined) return { ...info, form: "bundled",
+  const form = definition.launcherPath === undefined ? "legacy" : "bundled";
+  if (pid === undefined) return { ...info, form,
     cleanDormant: info.relaunchOnFailure === true && readLaunchdField(result.stdout, "state") === "not running"
       && readLaunchdField(result.stdout, "last exit code") === "0" };
+  if (definition.launcherPath === undefined) return { ...info, form, workerPid: pid };
   const processes = await (options.probe ?? probeLaunchdLauncher)({ pid, uid,
     launcherPath: definition.launcherPath, nodePath: definition.nodePath });
   if (processes === undefined || processes.service.pid !== pid || processes.worker.pid === pid) return { ...info, form: "bundled" };

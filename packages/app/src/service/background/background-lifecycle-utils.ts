@@ -37,6 +37,7 @@ export async function unloadLaunchdService(
   const observedPids = new Set(uniquePids([service.pid, ...ownedPids]));
   const incarnations = new Map<string, LaunchdProcessIdentity>();
   const unverified = new Set<number>();
+  let reportedUnrecognized = false;
   const observe = (info: LaunchdWorkerServiceInfo): boolean => {
     if (info.processes !== undefined) {
       unverified.delete(info.processes.service.pid);
@@ -47,10 +48,16 @@ export async function unloadLaunchdService(
     } else if (info.pid !== undefined && ![...incarnations.values()].some((identity) => identity.pid === info.pid)) {
       observedPids.add(info.pid);
     }
-    // A live launcher can have a writer even before the trace/HTTP endpoint
-    // is ready. Ambiguous executable/child evidence never permits bootout.
-    return worker === undefined || !info.loaded || info.form === "legacy"
-      || (info.form === "bundled" && (info.cleanDormant === true || info.processes !== undefined));
+    if (info.loaded && info.form === undefined && worker?.onUnrecognized !== undefined) {
+      if (!reportedUnrecognized) worker.onUnrecognized();
+      reportedUnrecognized = true;
+      return true;
+    }
+    // launchd owns the entire job process group (we do not abandon it or
+    // detach Node). A loaded job with no PID is between incarnations, not
+    // a live unverified launcher. Retain all previously observed writers.
+    return worker === undefined || !info.loaded || info.pid === undefined || info.form === "legacy"
+      || info.processes !== undefined;
   };
   const read = async (): Promise<LaunchdWorkerServiceInfo> => worker === undefined
     ? await launchdServiceInfo(deps.runner, label, uid)
@@ -78,8 +85,11 @@ export async function unloadLaunchdService(
     current = await read();
     // launchctl may continue to report the stopping job after its children
     // exit. If a new PID appears we still need evidence for that incarnation.
-    if (!observe(current) && current.pid !== capturedServicePid) {
+    if (!observe(current) && current.pid !== undefined && current.pid !== capturedServicePid) {
       lostWriter = true;
+    }
+    if (!current.loaded) {
+      for (const pid of unverified) if (!deps.isAlive(pid)) unverified.delete(pid);
     }
     return !lostWriter && unverified.size === 0 && !current.loaded && [...observedPids].every((pid) => !deps.isAlive(pid))
       && (await Promise.all([...incarnations.values()].map((identity) => (worker?.isProcessLive ?? launchdProcessStillLive)(identity)))).every((alive) => !alive);

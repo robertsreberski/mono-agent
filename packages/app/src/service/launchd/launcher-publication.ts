@@ -6,9 +6,10 @@ import type { LaunchdWorkerServiceInfo } from "./launchd-worker.js";
 
 /** A stopped job's existing definition still owns its launch mode. */
 export async function publishedLauncherForm(
-  path: string, label: string, home: string, loaded: LaunchdWorkerServiceInfo,
-): Promise<"bundled" | "legacy" | "absent"> {
+  path: string, label: string, home: string, loaded: LaunchdWorkerServiceInfo, explicit = false,
+): Promise<"bundled" | "legacy" | "absent" | "unrecognized"> {
   if (loaded.loaded) {
+    if (loaded.form === undefined && explicit) return "unrecognized";
     if (loaded.form === undefined) throw new Error("The cached worker definition is not a recognized managed launch form.");
     return loaded.form;
   }

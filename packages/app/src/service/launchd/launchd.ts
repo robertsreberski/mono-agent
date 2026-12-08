@@ -459,7 +459,7 @@ ${argsXml}
 `;
 }
 
-/** Exact argv persisted by the managed LaunchAgent producer. */
+/** Exact argv persisted by the managed LaunchAgent producer; the signed macOS launcher freezes the worker tail. */
 export function buildLaunchdProgramArguments(input: PlistInput): readonly string[] {
   const environmentArguments = buildEnvironmentArguments(input.environment);
   if (input.launcherPath !== undefined && input.label !== deriveLaunchdLabel(input.configPath)) {
@@ -534,7 +534,7 @@ export function buildWebMaintenanceProgramArguments(
   return arguments_;
 }
 
-/** Exact argv persisted for the always-on web console. */
+/** Exact web console argv; installed signed macOS launchers freeze these flags and their order. */
 export function buildWebLaunchdProgramArguments(input: WebPlistInput): readonly string[] {
   if (input.launcherPath !== undefined && input.label !== WEB_LAUNCHD_LABEL) {
     throw new Error("A web launcher must match the canonical console label.");

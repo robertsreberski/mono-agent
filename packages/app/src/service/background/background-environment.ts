@@ -22,6 +22,8 @@ const SYSTEMD_BACKGROUND_OPERATIONAL_ENV_NAMES = [
  * validation, launchd materialisation, and worker proof prevents the three
  * surfaces from quietly validating different environments.
  */
+// The macOS launcher freezes this allowlist in installed signed bundles.
+// A change must preserve that ABI or ship an explicit launcher migration.
 export const BACKGROUND_OPERATIONAL_ENV_NAMES = [
   "APPDATA",
   "COLORTERM",

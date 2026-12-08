@@ -91,7 +91,9 @@ tools and MCP servers) to `Mono Agent – <agent name>` or to
 `Mono Agent Console`. The `.app` filename matches the privacy display name,
 which is fixed at creation. If another agent already uses the name, the new
 identity gets a short, stable config suffix. These identities do not grant
-access by themselves and are not a sandbox. macOS can attribute a descendant
+access by themselves and are not a sandbox. They are not a security boundary
+against code already running as the same user, who can modify the runtime or
+configuration. macOS can attribute a descendant
 that launches a separate application to that application instead. Foreground
 runs and scheduled maintenance helpers do not use the bundles.
 
@@ -102,7 +104,11 @@ privacy grants do not transfer: expect new prompts when a protected resource
 is first accessed, and approve only the access you intend. Each agent needs its
 own grant. Node and managed-runtime upgrades reuse the signed bundle unchanged;
 a config move or launcher replacement can require reauthorization. Renaming an
-agent does not change the existing bundle's display name.
+agent does not change the existing bundle's display name. A future release that
+requires an incompatible launcher ABI must migrate the identity on explicit
+restart: stage the new bundle, stop the old writer, replace the bundle and its
+paired definitions, and expect a fresh macOS prompt. Scheduled recovery cannot
+change the identity.
 
 Ordinary stop retains the bundle for the next start. To discard one identity,
 first stop that service successfully, then remove **only** its app bundle at

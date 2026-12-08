@@ -167,7 +167,8 @@ static bool worker_arguments(int argc, char **argv) {
     }
     if (!have_marker || !have_path || argc - index < 2) return false;
     const char *node = argv[index++], *cli = argv[index++];
-    if (!absolute(node) || !ends_with(node, "/node") || !absolute(cli)
+    /* env treats any operand containing '=' as an assignment, not a program. */
+    if (strchr(node, '=') || strchr(cli, '=') || !absolute(node) || !ends_with(node, "/node") || !absolute(cli)
         || strncmp(cli, runtime_prefix, strlen(runtime_prefix))
         || !ends_with(cli, "/node_modules/@mono-agent/app/dist/cli.js")) return false;
     return web ? web_arguments(argc - index, argv + index)

@@ -428,12 +428,12 @@ export async function startWebBackground(
     let launcherPath: string | undefined;
     try {
       const home = deps.homeDir ?? accountHomeDirectory();
-      const form = await publishedLauncherForm(paths.launchd.plistPath, WEB_LAUNCHD_LABEL, home, existing);
+      const form = await publishedLauncherForm(paths.launchd.plistPath, WEB_LAUNCHD_LABEL, home, existing, restart);
       if (form === "bundled" || form === "absent" || restart) {
         const prepareLauncher = deps.prepareLauncher ?? ((input) => prepareLaunchdLauncher(input, {
           home, uid, platform: deps.platform ?? process.platform,
         }));
-        launcherPath = await prepareLauncher({ runtimeCliPath: runtime.cliPath, identity: { kind: "web" } });
+        launcherPath = await prepareLauncher({ runtimeCliPath: runtime.cliPath, runtimeNodePath: runtime.nodePath, identity: { kind: "web" } });
       }
     } catch (error) {
       return await fail("Could not prepare the macOS web console privacy identity", error);
@@ -1085,7 +1085,9 @@ async function stopLaunchdOnly(
       runner, now: deps.now ?? Date.now,
       sleep: deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms))),
       isAlive: deps.isAlive ?? processIsAlive,
-    }, uid, { timeoutMs: READY_TIMEOUT_MS, intervalMs: READY_POLL_MS }, undefined, webWorkerOptions(deps), writers);
+    }, uid, { timeoutMs: READY_TIMEOUT_MS, intervalMs: READY_POLL_MS }, undefined, { ...webWorkerOptions(deps), onUnrecognized: () => (deps.stderr ?? process.stderr).write(ui.hint(
+      "Unrecognized cached web worker definition; controlling it by the launchd service PID only.",
+    )) }, writers);
     return stopped.ok;
   }
   const result = await bootout(runner, label, uid);

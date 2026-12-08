@@ -421,6 +421,14 @@ describe("update inventory", () => {
     expect(await running([source])).toEqual({ state: "unknown", reason: "not_running" });
   });
 
+  it("reports a loaded dormant legacy agent as not running", async () => {
+    const h = host();
+    const a = h.addAgent("atlas");
+    h.load(a);
+    h.printed.set(a.label, h.printed.get(a.label)!.replace(/^\tpid = 4242\n/mu, ""));
+    expect((await inventoryOf(h)).services[0]?.runningBuild).toEqual({ state: "unknown", reason: "not_running" });
+  });
+
   it("accepts running-build evidence only from owner-private, bounded trace manifests", async () => {
     const h = host();
     const registry = join(h.root, "trace-sources");

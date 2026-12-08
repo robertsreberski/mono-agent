@@ -6,7 +6,7 @@ export {
 } from "../../../resources/macos-launcher/launcher-directory.mjs";
 
 export function isLauncherRuntimePaths(home: string, node: string, cli: string): boolean {
-  return isAbsolute(node) && resolve(node) === node && basename(node) === "node" && isAbsolute(cli) && resolve(cli) === cli
+  return !node.includes("=") && !cli.includes("=") && isAbsolute(node) && resolve(node) === node && basename(node) === "node" && isAbsolute(cli) && resolve(cli) === cli
     && cli.startsWith(`${resolve(home, ".mono-agent/runtimes/agent-app")}/`)
     && cli.endsWith("/node_modules/@mono-agent/app/dist/cli.js");
 }

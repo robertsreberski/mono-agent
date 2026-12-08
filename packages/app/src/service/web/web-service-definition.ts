@@ -17,6 +17,7 @@ export const DEFAULT_WEB_PORT = 5050;
 /** The CLI's historical wide bind: what a definition without `--host` used to run. */
 export const LEGACY_DEFAULT_WEB_HOST = "0.0.0.0";
 
+// Installed macOS launchers freeze these values and the bundled worker tail.
 export const WEB_THEMES = ["evergreen", "ocean", "plum", "terracotta"] as const satisfies readonly WebTheme[];
 export const DEFAULT_WEB_THEME: WebTheme = "evergreen";
 
@@ -168,6 +169,10 @@ export function decodeManagedWebDefinition(argv: readonly string[]): ManagedWebD
 }
 
 export const MANAGED_WEB_WORKER_ENV = "MONO_AGENT_MANAGED_WEB_WORKER";
+/** Non-operational additions frozen into the signed macOS launcher. */
+export const MANAGED_LAUNCHD_WEB_ENV_NAMES = [
+  MANAGED_WEB_WORKER_ENV, "MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR", "MONO_AGENT_WEB_ALLOWED_HOSTS", "MONO_AGENT_WEB_PUSH_SUBJECT",
+] as const;
 
 /** Keep historical bare definitions readable; require the current exact producer tail for bundles. */
 export function decodeLaunchdWebWorker(argv: readonly string[], home: string) {
@@ -184,8 +189,7 @@ export function decodeLaunchdWebWorker(argv: readonly string[], home: string) {
     const arg = args[i++]!;
     const name = arg.slice(0, arg.indexOf("="));
     if (launcherPath !== undefined && (name <= previous || (!isBackgroundOperationalEnvName(name)
-      && ![MANAGED_WEB_WORKER_ENV, "MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR", "MONO_AGENT_WEB_ALLOWED_HOSTS",
-        "MONO_AGENT_WEB_PUSH_SUBJECT"].includes(name)))) return undefined;
+      && !(MANAGED_LAUNCHD_WEB_ENV_NAMES as readonly string[]).includes(name)))) return undefined;
     previous = name;
     if (arg === `${MANAGED_WEB_WORKER_ENV}=1`) hasMarker = true;
     if (name === "PATH" && arg !== "PATH=") hasPath = true;
