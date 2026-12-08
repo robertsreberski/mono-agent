@@ -6,12 +6,18 @@ Write the job down in a few plain files. Mono Agent runs that folder as an AI co
 
 [Get started](#quickstart-an-agent-folder-from-one-config-file) · [Documentation](https://docs.mono-agent.dev/) · [Tutorial](./docs/getting-started/tutorial.md) · [Safety](#safety-and-privacy)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./marketing/public/art/folder-console-dark.webp" />
-  <img src="./marketing/public/art/folder-console-light.webp" width="640" alt="Mono Agent’s browser console showing a conversation about a failing retry test and a switch to a different model." />
-</picture>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./marketing/public/art/folder-console-dark.webp" />
+    <img src="./marketing/public/art/folder-console-light.webp" width="520" alt="Mono Agent’s browser console on a laptop, showing a conversation about a failing retry test and a switch to a different model." />
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./marketing/public/art/folder-console-phone-dark.webp" />
+    <img src="./marketing/public/art/folder-console-phone-light.webp" width="243" alt="The same conversation in the mobile console." />
+  </picture>
+</p>
 
-*The real Mono Agent console showing an example conversation.*
+*The real Mono Agent console on a laptop and a phone, showing an example conversation.*
 
 ## What's in the folder
 
@@ -49,7 +55,7 @@ Share the [agent folder](./docs/config/folder-layout.md) through Git, but keep `
 
 ## Quickstart: An Agent Folder From One Config File
 
-Use macOS or glibc Linux (on Windows, use WSL2). Pick a model you can use, on your machine or with a provider account or key.
+Use macOS or glibc Linux (on Windows, use WSL2). You also need a model: sign in to a provider, add an API key, or run one locally.
 
 Guided setup signs you in to the provider when needed. It makes one real model request per selected route. This can take several minutes and counts as usage. With flags (including `--yes`) or without a TTY, `init` writes the scaffold only. Add `--auth` to set up provider access on that path. See [setup details and deadlines](./docs/getting-started/quickstart.md#setup-details-guided-init-flags-and-files).
 
