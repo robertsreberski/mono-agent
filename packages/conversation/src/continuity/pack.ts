@@ -1,3 +1,4 @@
+import { isToolHistorySqliteBusy, retryToolHistoryRead } from "../tool-history/busy-wait.js";
 import { createHash } from "node:crypto";
 import { createLedgerSupplier } from "./upkeep.js";
 import { renderLedger, quotedOwnerRecords, quote, type LedgerGeneration } from "./ledger.js";
@@ -231,38 +232,72 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
   let scope: ContinuitySnapshotInput | undefined;
   let snapshot: ContinuitySnapshot | undefined;
   let summarySelection: RetainedSummarySelection | undefined;
-  const render = (history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, onRenderedTools?: (ids: ReadonlySet<string>) => void, historyScopes?: HistoryToolAvailability): { messages: readonly RuntimeMessage[]; summarySelection?: RetainedSummarySelection } => {
+  const unavailable: ContinuitySnapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "unavailable" };
+  const readSources = async (emit: (event: RuntimeEventLike) => void) => {
+    const reader = toolHistory!.reader;
+    const scopeForRead = scope ??= { logicalConversationId: toolHistory!.logicalConversationId(request.conversationId), currentConversationId: request.conversationId, currentRunId: runId,
+      ...(request.continuation?.historyBoundary === undefined ? {} : { historyBoundary: request.continuation.historyBoundary }) };
+    const readSnapshot = (): ContinuitySnapshot => {
+      if (snapshot && !reader.continuitySnapshotVisible(scopeForRead, snapshot)) snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "source_changed" };
+      snapshot ??= reader.snapshotContinuity(scopeForRead);
+      return reader.continuitySuppressed(scopeForRead) ? { records: [], omitted: 0, gaps: 1, degradedReason: "purge_pending" } : snapshot;
+    };
+    const result = (source: ContinuitySnapshot, ledger?: ReturnType<typeof upkeep.current>) => ({ source, ledger, gap: upkeep.gap, reported: new Set<string>() });
+    let checkingLedger = false;
+    try {
+      return await retryToolHistoryRead(() => {
+        checkingLedger = false;
+        const source = readSnapshot();
+        checkingLedger = true;
+        return result(source, upkeep.current(emit, source.degradedReason === "purge_pending"));
+      }, { signal: request.abortSignal });
+    } catch (error) {
+      if (checkingLedger && isToolHistorySqliteBusy(error) && !request.abortSignal.aborted) {
+        // A ledger-only outage should still render deterministic evidence. Use
+        // one final source check without retries: an earlier check may predate
+        // the final retry wait (including a newly installed purge intent).
+        try {
+          const source = readSnapshot();
+          upkeep.currentUnavailable(emit);
+          return result(source);
+        } catch { /* the pack itself is now unavailable */ }
+      }
+      return result(snapshot = unavailable);
+    }
+  };
+  // Router attempts may render different layouts; coalesce only source I/O,
+  // not attempt-specific headroom, canonical dedup, or selection metadata.
+  let pendingRead: ReturnType<typeof readSources> | undefined;
+  const render = async (history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, onRenderedTools?: (ids: ReadonlySet<string>) => void, historyScopes?: HistoryToolAvailability): Promise<{ messages: readonly RuntimeMessage[]; summarySelection?: RetainedSummarySelection }> => {
     summarySelection = undefined; // Never retain metadata from an earlier attempt/layout.
     if (toolHistory?.continuityEnabled !== true || toolHistory.packEnabled === false) return { messages: [] };
-    let pack: ContinuityPack;
+    let pack: ContinuityPack, reported: Set<string> | undefined;
     if (maxTokens < 500) {
       pack = { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: 0, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: "trigger_headroom" };
     } else try {
-      scope ??= { logicalConversationId: toolHistory.logicalConversationId(request.conversationId), currentConversationId: request.conversationId, currentRunId: runId,
-        ...(request.continuation?.historyBoundary === undefined ? {} : { historyBoundary: request.continuation.historyBoundary }) };
-      if (snapshot && !toolHistory.reader.continuitySnapshotVisible(scope, snapshot)) {
-        snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "source_changed" };
-      }
-      snapshot ??= toolHistory.reader.snapshotContinuity(scope);
-      const source: ContinuitySnapshot = toolHistory.reader.continuitySuppressed(scope)
-        ? { records: [], omitted: 0, gaps: 1, degradedReason: "purge_pending" } : snapshot;
+      const { source, ledger, gap, reported: sharedReports } = await (pendingRead ??= readSources(emit).finally(() => { pendingRead = undefined; }));
+      reported = sharedReports;
       // Purge/outage must not produce a pack. The gap is a separate content-free
       // context marker, so legacy reconstruction and router fallback stay usable.
-      const ledger = upkeep.current(emit);
       pack = source.degradedReason === "source_changed" || source.degradedReason === "purge_pending" || source.degradedReason === "unavailable" || source.degradedReason === "boundary_unavailable"
         ? { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: source.omitted, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: source.degradedReason }
-        : renderContinuityPack(source, history, maxTokens, ledger, upkeep.gap, historyScopes);
+        : renderContinuityPack(source, history, maxTokens, ledger, gap, historyScopes);
     } catch {
       pack = { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: 0, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: "unavailable" };
-      snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "unavailable" };
+      snapshot = unavailable;
     }
     // Diagnostic callbacks cannot turn a continuity failure into a failed turn.
     try {
-      if (pack.degradedReason) emit({ type: "runtime_warning", warning_kind: "continuity_pack_degraded", error_code: pack.degradedReason,
-        message: "Continuity pack coverage is incomplete; canonical reconstruction continues." });
-      emit({ type: pack.text ? "continuity_pack_injected" : "continuity_pack_skipped", reason, ownerEntries: pack.counts.owner, toolEntries: pack.counts.tool,
+      if (pack.degradedReason && !reported?.has(pack.degradedReason)) {
+        reported?.add(pack.degradedReason);
+        emit({ type: "runtime_warning", warning_kind: "continuity_pack_degraded", error_code: pack.degradedReason,
+          message: "Continuity pack coverage is incomplete; canonical reconstruction continues." });
+      }
+      const skipKey = JSON.stringify([reason, pack.degradedReason, pack.omitted, pack.tokens]);
+      if (pack.text || !pack.degradedReason || !reported?.has(skipKey)) emit({ type: pack.text ? "continuity_pack_injected" : "continuity_pack_skipped", reason, ownerEntries: pack.counts.owner, toolEntries: pack.counts.tool,
         summaryEntries: pack.counts.summary, evidenceEntries: pack.counts.evidence, omittedCount: pack.omitted,
         unknownOverlap: pack.unknownOverlap, ownerDeduped: pack.ownerDeduped, toolReserved: pack.toolReserved, ledgerEntries: pack.ledgerEntries, tokens: pack.tokens, degradedReason: pack.degradedReason ?? (pack.text ? "none" : "empty") });
+      if (!pack.text && pack.degradedReason) reported?.add(skipKey);
     } catch { /* diagnostics are content-free and best effort */ }
     summarySelection = pack.summarySelection;
     onRenderedTools?.(pack.toolRecordIds ?? new Set());
@@ -271,7 +306,7 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
     const gap = coverageGapMessage(historyScopes, pack.degradedReason);
     return { messages: pack.degradedReason && pack.degradedReason !== "trigger_headroom" && maxTokens >= estimate(gap) ? [{ role: "user", content: gap, timestamp: "1970-01-01T00:00:00.000Z" }] : [] };
   };
-  const supply = (...args: Parameters<typeof render>): readonly RuntimeMessage[] => render(...args).messages;
+  const supply = async (...args: Parameters<typeof render>): Promise<readonly RuntimeMessage[]> => (await render(...args)).messages;
   return Object.assign(supply, { render, prepare: upkeep.prepare,
     /** Last renderer output, not injected, not admitted. Shared across attempts;
      * never use this accessor as an attempt-bound injection/admission receipt. */

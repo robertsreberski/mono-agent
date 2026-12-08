@@ -1,4 +1,4 @@
-import { isToolHistorySqliteBusy } from "../tool-history/busy-wait.js";
+import { isToolHistorySqliteBusy, retryToolHistoryRead } from "../tool-history/busy-wait.js";
 import { upkeepAccounting } from "./accounting-outbox.js";
 import { fitsLedgerPrefix } from "./render-fit.js";
 import { randomUUID } from "node:crypto";
@@ -9,8 +9,6 @@ import type { ContinuityUpkeepResult } from "@mono-agent/turn/host";
 import type { ConversationHarnessOptions, ConversationHarnessRequest } from "../harness/contracts.js";
 import { selectLedgerSources, validateLedgerOutput, fitLedgerSelection, renderLedger, spanKey } from "./ledger.js";
 
-// Match the existing asynchronous upkeep-maintenance ceiling, not a provider retry.
-const UPKEEP_READ_BUSY_CEILING_MS = 10_000;
 const UPKEEP_BOUNDARY_BUDGET_MS = 60_000;
 // Leave at least half the shared budget before buying a potentially large call.
 const UPKEEP_MIN_REMAINING_MS = 30_000;
@@ -28,29 +26,21 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
   const emitSafe = (emit: (event: RuntimeEventLike) => void, event: RuntimeEventLike) => { try { emit(event); } catch { /* diagnostics never block an answer */ } };
   const integrityWarning = (emit: (event: RuntimeEventLike) => void) => emitSafe(emit, { type: "runtime_warning", warning_kind: "ledger_integrity", error_code: "ledger_integrity", message: "Continuity ledger integrity failed; use continuity reset for recovery. Deterministic evidence remains available." });
   const unavailableWarning = (emit: (event: RuntimeEventLike) => void) => emitSafe(emit, { type: "runtime_warning", warning_kind: "continuity_upkeep_degraded", error_code: "unavailable", message: "Continuity ledger is temporarily unavailable. Deterministic evidence remains available." });
-  // DELETE-journal accounting exports can briefly hold the commit lock after an
-  // acknowledged RPC. Retry the whole read on a fresh connection, yielding to
-  // cancellation/other host work; SQLITE_BUSY is not failed ledger integrity.
-  const read = async <T>(operation: () => T): Promise<T> => {
-    const deadline = performance.now() + UPKEEP_READ_BUSY_CEILING_MS;
-    for (;;) {
-      try { return operation(); }
-      catch (error) {
-        if (!isToolHistorySqliteBusy(error) || request.abortSignal.aborted || performance.now() >= deadline) throw error;
-        await new Promise<void>(resolve => setImmediate(resolve));
-      }
-    }
-  };
+  const read = <T>(operation: () => T) => retryToolHistoryRead(operation, { window: "upkeep", signal: request.abortSignal });
   const readLedger = () => read(() => history?.reader.ledger(scope));
   return {
     get gap() { return gap; },
-    current(emit: (event: RuntimeEventLike) => void) {
+    current(emit: (event: RuntimeEventLike) => void, suppressed: boolean) {
       if (integrityFailed) { integrityWarning(emit); return undefined; }
       if (!frozen || !history) return undefined;
-      try { if (history.reader.continuitySuppressed(scope) || history.reader.ledger(scope)?.generation.id !== frozen.generation.id) { frozen = undefined; gap = true; } }
-      catch (error) { frozen = undefined; gap = true; if (isToolHistorySqliteBusy(error)) unavailableWarning(emit); else { integrityFailed = true; integrityWarning(emit); } }
+      try { if (suppressed || history.reader.continuitySuppressed(scope) || history.reader.ledger(scope)?.generation.id !== frozen.generation.id) { frozen = undefined; gap = true; } }
+      catch (error) {
+        if (isToolHistorySqliteBusy(error)) throw error; // The pack retries source and ledger together.
+        frozen = undefined; gap = true; integrityFailed = true; integrityWarning(emit);
+      }
       return frozen;
     },
+    currentUnavailable(emit: (event: RuntimeEventLike) => void) { frozen = undefined; gap = true; unavailableWarning(emit); },
     async prepare(eligibility: UpkeepEligibility, reason: string, emit: (event: RuntimeEventLike) => void) {
       if (!config?.enabled && !history?.ledgerEnabled) return;
       prepared ??= (async () => {
@@ -59,7 +49,12 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
           : !eligibility.primaryAttempt || reason === "detached_context" ? "detached_attempt" : eligibility.maxTokens < 500 ? "trigger_headroom" : undefined;
         let readUnavailable = false;
         if (!request.continuation && !eligibility.isolated && eligibility.ownedStore && eligibility.sessionsEnabled && history?.continuityEnabled && history.packEnabled !== false) {
-          try { frozen = await readLedger(); } catch (error) { gap = true; if (isToolHistorySqliteBusy(error)) { readUnavailable = true; unavailableWarning(emit); } else { integrityFailed = true; integrityWarning(emit); } }
+          try { frozen = await readLedger(); }
+          catch (error) {
+            gap = true;
+            if (isToolHistorySqliteBusy(error) || (request.abortSignal.aborted && error === request.abortSignal.reason)) { readUnavailable = true; unavailableWarning(emit); }
+            else { integrityFailed = true; integrityWarning(emit); }
+          }
         }
         if (skip || integrityFailed || readUnavailable || !config?.enabled) { emitSafe(emit, { type: "continuity_upkeep", status: "skipped", reason: skip ?? (integrityFailed ? "ledger_integrity" : readUnavailable ? "unavailable" : "read_only"), providerInvoked: false }); return; }
         let completion: ContinuityUpkeepResult | undefined;

@@ -567,7 +567,7 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
           // history. Deduplicate against what this attempt actually replays.
           const hasCanonicalReplay = !historyOmitted || budget.reason === "detached_context";
           const replayedHistory = hasCanonicalReplay ? continuityHistory : [];
-          const rendered = routing.continuityPack!.render(replayedHistory, budget.maxTokens,
+          const rendered = await routing.continuityPack!.render(replayedHistory, budget.maxTokens,
             budget.reason === "detached_context" ? budget.reason : routing.boundaryReason ?? budget.reason, emitRuntimeEvent,
             ids => { toolIds = ids; }, availability);
           const messages = rendered.messages;
