@@ -395,7 +395,7 @@ it.each([false, true])("inspects whole forwarded pack and projection exclusions 
 }, 20_000);
 
 
-it.each([false, true, "lock-early", "lock-late", "lock-late-purge", "lock-resolve"] as const)("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async condition => {
+it.each([false, true, "lock-early", "lock-late", "lock-late-purge", "lock-resolve", "proof-expired"] as const)("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async condition => {
   const eligibilityFails = condition === true;
   const f = await fixture({ summaryCapture: true });
   await f.run("Fictional source warm-up.");
@@ -432,6 +432,18 @@ it.each([false, true, "lock-early", "lock-late", "lock-late-purge", "lock-resolv
     return eligible(scope);
   });
   if (eligibilityFails) eligibility.mockImplementation(() => { throw new Error("Fictional lookup details must stay private."); });
+  if (condition === "proof-expired") {
+    const now = performance.now.bind(performance);
+    let delay = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now() + delay);
+    eligibility.mockImplementation(scope => {
+      if (eligibility.mock.calls.length === 2) {
+        delay = 5_001;
+        throw new Error("Fictional proof rejection after the deadline");
+      }
+      return eligible(scope);
+    });
+  }
   await f.restart(); await f.run(current, "faux:other");
   const packText = (f.requests.at(-1) as { messages: { content: unknown }[] }).messages.map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n");
   // Decode the actual provider's text parts rather than matching escaped JSON.
@@ -441,6 +453,14 @@ it.each([false, true, "lock-early", "lock-late", "lock-late-purge", "lock-resolv
     expect(providerTexts.some(text => text.includes(line))).toBe(false);
     expect(f.events).not.toContainEqual(expect.objectContaining({ type: "continuity_pack_injected" }));
     expect(f.events).toContainEqual(expect.objectContaining({ error_code: "purge_pending" }));
+    return;
+  }
+  if (condition === "proof-expired") {
+    expect(eligibility.mock.results.some(result => result.type === "throw")).toBe(true);
+    expect(providerTexts.some(text => text.includes(line))).toBe(false);
+    expect(f.events).not.toContainEqual(expect.objectContaining({ type: "continuity_pack_injected" }));
+    expect(f.events).toContainEqual(expect.objectContaining({ error_code: "unavailable" }));
+    expect(f.events).not.toContainEqual(expect.objectContaining({ warning_kind: "retained_summary_admission_skipped", message: expect.stringContaining("pack preserved") }));
     return;
   }
   // Late carry eligibility is independent of the quotation supplier lookup.

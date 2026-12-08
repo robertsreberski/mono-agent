@@ -1,4 +1,4 @@
-import { ToolHistoryReadDeadlineError, toolHistoryReadConnectionTimeout } from "./busy-wait.js";
+import { hasToolHistoryReadWindow, isToolHistorySqliteBusy, ToolHistoryReadDeadlineError, toolHistoryReadConnectionTimeout } from "./busy-wait.js";
 import { scanLedgerHistory } from "./ranked-scan.js";
 import { readLedger } from "../continuity/ledger-storage.js";
 import { inspectContinuityPurges, pendingContinuityPurges } from "./continuity-purge.js";
@@ -165,7 +165,9 @@ export class ToolHistoryReader {
         ).get(purge.conversationId, scope.logicalConversationId) !== undefined);
       } finally { database.close(); }
     } catch (error) {
-      if (error instanceof ToolHistoryReadDeadlineError) throw error;
+      // A windowed reader retries the entire attempt, including attribution;
+      // it must not turn a zero-wait lock into a definitive purge decision.
+      if (error instanceof ToolHistoryReadDeadlineError || (hasToolHistoryReadWindow() && isToolHistorySqliteBusy(error))) throw error;
       return true; // An unreadable purge intent cannot authorize disclosure.
     }
   }

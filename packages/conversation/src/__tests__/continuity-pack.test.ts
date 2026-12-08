@@ -141,6 +141,26 @@ it.each(["snapshotContinuity", "continuitySnapshotVisible"] as const)("keeps pac
   } finally { lock.release(); }
 });
 
+it.each(["released", "exhausted"])("keeps physical-purge attribution fail-closed under a real lock (%s)", async outcome => {
+  const f = await busyPackFixture(), emit = vi.fn();
+  await f.supplier([], 8000, "cold_rebuild", () => {});
+  persistContinuityPurge(f.root, { scope: "physical", conversationId: "fictional-unrelated" });
+  const lock = holdSqliteReadLock(f.reader.databasePath, outcome === "released" ? 400 : 8000);
+  const start = performance.now();
+  try {
+    const messages = await f.supplier([], 8000, "cold_rebuild", emit);
+    if (outcome === "released") {
+      expect(lock.held).toBe(false);
+      expect(messages[0]?.content).toContain("Fictional retained lock evidence.");
+    } else {
+      expect(lock.held).toBe(true);
+      expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+      expect(messages[0]?.content).toContain("coverage gap");
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+    }
+  } finally { lock.release(); }
+});
+
 it("stops a persistent exclusive lock at the pack window and shares the unavailable result", async () => {
   const f = await busyPackFixture(), lock = holdSqliteReadLock(f.reader.databasePath, 8000), emit = vi.fn();
   const start = performance.now(), history = [] as const;

@@ -244,8 +244,9 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
     const active = flight ??= { deadline: toolHistoryReadDeadline(), users: 0, reported: new Set() };
     active.users += 1;
     const { deadline } = active, signal = request.abortSignal, reader = toolHistory.reader;
-    let committed = false, ledgerBusy = false, ledgerUnavailable = false;
+    let committed = false, ledgerBusy = false, ledgerUnavailable = false, waitingForProof = false;
     const readPack = (canRetry: () => boolean): ContinuityPack => {
+      waitingForProof = false;
       if (terminalReports) return emptyPack("unavailable");
       ledgerBusy = false;
       const currentScope = scope ??= { logicalConversationId: toolHistory.logicalConversationId(request.conversationId), currentConversationId: request.conversationId, currentRunId: runId,
@@ -320,6 +321,7 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
       if (beforeServingSummary) {
         const first = await attempt(pack => pack.summarySelection ? undefined : { served: serve(pack) });
         if (first) return first.served;
+        waitingForProof = true;
         await awaitToolHistoryReadDeadline(() => beforeServingSummary(deadline), deadline, signal);
       }
       // The retry helper calls the consumer synchronously on the successful
@@ -328,7 +330,9 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
     } catch (error) {
       if (committed) throw error;
       if (ledgerBusy && !signal.aborted) ledgerUnavailable = upkeep.clearFrozen() || ledgerUnavailable;
-      terminalReports ??= active.reported;
+      // The proof wait (or expiry before the next SQLite attempt starts) says
+      // nothing about the health of the shared snapshot for later renders.
+      if (!waitingForProof) terminalReports ??= active.reported;
       return serve(emptyPack("unavailable"));
     } finally { if (--active.users === 0) flight = undefined; }
   };

@@ -71,6 +71,7 @@ export function isToolHistorySqliteBusy(error: unknown): boolean {
 // Reader callbacks are synchronous: the active deadline is scoped to this
 // stack only, never across an await or on the public reader instance.
 let activeReadDeadline: number | undefined;
+export function hasToolHistoryReadWindow(): boolean { return activeReadDeadline !== undefined; }
 export class ToolHistoryReadDeadlineError extends Error {
   constructor() { super("Tool-history read window elapsed."); }
 }
@@ -134,7 +135,7 @@ export async function awaitToolHistoryReadDeadline(work: () => Promise<void>, de
   if (remaining <= 0) throw new ToolHistoryReadDeadlineError();
   const timer = new AbortController();
   try {
-    await Promise.race([work(), sleep(remaining, undefined, { signal: AbortSignal.any([signal, timer.signal]) })
+    await Promise.race([work(), sleep(Math.ceil(remaining), undefined, { signal: AbortSignal.any([signal, timer.signal]) })
       .then(() => { throw new ToolHistoryReadDeadlineError(); })]);
   } finally { timer.abort(); }
 }

@@ -229,6 +229,9 @@ it("does not open SQLite when the owned summary proof wait exhausts the original
     expect(lateOpens).toBe(0);
     expect(messages[0]?.content).toContain("coverage gap");
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+    const healthy = await supplier([], 8000, "detached_context", emit);
+    expect(healthy[0]?.content).toContain("Generated summary evidence");
+    expect(lateOpens).toBeGreaterThan(0); // A later proof-free render uses its own fresh window.
   } finally { opens.mockRestore(); clock.mockRestore(); }
 });
 

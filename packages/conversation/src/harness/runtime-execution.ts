@@ -575,6 +575,7 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
             try {
               proof = await readRetained((routing.withContinuityOwner ?? reconciliation!.withContinuityOwner)!, () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope), deadline);
             } catch {
+              if (request.abortSignal.aborted || performance.now() >= deadline) return;
               // Optional admission failure does not invalidate visible pack evidence.
               try { emitRuntimeEvent({ type: "runtime_warning", warning_kind: "retained_summary_admission_skipped",
                 message: "Optional retained summary admission skipped; continuity pack preserved." }); }
