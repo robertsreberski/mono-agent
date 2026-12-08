@@ -1,6 +1,6 @@
-import { lstat, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, readdir, realpath, rm, rmdir, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 /**
  * Remove one persisted sandbox settings directory, and nothing else.
@@ -15,7 +15,7 @@ import { basename, dirname, resolve } from "node:path";
  *
  * Process-job cleanup fails closed on unsafe settings roots.
  */
-export async function cleanupPersistedSandboxSettings(path: string | null): Promise<boolean> {
+async function cleanupPersistedSandboxSettings(path: string | null): Promise<boolean> {
   if (path === null) return true;
   const directory = dirname(path);
   if (resolve(path) !== path
@@ -76,4 +76,44 @@ async function isAllowedSandboxSettingsDirectory(
     } catch { /* unavailable fallback root */ }
   }
   return false;
+}
+
+/** The two canonical parents and six mkdtemp characters used by managed macOS SRT. */
+export function isPersistedSrtSocketTempPath(value: unknown): value is string {
+  return typeof value === "string" && /^\/private\/(?:var\/)?tmp\/mono-srt-[a-zA-Z0-9]{6}$/u.test(value);
+}
+
+/** Call only after the launch fence or owned process-exit proof authorizes cleanup. */
+export async function cleanupPersistedSandboxArtifacts(settingsPath: string | null, socketTempPath?: string): Promise<boolean> {
+  const settingsCleaned = await cleanupPersistedSandboxSettings(settingsPath);
+  return socketTempPath === undefined ? settingsCleaned
+    : await cleanupPersistedSrtSocketTemp(socketTempPath) && settingsCleaned;
+}
+
+async function cleanupPersistedSrtSocketTemp(path: string): Promise<boolean> {
+  if (process.platform !== "darwin" || !isPersistedSrtSocketTempPath(path)) return false;
+  try {
+    const info = await lstat(path);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o7777) !== 0o700
+      || await realpath(path) !== path) return false;
+    const parent = await lstat(dirname(path));
+    if (!parent.isDirectory() || parent.uid !== 0 || ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0)) return false;
+    const names = await readdir(path);
+    // One mux per managed SRT process. Never traverse or recursively remove
+    // anything read back from durable state, even in an owner-only directory.
+    if (names.length > 1) return false;
+    for (const name of names) {
+      if (!/^srt-mux-[1-9][0-9]{0,4}-0\.sock$/u.test(name)) return false;
+      const socketPath = join(path, name);
+      const socket = await lstat(socketPath);
+      if (!socket.isSocket() || socket.uid !== info.uid) return false;
+      await unlink(socketPath);
+    }
+    await rmdir(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    try { await lstat(path); return false; }
+    catch (missing) { return (missing as NodeJS.ErrnoException).code === "ENOENT"; }
+  }
 }

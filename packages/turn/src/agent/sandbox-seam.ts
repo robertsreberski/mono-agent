@@ -151,6 +151,9 @@ export type PreparedSandboxCommand = {
   allowLocalBinding?: boolean;
   sandboxed: boolean;
   sandboxSettingsPath?: string;
+  sandboxSocketTempPath?: string;
+  /** Keep host socket storage until an already-spawned transient child closes. */
+  bindSandboxSocketLifetime?: (closed: Promise<void>) => void;
   cleanup?: () => Promise<void>;
 };
 

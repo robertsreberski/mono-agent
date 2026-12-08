@@ -1,3 +1,7 @@
+import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cleanupPersistedSandboxArtifacts } from "../service/sandbox/sandbox-settings-cleanup.js";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { reconcileSubagentExecutionOwnership, type SubagentOwnershipRecoveryCapabilities } from "../subagents/subagent-ownership-recovery.js";
@@ -62,6 +66,29 @@ describe("one bounded subagent owner reconciliation pass", () => {
     expect(unresolved.command?.state).toBe("cleanup_unknown");
     const resolved = await reconcileSubagentExecutionOwnership(unresolved, capabilities);
     expect(resolved.command?.state).toBe("released"); expect(capabilities.signalGroup).not.toHaveBeenCalled();
+  });
+  it.skipIf(process.platform !== "darwin")("recovers persisted socket evidence only after the managed command exits", async () => {
+    const { owner, capabilities } = fixture();
+    const settings = await mkdtemp(join(tmpdir(), "mono-agent-srt-settings-"));
+    const socketTemp = await mkdtemp("/private/tmp/mono-srt-");
+    try {
+      const command = Object.assign(owner.command!, {
+        sandboxSettingsPath: join(settings, "settings.json"), sandboxSocketTempPath: socketTemp,
+      });
+      expect(isSubagentExecutionOwnership(owner)).toBe(true);
+      expect(isSubagentExecutionOwnership({ ...owner, command: { ...command, sandboxSocketTempPath: settings } })).toBe(false);
+      const recovery = { ...capabilities, cleanup: cleanupPersistedSandboxArtifacts };
+      capabilities.waitForGroupExit.mockResolvedValueOnce(false);
+      const unresolved = await reconcileSubagentExecutionOwnership(owner, recovery);
+      expect(unresolved.command?.state).toBe("cleanup_unknown");
+      await expect(lstat(socketTemp)).resolves.toBeDefined();
+      const resolved = await reconcileSubagentExecutionOwnership(unresolved, recovery);
+      expect(resolved.command?.state).toBe("released");
+      await expect(lstat(socketTemp)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(lstat(settings)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await Promise.all([settings, socketTemp].map((owned) => rm(owned, { recursive: true, force: true })));
+    }
   });
   it("does not promote failed group-exit proof to a released command", async () => {
     const { owner, capabilities } = fixture(); capabilities.waitForGroupExit.mockResolvedValue(false);

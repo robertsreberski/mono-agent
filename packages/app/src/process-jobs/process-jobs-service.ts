@@ -54,7 +54,7 @@ import {
   redactProcessOutput as redactOutput,
   redactStructuredProcessOutput,
 } from "./process-output-redaction.js";
-import { cleanupPersistedSandboxSettings } from "../service/sandbox/sandbox-settings-cleanup.js";
+import { cleanupPersistedSandboxArtifacts } from "../service/sandbox/sandbox-settings-cleanup.js";
 import {
   currentProcessIncarnation,
   isSameProcessIncarnation,
@@ -912,7 +912,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         currentIncarnation: this.agentIncarnation, readIncarnation: this.readIncarnation,
         sameIncarnation: async (pid, expected) => await this.sameIncarnation(pid, expected), groupAbsent: (pgid) => this.ownedProcessGroupIsAbsent(pgid),
         signalGroup: (pgid, signal) => this.signalOwned(pgid, signal), grace: async () => await this.sleep(RECOVERY_KILL_GRACE_MS),
-        waitForGroupExit: async (pgid) => await this.waitForOwnedProcessGroupExit(pgid), cleanup: cleanupPersistedSandboxSettings,
+        waitForGroupExit: async (pgid) => await this.waitForOwnedProcessGroupExit(pgid), cleanup: cleanupPersistedSandboxArtifacts,
       });
       await this.storeMutate("subagent.refresh_observation", (records) => {
         const current = requireRecord(records, identity.jobId); current.subagentOwnership = ownership;
@@ -1237,7 +1237,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           signalGroup: (pgid, signal) => this.signalOwned(pgid, signal),
           grace: async () => await this.sleep(RECOVERY_KILL_GRACE_MS),
           waitForGroupExit: async (pgid) => await this.waitForOwnedProcessGroupExit(pgid),
-          cleanup: cleanupPersistedSandboxSettings,
+          cleanup: cleanupPersistedSandboxArtifacts,
         }) : undefined;
         await this.storeMutate("recover.interrupt_internal", (draft) => {
           const current = draft.get(record.jobId);
@@ -1266,7 +1266,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         // Queued and pre-attestation starting records never crossed the gate's
         // durable release fence, so no target command can have been spawned.
         unreleased = true;
-        unreleasedSettingsCleaned = await cleanupPersistedSandboxSettings(record.sandboxSettingsPath);
+        unreleasedSettingsCleaned = await cleanupPersistedSandboxArtifacts(record.sandboxSettingsPath, record.sandboxSocketTempPath);
       } else if (record.pid !== null && record.processIncarnation !== undefined) {
         matched = await this.sameIncarnation(record.pid, record.processIncarnation).catch(() => false);
       }
@@ -1291,7 +1291,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           }
         }
         const settingsCleaned = termAccepted && killAccepted && groupExited
-          ? await cleanupPersistedSandboxSettings(record.sandboxSettingsPath)
+          ? await cleanupPersistedSandboxArtifacts(record.sandboxSettingsPath, record.sandboxSocketTempPath)
           : false;
         terminated = termAccepted && killAccepted && groupExited && settingsCleaned;
       }
@@ -1405,6 +1405,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           pid: null,
           pgid: null,
           sandboxSettingsPath: request.prepared?.sandboxSettingsPath ?? null,
+          ...(request.prepared?.sandboxSocketTempPath === undefined ? {} : { sandboxSocketTempPath: request.prepared.sandboxSocketTempPath }),
           argvSummary: summary,
           cwd: "Working directory (value redacted)",
           envKeys: effectiveEnvironmentKeys(request.prepared?.env),

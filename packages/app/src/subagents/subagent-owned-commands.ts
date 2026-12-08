@@ -56,6 +56,7 @@ export function createSubagentOwnedCommands(port: SubagentOwnedCommandsPort): {
             owner.seenCalls.push(key);
             owner.command = { id, callKey: key, tool: request.tool, state: "preparing", cwd: request.prepared.cwd,
               sandboxSettingsPath: request.prepared.sandboxSettingsPath ?? null,
+              ...(request.prepared.sandboxSocketTempPath === undefined ? {} : { sandboxSocketTempPath: request.prepared.sandboxSocketTempPath }),
               pid: null, pgid: null, incarnation: null, budgetMs: remaining, deadlineAt: port.now() + remaining };
           });
           admitted = true;

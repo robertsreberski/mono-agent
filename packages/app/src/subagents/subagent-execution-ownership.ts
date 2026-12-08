@@ -1,3 +1,4 @@
+import { isPersistedSrtSocketTempPath } from "../service/sandbox/sandbox-settings-cleanup.js";
 import { isInstanceUsage } from "./usage.js";
 import type { SubagentExecutionOwnership, SubagentOwnedCommand } from "./types.js";
 import type { InstanceUsage } from "./types.js";
@@ -73,9 +74,11 @@ export function isSubagentExecutionOwnership(value: unknown): value is SubagentE
 }
 
 export function isSubagentOwnedCommand(value: unknown): value is SubagentOwnedCommand {
-  if (!object(value) || !exact(value, ["id", "callKey", "tool", "state", "cwd", "sandboxSettingsPath", "pid", "pgid", "incarnation", "deadlineAt", ...(Object.hasOwn(value, "budgetMs") ? ["budgetMs"] : [])])
+  if (!object(value) || !exact(value, ["id", "callKey", "tool", "state", "cwd", "sandboxSettingsPath", "pid", "pgid", "incarnation", "deadlineAt", ...["budgetMs", "sandboxSocketTempPath"].filter((key) => Object.hasOwn(value, key))])
     || !uuid(value.id) || !text(value.callKey, 512) || !["Exec", "Bash"].includes(String(value.tool))
     || !["preparing", "attested", "running", "terminating", "cleanup_unknown", "released"].includes(String(value.state))
+    || (Object.hasOwn(value, "sandboxSocketTempPath")
+      && (value.sandboxSettingsPath === null || !isPersistedSrtSocketTempPath(value.sandboxSocketTempPath)))
     || !canonicalPath(value.cwd) || !positive(value.deadlineAt) || (value.budgetMs !== undefined && !positive(value.budgetMs))
     || !(value.pid === null || positive(value.pid)) || value.pgid !== value.pid
     || !(value.incarnation === null || incarnation(value.incarnation))

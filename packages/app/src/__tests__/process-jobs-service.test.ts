@@ -2773,6 +2773,34 @@ describe("process job service", () => {
     await rm(settingsDirectory, { recursive: true, force: true });
   });
 
+  it.skipIf(process.platform !== "darwin").each([true, false])(
+    "recovers the exact persisted SRT directory only after process-group exit (absent: %s)", async (absent) => {
+      const fixture = await createFixture();
+      const store = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);
+      const jobId = "14141414-1414-4414-8414-141414141414";
+      await store.ensureArtifacts(jobId);
+      const { directory, path } = await createSandboxSettingsFile();
+      const socketTemp = await mkdtemp("/private/tmp/mono-srt-");
+      const neighbor = await mkdtemp("/private/tmp/mono-srt-");
+      try {
+        await store.mutate((records) => records.set(jobId, durableRecord(jobId, {
+          sandboxSettingsPath: path, sandboxSocketTempPath: socketTemp,
+        })));
+        const service = await startService(fixture, {
+          store, sameIncarnation: async () => true, signalProcess: vi.fn(),
+          processGroupExists: () => !absent, sleep: async () => undefined,
+        });
+        expect(await pathExists(socketTemp)).toBe(!absent);
+        expect(await pathExists(path)).toBe(!absent);
+        expect(await pathExists(neighbor)).toBe(true);
+        expect((await service.get(jobId))?.lastError?.code)
+          .toBe(absent ? "process_job_agent_restarted" : "process_job_cleanup_incomplete");
+      } finally {
+        await Promise.all([directory, socketTemp, neighbor].map((owned) => rm(owned, { recursive: true, force: true })));
+      }
+    },
+  );
+
   it("cleans persisted sandbox settings for a recovered job that never crossed the launch fence", async () => {
     const fixture = await createFixture();
     const store = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);

@@ -41,6 +41,27 @@ export async function prepareMcpStdioCommand(cfg: any = {}, { cwd = null, sandbo
   });
 }
 
+class SocketBoundStdioTransport extends StdioClientTransport {
+  private readonly closed: Promise<void>;
+  private readonly bind: (closed: Promise<void>) => void;
+
+  constructor(params: ConstructorParameters<typeof StdioClientTransport>[0], bind: (closed: Promise<void>) => void) {
+    super(params);
+    this.bind = bind;
+    // The pinned SDK chains this handler when Client.connect installs its own.
+    // Only the child close event calls it; close() itself may return earlier.
+    this.closed = new Promise((resolve) => { this.onclose = () => resolve(); });
+  }
+
+  override start(): Promise<void> {
+    const started = super.start();
+    // The pinned SDK spawns synchronously in start(), and can clear pid before
+    // close completes. Capture that launch here, not during bounded teardown.
+    if (this.pid !== null) this.bind(this.closed);
+    return started;
+  }
+}
+
 export function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy, sandboxEngine, ctx, mcpApps }?: { cwd?: any; sandboxPolicy?: any; sandboxEngine?: any; ctx?: any; mcpApps?: any; }): Promise<{ name: any; client: McpClient<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: StreamableHTTPClientTransport | SSEClientTransport | StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }>;
 export async function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy, sandboxEngine, ctx, mcpApps }: { cwd?: any; sandboxPolicy?: any; sandboxEngine?: any; ctx?: any; mcpApps?: any } = {}) {
   const brand = (requireToolContext(ctx)).runtimeBrand;
@@ -76,16 +97,19 @@ export async function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy
     } else {
       const prepared = await prepareMcpStdioCommand(cfg, { cwd, sandboxPolicy, sandboxEngine, ctx });
       preparedStdio = prepared;
-      transport = new StdioClientTransport({
-        ...(prepared.sandboxed ? { stderr: "pipe" } : {}),
+      const params = {
+        ...(prepared.sandboxed ? { stderr: "pipe" as const } : {}),
         command: prepared.command,
         // Copy the (readonly) prepared args into the transport's mutable list.
         args: [...(prepared.args || [])],
         cwd: prepared.cwd,
         env: { ...process.env, ...(prepared.env || {}) } as Record<string, string>,
-      });
+      };
+      transport = prepared.bindSandboxSocketLifetime === undefined
+        ? new StdioClientTransport(params)
+        : new SocketBoundStdioTransport(params, prepared.bindSandboxSocketLifetime);
       // Monkey-patched cleanup handle: not part of the MCP transport's typed shape.
- ((transport) as any).__monoSandboxCleanup = prepared.cleanup;
+      (transport as any).__monoSandboxCleanup = prepared.cleanup;
       if (prepared.sandboxed) {
         captureStderr = (chunk: any) => {
           // Preserve inherited-stderr operator visibility, including startup bytes.
@@ -115,7 +139,7 @@ export async function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy
     };
   } catch (error) {
     try { await transport?.close?.(); } catch { /* best-effort */ }
-    try { await ((transport) as any)?.__monoSandboxCleanup?.(); } catch { /* best-effort */ }
+    try { await preparedStdio?.cleanup?.(); } catch { /* best-effort */ }
     if (captureStderr && transport instanceof StdioClientTransport) transport.stderr?.removeListener("data", captureStderr);
     if (privateCapabilityUrl) throw new Error("Private request-scoped MCP server connection failed.");
     const diagnostic = sandboxFailureDiagnostic(preparedStdio?.sandboxed, startupStderr);

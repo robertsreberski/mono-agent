@@ -74,6 +74,7 @@ async function verifyProtectedState(base) {
   try {
     const result = await execFileAsync(prepared.command, [...prepared.args], {
       cwd: prepared.cwd,
+      env: { ...process.env, ...prepared.env },
       timeout: 60_000,
       maxBuffer: 1_000_000,
     });
@@ -103,6 +104,7 @@ async function verifyProtectedState(base) {
   try {
     const result = await execFileAsync(bashPrepared.command, [...bashPrepared.args], {
       cwd: bashPrepared.cwd,
+      env: { ...process.env, ...bashPrepared.env },
       timeout: 60_000,
       maxBuffer: 1_000_000,
     });
@@ -240,7 +242,7 @@ async function verifyOpenNetwork(base) {
     }, policy);
     assert.equal(prepared.sandboxed, true);
     try {
-      await execFileAsync(prepared.command, [...prepared.args], { cwd: prepared.cwd, timeout: 120_000 });
+      await execFileAsync(prepared.command, [...prepared.args], { cwd: prepared.cwd, env: { ...process.env, ...prepared.env }, timeout: 120_000 });
     } finally {
       await prepared.cleanup?.();
     }
