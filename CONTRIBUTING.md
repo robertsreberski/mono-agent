@@ -60,11 +60,17 @@ golden consumer fixtures for `local-agent-alpha` and `local-agent-beta`. The con
 checks use redacted fixtures, `liveness:false`, no network probes, and no
 secrets by default.
 
-Hosted CI runs two independent Node-matrix jobs with 60-minute limits:
-`Verify` builds and tests packages; `Checks and packaging` runs the remaining
-checks, consumer contracts, typecheck, and tarball/packed-consumer validation.
-Both install and build their own workspace. The PR release dry run waits for
-both, and `Required verdict` aggregates both alongside the site/browser jobs.
+Hosted CI uses the Node.js support floor from `.nvmrc`. `Verify` runs three
+independent test groups: installer/release/repository scripts, app and its CLI
+scaffolder, and all other workspace packages. Each group builds on its own
+runner; the scripts group reuses that build. `Checks and packaging` runs the
+remaining checks, typecheck, and tarball/packed-consumer validation (including
+`--require-minimum`). A PR's release dry run builds and packs independently,
+and `Required verdict` requires every group alongside the site/browser jobs.
+
+The separate installer workflow always runs the Linux fixtures and shellcheck.
+It requests a macOS runner only when installer inputs change or when it cannot
+compare revisions safely.
 
 To run only the consumer fixture contracts:
 

@@ -21,7 +21,7 @@ describe("website CI contract", () => {
         {
           name: "Setup Node",
           uses: "actions/setup-node@v4",
-          with: { "node-version": "24" },
+          with: { "node-version-file": ".nvmrc" },
         },
         { name: "Install pinned pnpm", run: "npm install --global pnpm@11.18.0" },
         { name: "Install website dependencies", run: "pnpm install --frozen-lockfile" },

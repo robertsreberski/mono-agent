@@ -27,17 +27,15 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (Node ${{ matrix.node-version }})
-    # Keep the test check name stable; checks and packaging run independently.
-    # scripts/__tests__/verify-all.test.mjs pins both lanes and their combined gates.
+    name: Verify (${{ matrix.suite }})
+    # Separate the long-running script/continuity proofs and app suite from
+    # the remaining package tests. Each runner gets its own fresh build.
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Node 24.19.0 regressed native ObjectWrap teardown. Restore the
-        # floating "24" lane after https://github.com/nodejs/node/pull/65042 ships.
-        node-version: ["24.15.0", "24.18.0"]
+        suite: [scripts, app, workspace]
 
     steps:
       # Match the checks lane checkout so tests see the same history and tags.
@@ -50,7 +48,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "${{ matrix.node-version }}"
+          node-version-file: .nvmrc
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0
@@ -65,19 +63,12 @@ jobs:
         run: pnpm run build
 
       - name: Run tests
-        run: pnpm test
+        run: pnpm run test:ci:${{ matrix.suite }}
 
   checks-and-packaging:
-    name: Checks and packaging (Node ${{ matrix.node-version }})
-    # Independent runner: duplicate setup/build rather than transfer artifacts.
+    name: Checks and packaging
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        # Node 24.19.0 regressed native ObjectWrap teardown. Restore the
-        # floating "24" lane after https://github.com/nodejs/node/pull/65042 ships.
-        node-version: ["24.15.0", "24.18.0"]
 
     steps:
       # Full history and tags are required by the changelog gate.
@@ -90,7 +81,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "${{ matrix.node-version }}"
+          node-version-file: .nvmrc
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0
@@ -99,7 +90,7 @@ jobs:
         run: node scripts/pnpm-release-age-policy.mjs
 
       - name: Check Node support floor
-        run: pnpm run check:node
+        run: node scripts/node-version.mjs
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -172,7 +163,7 @@ jobs:
         run: pnpm run release:pack -- --tag "${{ steps.release-smoke.outputs.tag }}"
 
       - name: Install packed consumer
-        run: pnpm run release:consumer -- --tag "${{ steps.release-smoke.outputs.tag }}" ${{ matrix.node-version == '24.15.0' && '--require-minimum' || '' }}
+        run: pnpm run release:consumer -- --tag "${{ steps.release-smoke.outputs.tag }}" --require-minimum
 
       - name: Typecheck packages
         run: pnpm run typecheck
@@ -188,7 +179,7 @@ jobs:
     # website/ is an isolated pnpm workspace (own lockfile) that renders ../docs.
     # Gate its build and rendered accessibility independently from the package
     # verification lane. Runs in parallel with `verify` so its browser setup
-    # does not lengthen the package matrix.
+    # does not lengthen the package checks.
     defaults:
       run:
         working-directory: website
@@ -200,7 +191,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0
@@ -231,7 +222,7 @@ jobs:
     # standalone static site for the prospective mono-agent.dev. Gate its
     # build, SEO contracts, and rendered accessibility independently from the
     # package verification lane. Runs in parallel with `verify` so its browser
-    # setup does not lengthen the package matrix.
+    # setup does not lengthen the package checks.
     defaults:
       run:
         working-directory: marketing
@@ -243,7 +234,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0
@@ -281,7 +272,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0
@@ -303,7 +294,7 @@ jobs:
   release-dry-run:
     name: Release dry run
     if: github.event_name == 'pull_request'
-    needs: [verify, checks-and-packaging]
+    # Builds and packs in its own checkout; no other lane produces its inputs.
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -314,7 +305,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
 
       - name: Install pinned pnpm
         run: npm install --global pnpm@11.18.0

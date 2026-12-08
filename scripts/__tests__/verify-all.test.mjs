@@ -15,8 +15,9 @@ import {
   runVerifyAll,
 } from "../verify-all.mjs";
 
-const CI_MINIMUM_CONSUMER_ARG = "${{ matrix.node-version == '24.15.0' && '--require-minimum' || '' }}";
-const EXPECTED_CI_NODE_MATRIX = Object.freeze(["24.15.0", "24.18.0"]);
+const CI_TEST_SUITES = Object.freeze(["scripts", "app", "workspace"]);
+const CI_VERIFY_NAME = "Verify (${{ matrix.suite }})";
+const CI_SETUP_NODE_INPUT = "          node-version-file: .nvmrc";
 const CI_CHECKOUT_STEP = [
   "      - name: Checkout",
   "        uses: actions/checkout@v4",
@@ -28,7 +29,7 @@ const CI_SETUP_NODE_STEP = [
   "      - name: Setup Node",
   "        uses: actions/setup-node@v4",
   "        with:",
-  "          node-version: \"${{ matrix.node-version }}\"",
+  CI_SETUP_NODE_INPUT,
 ].join("\n");
 const CI_ACTION_SEQUENCE = `${CI_CHECKOUT_STEP}\n\n${CI_SETUP_NODE_STEP}`;
 
@@ -230,17 +231,21 @@ describe("verify-all", () => {
     ].join("\n"));
   });
 
-  it("runs packed-consumer smoke coverage on newer Node without claiming the minimum-version proof", () => {
-    const releaseConsumer = createRepoGate({
-      releaseTag: "v0.11.2",
-      nodeVersion: "24.0.0",
-    }).find((command) => command.label === "release:consumer");
-
-    expect(releaseConsumer).toEqual({
+  it("keeps the same ordered local gate on newer Node, except for the minimum-version assertion", () => {
+    const releaseTag = "v0.11.2";
+    const floor = createRepoGate({ releaseTag, nodeVersion: MINIMUM_NODE_VERSION });
+    const newer = createRepoGate({ releaseTag, nodeVersion: "24.18.0" });
+    const releaseConsumer = {
       label: "release:consumer",
       command: "pnpm",
-      args: ["run", "release:consumer", "--", "--tag", "v0.11.2"],
-    });
+      args: ["run", "release:consumer", "--", "--tag", releaseTag],
+    };
+
+    expect(floor.filter((gate) => gate.label === "release:consumer")).toEqual([{
+      ...releaseConsumer,
+      args: [...releaseConsumer.args, "--require-minimum"],
+    }]);
+    expect(newer).toEqual(floor.map((gate) => gate.label === "release:consumer" ? releaseConsumer : gate));
   });
 
   it("derives the release smoke tag from the app manifest", () => {
@@ -255,7 +260,7 @@ describe("verify-all", () => {
     }]);
   });
 
-  it("keeps every CI matrix leg at the exact documented semantic delta from verify-all", () => {
+  it("keeps the CI verification lanes at the exact documented semantic delta from verify-all", () => {
     expectCiParity(readCiWorkflow());
   });
 
@@ -272,7 +277,7 @@ describe("verify-all", () => {
       defaults: { run: { "working-directory": "packages/web/webapp" } },
       steps: [
         { name: "Checkout", uses: "actions/checkout@v4" },
-        { name: "Setup Node", uses: "actions/setup-node@v4", with: { "node-version": "24" } },
+        { name: "Setup Node", uses: "actions/setup-node@v4", with: { "node-version-file": ".nvmrc" } },
         { name: "Install pinned pnpm", run: "npm install --global pnpm@11.18.0" },
         { name: "Install webapp dependencies", run: "pnpm install --frozen-lockfile" },
         { name: "Build web console Storybook", run: "pnpm run build-storybook" },
@@ -287,16 +292,23 @@ describe("verify-all", () => {
 
     expect(releaseDryRun.name).toBe("Release dry run");
     expect(releaseDryRun.if).toBe("github.event_name == 'pull_request'");
-    expect(releaseDryRun.needs).toEqual(["verify", "checks-and-packaging"]);
-    expect(releaseDryRun.steps.some((step) =>
-      typeof step.run === "string"
-      && step.run.includes("pnpm run release:publish -- --dry-run --tag \"$TAG\""),
-    )).toBe(true);
+    expect(releaseDryRun).not.toHaveProperty("needs");
+    expect(releaseDryRun.steps.find((step) => step.uses === "actions/setup-node@v4").with)
+      .toEqual({ "node-version-file": ".nvmrc" });
+    expect(releaseDryRun).not.toHaveProperty("continue-on-error");
+    const publish = releaseDryRun.steps.find((step) =>
+      step.run?.includes("pnpm run release:publish -- --dry-run --tag \"$TAG\""),
+    );
+    expect(publish).toBeDefined();
+    expect(publish).not.toHaveProperty("if");
+    expect(publish).not.toHaveProperty("continue-on-error");
 
     expect(verdict.name).toBe("Required verdict");
     expect(verdict.if).toBe("always()");
     expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "website", "marketing", "webapp-browser", "release-dry-run"]);
+    expect(verdict).not.toHaveProperty("continue-on-error");
     expect(verdict.steps).toHaveLength(1);
+    expect(Object.keys(verdict.steps[0]).sort()).toEqual(["env", "name", "run"]);
     expect(verdict.steps[0].run).toContain("CI VERDICT: GREEN");
     expect(verdict.steps[0].run).toContain("CI VERDICT: FAILED");
     expect(Object.values(workflow.jobs).filter((job) => job.name === "Required verdict")).toHaveLength(1);
@@ -383,13 +395,12 @@ describe("verify-all", () => {
     }
   });
 
-  it.each(["verify", "checks-and-packaging"])("pins %s to 90 minutes and an independent exact Node matrix", (jobId) => {
+  it.each(["verify", "checks-and-packaging"])("keeps %s independent and bounded", (jobId) => {
     for (const [original, replacement] of [
       ["timeout-minutes: 90", "timeout-minutes: 91"],
       ["timeout-minutes: 90", "timeout-minutes: 89"],
-      ['node-version: ["24.15.0", "24.18.0"]', 'node-version: ["24"]'],
-      ["    strategy:", "    needs: verify\n    strategy:"],
-      ["    strategy:", "    if: false\n    strategy:"],
+      ["    runs-on:", "    needs: website\n    runs-on:"],
+      ["    runs-on:", "    if: false\n    runs-on:"],
     ]) {
       const mutation = mutateCiJob(readCiWorkflow(), jobId, (job) => replaceExactly(job, original, replacement));
       expect(() => expectCiParity(mutation)).toThrow();
@@ -466,7 +477,7 @@ describe("verify-all", () => {
     ].join("\n");
     const nodeCheck = [
       "      - name: Check Node support floor",
-      "        run: pnpm run check:node",
+      "        run: node scripts/node-version.mjs",
     ].join("\n");
     const mutations = [
       replaceExactly(source, `${policy}\n\n`, ""),
@@ -487,33 +498,14 @@ describe("verify-all", () => {
     }
   });
 
-  it("rejects making the Node 24 packed-consumer smoke claim minimum-version proof", () => {
+  it("rejects introducing a Node matrix in the packaging lane", () => {
     const source = readCiWorkflow();
-    const original = "        run: pnpm run release:consumer -- --tag \"${{ steps.release-smoke.outputs.tag }}\"";
-    const mutated = "        run: pnpm run release:consumer -- --tag \"${{ steps.release-smoke.outputs.tag }}\" --require-minimum";
-    const mutatedSource = replaceExactly(source, original, mutated);
-
-    expect(() => expectCiParity(mutatedSource)).toThrow();
-  });
-
-  it("rejects restoring the deprecated Node 22 PR check", () => {
-    const source = readCiWorkflow();
-    const mutations = [
-      replaceExactly(
-        source,
-        "        node-version: [\"24.15.0\", \"24.18.0\"]",
-        "        node-version: [\"22.19.0\", \"24.18.0\"]",
-      ),
-      replaceExactly(
-        source,
-        "    name: Verify (Node ${{ matrix.node-version }})",
-        "    name: Verify (Node 22.19.0)",
-      ),
-    ];
-
-    for (const mutation of mutations) {
-      expect(() => expectCiParity(mutation)).toThrow();
-    }
+    const mutation = mutateCiJob(source, "checks-and-packaging", (job) => replaceExactly(
+      job,
+      "    steps:",
+      '    strategy: { matrix: { node-version: ["24.15.0", "24.18.0"] } }\n    steps:',
+    ));
+    expect(() => expectCiParity(mutation)).toThrow(/Unsupported CI checks-and-packaging job field/u);
   });
 
   it("rejects shared gate reordering", () => {
@@ -809,13 +801,12 @@ describe("verify-all", () => {
 
   it("rejects setup-node input drift and unmodeled nested inputs", () => {
     const source = readCiWorkflow();
-    const matrixInput = "          node-version: \"${{ matrix.node-version }}\"";
-    const fixedVersion = replaceExactly(source, matrixInput, "          node-version: 20");
-    const missingVersion = replaceExactly(source, `${matrixInput}\n`, "");
+    const fixedVersion = replaceExactly(source, CI_SETUP_NODE_INPUT, "          node-version: 20");
+    const missingVersion = replaceExactly(source, `${CI_SETUP_NODE_INPUT}\n`, "");
     const extraCacheInput = replaceExactly(
       source,
-      matrixInput,
-      `${matrixInput}\n          cache: pnpm`,
+      CI_SETUP_NODE_INPUT,
+      `${CI_SETUP_NODE_INPUT}\n          cache: pnpm`,
     );
 
     expect(() => parseCiVerifyJob(fixedVersion)).toThrow(/CI action inputs drifted: Node setup/u);
@@ -914,7 +905,7 @@ describe("verify-all", () => {
     ].join("\n");
     const nodeCheck = [
       "      - name: Check Node support floor",
-      "        run: pnpm run check:node",
+      "        run: node scripts/node-version.mjs",
     ].join("\n");
     const policy = [
       "      - name: Check pnpm release-age policy",
@@ -1016,14 +1007,13 @@ describe("verify-all", () => {
 
   it("rejects action-input, condition, and release-tag sentinel collisions", () => {
     const source = readCiWorkflow();
-    const matrixInput = "          node-version: \"${{ matrix.node-version }}\"";
     const architecture = [
       "      - name: Check package architecture",
       "        run: pnpm run check:architecture",
     ].join("\n");
     const releaseValidate = `        run: pnpm run release:validate -- --tag "${CI_RELEASE_TAG_EXPRESSION}"`;
     const mutations = [
-      replaceExactly(source, matrixInput, `${matrixInput}\n          __proto__: poisoned`),
+      replaceExactly(source, CI_SETUP_NODE_INPUT, `${CI_SETUP_NODE_INPUT}\n          __proto__: poisoned`),
       replaceExactly(
         source,
         architecture,
@@ -1058,133 +1048,87 @@ describe("verify-all", () => {
   });
 
   it("rejects changing or dropping the minimum-runtime consumer assertion", () => {
-    for (const replacement of ["", "--require-minimum", CI_MINIMUM_CONSUMER_ARG.replace("24.15.0", "24.18.0")]) {
-      expect(() => expectCiParity(replaceExactly(readCiWorkflow(), CI_MINIMUM_CONSUMER_ARG, replacement))).toThrow();
+    for (const replacement of ["", " --require-minimum=24.18.0", " --require-minimum || true"]) {
+      expect(() => expectCiParity(replaceExactly(readCiWorkflow(), " --require-minimum", replacement))).toThrow();
     }
   });
 
-  it("rejects every noncanonical CI Node matrix value", () => {
+  it("rejects missing, duplicate or unrecognized CI suites", () => {
     const source = readCiWorkflow();
-    const matrix = "        node-version: [\"24.15.0\", \"24.18.0\"]";
+    const suites = "        suite: [scripts, app, workspace]";
 
-    for (const replacement of ['["24.18.0"]', '["24.15.0"]', '["24.18.0", "24.15.0"]', '["24.15.0", "24.15.0", "24.18.0"]', '["20"]', '["future"]']) {
-      const mutation = replaceExactly(
-        source,
-        matrix,
-        `        node-version: ${replacement}`,
-      );
+    for (const replacement of ["[app, workspace]", "[scripts, scripts, app, workspace]", "[scripts, app, other]"]) {
+      const mutation = replaceExactly(source, suites, `        suite: ${replacement}`);
       expect(() => parseCiVerifyJob(mutation)).toThrow(/must remain exactly/u);
     }
+    expect(() => parseCiVerifyJob(replaceExactly(source, "fail-fast: false", "fail-fast: true")))
+      .toThrow(/fail-fast/u);
+  });
+
+  it("keeps the three suite commands aligned with the root test script", () => {
+    const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+    const workspaceTests = "pnpm -r --sort run test";
+    const rootTests = "pnpm run test:installer && pnpm run release:test && pnpm run scripts:test";
+    expect(scripts["check:node"]).toBe("node scripts/node-version.mjs");
+    expect(scripts.test).toBe(`${rootTests} && ${workspaceTests}`);
+    // CI already built the packages; standalone scripts:test must still build.
+    expect(scripts["scripts:test"]).toBe("pnpm --filter '@mono-agent/app...' run build && pnpm run scripts:test:built");
+    expect(scripts["scripts:test:built"]).toBe("vitest run scripts/__tests__/*.test.mjs");
+    expect(scripts["test:ci:scripts"]).toBe(`${rootTests}:built`);
+    expect(scripts["test:ci:app"]).toBe(workspaceTests.replace("run test", "--filter @mono-agent/app --filter create-mono-agent run test"));
+    expect(scripts["test:ci:workspace"]).toBe(workspaceTests.replace("run test", "--filter '!mono-agent' --filter '!@mono-agent/app' --filter '!create-mono-agent' run test"));
   });
 });
 
 function expectCiParity(source) {
-  const { stepsByJob, matrixVersions } = parseCiVerifyJob(source);
-  const ciSteps = stepsByJob["checks-and-packaging"];
-  const allDeltaEntries = [
-    ...VERIFY_GATE_DELTA.ciSetup,
-    ...VERIFY_GATE_DELTA.ciOnly,
-    ...VERIFY_GATE_DELTA.verifyAllOnly,
-    ...VERIFY_GATE_DELTA.commandDifferences,
-    ...VERIFY_GATE_DELTA.relocatedCommandDifferences,
-    ...VERIFY_GATE_DELTA.matrixDifferences,
-  ];
-  expect(allDeltaEntries.every((entry) => entry.reason.length > 0)).toBe(true);
-  expect(matrixVersions).toEqual(EXPECTED_CI_NODE_MATRIX);
+  const stepsByJob = parseCiVerifyJob(source);
+  const { ciSetup, commandDifferences, relocatedCommandDifferences } = VERIFY_GATE_DELTA;
+  const deltas = [...ciSetup, ...commandDifferences, ...relocatedCommandDifferences];
+  expect(deltas.every((entry) => entry.reason.length > 0)).toBe(true);
+  const nodeVersion = readFileSync(new URL("../../.nvmrc", import.meta.url), "utf8").trim();
+  expect(nodeVersion).toBe(MINIMUM_NODE_VERSION);
+  const expectedCiSteps = createRepoGate({ releaseTag: CI_RELEASE_TAG_EXPRESSION, nodeVersion }).map(toGateStep);
 
-  expect(ciSteps
-    .filter((step) => step.kind === "gate" && step.condition !== undefined)
-    .map((step) => ({ label: step.label, condition: step.condition })))
-    .toEqual(VERIFY_GATE_DELTA.matrixDifferences.map((entry) => ({
-      label: entry.label,
-      condition: entry.ciCondition,
-    })));
-
-  for (const nodeVersion of matrixVersions) {
-    const actualCiSteps = projectCiSteps(ciSteps, nodeVersion);
-    let expectedCiSteps = createRepoGate({
-      releaseTag: CI_RELEASE_TAG_EXPRESSION,
-      nodeVersion,
-    }).map(toGateStep);
-
-    for (const entry of VERIFY_GATE_DELTA.matrixDifferences) {
-      if (nodeVersion !== entry.ciNodeVersion) {
-        expectedCiSteps = removeExactGate(expectedCiSteps, entry.verifyAllOnlyGate, nodeVersion);
-      }
-    }
-
-    for (const entry of VERIFY_GATE_DELTA.verifyAllOnly) {
-      const gateIndexes = indexesOfStepKey(expectedCiSteps, entry.gate.label);
-      const anchorIndexes = indexesOfStepKey(expectedCiSteps, entry.after);
-      expect(gateIndexes, `verify-all-only ${entry.gate.label} on Node ${nodeVersion}`).toHaveLength(1);
-      expect(anchorIndexes, `verify-all-only ${entry.gate.label} anchor on Node ${nodeVersion}`).toHaveLength(1);
-      expect(gateIndexes[0], `verify-all-only ${entry.gate.label} position on Node ${nodeVersion}`)
-        .toBe(anchorIndexes[0] + 1);
-      expectedCiSteps = removeExactGate(expectedCiSteps, entry.gate, nodeVersion);
-    }
-
-    for (const entry of VERIFY_GATE_DELTA.ciOnly) {
-      const anchorIndexes = indexesOfStepKey(expectedCiSteps, entry.after);
-      expect(anchorIndexes, `CI-only ${entry.gate.label} anchor on Node ${nodeVersion}`).toHaveLength(1);
-      expectedCiSteps.splice(anchorIndexes[0] + 1, 0, toGateStep(entry.gate));
-    }
-
-    for (const entry of VERIFY_GATE_DELTA.commandDifferences) {
-      const indexes = indexesOfStepKey(expectedCiSteps, entry.label);
-      expect(indexes, `command delta ${entry.label} on Node ${nodeVersion}`).toHaveLength(1);
-      expect(expectedCiSteps[indexes[0]]).toEqual(toGateStep(entry.verifyAll));
-      expectedCiSteps[indexes[0]] = toGateStep(entry.ci);
-    }
-
-    for (const entry of VERIFY_GATE_DELTA.relocatedCommandDifferences) {
-      if (entry.ciNodeVersion !== undefined && nodeVersion !== entry.ciNodeVersion) {
-        continue;
-      }
-      const gateIndexes = indexesOfStepKey(expectedCiSteps, entry.label);
-      expect(gateIndexes, `relocated command delta ${entry.label} on Node ${nodeVersion}`).toHaveLength(1);
-      expect(expectedCiSteps[gateIndexes[0]]).toEqual(toGateStep(entry.verifyAll));
-      const verifyAllAnchorIndexes = indexesOfStepKey(expectedCiSteps, entry.verifyAllAfter);
-      expect(verifyAllAnchorIndexes, `verify-all anchor for ${entry.label} on Node ${nodeVersion}`).toHaveLength(1);
-      expect(gateIndexes[0], `verify-all position for ${entry.label} on Node ${nodeVersion}`)
-        .toBe(verifyAllAnchorIndexes[0] + 1);
-      expectedCiSteps.splice(gateIndexes[0], 1);
-    }
-
-    for (const entry of VERIFY_GATE_DELTA.ciSetup) {
-      const setupStep = { kind: "setup", key: entry.key };
-      if (entry.after === null) {
-        expectedCiSteps.unshift(setupStep);
-        continue;
-      }
-      const anchorIndexes = indexesOfStepKey(expectedCiSteps, entry.after);
-      expect(anchorIndexes, `CI setup ${entry.key} anchor on Node ${nodeVersion}`).toHaveLength(1);
-      expectedCiSteps.splice(anchorIndexes[0] + 1, 0, setupStep);
-    }
-
-    for (const entry of VERIFY_GATE_DELTA.relocatedCommandDifferences) {
-      if (entry.ciNodeVersion !== undefined && nodeVersion !== entry.ciNodeVersion) {
-        continue;
-      }
-      const ciAnchorIndexes = indexesOfStepKey(expectedCiSteps, entry.ciAfter);
-      expect(ciAnchorIndexes, `CI anchor for ${entry.label} on Node ${nodeVersion}`).toHaveLength(1);
-      expectedCiSteps.splice(ciAnchorIndexes[0] + 1, 0, toGateStep(entry.ci));
-    }
-
-    // Preserve the old ordered gate set across the split, allowing only the
-    // explicit shared setup/build duplication. No command or argument is lost.
-    expect(actualCiSteps, `CI checks sequence for Node ${nodeVersion}`)
-      .toEqual(expectedCiSteps.filter((step) => step.label !== "test"));
-    const testLaneKeys = new Set([
-      "checkout", "Node setup", "pnpm setup", "check:pnpm-policy",
-      "dependency install", "build", "test",
-    ]);
-    expect(projectCiSteps(stepsByJob.verify, nodeVersion), `CI test sequence for Node ${nodeVersion}`)
-      .toEqual(expectedCiSteps.filter((step) => testLaneKeys.has(step.key ?? step.label)));
-    const stepSignature = (step) => JSON.stringify(step);
-    expect([...new Set([
-      ...actualCiSteps, ...projectCiSteps(stepsByJob.verify, nodeVersion),
-    ].map(stepSignature))].sort()).toEqual([...new Set(expectedCiSteps.map(stepSignature))].sort());
+  for (const entry of commandDifferences) {
+    const indexes = indexesOfStepKey(expectedCiSteps, entry.label);
+    expect(indexes, `command delta ${entry.label}`).toHaveLength(1);
+    expect(expectedCiSteps[indexes[0]]).toEqual(toGateStep(entry.verifyAll));
+    expectedCiSteps[indexes[0]] = toGateStep(entry.ci);
   }
+
+  for (const entry of relocatedCommandDifferences) {
+    const gateIndexes = indexesOfStepKey(expectedCiSteps, entry.label);
+    expect(gateIndexes, `relocated command delta ${entry.label}`).toHaveLength(1);
+    expect(expectedCiSteps[gateIndexes[0]]).toEqual(toGateStep(entry.verifyAll));
+    const verifyAllAnchorIndexes = indexesOfStepKey(expectedCiSteps, entry.verifyAllAfter);
+    expect(verifyAllAnchorIndexes, `verify-all anchor for ${entry.label}`).toHaveLength(1);
+    expect(gateIndexes[0], `verify-all position for ${entry.label}`).toBe(verifyAllAnchorIndexes[0] + 1);
+    expectedCiSteps.splice(gateIndexes[0], 1);
+  }
+
+  for (const entry of ciSetup) {
+    const setupStep = { kind: "setup", key: entry.key };
+    if (entry.after === null) {
+      expectedCiSteps.unshift(setupStep);
+      continue;
+    }
+    const anchorIndexes = indexesOfStepKey(expectedCiSteps, entry.after);
+    expect(anchorIndexes, `CI setup ${entry.key} anchor`).toHaveLength(1);
+    expectedCiSteps.splice(anchorIndexes[0] + 1, 0, setupStep);
+  }
+
+  for (const entry of relocatedCommandDifferences) {
+    const ciAnchorIndexes = indexesOfStepKey(expectedCiSteps, entry.ciAfter);
+    expect(ciAnchorIndexes, `CI anchor for ${entry.label}`).toHaveLength(1);
+    expectedCiSteps.splice(ciAnchorIndexes[0] + 1, 0, toGateStep(entry.ci));
+  }
+
+  expect(stepsByJob["checks-and-packaging"]).toEqual(expectedCiSteps.filter((step) => step.label !== "test"));
+  const testLaneKeys = new Set([
+    "checkout", "Node setup", "pnpm setup", "check:pnpm-policy",
+    "dependency install", "build", "test",
+  ]);
+  expect(stepsByJob.verify).toEqual(expectedCiSteps.filter((step) => testLaneKeys.has(step.key ?? step.label)));
 }
 
 function parseCiVerifyJob(source) {
@@ -1230,28 +1174,20 @@ function parseCiVerifyJob(source) {
   requireYamlMap(jobFields.get("release-dry-run"), "ci.yml release-dry-run job");
   requireYamlMap(jobFields.get("verdict"), "ci.yml verdict job");
 
-  const stepsByJob = {};
-  let matrixVersions;
-  for (const jobId of ["verify", "checks-and-packaging"]) {
-    const job = requireMapField(jobFields, jobId, "ci.yml jobs");
-    const parsed = parseCiMatrixJob(job, jobId);
-    stepsByJob[jobId] = parsed.steps;
-    matrixVersions = parsed.matrixVersions;
-  }
-  return { stepsByJob, matrixVersions };
+  return Object.fromEntries(["verify", "checks-and-packaging"].map((jobId) => [
+    jobId, parseCiPackageJob(requireMapField(jobFields, jobId, "ci.yml jobs"), jobId),
+  ]));
 }
 
-function parseCiMatrixJob(job, jobId) {
+function parseCiPackageJob(job, jobId) {
   const context = `CI ${jobId} job`;
-  const expectedName = jobId === "verify" ? "Verify" : "Checks and packaging";
+  const isVerify = jobId === "verify";
+  const expectedName = isVerify ? CI_VERIFY_NAME : "Checks and packaging";
   const jobFields = readYamlMap(job, context);
-  assertExactMapFields(
-    jobFields,
-    ["name", "runs-on", "timeout-minutes", "strategy", "steps"],
-    context,
-  );
-  if (requireStringField(jobFields, "name", context) !== `${expectedName} (Node \${{ matrix.node-version }})`) {
-    throw new Error(`The CI ${jobId} check name must remain derived from the Node matrix.`);
+  const expectedFields = ["name", "runs-on", "timeout-minutes", "steps"];
+  assertExactMapFields(jobFields, isVerify ? [...expectedFields, "strategy"] : expectedFields, context);
+  if (requireStringField(jobFields, "name", context) !== expectedName) {
+    throw new Error(`The CI ${jobId} check name must remain ${expectedName}.`);
   }
   if (requireScalarField(jobFields, "runs-on", context) !== "ubuntu-latest") {
     throw new Error(`The ${context} must run on ubuntu-latest.`);
@@ -1260,21 +1196,20 @@ function parseCiMatrixJob(job, jobId) {
     throw new Error(`The CI ${jobId} job timeout must remain 90 minutes.`);
   }
 
-  const strategy = requireMapField(jobFields, "strategy", context);
-  const strategyFields = readYamlMap(strategy, `${context} strategy`);
-  assertExactMapFields(strategyFields, ["fail-fast", "matrix"], `${context} strategy`);
-  if (requireScalarField(strategyFields, "fail-fast", `${context} strategy`) !== false) {
-    throw new Error(`The ${context} matrix must keep fail-fast disabled so every Node leg reports.`);
-  }
-  const matrix = requireMapField(strategyFields, "matrix", `${context} strategy`);
-  const matrixFields = readYamlMap(matrix, `${context} matrix`);
-  assertExactMapFields(matrixFields, ["node-version"], `${context} matrix`);
-  const nodeVersions = requireYamlSeq(matrixFields.get("node-version"), "CI Node matrix");
-  const matrixVersions = nodeVersions.items.map((node, index) => (
-    requireYamlString(node, `CI Node matrix item ${index + 1}`)
-  ));
-  if (JSON.stringify(matrixVersions) !== JSON.stringify(EXPECTED_CI_NODE_MATRIX)) {
-    throw new Error(`The CI Node matrix must remain exactly ${JSON.stringify(EXPECTED_CI_NODE_MATRIX)}.`);
+  if (isVerify) {
+    const strategyFields = readYamlMap(requireMapField(jobFields, "strategy", context), `${context} strategy`);
+    assertExactMapFields(strategyFields, ["fail-fast", "matrix"], `${context} strategy`);
+    if (requireScalarField(strategyFields, "fail-fast", `${context} strategy`) !== false) {
+      throw new Error(`The ${context} matrix must keep fail-fast disabled so every suite reports.`);
+    }
+    const matrixFields = readYamlMap(requireMapField(strategyFields, "matrix", context), `${context} matrix`);
+    assertExactMapFields(matrixFields, ["suite"], `${context} matrix`);
+    const suites = requireYamlSeq(matrixFields.get("suite"), "CI suite matrix").items.map((node, index) => (
+      requireYamlString(node, `CI suite ${index + 1}`)
+    ));
+    if (JSON.stringify(suites) !== JSON.stringify(CI_TEST_SUITES)) {
+      throw new Error(`The CI suite matrix must remain exactly ${JSON.stringify(CI_TEST_SUITES)}.`);
+    }
   }
 
   const steps = requireYamlSeq(jobFields.get("steps"), `${context} steps`).items;
@@ -1358,10 +1293,13 @@ function parseCiMatrixJob(job, jobId) {
     if (fields.has("id")) {
       throw new Error(`Gate step id drifted: ${name}`);
     }
-    parsedSteps.push({ ...toGateStep(runContract.gate), condition });
+    if (condition !== undefined) {
+      throw new Error(`Undocumented CI condition for ${runContract.gate.label}: ${condition}`);
+    }
+    parsedSteps.push(toGateStep(runContract.gate));
   }
 
-  return { steps: parsedSteps, matrixVersions };
+  return parsedSteps;
 }
 
 const RUN_STEP_FIELDS = new Set(["name", "id", "if", "continue-on-error", "run"]);
@@ -1410,7 +1348,7 @@ const ACTION_STEPS = Object.freeze([
     position: 1,
     uses: "actions/setup-node@v4",
     withInputs: Object.freeze([
-      Object.freeze(["node-version", "${{ matrix.node-version }}"]),
+      Object.freeze(["node-version-file", ".nvmrc"]),
     ]),
   }),
 ]);
@@ -1422,10 +1360,10 @@ const CI_RUN_STEP_CONTRACTS = Object.freeze([
     command: "node",
     args: ["scripts/pnpm-release-age-policy.mjs"],
   }),
-  gateRunContract("pnpm run check:node", {
+  gateRunContract("node scripts/node-version.mjs", {
     label: "check:node",
-    command: "pnpm",
-    args: ["run", "check:node"],
+    command: "node",
+    args: ["scripts/node-version.mjs"],
   }),
   setupRunContract("dependency install", "pnpm install --frozen-lockfile"),
   gateRunContract(literalScript([
@@ -1535,20 +1473,20 @@ const CI_RUN_STEP_CONTRACTS = Object.freeze([
     command: "pnpm",
     args: ["run", "release:pack", "--", "--tag", CI_RELEASE_TAG_EXPRESSION],
   }),
-  gateRunContract(`pnpm run release:consumer -- --tag "${CI_RELEASE_TAG_EXPRESSION}" ${CI_MINIMUM_CONSUMER_ARG}`, {
+  gateRunContract(`pnpm run release:consumer -- --tag "${CI_RELEASE_TAG_EXPRESSION}" --require-minimum`, {
     label: "release:consumer",
     command: "pnpm",
-    args: ["run", "release:consumer", "--", "--tag", CI_RELEASE_TAG_EXPRESSION, CI_MINIMUM_CONSUMER_ARG],
+    args: ["run", "release:consumer", "--", "--tag", CI_RELEASE_TAG_EXPRESSION, "--require-minimum"],
   }),
   gateRunContract("pnpm run typecheck", {
     label: "typecheck",
     command: "pnpm",
     args: ["run", "typecheck"],
   }),
-  gateRunContract("pnpm test", {
+  gateRunContract("pnpm run test:ci:${{ matrix.suite }}", {
     label: "test",
     command: "pnpm",
-    args: ["test"],
+    args: ["run", "test:ci:${{ matrix.suite }}"],
   }),
   gateRunContract("node scripts/check-committed-whitespace.mjs", {
     label: "Whitespace against merge base",
@@ -1711,54 +1649,10 @@ function readRunCommand(runNode, name) {
   return { command, style: "scalar" };
 }
 
-function projectCiSteps(steps, nodeVersion) {
-  const projected = [];
-  for (const step of steps) {
-    if (step.kind === "setup") {
-      projected.push(step);
-      continue;
-    }
-
-    if (step.condition === undefined) {
-      const gate = toGateStep(step);
-      if (gate.label === "release:consumer") {
-        expect(gate.args.at(-1)).toBe(CI_MINIMUM_CONSUMER_ARG);
-        gate.args = [...gate.args.slice(0, -1), ...(nodeVersion === MINIMUM_NODE_VERSION ? ["--require-minimum"] : [])];
-      }
-      projected.push(gate);
-      continue;
-    }
-
-    const delta = VERIFY_GATE_DELTA.matrixDifferences.find((entry) => entry.label === step.label);
-    if (delta === undefined || step.condition !== delta.ciCondition) {
-      throw new Error(`Undocumented CI condition for ${step.label}: ${step.condition}`);
-    }
-    if (nodeVersion === delta.ciNodeVersion) {
-      projected.push(toGateStep(step));
-    }
-  }
-  return projected;
-}
-
-function removeExactGate(gates, expectedGate, nodeVersion) {
-  const normalizedExpected = toGateStep(expectedGate);
-  const indexes = gates
-    .map((gate, index) => sameGate(gate, normalizedExpected) ? index : -1)
-    .filter((index) => index >= 0);
-  expect(indexes, `verify-all-only ${expectedGate.label} on Node ${nodeVersion}`).toHaveLength(1);
-  return gates.filter((_gate, index) => index !== indexes[0]);
-}
-
 function indexesOfStepKey(steps, key) {
   return steps
     .map((step, index) => (step.kind === "setup" ? step.key : step.label) === key ? index : -1)
     .filter((index) => index >= 0);
-}
-
-function sameGate(left, right) {
-  return left.label === right.label
-    && left.command === right.command
-    && JSON.stringify(left.args) === JSON.stringify(right.args);
 }
 
 function toGateStep(gate) {
