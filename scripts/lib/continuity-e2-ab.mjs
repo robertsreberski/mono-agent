@@ -452,10 +452,10 @@ const CONTINUITY_FAILURES = ["writeFailures", "recoveryFailures", "maintenanceFa
 function historyStats(modules, work) {
   const reader = new modules.conversation.ToolHistoryReader(join(work, "history"));
   // The host can emit a tool result before the writer finishes its commit or
-  // accounting export. Only latch degradation after the read can actually run
-  // (or the same bounded lock window used by History has expired).
+  // accounting export. Match History's retry admission window: no new read
+  // starts at or after the deadline, even when the last sleep overshoots it.
   let stats;
-  try { stats = modules.runWithinToolHistoryBusyDeadline(() => reader.stats(), 5_000); }
+  try { stats = modules.runWithinToolHistoryBusyDeadline(() => reader.stats(), 5_000, undefined, { strictDeadline: true }); }
   catch { fail("E2_HISTORY_DEGRADED"); }
   const c = stats?.continuity;
   if (!c || c.degraded === true || !Number.isSafeInteger(c.records) || c.records <= 0 || CONTINUITY_FAILURES.some(k => !Number.isSafeInteger(stats[k]))) fail("E2_HISTORY_DEGRADED");

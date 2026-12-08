@@ -21,8 +21,10 @@ const systemClock: ToolHistoryBusyWaitClock = {
 };
 
 /**
- * Retries a synchronous SQLite lock acquisition until it succeeds, fails with a
- * non-busy error, or `timeoutMs` of wall-clock time has elapsed.
+ * Retries a synchronous SQLite lock acquisition on a wall-clock budget. The
+ * first attempt always runs. By default the writer can make one final attempt
+ * after the last sleep; `strictDeadline` disallows starting a retry at or after
+ * the deadline. Neither mode interrupts an attempt already in progress.
  *
  * SQLite's built-in `busy_timeout` stops after the sum of the sleeps it
  * requested, not after elapsed time. On darwin, background and utility QoS let
@@ -36,6 +38,7 @@ export function runWithinToolHistoryBusyDeadline<T>(
   operation: () => T,
   timeoutMs: number,
   clock: ToolHistoryBusyWaitClock = systemClock,
+  { strictDeadline = false }: { readonly strictDeadline?: boolean } = {},
 ): T {
   const deadline = clock.now() + timeoutMs;
   for (let attempt = 0; ; attempt += 1) {
@@ -49,6 +52,7 @@ export function runWithinToolHistoryBusyDeadline<T>(
         Math.min(attempt, TOOL_HISTORY_BUSY_RETRY_DELAYS_MS.length - 1)
       ] ?? 100;
       clock.sleep(Math.min(delay, remainingMs));
+      if (strictDeadline && clock.now() >= deadline) throw error;
     }
   }
 }

@@ -126,7 +126,7 @@ it("restores the frozen snapshot at a new absolute root and sizes every arm pack
   expect(() => e2AbFrozenCheckpoint(f.frozen, f.binding, { protocol: { ...f.trace.protocol, probeLookupRounds: 2 } })).toThrow("E2_AB_BINDING_INVALID");
 }, TIMEOUT);
 
-it("does not latch History degradation when a health read collides with a writer commit", async () => {
+async function historyHealthFixture() {
   const work = await scratch(), modules = await productionModules(ROOT);
   const { ToolHistoryReader, ToolHistoryWriter } = modules.conversation;
   const root = join(work, "history"), artifactRoot = join(work, "artifacts", "tool-output");
@@ -139,7 +139,13 @@ it("does not latch History degradation when a health read collides with a writer
     await writer.finishRun(binding, "completed");
   } finally { await writer.close(); }
 
-  const dbPath = new ToolHistoryReader(root).databasePath;
+  return { work, modules, reader: new ToolHistoryReader(root) };
+}
+
+it("does not latch History degradation when a health read collides with a writer commit", async () => {
+  const { work, modules, reader } = await historyHealthFixture();
+  const { ToolHistoryReader } = modules.conversation;
+  const dbPath = reader.databasePath;
   const release = new Int32Array(new SharedArrayBuffer(4));
   const holder = new Worker(`
     const { parentPort, workerData: { dbPath, release } } = require('node:worker_threads');
@@ -173,6 +179,32 @@ it("does not latch History degradation when a health read collides with a writer
     health.assert();
   } finally { await holder.terminate(); }
 }, TIMEOUT);
+
+it("refuses an E2 health retry when the lock clears during a sleep that crosses the deadline", async () => {
+  const { work, modules, reader } = await historyHealthFixture();
+  const holder = new DatabaseSync(reader.databasePath);
+  let now = 0;
+  const sleep = vi.fn(delay => {
+    holder.exec("ROLLBACK");
+    now += delay + 1; // The clipped final sleep wakes after the deadline.
+  });
+  const stats = vi.spyOn(modules.conversation.ToolHistoryReader.prototype, "stats");
+  const read = modules.runWithinToolHistoryBusyDeadline;
+  const timedModules = { ...modules, runWithinToolHistoryBusyDeadline: (operation, timeout, _clock, options) => read(() => {
+    try { return operation(); }
+    catch (error) {
+      expect(error).toMatchObject({ code: "ERR_SQLITE_ERROR", errcode: 5 });
+      now = timeout - 1;
+      throw error;
+    }
+  }, timeout, { now: () => now, sleep }, options) };
+  try {
+    holder.exec("BEGIN EXCLUSIVE");
+    await expect(e2AbHistoryPreflight(timedModules, work, e2AbHistoryHealth())).rejects.toThrow("E2_HISTORY_DEGRADED");
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(1);
+    expect(stats).toHaveBeenCalledTimes(1);
+  } finally { holder.close(); }
+});
 
 it("relocates the restored copy, refuses what it cannot relocate and latches History degradation before any request", async () => {
   const root = await scratch(), f = await abFrozenFixture(root), modules = await productionModules(ROOT);
