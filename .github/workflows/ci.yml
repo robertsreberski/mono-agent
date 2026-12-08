@@ -356,6 +356,7 @@ jobs:
     needs:
       - verify
       - checks-and-packaging
+      - macos-launcher
       - website
       - marketing
       - webapp-browser
@@ -369,6 +370,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           CHECKS_AND_PACKAGING_RESULT: ${{ needs.checks-and-packaging.result }}
+          MACOS_LAUNCHER_RESULT: ${{ needs.macos-launcher.result }}
           WEBSITE_RESULT: ${{ needs.website.result }}
           MARKETING_RESULT: ${{ needs.marketing.result }}
           WEBAPP_BROWSER_RESULT: ${{ needs.webapp-browser.result }}
@@ -380,13 +382,14 @@ jobs:
             echo
             echo "- Package tests: $VERIFY_RESULT"
             echo "- Checks and packaging: $CHECKS_AND_PACKAGING_RESULT"
+            echo "- macOS launcher: $MACOS_LAUNCHER_RESULT"
             echo "- Website: $WEBSITE_RESULT"
             echo "- Marketing: $MARKETING_RESULT"
             echo "- Webapp browser: $WEBAPP_BROWSER_RESULT"
             echo "- Release dry run: $RELEASE_DRY_RUN_RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" ]]; then
+          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$MACOS_LAUNCHER_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" ]]; then
             echo "CI VERDICT: FAILED"
             exit 1
           fi

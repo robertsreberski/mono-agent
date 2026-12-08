@@ -562,7 +562,7 @@ describe("parseLaunchdProgramArguments", () => {
       const parsed = parseLaunchdProgramArguments(argv, { home, label });
       expect(parsed).toMatchObject({ launcherPath, nodePath: NODE, cliPath, launchdProgramArguments: argv });
       expect(parseLaunchdProgramArguments(argv)).toBeNull();
-      expect(parseLaunchdProgramArguments(argv, { home: "/Users/other", label })).toBeNull();
+      expect(parseLaunchdProgramArguments(argv, { home: join(home, "other-account"), label })).toBeNull();
       expect(parseLaunchdProgramArguments(argv, { home, label: `${label}-other` })).toBeNull();
       const dir = "/mock/config root";
       const entry = {
