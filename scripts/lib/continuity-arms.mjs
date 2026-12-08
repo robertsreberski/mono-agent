@@ -24,8 +24,8 @@ export const SMALL_PROACTIVE_COMPACTION = Object.freeze({
   minSavingsTokens: 1000,
   failureCooldownMs: 0,
 });
-/** The merged production default absolute ceiling (`runtime.compaction.maxInputTokens`). */
-export const DEFAULT_MAX_INPUT_TOKENS = 200_000;
+/** Explicit ceiling for historical workloads sized around the former 200k default. */
+export const LEGACY_BENCHMARK_MAX_INPUT_TOKENS = 200_000;
 
 export const BASELINE_ARM = "native";
 export const NOT_AVAILABLE = "not available at this revision";
@@ -48,7 +48,7 @@ export const ARMS = Object.freeze([
   Object.freeze({
     id: "native",
     label: "(a) full native context",
-    description: "Scripted history is replayed into the reader's own durable Pi session; each probe resumes that native transcript (tool calls and results included). The default 200k proactive ceiling is disabled so the probe crosses no boundary.",
+    description: "Scripted history is replayed into the reader's own durable Pi session; each probe resumes that native transcript (tool calls and results included). The absolute proactive ceiling is disabled so the probe crosses no boundary.",
     available: true, sessionConfig: CONTINUITY_OFF, fork: "copy", families: ["original", "long"],
     replayBinding: "reader", midCheckpoint: null, restart: false,
     probeConfig: runtime({ compaction: { maxInputTokens: 0 } }),
@@ -89,13 +89,13 @@ export const ARMS = Object.freeze([
   }),
   Object.freeze({
     id: "ceiling",
-    label: "(e) default 200k ceiling",
-    description: "Native session with production default compaction: the merged runtime.compaction.maxInputTokens ceiling (200k) is reached naturally by the long trace and compacts before the probe answers.",
+    label: "(e) benchmark 200k ceiling",
+    description: "Native session with a 200k benchmark ceiling: the long trace reaches the explicit runtime.compaction.maxInputTokens setting and compacts before the probe answers.",
     available: true, sessionConfig: CONTINUITY_OFF, fork: "copy", families: ["long"],
     replayBinding: "reader", midCheckpoint: null, restart: false,
-    probeConfig: Object.freeze({}),
+    probeConfig: runtime({ compaction: { maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }),
     expect: Object.freeze({ probeBoundary: null, probeCompactions: 1, midCompactions: 0 }),
-    pressure: Object.freeze([{ metric: "compactionTokensBefore", min: DEFAULT_MAX_INPUT_TOKENS }]),
+    pressure: Object.freeze([{ metric: "compactionTokensBefore", min: LEGACY_BENCHMARK_MAX_INPUT_TOKENS }]),
   }),
   Object.freeze({
     id: "restart-switch-compact",
@@ -323,6 +323,6 @@ export const E2_PROOF_PRESSURE_ARMS = Object.freeze(["ceiling", "restart-switch-
   ...armById(id), id: id === "ceiling" ? "continuity-pack-ceiling" : "continuity-pack-restart",
   sessionConfig: CONTINUITY_PACK_ON, probeConfig: HISTORY_TOOL_ONLY, fork: "in-place",
   expect: Object.freeze({ probeBoundary: id === "ceiling" ? null : "model_change", setupCompactions: 1, probeCompactions: 0, midCompactions: 0 }),
-  pressure: Object.freeze([{ metric: "compactionTokensBefore", min: DEFAULT_MAX_INPUT_TOKENS }]),
-  description: "E2 shipping 200k setup compaction followed by retained lookup; the restart variant also changes models in a fresh fixture process.",
+  pressure: Object.freeze([{ metric: "compactionTokensBefore", min: LEGACY_BENCHMARK_MAX_INPUT_TOKENS }]),
+  description: "E2 setup compaction at the 200k benchmark ceiling followed by retained lookup; the restart variant also changes models in a fresh fixture process.",
 })));

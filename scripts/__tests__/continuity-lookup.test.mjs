@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { aggregate, main, profileFrom } from "../continuity-benchmark.mjs";
 import { CALL_CAP, MAX_TURNS, freezeBudget } from "../continuity-lookup-budget.mjs";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "../lib/continuity-arms.mjs";
 import { armById, checkpointKey, verifyStore, mergePatch } from "../lib/continuity-arms.mjs";
 import { digest, loadTraces, makePlan } from "../lib/continuity-dataset.mjs";
 import { probePrompt } from "../lib/continuity-score.mjs";
@@ -31,10 +32,19 @@ describe("recall-only byte compatibility", () => {
   ])("pins %s prompts, full plans, selected arms and confirmations at the base revision", async (suite, planDigest, promptsDigest) => {
     // Recorded before implementation at f9dcd55; not regenerated from modified expectations.
     const loaded = await loadTraces({ suite }), plan = makePlan({ ...loaded, codeRevision: "f9dcd55e945bb411697e0c3f2a37b9ce5ce8d8f9" });
-    expect(digest(plan)).toBe(planDigest);
+    // Project the now-explicit 200k arm back to its historical implicit form
+    // before comparing the recorded plan digest. No other plan drift is allowed.
+    const { confirmation, ...body } = plan;
+    expect(digest(body)).toBe(confirmation);
+    const historical = { ...body, arms: body.arms.map(arm => {
+      if (arm.id !== "ceiling") return arm;
+      expect(arm.label).toBe("(e) benchmark 200k ceiling");
+      expect(arm.probeConfig).toEqual({ runtime: { compaction: { maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } } });
+      return { ...arm, label: "(e) default 200k ceiling", probeConfig: {} };
+    }) };
+    expect(digest({ ...historical, confirmation: digest(historical) })).toBe(planDigest);
     expect(digest(loaded.traces.map(trace => trace.probes.map(probePrompt)))).toBe(promptsDigest);
     expect(plan).not.toHaveProperty("probeMode"); expect(plan).not.toHaveProperty("lookup");
-    const { confirmation, ...body } = plan; expect(digest(body)).toBe(confirmation);
   });
 });
 

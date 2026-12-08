@@ -11,7 +11,7 @@ const DEFAULT_TRIGGER_RATIO = 0.90;
 // conversation grow towards ~90% of a 1M window before compacting, paying for
 // that whole prefix on every request. The ceiling only moves the proactive
 // trigger; it never refuses a request or changes the usable window. 0 disables.
-const DEFAULT_MAX_INPUT_TOKENS = 200_000;
+const DEFAULT_MAX_INPUT_TOKENS = 400_000;
 const MIN_MAX_INPUT_TOKENS = 32_000;
 const MAX_MAX_INPUT_TOKENS = 10_000_000;
 // intelligence-ramp Phase 3: lifted from 16K/20K/12K. Mid-task tool reads

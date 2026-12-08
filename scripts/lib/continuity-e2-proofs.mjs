@@ -12,7 +12,7 @@ import { createE2Models, loadE2Estimators, shippingSoul, sizeContext, estimatedR
 import { privateModes } from "./continuity-e2-replay.mjs";
 import { LUNA, SOL } from "./continuity-e2-protocol.mjs";
 import { lookupWitness, resolveSource, historyBody } from "./continuity-lookup.mjs";
-import { E2_PROOF_PRESSURE_ARMS } from "./continuity-arms.mjs";
+import { E2_PROOF_PRESSURE_ARMS, LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
 import { proofEnvironment, installProofIsolation } from "./continuity-e2-isolation.mjs";
 import { startProofTools, PROOF_SERVER, SENTINEL, FACT, NEXT_ACTION, CANARY, FOREIGN } from "./continuity-e2-tools.mjs";
 import { assertE2PhaseAdapter } from "./continuity-e2-runtime.mjs";
@@ -209,7 +209,7 @@ export async function runProofPhase({ base, arm, phase = "whole", variant = "cei
   try {
     opened = await openHarness({ modules, work, authPath: paidAdapter ? paidAdapter.credentialPath() : join(base, "absent-auth.json"), model: binding.model, effort: binding.effort, tools: false,
       clock: { get value() { return new Date(); } }, e2: paidAdapter,
-      configPatch: { tools: { ...historyConfig(historySurface), allowedTools: [historyTool] }, runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true }, session: { rollover: "none", idleTimeoutMs: arm === "idle" ? 1200 : 3_600_000,
+      configPatch: { tools: { ...historyConfig(historySurface), allowedTools: [historyTool] }, runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true, maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS }, session: { rollover: "none", idleTimeoutMs: arm === "idle" ? 1200 : 3_600_000,
         continuity: { enabled: true, packEnabled: fault !== "pack", ledgerEnabled: false, upkeep: { enabled: false } } } }, providers: { piNative: { transport: "sse", piMaxRetries: 0 } } },
       onHistoryWarning: message => { historyDegraded = true; if (historyWarnings.length < 32) historyWarnings.push({ mode, kind: proofHistoryWarningClass(message) }); },
       hostOptions: { onSessionEvent: e => { sessions.push({ conversationId: e.conversationId, kind: e.kind, reason: e.reason ?? null, at: performance.now() }); }, runtimeOptionsForRequest: () => ({ runtimeOptions: { model: modules.host.parseMonoRuntimeModelReference(binding.model), effort: binding.effort } }) },

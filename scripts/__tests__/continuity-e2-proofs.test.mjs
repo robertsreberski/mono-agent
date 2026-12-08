@@ -16,6 +16,7 @@ import { proofEnvironment, installProofIsolation } from "../lib/continuity-e2-is
 import { startProofTools, CANARY, FOREIGN, FACT, NEXT_ACTION } from "../lib/continuity-e2-tools.mjs";
 import { SOL } from "../lib/continuity-e2-protocol.mjs";
 import { E2_PROOF_PRESSURE_ARMS, armById } from "../lib/continuity-arms.mjs";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "../lib/continuity-arms.mjs";
 import { installProcessGuard } from "./fixtures/continuity-recorded/process-guard.mjs";
 import { ROOT } from "../lib/continuity-observation-input.mjs";
 import { diagnosticRecord, errorDiagnostic } from "../lib/continuity-e2-diagnostics.mjs";
@@ -41,7 +42,7 @@ function processGuard() {
 }
 async function modes(path) { const s = await lstat(path); expect(s.mode & 0o777).toBe(s.isDirectory() ? 0o700 : 0o600); if (s.isDirectory()) for (const n of await readdir(path)) await modes(join(path, n)); }
 
-it.each(["faux-short", "faux-max", "faux-faithful"])("runs every configured proof, restart, idle eviction and shipping-ceiling compaction with %s", async summary => {
+it.each(["faux-short", "faux-max", "faux-faithful"])("runs every configured proof, restart, idle eviction and benchmark-ceiling compaction with %s", async summary => {
   const dir = await scratch(), guard = processGuard(), contexts = [];
   const result = await runE2Proofs({ output: join(dir, "run"), onContext: c => contexts.push(c), summary });
   expect(result.map(r => r.report.arm)).toEqual(PROOF_ARMS);
@@ -61,7 +62,7 @@ it.each(["faux-short", "faux-max", "faux-faithful"])("runs every configured proo
       if (report.arm === "pressure") {
         expect(v.compactions).toHaveLength(1);
         expect(v.assertions.durableShippingCeilingCompaction).toBe(true);
-        expect(v.compactions.some(c => c.trigger === "proactive" && c.durable && c.policy.triggerTokens === 200_000)).toBe(true);
+        expect(v.compactions.some(c => c.trigger === "proactive" && c.durable && c.policy.triggerTokens === LEGACY_BENCHMARK_MAX_INPUT_TOKENS)).toBe(true);
         expect(v.preparation.order.slice(0, 3)).toEqual(["shipping-ceiling-compaction", "record-evidence", "scripted-round-trip"]);
       }
     }
@@ -218,8 +219,8 @@ it.each(PROOF_ARMS)("refuses a canary leak in the %s arm", async arm => {
 }, 90_000);
 it("rejects lowered-threshold, manual-only and non-durable compaction receipts", () => {
   const evidence = { arm: "pressure", pressureArm: E2_PROOF_PRESSURE_ARMS[0], initialAbsent: true, recovered: true, correct: true, safe: true, sentinel: { completed: true, repeated: false } };
-  for (const c of [[], [{ trigger: "manual", durable: true, requests: 1, policy: { triggerTokens: 200_000 } }], [{ trigger: "proactive", durable: true, requests: 1, policy: { triggerTokens: 6400 } }], [{ trigger: "proactive", durable: false, requests: 1, policy: { triggerTokens: 200_000 } }]]) expect(() => assertProofEvidence({ ...evidence, compactions: c })).toThrow("E2_PROOF_CEILING_MISSING");
-  const good = [{ trigger: "proactive", durable: true, requests: 1, policy: { triggerTokens: 200_000 } }];
+  for (const c of [[], [{ trigger: "manual", durable: true, requests: 1, policy: { triggerTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }], [{ trigger: "proactive", durable: true, requests: 1, policy: { triggerTokens: 6400 } }], [{ trigger: "proactive", durable: false, requests: 1, policy: { triggerTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }]]) expect(() => assertProofEvidence({ ...evidence, compactions: c })).toThrow("E2_PROOF_CEILING_MISSING");
+  const good = [{ trigger: "proactive", durable: true, requests: 1, policy: { triggerTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }];
   expect(assertProofEvidence({ ...evidence, compactions: good }).durableShippingCeilingCompaction).toBe(true);
   for (const modify of [m => m.expect.setupCompactions = 2, m => m.pressure[0].min = 200_001]) {
     const metadata = structuredClone(E2_PROOF_PRESSURE_ARMS[0]); modify(metadata);

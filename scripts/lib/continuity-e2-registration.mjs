@@ -20,7 +20,7 @@ const E2_HISTORY_SOURCE_FILES = Object.freeze(["packages/app/src/request-tools/h
   "packages/app/src/request-tools/history-said.ts", "packages/app/src/request-tools/history-tools.ts", "packages/app/src/request-tools/history-runs.ts", "scripts/lib/continuity-runner.mjs",
   "scripts/lib/continuity-e2-ab.mjs", "scripts/lib/continuity-e2-ab-score.mjs"]);
 export const E2_PROTOCOL_FILES = Object.freeze([...new Set([...LOOKUP_PILOT_PROTOCOL_FILES, ...E2_HISTORY_SOURCE_FILES,
-  "scripts/continuity-e2.mjs", "pnpm-lock.yaml", "package.json",
+  "scripts/continuity-e2.mjs", "scripts/lib/continuity-arms.mjs", "pnpm-lock.yaml", "package.json",
   "scripts/lib/continuity-e2-checks.mjs", "scripts/lib/continuity-e2-diagnostics.mjs", "scripts/lib/continuity-e2-estimate.mjs",
   "scripts/lib/continuity-e2-fixture.mjs", "scripts/lib/continuity-e2-isolation.mjs", "scripts/lib/continuity-e2-models.mjs",
   "scripts/lib/continuity-e2-policy.mjs", "scripts/lib/continuity-e2-pricing.mjs", "scripts/lib/continuity-e2-proofs.mjs",

@@ -2594,9 +2594,9 @@ describe("pi-native auto-compaction", () => {
     expect([first, second].flatMap((result) => result.runtimeWarnings).filter((warning: Warning) => warning.warning_kind === "context_compaction_suppressed")).toHaveLength(1);
   });
 
-  // bigHistory(60, 8000): ~120 messages of ~2k estimated tokens, ~240k total —
-  // past the 200k ceiling and far below 90% of a 1M window.
-  it("proactively compacts a 1M-window conversation at the absolute 200k ceiling", async () => {
+  // bigHistory(120, 8000): ~240 messages of ~2k estimated tokens, ~480k total —
+  // past the 400k ceiling and far below 90% of a 1M window.
+  it("proactively compacts a 1M-window conversation at the absolute 400k ceiling", async () => {
     const base = setup({ contextWindow: 1_000_000 });
     const summaries: TranscriptContext[] = [];
     faux!.setResponses([
@@ -2606,7 +2606,7 @@ describe("pi-native auto-compaction", () => {
     const result = await generateEngineTurnResponse("system", runOptions(base, {
       piResolvedModel: base,
       model: { provider: "faux", model: "ceiling", reference: "faux:ceiling" },
-      messages: bigHistory(60, 8000),
+      messages: bigHistory(120, 8000),
       resolvePiApiKey: async () => "faux-key",
       sessionsRoot,
     }));
@@ -2618,12 +2618,12 @@ describe("pi-native auto-compaction", () => {
     expect(result.diagnostics).toMatchObject({
       context_window: 1_000_000,
       context_compaction_proactive: true,
-      context_compaction_trigger_tokens: 200_000,
+      context_compaction_trigger_tokens: 400_000,
       context_compaction_trigger_source: "max_input_tokens",
-      context_compaction_max_input_tokens: 200_000,
+      context_compaction_max_input_tokens: 400_000,
     });
-    expect(result.diagnostics.context_request_estimate_tokens).toBeGreaterThanOrEqual(200_000);
-    expect(result.diagnostics.context_compaction_tokens_after).toBeLessThan(200_000);
+    expect(result.diagnostics.context_request_estimate_tokens).toBeGreaterThanOrEqual(400_000);
+    expect(result.diagnostics.context_compaction_tokens_after).toBeLessThan(400_000);
   });
 
   it("keeps the window-derived trigger on a 1M window when the ceiling is disabled", async () => {
@@ -2658,7 +2658,7 @@ describe("pi-native auto-compaction", () => {
     const result = await generateEngineTurnResponse("system", runOptions(base, {
       piResolvedModel: base,
       model: { provider: "faux", model: "ceiling-failure", reference: "faux:ceiling-failure" },
-      messages: bigHistory(60, 8000),
+      messages: bigHistory(120, 8000),
       resolvePiApiKey: async () => "faux-key",
       sessionsRoot,
     }));

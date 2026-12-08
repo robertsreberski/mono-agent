@@ -1,3 +1,4 @@
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
 import { e2HistorySurface } from "./continuity-e2-history.mjs";
 import { E2_PROTECTED_POLICY } from "./continuity-e2-summary-plan.mjs";
 // Key-blind fictional protected-history rehearsal. All inference is local faux.
@@ -38,13 +39,13 @@ export async function rehearseE2Protected({ work, model, carrier, historySurface
   need(["quotation", "carry"].includes(carrier));
   const [{ ToolHistoryWriter, ToolHistoryReader, createContinuityParticipant, createDurableHistoryStore, createConversationHarness },
     { JsonlSessionRepo, createRunDriver, projectContext }, { createMonoRuntime }, { fauxProvider, createModels, fauxAssistantMessage },
-    { tryCompact }, { resolveRetainedSummaryAdmission }, { shippingSoul }] = await Promise.all([
+    { tryCompact }, { resolveRetainedSummaryAdmission }, { loadE2Estimators, shippingSoul }] = await Promise.all([
     import("../../packages/conversation/dist/index.js"), import("@mono-agent/turn/engine"), import("@mono-agent/turn/host"),
     import("../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js"),
     import("../../packages/turn/dist/execution/pi/compaction/compaction-driver.js"), import("../../packages/turn/dist/engine/retained-summary.js"),
     import("./continuity-e2-models.mjs"),
   ]);
-  const soul = await shippingSoul(historySurface);
+  const [{ resolveAgentCompactionPolicy }, soul] = await Promise.all([loadE2Estimators(), shippingSoul(historySurface)]);
   await mkdir(work, { recursive: true, mode: 0o700 });
   const historyRoot = join(work, "history"), sessionsRoot = join(work, "sessions"), id = "web:fictional-protected-sizing", sourceKey = `openai-codex:${model.id === "gpt-6.1-sol" ? "gpt-6-luna" : "gpt-6.1-sol"}`;
   // quotationBackgroundRepeats is an opt-in capacity control that sizes an
@@ -111,6 +112,7 @@ export async function rehearseE2Protected({ work, model, carrier, historySurface
     need(admission?.kind === (carrier === "quotation" ? "retained_summary_admitted" : "reseed_predecessor_admitted") && active);
     await onAdmission({ raw, admission, active, turn, access });
     const target = productionDefaults ? { ...faux.getModel(), ...model } : faux.getModel();
+    const benchmarkPolicy = resolveAgentCompactionPolicy({ compaction: { maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }, target);
     const guarded = createRunDriver(raw, { model: target, systemPrompt: soul.text, tools: [], retainedSummaryAccess: access });
     let exact = !refusal || largeCarryFits, observerError;
     const h = { models: { completeSimple: async (_model, context, options) => {
@@ -128,7 +130,7 @@ export async function rehearseE2Protected({ work, model, carrier, historySurface
     await grow();
     const compact = () => tryCompact(h, { trigger: "proactive", onEvent: e => { events.push(e); onEvent(e, raw); }, runtimeWarnings: warnings,
       session: { getEntries: () => raw.getEntries(), buildContext: async () => projectContext(await raw.getEntries()) },
-      policy: productionDefaults ? {} : E2_PROTECTED_POLICY });
+      policy: productionDefaults ? benchmarkPolicy : { ...benchmarkPolicy, ...E2_PROTECTED_POLICY } });
     let result = await compact(), suppressed = false;
     if (observerError) throw observerError;
     if (refusal && !fallback) {

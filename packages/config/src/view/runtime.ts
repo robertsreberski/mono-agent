@@ -119,10 +119,10 @@ export function buildRuntimeSection(input: BuildMonoAgentConfigViewInput): Confi
       toField({
         id: "runtime.compaction.maxInputTokens",
         label: "Compaction absolute ceiling",
-        value: compaction.maxInputTokens === 0 ? "disabled" : String(compaction.maxInputTokens ?? 200_000),
+        value: compaction.maxInputTokens === 0 ? "disabled" : String(compaction.maxInputTokens ?? 400_000),
         jsonPresent: json.runtime?.compaction?.maxInputTokens !== undefined,
         jsonValue: json.runtime?.compaction?.maxInputTokens,
-        defaultValue: 200_000,
+        defaultValue: 400_000,
       }),
       toField({
         id: "runtime.compaction.keepRecentTokens",

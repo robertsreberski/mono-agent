@@ -439,7 +439,7 @@ Compaction is delegated to the active provider bridge rather than hand-rolled in
 
 - **Proactively** — before a turn when the request reaches the proactive
   trigger: near the running model's context window, or the absolute
-  `maxInputTokens` ceiling (default 200,000 tokens) on large-window models.
+  `maxInputTokens` ceiling (default 400,000 tokens) on large-window models.
 - **Mid-run** — between completed model/tool rounds of a single turn, so a long
   tool-using run that crosses the trigger while it is still working compacts
   then instead of drifting until the turn ends. The check runs at Pi's own
@@ -483,7 +483,7 @@ request still exceeds the primary model's window, the run is classified as
 
 This is automatic and configurable on the engine-turn adapter. Defaults resolve against the effective context window `W`: trigger ratio `0.90`, safety headroom
 `clamp(floor(W × 0.10), 16000, 48000)`, absolute ceiling `maxInputTokens`
-`200000`, retained context
+`400000`, retained context
 `clamp(floor(W × 0.10), 4000, 20000)`, summary output
 `clamp(floor(W × 0.04), 2000, 12000)`, and minimum proactive savings
 `clamp(floor(W × 0.10), 4000, 20000)`. Configure overrides in the agent's
@@ -493,13 +493,13 @@ See [Sessions & concurrency](/runtime/sessions-concurrency/) for how sessions pe
 ### Absolute compaction ceiling
 
 The proactive trigger (before a turn and at mid-run checkpoints) is
-`min(floor(W × triggerRatio), W − safetyHeadroom, maxInputTokens)`. Windows up to
-about 222,000 tokens already trigger at or below 200,000, so the default changes
-nothing for them. On larger windows the context is compacted at the ceiling
-rather than near 90% of the window. Without a ceiling, a multi-day conversation
+`min(floor(W × triggerRatio), W − safetyHeadroom, maxInputTokens)`. With default
+settings, windows up to about 444,000 tokens already trigger at or below 400,000,
+so the ceiling changes nothing for them. On larger windows the context is
+compacted at the ceiling rather than near 90% of the window. Without a ceiling, a multi-day conversation
 on a 1M-window model grew past 500,000 tokens without compacting, and every
 request carried that whole prefix. A 1M-window conversation now compacts at
-about 200,000 tokens. It drains to the summary (at most `summaryMaxTokens`), the
+about 400,000 tokens. It drains to the summary (at most `summaryMaxTokens`), the
 retained tail (`keepRecentTokens`) and the fixed request overhead, using the same
 guards as every other proactive compaction.
 
@@ -520,7 +520,7 @@ The trade-off is deliberate: large-window conversations compact more often. Each
 compaction replaces the cached prompt prefix, so the next request rebuilds the
 provider prompt cache, and the summary is a separate paid request. Request
 shapes, reasoning and signed-thinking handling are unchanged. Set a larger value
-(for example `"maxInputTokens": 400000`) for one agent to compact later, or
+(for example `"maxInputTokens": 600000`) for one agent to compact later, or
 `"maxInputTokens": 0` to turn the ceiling off and keep only the ratio and
 safety-headroom trigger. Explicit values other than 0 must be 32,000–10,000,000.
 

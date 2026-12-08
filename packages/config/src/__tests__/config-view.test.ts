@@ -39,12 +39,12 @@ describe("buildMonoAgentConfigView", () => {
   });
 
   it("shows the absolute compaction ceiling default, override and opt-out", () => {
-    expect(field(buildView({}), "runtime.compaction.maxInputTokens")).toMatchObject({ value: "200000", source: "default" });
+    expect(field(buildView({}), "runtime.compaction.maxInputTokens")).toMatchObject({ value: "400000", source: "default" });
     expect(field(buildView({ runtime: { compaction: { maxInputTokens: 300_000 } } }), "runtime.compaction.maxInputTokens"))
       .toMatchObject({ value: "300000", source: "json" });
     expect(field(buildView({ runtime: { compaction: { maxInputTokens: 0 } } }), "runtime.compaction.maxInputTokens"))
       .toMatchObject({ value: "disabled", source: "json" });
-    expect(field(buildView({ runtime: { compaction: { maxInputTokens: 200_000 } } }), "runtime.compaction.maxInputTokens"))
+    expect(field(buildView({ runtime: { compaction: { maxInputTokens: 400_000 } } }), "runtime.compaction.maxInputTokens"))
       .toMatchObject({ source: "json", restatesDefault: true });
   });
 

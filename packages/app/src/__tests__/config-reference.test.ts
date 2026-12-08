@@ -469,7 +469,7 @@ describe("config reference", () => {
     });
     expect(schemaNode(schema, "runtime", "compaction", "maxInputTokens")).toMatchObject({
       type: "integer",
-      default: 200_000,
+      default: 400_000,
       anyOf: [{ const: 0 }, { minimum: 32_000, maximum: 10_000_000 }],
     });
     expect(schemaNode(schema, "runtime", "compaction", "keepRecentTokens")).toMatchObject({

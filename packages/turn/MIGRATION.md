@@ -157,10 +157,11 @@ contract still enforces its 272K input/payload/hold envelope.
 ## Unreleased absolute compaction ceiling
 
 - `RuntimeCompactionPolicy.maxInputTokens` (config:
-  `runtime.compaction.maxInputTokens`) defaults to `200000`. Proactive and mid-run
+  `runtime.compaction.maxInputTokens`) defaults to `400000`. Proactive and mid-run
   compaction now trigger at `min(ratio trigger, reserve trigger, maxInputTokens)`.
-  Windows up to about 222,000 tokens keep their trigger. Larger windows compact at
-  200,000 tokens instead of near 90% of the window. Expect more frequent
+  With default settings, windows up to about 444,000 tokens keep their
+  window-derived trigger. Larger windows compact at 400,000 tokens instead of
+  near 90% of the window. Expect more frequent
   summaries and a prompt-cache rebuild after each compaction on those models.
 - It is a soft trigger only: it does not refuse requests, produce
   `context_limit` or change `contextWindow`, `contextWindowOverride`, output
@@ -172,9 +173,10 @@ contract still enforces its 272K input/payload/hold envelope.
   `context_compaction_trigger_source`, `context_compaction_max_input_tokens` and,
   when raised, `context_compaction_trigger_floor_tokens`. Existing fields keep
   their meaning; `triggerTokens` is the effective trigger.
-- To keep the previous behaviour, pass `maxInputTokens: 0` (or set
+- To restore the window-only trigger, pass `maxInputTokens: 0` (or set
   `"runtime": { "compaction": { "maxInputTokens": 0 } }`). In config, explicit
-  values other than `0` must be integers from 32,000 to 10,000,000.
+  values other than `0` must be integers from 32,000 to 10,000,000. Set `200000`
+  to retain the former default ceiling.
 
 ## Unreleased package rename
 

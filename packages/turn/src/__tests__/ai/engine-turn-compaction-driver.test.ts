@@ -493,13 +493,12 @@ describe("resolveLiveCompactionPolicy — window recognition", () => {
       compaction: {},
       contextWindowOverride: 272_000,
     });
-    // The window override changes the window; the default absolute ceiling
-    // (below 0.90 x 272k = 244,800) still sets the proactive trigger.
+    // The overridden window sets a trigger below the default absolute ceiling.
     expect(policy).toMatchObject({
       contextWindow: 272_000,
       windowTriggerTokens: 244_800,
-      triggerTokens: 200_000,
-      triggerSource: "max_input_tokens",
+      triggerTokens: 244_800,
+      triggerSource: "ratio",
       keepRecentTokens: 20_000,
       summaryMaxTokens: 10_880,
       compactionMinSavingsTokens: 20_000,
@@ -619,26 +618,26 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
     promptText: "synthetic question", promptImages: [], reference: "faux:m", onEvent: () => {}, runtimeWarnings: warnings,
   });
 
-  it("compacts at the 200k ceiling instead of 90% of the window", async () => {
-    const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(100_000)), userMessage(tokensOf(5_000))]);
+  it("compacts at the 400k ceiling instead of 90% of the window", async () => {
+    const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(300_000)), userMessage(tokensOf(5_000))]);
     const runState = freshRunState(fixture.session, { policy: ceilingPolicy() });
     await proactive(runState, fixture.harness);
     expect(fixture.harness.compact).toHaveBeenCalledTimes(1);
     expect(runState.compaction.applied).toBe(true);
     expect(runState.compaction.diagnostics).toMatchObject({
       context_window: MILLION,
-      context_compaction_trigger_tokens: 200_000,
+      context_compaction_trigger_tokens: 400_000,
       context_compaction_trigger_source: "max_input_tokens",
-      context_compaction_max_input_tokens: 200_000,
+      context_compaction_max_input_tokens: 400_000,
       context_compaction_proactive: true,
     });
     expect(runState.compaction.diagnostics.context_compaction_trigger_floor_tokens).toBeUndefined();
     // The drain leaves summary + retained tail, far below the ceiling.
-    expect(runState.compaction.diagnostics.context_compaction_tokens_after).toBeLessThan(200_000 - 20_000);
+    expect(runState.compaction.diagnostics.context_compaction_tokens_after).toBeLessThan(400_000 - 20_000);
   });
 
   it("stays below the ceiling without paying for a summary", async () => {
-    const fixture = millionHarness([userMessage(tokensOf(90_000)), userMessage(tokensOf(90_000))]);
+    const fixture = millionHarness([userMessage(tokensOf(190_000)), userMessage(tokensOf(190_000))]);
     const runState = freshRunState(fixture.session, { policy: ceilingPolicy() });
     await proactive(runState, fixture.harness);
     expect(fixture.harness.compact).not.toHaveBeenCalled();
@@ -646,7 +645,7 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
   });
 
   it("restores the window-derived trigger when the ceiling is disabled", async () => {
-    const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(100_000)), userMessage(tokensOf(5_000))]);
+    const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(300_000)), userMessage(tokensOf(5_000))]);
     const runState = freshRunState(fixture.session, { policy: ceilingPolicy({ maxInputTokens: 0 }) });
     await proactive(runState, fixture.harness);
     expect(fixture.harness.compact).not.toHaveBeenCalled();
@@ -658,22 +657,22 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
   });
 
   it("lifts the ceiling instead of re-arming every turn when fixed overhead sits near it", async () => {
-    // 195k of tool schemas alone: under a plain 200k ceiling every turn with a
+    // 395k of tool schemas alone: under a plain 400k ceiling every turn with a
     // few thousand transcript tokens would re-arm and pay for a summary that
     // could never save the 20k minimum.
-    const tools = overheadTools(195_000);
+    const tools = overheadTools(395_000);
     const transcript: FixtureMessage[] = [userMessage(tokensOf(15_000)), userMessage(tokensOf(5_000))];
     const fixture = millionHarness(transcript);
     for (let turn = 0; turn < 3; turn += 1) {
       const runState = freshRunState(fixture.session, { policy: ceilingPolicy() });
       await proactive(runState, fixture.harness, tools);
       const floor = runState.compaction.diagnostics.context_compaction_trigger_floor_tokens as number;
-      expect(floor).toBeGreaterThanOrEqual(195_000 + 12_000 + 20_000 + 20_000);
-      expect(runState.compaction.diagnostics.context_request_estimate_tokens).toBeGreaterThan(200_000);
+      expect(floor).toBeGreaterThanOrEqual(395_000 + 12_000 + 20_000 + 20_000);
+      expect(runState.compaction.diagnostics.context_request_estimate_tokens).toBeGreaterThan(400_000);
       expect(runState.compaction.diagnostics).toMatchObject({
         context_compaction_trigger_tokens: floor,
         context_compaction_trigger_source: "max_input_tokens_floor",
-        context_compaction_max_input_tokens: 200_000,
+        context_compaction_max_input_tokens: 400_000,
       });
       // The lifted trigger is what the mid-run controller reads next.
       expect(runState.compaction.policy).toMatchObject({ triggerTokens: floor, triggerSource: "max_input_tokens_floor" });
@@ -683,7 +682,7 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
   });
 
   it("does not re-arm on the next turn after draining under a lifted ceiling", async () => {
-    const tools = overheadTools(195_000);
+    const tools = overheadTools(395_000);
     const fixture = millionHarness([userMessage(tokensOf(40_000)), userMessage(tokensOf(20_000)), userMessage(tokensOf(5_000))]);
     const first = freshRunState(fixture.session, { policy: ceilingPolicy() });
     await proactive(first, fixture.harness, tools);
@@ -698,11 +697,11 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
 
   it.each([
     ["a failed summary", { summaryError: true }, "context_compaction_failed"],
-    // The whole-message tail keeps the second 100k message, so ~100k is
+    // The whole-message tail keeps the second 300k message, so ~100k is
     // summarizable: below a 150k minimum that still fits under the ceiling floor.
     ["insufficient savings", { minSavingsTokens: 150_000 }, "context_compaction_insufficient_savings"],
   ])("lets the turn proceed after %s at the ceiling", async (_name, mode, warningKind) => {
-    const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(100_000)), userMessage(tokensOf(5_000))]);
+    const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(300_000)), userMessage(tokensOf(5_000))]);
     if ("summaryError" in mode) fixture.harness.models.completeSimple.mockImplementation(async () => { throw new Error("synthetic summary outage"); });
     const runState = freshRunState(fixture.session, { policy: ceilingPolicy("minSavingsTokens" in mode ? { minSavingsTokens: mode.minSavingsTokens } : {}) });
     const warnings: Warning[] = [];
