@@ -4,6 +4,8 @@
 
 - Raise the default `runtime.compaction.maxInputTokens` ceiling to 400,000
   tokens. Explicit overrides and `0` (off) are unchanged.
+- Let the web console's open background jobs shelf fit its rows up to the
+  viewport-based height limit, then scroll within the shelf.
 
 ## 0.29.0 — Resilient history, Pi 1.8.0 and console polish (2026-12-08)
 

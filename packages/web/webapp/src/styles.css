@@ -1447,9 +1447,6 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
   --process-job-stack-height: min(calc(var(--app-viewport-height, 100dvh) * .4), var(--process-job-stack-cap));
   --process-job-stack-bg: color-mix(in srgb, var(--panel) 55%, var(--surface)); width: min(100%, 820px); min-width: 0; max-height: var(--process-job-stack-height); margin: 0 auto 6px; display: flex; flex-direction: column; overflow: hidden; background: var(--process-job-stack-bg); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-sm); }
 .process-job-stack.is-open { border-radius: 16px; }
-/* Size the open chat shelf once, not from its expanded rows. Their height
-   belongs to the scrolling body, not to the sticky dock in the transcript. */
-.thread-footer > .process-job-stack.is-open { height: var(--process-job-stack-height); }
 /* Nothing current and nothing wrong: the bar stays as the History entry point
    but steps back — no lift, lighter rule, shorter. */
 .process-job-stack.is-quiet:not(.is-open) { background: color-mix(in srgb, var(--panel) 70%, transparent); border-color: var(--line); box-shadow: none; }
