@@ -33,9 +33,11 @@ jobs:
       - name: Verify tag points at current main
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main:refs/remotes/origin/main
+          git fetch --no-tags origin main:refs/remotes/origin/main \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
           test "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git rev-parse --verify 'refs/remote-tag/release^{commit}')" = "$(git rev-parse HEAD)"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -137,9 +139,11 @@ jobs:
       - name: Verify tag points at current main
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main:refs/remotes/origin/main
+          git fetch --no-tags origin main:refs/remotes/origin/main \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
           test "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git rev-parse --verify 'refs/remote-tag/release^{commit}')" = "$(git rev-parse HEAD)"
 
       # A publish-only retry may reuse the artifact, not the earlier verdict.
       - name: Require CI verdict for the tagged commit
@@ -290,4 +294,6 @@ jobs:
           BODY_FILE="$(mktemp)"
           trap 'rm -f -- "$BODY_FILE"' EXIT
           node scripts/release/changelog-section.mjs --version "${GITHUB_REF_NAME#v}" > "$BODY_FILE"
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"
+          git fetch --no-tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"
+          test "$(git rev-parse --verify 'refs/remote-tag/release^{commit}')" = "$(git rev-parse HEAD)"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"

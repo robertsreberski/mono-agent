@@ -120,8 +120,9 @@ Use one watcher. If the run fails immediately for an account or billing
 condition, inspect it once, stop polling, and report the external failure.
 After npm publication, a read-only job verifies public metadata and runs the
 published CLI smoke tests without npm credentials or OIDC permission. Only
-after those checks pass does a fresh job create the GitHub Release for the tag,
-using the filed `## X.Y.Z` section as the body.
+after those checks pass does a fresh job create the GitHub Release, using the
+filed `## X.Y.Z` section as the body. `main` may advance after npm publication,
+but the remote version tag must still point at that same release commit.
 
 The supported publisher is the tag workflow. A local fallback is allowed only
 when the user supplied or explicitly authorized `NPM_DEV_TOKEN`, the tag points

@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 import { parseDocument } from "yaml";
@@ -119,6 +122,9 @@ function readWorkflow(name) {
   return parseDocument(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), "utf8")).toJS();
 }
 
+const remoteTagRefspec = '"+refs/tags/${GITHUB_REF_NAME}:refs/remote-tag/release"';
+const remoteTagHeadCheck = 'test "$(git rev-parse --verify \'refs/remote-tag/release^{commit}\')" = "$(git rev-parse HEAD)"';
+
 describe("npm release workflow contract", () => {
   it("verifies and uploads from a credential-free job and gates publication on its artifact ID and manifest hash", () => {
     const workflow = readWorkflow("npm-release");
@@ -150,6 +156,8 @@ describe("npm release workflow contract", () => {
     const tagProof = namedStep(verify, "Verify tag points at current main");
     expect(tagProof.run).toContain('test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"');
     expect(tagProof.run).toContain('git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}"');
+    expect(tagProof.run).toContain(`git fetch --no-tags origin main:refs/remotes/origin/main \\\n  ${remoteTagRefspec}`);
+    expect(tagProof.run).toContain(remoteTagHeadCheck);
     expect(namedStep(publish, tagProof.name)).toEqual(tagProof);
     const ciProof = namedStep(verify, "Require CI verdict for the tagged commit");
     expect(ciProof).toMatchObject({
@@ -218,11 +226,66 @@ describe("npm release workflow contract", () => {
           'BODY_FILE="$(mktemp)"',
           'trap \'rm -f -- "$BODY_FILE"\' EXIT',
           'node scripts/release/changelog-section.mjs --version "${GITHUB_REF_NAME#v}" > "$BODY_FILE"',
-          'gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"',
+          `git fetch --no-tags origin ${remoteTagRefspec}`,
+          remoteTagHeadCheck,
+          'gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"',
           "",
         ].join("\n"),
       },
     ]);
+  });
+
+  it("rejects moved or removed remote tags despite a stale checkout and allows main to advance for closeout", () => {
+    const { publish, "github-release": release } = readWorkflow("npm-release").jobs;
+    const publishGate = publish.steps.find((step) => step.name === "Verify tag points at current main").run;
+    // Run the two Git checks immediately preceding gh release, not the release command itself.
+    const closeoutChecks = release.steps.at(-1).run.trimEnd().split("\n").slice(-3, -1);
+    const closeoutGate = ["set -euo pipefail", ...closeoutChecks].join("\n");
+    const root = mkdtempSync(join(tmpdir(), "release-remote-tag-"));
+    const origin = join(root, "origin");
+    const checkout = join(root, "checkout");
+    const tag = "v7.8.9";
+    const tagRef = `refs/tags/${tag}`;
+    const git = (cwd, ...args) => execFileSync("git", [
+      "-c", "user.name=Release Fixture", "-c", "user.email=release@example.invalid",
+      "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    const check = (script) => spawnSync("bash", ["-c", script], {
+      cwd: checkout, env: { ...process.env, GITHUB_REF_NAME: tag }, encoding: "utf8",
+    }).status;
+    try {
+      git(root, "init", "-q", "--initial-branch=main", origin);
+      git(origin, "commit", "-qm", "First fixture commit", "--allow-empty");
+      const first = git(origin, "rev-parse", "HEAD");
+      git(origin, "tag", "-am", "Fixture annotated tag", tag);
+      const originalTag = git(origin, "rev-parse", tagRef);
+      git(root, "clone", "-q", origin, checkout);
+      git(checkout, "checkout", "-q", "--detach", first);
+      expect(check(publishGate)).toBe(0);
+      expect(check(closeoutGate)).toBe(0);
+
+      git(origin, "commit", "-qm", "Second fixture commit", "--allow-empty");
+      const second = git(origin, "rev-parse", "HEAD");
+      expect(check(publishGate)).toBe(1);
+      expect(check(closeoutGate)).toBe(0);
+
+      // Reset only the fixture's branch so the moved tag is the only failing input.
+      git(origin, "update-ref", "refs/heads/main", first);
+      git(origin, "update-ref", tagRef, second);
+      expect(check(publishGate)).toBe(1);
+      expect(check(closeoutGate)).toBe(1);
+      expect(git(checkout, "rev-parse", `${tagRef}^{commit}`)).toBe(first);
+
+      git(origin, "update-ref", tagRef, originalTag);
+      expect(check(closeoutGate)).toBe(0);
+      git(origin, "update-ref", "-d", tagRef);
+      // A stale local remote-tag ref still points at first, but the live fetch must fail.
+      expect(git(checkout, "rev-parse", "refs/remote-tag/release^{commit}")).toBe(first);
+      expect(check(publishGate)).not.toBe(0);
+      expect(check(closeoutGate)).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("binds to the existing main push workflow and its required verdict", () => {
