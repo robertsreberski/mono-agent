@@ -33,13 +33,13 @@ afterEach(() => {
 it.each(["Exec", "Bash"] as const)("keeps %s failures intact and only adds host help for ambiguous macOS permissions", async (tool) => {
   const localPermissionHelp = vi.fn(() => "Check the shared privacy app.");
   const workspace = tempWorkspace();
-  const run = (message: string, sandboxed: boolean, code = 13, withHelp = true) => {
+  const run = (message: string, sandboxed: boolean, code = 13, withHelp = true, max_output_chars?: number) => {
     const nodeArgs = ["-e", `process.stderr.write(${JSON.stringify(message)});process.exit(${code});`];
     const ctx = createToolContext({ workspace, ...(withHelp ? { localPermissionHelp } : {}), sandbox: {
       ...passthroughSandbox,
       async prepareCommand({ command }) { return { ...command, command: process.execPath, args: nodeArgs, cwd: workspace, sandboxed }; },
     } });
-    return tool === "Exec" ? execToolRun({ executable: process.execPath, args: nodeArgs }, { ctx }) : bashToolRun({ command: "fixture" }, { ctx });
+    return tool === "Exec" ? execToolRun({ executable: process.execPath, args: nodeArgs, ...(max_output_chars === undefined ? {} : { max_output_chars }) }, { ctx }) : bashToolRun({ command: "fixture", ...(max_output_chars === undefined ? {} : { max_output_chars }) }, { ctx });
   };
   const unsandboxed = await run("Operation not permitted: file", false);
   expect(unsandboxed).toMatchObject({ error: true, outcome: { code: "nonzero_exit", exitCode: 13 } });
@@ -56,6 +56,12 @@ it.each(["Exec", "Bash"] as const)("keeps %s failures intact and only adds host 
   expect((await run("EPERM", false, 13, false)).text).not.toContain("shared privacy app");
   expect((await run("unrelated error", false)).text).not.toContain("shared privacy app");
   expect(localPermissionHelp).toHaveBeenCalledTimes(2);
+  localPermissionHelp.mockReturnValue("Check the shared privacy app. " + "Fixed guidance. ".repeat(12));
+  const capped = await run(`${"x".repeat(135)} Operation not permitted`, false, 13, true, 200);
+  expect(capped.text).toContain("Exit code 13");
+  expect(capped.text).toContain("Operation not permitted");
+  expect(capped.text).toContain("Check the shared privacy app.");
+  expect(capped.text).toContain("Fixed guidance.");
 });
 
 describe("Exec", () => {

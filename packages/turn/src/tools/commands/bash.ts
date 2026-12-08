@@ -3,7 +3,7 @@
 import { commandAdmission, commandWorkdir } from "./command-admission.js";
 import { runForegroundCommand } from "./foreground-command.js";
 import { normalizeBashTimeoutMs, normalizeProcessTimeoutMs, normalizeBackgroundTimeoutMs, normalizeBackgroundBashTimeoutMs } from "./command-timeouts.js";
-import { permissionFailureHint, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
+import { appendPermissionHint, permissionFailureHint, processFailureDiagnostic, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 
 import { passthroughSandbox } from "../../agent/sandbox-seam.js";
 import { DEFAULT_MAX_BASH_OUTPUT_CHARS } from "../shared/constants.js";
@@ -143,16 +143,17 @@ export async function bashToolRun(
       resolvedCtx,
     );
   }
-  const diagnostic = `${result.stderr ?? ""}\n${result.spawnError?.message ?? ""} ${(result.spawnError as NodeJS.ErrnoException | undefined)?.code ?? ""}`;
+  const diagnostic = processFailureDiagnostic(result);
   const sandboxDiagnostic = sandboxFailureDiagnostic(prepared.sandboxed, diagnostic);
-  const withDiagnostic = (message: string) => withPartial(`${sandboxDiagnostic?.prefix ?? ""}${message}`, partial)
-    + permissionFailureHint(resolvedCtx, diagnostic, prepared.sandboxed);
+  const withDiagnostic = (message: string) => withPartial(`${sandboxDiagnostic?.prefix ?? ""}${message}`, partial);
+  const privacyHint = () => permissionFailureHint(resolvedCtx, diagnostic, prepared.sandboxed);
   if (result.spawnError) {
     return failedWithOutcome(
       withDiagnostic(`Exit code 1:\n${result.spawnError.message}`),
       { ...baseOutcome, status: "error", code: sandboxDiagnostic?.code ?? "spawn_error", retryable: false, exitCode: 1 },
       maxChars,
       resolvedCtx,
+      privacyHint(),
     );
   }
   if (result.code !== null && result.code !== 0) {
@@ -161,6 +162,7 @@ export async function bashToolRun(
       { ...baseOutcome, status: "error", code: sandboxDiagnostic?.code ?? "nonzero_exit", retryable: false },
       maxChars,
       resolvedCtx,
+      privacyHint(),
     );
   }
   if (result.signal) {
@@ -169,6 +171,7 @@ export async function bashToolRun(
       { ...baseOutcome, status: "error", code: sandboxDiagnostic?.code ?? "signal", retryable: false, exitCode: 1 },
       maxChars,
       resolvedCtx,
+      privacyHint(),
     );
   }
   if (cleanupError) {
@@ -237,7 +240,7 @@ function failed(text: any, code: any, startedAt: any) {
   };
 }
 
-function failedWithOutcome(text: any, outcome: any, maxChars: any, ctx: any) {
+function failedWithOutcome(text: any, outcome: any, maxChars: any, ctx: any, hint = "") {
   const completedResult = completed(text, outcome, maxChars, "Bash", ctx);
-  return { ...completedResult, error: true };
+  return appendPermissionHint({ ...completedResult, error: true }, hint);
 }

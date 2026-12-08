@@ -10,7 +10,7 @@ export function sandboxFailureDiagnostic(sandboxed: boolean | undefined, diagnos
   return {
     code: denied ? "sandbox_denied" : undefined,
     prefix: denied ? "Error: Sandbox denied subprocess execution. "
-      : /operation not permitted|\bEPERM\b/i.test(diagnostic)
+      : isPermissionErrno(diagnostic)
         ? "Command ran sandboxed. Permission error is commonly a sandbox denial, but may be an OS permission error. "
         : "Command ran sandboxed. ",
   };
@@ -22,10 +22,24 @@ export function permissionFailureHint(ctx: import("./tool-context.js").ToolConte
   if (ctx?.localPermissionHelp === undefined) return "";
   const text = typeof failure === "string" ? failure : failure instanceof Error
     ? `${failure.message} ${"code" in failure ? String(failure.code) : ""}` : "";
-  if (!/operation not permitted|\bEPERM\b/iu.test(text)
+  if (!isPermissionErrno(text)
     || sandboxFailureDiagnostic(sandboxed, text)?.code === "sandbox_denied") return "";
   try {
     const hint = ctx.localPermissionHelp(path === undefined ? text : `${text} ${path}`);
-    return hint === undefined ? "" : `\n\n${sandboxed ? "If this was not a sandbox denial: " : ""}${hint}`;
+    return hint === undefined ? "" : `\n\n${sandboxed ? "If this was not a sandbox denial: " : ""}${hint.slice(0, 2048)}`;
   } catch { return ""; }
+}
+
+export function isPermissionErrno(text: string): boolean {
+  return /operation not permitted|\bEPERM\b/iu.test(text);
+}
+
+export function processFailureDiagnostic(result: { stderr?: string | undefined; spawnError?: Error | null | undefined }): string {
+  return `${result.stderr ?? ""}\n${result.spawnError?.message ?? ""} ${(result.spawnError as NodeJS.ErrnoException | undefined)?.code ?? ""}`;
+}
+
+/** Keep the ordinary preview and artifact cap; the host-help section is bounded independently. */
+export function appendPermissionHint<T extends { text: string }>(result: T, hint: string): T {
+  return hint === "" ? result
+    : { ...result, text: result.text + (isPermissionErrno(result.text) ? "" : "\n\nPermission error: EPERM.") + hint };
 }

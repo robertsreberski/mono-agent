@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
-import { resolveLauncherPrivacyHelp } from "../service/launchd/launcher-privacy-help.js";
+import { launcherPrivacyDiscovery, resolveLauncherPrivacyHelp } from "../service/launchd/launcher-privacy-help.js";
 import { SHARED_LAUNCHER_NAME, WEB_LAUNCHD_LABEL } from "../service/launchd/launcher-paths.js";
 import { buildLaunchdProgramArguments, buildWebLaunchdProgramArguments, deriveLaunchdLabel } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
@@ -36,6 +36,17 @@ it.each(["agent", "console"] as const)("derives %s privacy help from the verifie
     expect(help?.explain).toContain(`${SHARED_LAUNCHER_NAME} (${shared.bundle})`);
     expect(help?.explain).toContain(restart);
     expect(help?.forFailure("Operation not permitted: /mock/Library/Mail/sample")).toMatch(/Full Disk Access.*Cmd\+Shift\+G.*all managed agents and the console/u);
+    for (const path of ["Library/Containers/com.apple.Photos", "./Library/Group Containers/com.example.Calendar",
+      "~/Library/Safari/Contacts", "/mock/Library/Messages/Photos"]) {
+      expect(help?.forFailure(`ls: ${path}: Operation not permitted`)).toContain("Full Disk Access");
+    }
+    for (const denial of ["kill: (123) - Operation not permitted", "chmod: Library/Mail: Operation not permitted",
+      "chflags: immutable file: EPERM", "EPERM: operation not permitted, chmod 'Library/Mail'", "listen EPERM: operation not permitted 127.0.0.1:42", "setuid: EPERM", "blocked by sandbox: EPERM"]) {
+      expect(help?.forFailure(denial)).toBeUndefined();
+    }
+    const ambiguous = help?.forFailure("EPERM reading Photos.sqlite");
+    expect(ambiguous).toContain("may be a macOS privacy restriction");
+    expect(ambiguous).not.toMatch(/Full Disk Access|→ Photos/u);
     expect(help?.forFailure("EPERM: Reminders request private detail")).toContain("Privacy & Security → Reminders");
     expect(help?.forFailure("EPERM: Reminders request private detail")).not.toContain("private detail");
     expect(help?.forFailure("EPERM: /mock/agent/Documents/report.md")).toContain("Files & Folders");
@@ -44,9 +55,21 @@ it.each(["agent", "console"] as const)("derives %s privacy help from the verifie
     for (const program of [old.executable, undefined, "/mock/launcher"]) {
       expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, runner: async () => print(program) })).toBeUndefined();
     }
+    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, timeoutMs: 5, runner: async () => await new Promise(() => {}) })).toBeUndefined();
     runner.mockClear();
     expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, env: {} })).toBeUndefined();
     expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, platform: "linux" })).toBeUndefined();
     expect(runner).not.toHaveBeenCalled();
   } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+it("retries failed discovery but keeps one stable prompt fact after success", async () => {
+  const inspect = vi.fn<() => Promise<string | undefined>>().mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValueOnce(undefined).mockResolvedValueOnce("verified prompt fact");
+  const discover = launcherPrivacyDiscovery(inspect);
+  expect(await discover()).toBeUndefined();
+  expect(await discover()).toBeUndefined();
+  expect(await Promise.all([discover(), discover()])).toEqual(["verified prompt fact", "verified prompt fact"]);
+  expect(await discover()).toBe("verified prompt fact");
+  expect(inspect).toHaveBeenCalledTimes(3);
 });

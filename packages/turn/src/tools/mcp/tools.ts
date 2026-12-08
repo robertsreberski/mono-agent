@@ -77,7 +77,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
       warnings.push({
         type: "runtime_warning",
         warning_kind: "mcp_init_failed",
-        ...(result.reason?.code === "sandbox_denied" ? { code: "sandbox_denied" } : {}),
+        ...(result.reason?.code === "sandbox_denied" || result.reason?.code === "EPERM" ? { code: result.reason.code } : {}),
         server: serverName,
         message: result.reason?.message || String(result.reason),
       });
@@ -230,6 +230,12 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
             });
           }
           const imageTruncations: { original_bytes?: unknown; saved_paths?: string[] }[] = [];
+          const hint = (() => {
+            if (!(out?.isError === true && connected.localSandbox !== undefined)) return "";
+            const originalText = Array.isArray(out?.content) ? out.content.flatMap((part: { type?: string; text?: unknown }) =>
+              part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n") : "";
+            return permissionFailureHint(ctx, originalText, connected.localSandbox);
+          })();
           const content = await coerceMcpContent(out, {
               textLimit,
               imageInlineMaxBytes,
@@ -241,10 +247,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
                 onTruncate?.(event);
               },
             });
-          if (out?.isError === true && connected.localSandbox !== undefined) {
-            const hint = permissionFailureHint(ctx, content.flatMap((part: { type: string; text?: string }) => part.type === "text" ? [part.text] : []).join("\n"), connected.localSandbox);
-            if (hint) content.push({ type: "text", text: hint.trim() });
-          }
+          if (hint) content.push({ type: "text", text: hint.trim() });
           return {
             content,
             details: {

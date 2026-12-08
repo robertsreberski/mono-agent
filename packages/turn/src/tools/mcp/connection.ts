@@ -8,7 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { randomUUID } from "node:crypto";
-import { permissionFailureHint, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
+import { isPermissionErrno, permissionFailureHint, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 
 const PRIVATE_CAPABILITY_URL = Symbol.for("@mono-agent/private-capability-url");
@@ -145,15 +145,14 @@ export async function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy
     try { await preparedStdio?.cleanup?.(); } catch { /* best-effort */ }
     if (captureStderr && transport instanceof StdioClientTransport) transport.stderr?.removeListener("data", captureStderr);
     if (privateCapabilityUrl) throw new Error("Private request-scoped MCP server connection failed.");
-    const diagnostic = sandboxFailureDiagnostic(preparedStdio?.sandboxed, startupStderr);
-    const hint = preparedStdio === undefined ? "" : permissionFailureHint(toolContext,
-      `${startupStderr}\n${error instanceof Error ? error.message : ""}`, preparedStdio.sandboxed);
-    if (diagnostic || hint) {
-      // This message becomes model-facing runtime_warning content. Neither raw
-      // stderr nor transport errors are safe to publish (paths, env secrets).
-      const failure = new Error(`${diagnostic?.prefix ?? ""}Stdio MCP startup failed.${hint}`);
- ((failure) as any).code = diagnostic?.code ?? (diagnostic === undefined ? "mcp_startup_failed" : "sandboxed_mcp_startup_failed");
-      throw failure;
+    const failure = `${startupStderr}\n${error instanceof Error ? error.message : ""} ${(error as NodeJS.ErrnoException | undefined)?.code ?? ""}`;
+    const diagnostic = sandboxFailureDiagnostic(preparedStdio?.sandboxed, failure);
+    const errno = preparedStdio !== undefined && toolContext.localPermissionHelp !== undefined && isPermissionErrno(failure) ? "EPERM" : undefined;
+    const hint = errno === undefined ? "" : permissionFailureHint(toolContext, failure, preparedStdio?.sandboxed);
+    if (diagnostic || errno !== undefined) {
+      // The runtime warning must not carry raw stderr or transport details.
+      const message = `${diagnostic?.prefix ?? ""}Stdio MCP startup failed${errno === undefined ? "" : ` (${errno})`}.${hint}`;
+      throw Object.assign(new Error(message), { code: diagnostic?.code ?? errno ?? "sandboxed_mcp_startup_failed" });
     }
     throw error;
   }

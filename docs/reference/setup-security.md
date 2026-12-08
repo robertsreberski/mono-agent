@@ -96,7 +96,8 @@ do not use the app.
 **Every grant to `Mono Agent` applies to all managed agents and the console.**
 The launcher accepts only the managed agent or console worker argument grammar,
 a managed runtime CLI under the account's private runtime prefix, and reviewed
-environment variables. Unlike the old per-agent bundles, it is not bound to a
+environment variables. The Node path must be absolute and end in `/node`,
+but it is not restricted to the managed runtime prefix or a trusted Node binary. Unlike the old per-agent bundles, it is not bound to a
 particular config: it accepts any canonical absolute config path, including any
 config the owner's account can write. It is not a sandbox or a security boundary
 against software already running as that user.
@@ -107,7 +108,13 @@ stopping the old writer and restores the previous definition if the replacement
 fails. It removes an old per-service bundle only after successful replacement
 and when no loaded account job can be found referencing it. Recovery,
 supervised self-restart, and launchd KeepAlive preserve the published launch
-form. Existing grants to Node or per-agent apps do not transfer. Ordinary Node
+form. If an old bundle was retained, try another explicit restart. To remove
+it manually, first confirm no loaded job uses it, then remove only that service’s
+old `~/.mono-agent/launchers/<label>/<Display Name>.app` and its now-empty
+label directory. In System Settings → Privacy & Security, select the stale
+per-service entry in each applicable pane and remove it where offered. Do not
+remove the shared `Mono Agent.app` or its entries. Existing grants to Node or
+per-agent apps do not transfer. Ordinary Node
 and managed-runtime upgrades leave the shared bundle and its grants intact.
 
 **Full Disk Access is manual.** Open System Settings → Privacy & Security →
@@ -125,7 +132,9 @@ permission; library validation and loader protections remain enabled.
 A verified shared worker can tell you where to grant access, both when you ask
 and when a local tool reports `EPERM` or “Operation not permitted.” A permission
 error can also come from the tool sandbox. The hint does not override sandbox
-policy or enable an agent to grant itself access.
+policy or enable an agent to grant itself access. The hint is not added to
+background process completions or to stderr emitted by an MCP server after
+it has connected.
 
 Stop a migrated job with the new CLI before rolling back to a version that
 cannot read the shared launch definition. The older CLI can create its own

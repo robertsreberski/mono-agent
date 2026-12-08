@@ -4,7 +4,7 @@ import { createMonoRuntime } from "@mono-agent/turn/host";
 import { runtimeOptionsForLocalProvider } from "@mono-agent/turn/host/config";
 import type { MonoRuntimeLike } from "@mono-agent/turn/host/types";
 
-import { resolveLauncherPrivacyHelp, shouldInspectLauncherPrivacy } from "../service/launchd/launcher-privacy-help.js";
+import { launcherPrivacyDiscovery, resolveLauncherPrivacyHelp, shouldInspectLauncherPrivacy } from "../service/launchd/launcher-privacy-help.js";
 import type { ConfiguredAgentRuntimeOptions } from "./configured-agent-options.js";
 import { configuredSandboxEngine, runtimeHostOptionsForConfig } from "./configured-runtime-options.js";
 import { fallbackChainForConfig } from "./configured-runtime-routes.js";
@@ -48,7 +48,7 @@ function createConfiguredAgentRuntimeBase(
     : configuredSandboxEngine(options?.sandboxEngine);
   const inspectPrivacy = configPath !== undefined && shouldInspectLauncherPrivacy();
   let privacy: Awaited<ReturnType<typeof resolveLauncherPrivacyHelp>>;
-  let discovery: ReturnType<typeof resolveLauncherPrivacyHelp> | undefined;
+  const discover = inspectPrivacy ? launcherPrivacyDiscovery(() => resolveLauncherPrivacyHelp(configPath)) : undefined;
   const runtimeOptions: Parameters<typeof createMonoRuntime>[0] = {
     ...runtimeHostOptionsForConfig(config),
     ...(inspectPrivacy ? { localPermissionHelp: (failure) => privacy?.forFailure(failure) } : {}),
@@ -78,7 +78,7 @@ function createConfiguredAgentRuntimeBase(
   const runtime = createMonoRuntime(runtimeOptions);
   if (!inspectPrivacy) return runtime;
   const promptWithPrivacy = async (prompt: string) => {
-    privacy = await (discovery ??= resolveLauncherPrivacyHelp(configPath));
+    privacy = await discover?.();
     return privacy === undefined ? prompt : `${prompt}\n\n${privacy.explain}`;
   };
   return {

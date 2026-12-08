@@ -654,10 +654,44 @@ describe("pi MCP tool helpers", () => {
         cwd: root, ctx: { ...ctx, localPermissionHelp: () => "Check the shared privacy app." },
       });
       expect(denied.clients).toEqual([]);
-      expect(denied.warnings[0]?.message).toContain("Stdio MCP startup failed.");
+      expect(denied.warnings[0]).toMatchObject({ code: "EPERM", message: expect.stringContaining("Stdio MCP startup failed (EPERM).") });
       expect(denied.warnings[0]?.message).toContain("Check the shared privacy app.");
       expect(JSON.stringify(denied.warnings)).not.toContain("fixture private path");
     } finally { operatorWrite.mockRestore(); }
+  });
+
+  it.each(["local late errno", "local late sandbox evidence", "remote error"])("classifies %s before capping MCP previews", async (scenario) => {
+    const root = tempWorkspace();
+    const localPermissionHelp = vi.fn(() => "Check the shared privacy app.");
+    const connect = vi.spyOn(McpClient.prototype, "connect").mockResolvedValue(undefined);
+    const list = vi.spyOn(McpClient.prototype, "listTools").mockResolvedValue({
+      tools: [{ name: "search", inputSchema: { type: "object" } }],
+    });
+    const payload = (scenario === "local late sandbox evidence" ? "EPERM\n" : "")
+      + "private fixture padding ".repeat(400) + (scenario === "local late sandbox evidence" ? "\nblocked by sandbox" : "\nEPERM");
+    const call = vi.spyOn(McpClient.prototype, "callTool").mockResolvedValue({ isError: true,
+      content: [{ type: "text", text: payload }],
+    });
+    try {
+      const spec = scenario === "remote error" ? { type: "http", url: "http://127.0.0.1:9" } : { command: process.execPath };
+      const result = await initPiMcpTools({ fixture: spec }, new Set(), {
+        cwd: root, ctx: { ...ctx, localPermissionHelp },
+        limits: { mcpTextLimitChars: 250 },
+        sandboxPolicy: failClosedSandboxPolicy({ root }), sandboxEngine: {
+          id: "fake", isAvailable: async () => true,
+          prepareCommand: async (command: any) => ({ ...command, sandboxed: true }),
+        },
+      });
+      const output = await result.tools[0].execute("fixture-call", {}, new AbortController().signal);
+      if (scenario !== "remote error") expect(result.clients[0]).toHaveProperty("localSandbox", true);
+      expect(Array.isArray(output.content)).toBe(true);
+      expect(output.details.mcp_result_is_error).toBe(true);
+      const [preview, help] = output.content as { text: string }[];
+      expect(preview!.text.length).toBeLessThan(payload.length);
+      if (scenario === "local late errno") expect(localPermissionHelp).toHaveBeenCalled();
+      if (scenario === "local late errno") expect(help?.text).toContain("Check the shared privacy app.");
+      else expect(help).toBeUndefined();
+    } finally { connect.mockRestore(); list.mockRestore(); call.mockRestore(); }
   });
 
   it("does not publish raw transport errors for sandboxed stdio startup failures", async () => {
