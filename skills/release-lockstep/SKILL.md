@@ -108,9 +108,12 @@ gh run watch <run-id>
 The tag workflow refuses to publish unless the latest `ci.yml` push run on
 `main` for the tag SHA and its **Required verdict** are both green. If the tag
 arrived too early, rerun the tag workflow only after that exact push CI is
-successful and the tag still points at current `main`. The publisher builds
-once and uses the same frozen tarballs for the packed-consumer check at the
-minimum Node version and for npm staging.
+successful and the tag still points at current `main`. Keep `main` on the
+release commit through verification: the separate publish job rechecks the
+exact tag against current `main` before staging. Credential-free verification
+builds once and runs the packed-consumer check at the minimum Node version.
+The publish job accepts only that verified artifact and rechecks its digests;
+it does not install workspace dependencies, rebuild, or repack.
 
 Use one watcher. If the run fails immediately for an account or billing
 condition, inspect it once, stop polling, and report the external failure.
@@ -119,13 +122,25 @@ tag, using the filed `## X.Y.Z` section as the body.
 
 The supported publisher is the tag workflow. A local fallback is allowed only
 when the user supplied or explicitly authorized `NPM_DEV_TOKEN`, the tag points
-at the clean current `main` commit, and the release build marker is valid:
+at the clean current `main` commit, and the release build marker is valid.
+First prepare the artifacts on the minimum Node version, before loading any npm
+publish credential into the shell:
+
+```bash
+FROZEN_DIR="$(mktemp -d)/frozen-release"
+node scripts/release/publish-release.mjs --tag vX.Y.Z --prepare-frozen "$FROZEN_DIR"
+FROZEN_MANIFEST_SHA256="$(shasum -a 256 "$FROZEN_DIR/manifest.json" | cut -d ' ' -f1)"
+```
+
+Only after successful preparation, load the authorized token and publish the
+same directory and digest without another build or install:
 
 ```bash
 test -n "${NPM_DEV_TOKEN:-}"
 NPM_CONFIG_USERCONFIG=/dev/null \
   NODE_AUTH_TOKEN="$NPM_DEV_TOKEN" \
-  pnpm run release:publish -- --tag vX.Y.Z --verify-packed-minimum
+  FROZEN_MANIFEST_SHA256="$FROZEN_MANIFEST_SHA256" \
+  node scripts/release/publish-release.mjs --tag vX.Y.Z --from-verified "$FROZEN_DIR"
 ```
 
 Never print the token, persist it in the repository, or retry publishing with a

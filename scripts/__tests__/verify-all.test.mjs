@@ -297,7 +297,7 @@ describe("verify-all", () => {
       .toEqual({ "node-version-file": ".nvmrc" });
     expect(releaseDryRun).not.toHaveProperty("continue-on-error");
     const publish = releaseDryRun.steps.find((step) =>
-      step.run?.includes("pnpm run release:publish -- --dry-run --tag \"$TAG\""),
+      step.run?.includes('pnpm run release:publish -- --dry-run --tag "$TAG" --verify-packed-minimum'),
     );
     expect(publish).toBeDefined();
     expect(publish).not.toHaveProperty("if");

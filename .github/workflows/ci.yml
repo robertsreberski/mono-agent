@@ -322,7 +322,7 @@ jobs:
           VERSION="$(node -e "process.stdout.write(require('./packages/app/package.json').version)")"
           TAG="v${VERSION}"
           PACKAGE_COUNT="$(node --input-type=module -e "import { packageCatalog } from './scripts/package-catalog.mjs'; process.stdout.write(String(packageCatalog.filter((entry) => entry.publishable).length))")"
-          pnpm run release:publish -- --dry-run --tag "$TAG"
+          pnpm run release:publish -- --dry-run --tag "$TAG" --verify-packed-minimum
           {
             echo "## Release dry run"
             echo

@@ -111,31 +111,72 @@ function readWorkflow(name) {
 }
 
 describe("npm release workflow contract", () => {
-  it("keeps exact-tag and main-CI proof ahead of the only publish step, with no error bypass", () => {
+  it("verifies and uploads from a credential-free job and gates publication on its artifact ID and manifest hash", () => {
     const workflow = readWorkflow("npm-release");
-    const job = workflow.jobs.publish;
-    const commands = job.steps.filter((step) => step.run).map((step) => step.run);
+    const verify = workflow.jobs["verify-frozen"];
+    const publish = workflow.jobs.publish;
+    const artifactId = "${{ needs.verify-frozen.outputs.artifact-id }}";
+    const manifestHash = "${{ needs.verify-frozen.outputs.manifest-sha256 }}";
+    const namedStep = (job, name) => job.steps.find((step) => step.name === name);
     expect(workflow.on).toEqual({ push: { tags: ["v*"] } });
-    expect(workflow.permissions).toEqual({ actions: "read", contents: "write", "id-token": "write" });
-    expect(commands[0]).toContain('test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"');
-    expect(commands[0]).toContain('git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}"');
-    expect(commands[1]).toBe("node scripts/release/require-main-ci.mjs");
-    expect(job.steps.find((step) => step.run === commands[1]).env).toEqual({ GH_TOKEN: "${{ github.token }}" });
-    expect(job.steps.find((step) => step.uses === "actions/setup-node@v4").with["node-version-file"]).toBe(".nvmrc");
-    expect([job, ...job.steps].every((item) => item.if === undefined && item["continue-on-error"] === undefined)).toBe(true);
-    expect(commands.slice(7, 13)).toEqual([
-      'pnpm run release:validate -- --tag "$GITHUB_REF_NAME"',
-      "pnpm run check:architecture",
-      "git diff --check",
-      'pnpm run release:publish -- --tag "$GITHUB_REF_NAME" --verify-packed-minimum',
-      'pnpm run release:verify -- --tag "$GITHUB_REF_NAME"',
-      expect.stringContaining("retry npm install -g"),
+    expect(workflow.permissions).toEqual({});
+    expect(workflow).not.toHaveProperty("env");
+    expect(Object.keys(workflow.jobs)).toEqual(["verify-frozen", "publish"]);
+    expect(verify.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(verify).not.toHaveProperty("env");
+    expect(JSON.stringify(verify)).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|secrets\.|id-token/u);
+    expect(verify.outputs).toEqual({
+      "artifact-id": "${{ steps.upload.outputs.artifact-id }}",
+      "manifest-sha256": "${{ steps.freeze.outputs.manifest-sha256 }}",
+    });
+    expect(publish.permissions).toEqual({ contents: "write", "id-token": "write" });
+    expect(publish).not.toHaveProperty("env");
+    expect(publish.needs).toBe("verify-frozen");
+    for (const job of [verify, publish]) {
+      expect([job, ...job.steps].every((item) => item.if === undefined && item["continue-on-error"] === undefined)).toBe(true);
+      expect(job.steps.find((step) => step.uses === "actions/checkout@v4").with["persist-credentials"]).toBe(false);
+      expect(job.steps.find((step) => step.uses === "actions/setup-node@v4").with["node-version-file"]).toBe(".nvmrc");
+    }
+    const tagProof = namedStep(verify, "Verify tag points at current main");
+    expect(tagProof.run).toContain('test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"');
+    expect(tagProof.run).toContain('git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}"');
+    expect(namedStep(publish, tagProof.name)).toEqual(tagProof);
+    const ciProof = namedStep(verify, "Require CI verdict for the tagged commit");
+    expect(ciProof).toMatchObject({
+      run: "node scripts/release/require-main-ci.mjs",
+      env: { GH_TOKEN: "${{ github.token }}" },
+    });
+    const freeze = verify.steps.find((step) => step.id === "freeze");
+    expect(verify.steps.indexOf(ciProof)).toBeLessThan(verify.steps.indexOf(freeze));
+    expect(freeze.run).toContain('node scripts/release/publish-release.mjs --tag "$GITHUB_REF_NAME" --prepare-frozen "$DIR"');
+    expect(freeze.run).toContain('sha256sum "$DIR/manifest.json"');
+    expect(freeze.run).toContain('echo "manifest-sha256=$digest" >> "$GITHUB_OUTPUT"');
+    expect(verify.steps.at(-1)).toMatchObject({ id: "upload", uses: "actions/upload-artifact@v4", with: {
+      path: "${{ runner.temp }}/frozen-release", "if-no-files-found": "error",
+    } });
+    const beforePublish = publish.steps.slice(0, publish.steps.findIndex((step) => step.name === "Publish verified release tarballs"));
+    expect(beforePublish.map((step) => step.name)).toEqual([
+      "Checkout", "Setup Node", "Check the pinned npm CLI", "Check artifact proof",
+      "Download verified release tarballs", "Verify tag points at current main",
     ]);
-    expect(commands.filter((run) => run.includes("release:publish"))).toHaveLength(1);
-    expect(job.steps.filter((step) => step.env?.NODE_AUTH_TOKEN)).toEqual([expect.objectContaining({
-      run: commands[10],
-      env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" },
-    })]);
+    expect(namedStep(publish, "Check artifact proof").env).toEqual({
+      FROZEN_ARTIFACT_ID: artifactId, FROZEN_MANIFEST_SHA256: manifestHash,
+    });
+    expect(namedStep(publish, "Download verified release tarballs")).toMatchObject({ uses: "actions/download-artifact@v4", with: {
+      "artifact-ids": artifactId, path: "${{ runner.temp }}/frozen-release", "merge-multiple": true,
+    } });
+    const registryMutation = namedStep(publish, "Publish verified release tarballs");
+    expect(registryMutation).toMatchObject({
+      run: 'node scripts/release/publish-release.mjs --tag "$GITHUB_REF_NAME" --from-verified "$RUNNER_TEMP/frozen-release"',
+      env: { FROZEN_MANIFEST_SHA256: manifestHash, NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" },
+    });
+    expect(publish.steps.filter((step) => step.env?.NODE_AUTH_TOKEN)).toEqual([registryMutation]);
+    for (const name of ["Verify public npm metadata", "Smoke test published CLIs"]) {
+      const step = namedStep(publish, name);
+      expect(publish.steps.indexOf(step)).toBeGreaterThan(publish.steps.indexOf(registryMutation));
+      expect(step.env).toEqual({ NPM_CONFIG_USERCONFIG: "/dev/null" });
+      expect(step.run).toContain("unset NODE_AUTH_TOKEN NPM_TOKEN NPM_DEV_TOKEN");
+    }
   });
 
   it("binds to the existing main push workflow and its required verdict", () => {

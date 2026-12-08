@@ -44,7 +44,10 @@ function clearProcessNpmCredentials() {
 
 function argValue(name, argv = process.argv.slice(2)) {
   const index = argv.indexOf(name);
-  return index === -1 ? null : argv[index + 1] || null;
+  if (index === -1) return null;
+  const value = argv[index + 1];
+  if (!value || value.startsWith("--")) throw new Error(`${name} requires a value`);
+  return value;
 }
 
 function hasArg(name, argv = process.argv.slice(2)) {
@@ -296,9 +299,72 @@ function assertMatchingIntegrity(pkg, publishedIntegrity) {
 }
 
 function assertFrozenTarballIntegrity(pkg) {
-  if (computeTarballIntegrity(pkg.tarballPath) !== pkg.integrity) {
+  if (!fs.lstatSync(pkg.tarballPath).isFile() || computeTarballIntegrity(pkg.tarballPath) !== pkg.integrity) {
     throw new Error(`refusing to publish: frozen tarball changed for ${pkg.name}@${pkg.version}`);
   }
+}
+
+const FROZEN_MANIFEST = "manifest.json";
+
+function manifestDigest(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function frozenTarballPath(directory, file) {
+  if (typeof file !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.tgz$/u.test(file)) {
+    throw new Error("Invalid filename in frozen release manifest");
+  }
+  return path.join(directory, file);
+}
+
+function assertExactArtifactFiles(directory, files) {
+  const expected = new Set(files);
+  const actual = fs.readdirSync(directory);
+  if (expected.size !== files.length || expected.size !== actual.length || !actual.every((file) => expected.has(file))) {
+    throw new Error("Frozen release artifact does not contain exactly the expected files");
+  }
+}
+
+/** Bind the frozen set to a manifest after any required consumer proof. */
+export function writeFrozenReleaseManifest(directory, { tag, head, frozenPackages }) {
+  const packages = frozenPackages.map((pkg) => {
+    const file = path.basename(pkg.tarballPath);
+    if (path.resolve(pkg.tarballPath) !== path.resolve(frozenTarballPath(directory, file))) {
+      throw new Error(`Frozen tarball for ${pkg.name} is outside the release artifact directory`);
+    }
+    assertFrozenTarballIntegrity(pkg);
+    return { name: pkg.name, version: pkg.version, file, integrity: pkg.integrity };
+  });
+  assertExactArtifactFiles(directory, packages.map((pkg) => pkg.file));
+  const bytes = `${JSON.stringify({ schema: 1, tag, head, packages }, null, 2)}\n`;
+  fs.writeFileSync(path.join(directory, FROZEN_MANIFEST), bytes, { flag: "wx", mode: 0o444 });
+  return manifestDigest(bytes);
+}
+
+/** Rebind the verified set to the tag checkout and the trusted job output. */
+export function readVerifiedReleaseTarballs(directory, { expectedDigest, tag, head, publishablePackages }) {
+  if (typeof expectedDigest !== "string" || !/^[0-9a-f]{64}$/u.test(expectedDigest)) {
+    throw new Error("Expected a SHA-256 manifest digest from release verification");
+  }
+  const filename = path.join(directory, FROZEN_MANIFEST);
+  if (!fs.lstatSync(filename).isFile()) throw new Error("Frozen release manifest must be a regular file");
+  const bytes = fs.readFileSync(filename);
+  if (manifestDigest(bytes) !== expectedDigest) throw new Error("Frozen release manifest digest mismatch");
+  const manifest = JSON.parse(bytes);
+  if (manifest?.schema !== 1 || manifest.tag !== tag || manifest.head !== head
+    || !Array.isArray(manifest.packages) || manifest.packages.length !== publishablePackages.length) {
+    throw new Error("Frozen release manifest does not describe the exact tagged release");
+  }
+  const frozen = publishablePackages.map((pkg, index) => {
+    const entry = manifest.packages[index];
+    if (entry?.name !== pkg.name || entry.version !== pkg.version) {
+      throw new Error(`Unexpected package at ${pkg.name}@${pkg.version} in frozen release manifest`);
+    }
+    return Object.freeze({ ...pkg, tarballPath: frozenTarballPath(directory, entry.file), integrity: entry.integrity });
+  });
+  assertExactArtifactFiles(directory, [FROZEN_MANIFEST, ...manifest.packages.map((pkg) => pkg.file)]);
+  for (const pkg of frozen) assertFrozenTarballIntegrity(pkg);
+  return Object.freeze(frozen);
 }
 
 function publishFrozenTarball(pkg, { distTag, dryRun, npmEnvSource = process.env }) {
@@ -389,7 +455,6 @@ export async function executeFrozenPublish({
   dryRun,
   stagingTag,
   finalDistTag,
-  verifyTarballs,
   readIntegrity = registryIntegrityOf,
   publishTarball = publishFrozenTarball,
   waitForIntegrity = waitForPublishedIntegrity,
@@ -397,11 +462,6 @@ export async function executeFrozenPublish({
   log = console.log,
   npmEnvSource,
 }) {
-  if (verifyTarballs) {
-    await verifyTarballs(frozenPackages);
-    // Fail before even staging the first package if any checked tarball changed.
-    for (const pkg of frozenPackages) assertFrozenTarballIntegrity(pkg);
-  }
   if (dryRun) {
     for (const pkg of frozenPackages) {
       await publishTarball(pkg, {
@@ -449,65 +509,81 @@ export async function executeFrozenPublish({
   }
 }
 
+function prepareFrozenRelease({ tag, publishablePackages, directory, dryRun, verifyPackedMinimum }) {
+  // Refuse the launch rather than merely sanitizing npm children while the
+  // parent process still has a credential in its original environment.
+  if (Object.entries(process.env).some(([key, value]) => value && isNpmCredentialKey(key))) {
+    throw new Error("Frozen release preparation must run without npm credentials");
+  }
+  const head = dryRun ? commandOutput(gitResult(["rev-parse", "HEAD"]), "git rev-parse HEAD")
+    : assertReleaseGitState(tag);
+  const proveBuild = () => {
+    if (assertReleaseGitState(tag) !== head) throw new Error("Tagged commit changed during release preparation");
+    assertCurrentBuildProvenance(head);
+  };
+  runWorkspaceBuild();
+  if (!dryRun) proveBuild();
+  const frozenPackages = freezeReleaseTarballs(publishablePackages, directory);
+  if (verifyPackedMinimum) {
+    runPackedConsumerVerification({ parsed: { tag, requireMinimum: true }, packedPackages: frozenPackages });
+  }
+  if (!dryRun) proveBuild();
+  const expectedDigest = writeFrozenReleaseManifest(directory, { tag, head, frozenPackages });
+  return { head, expectedDigest };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const dryRun = hasArg("--dry-run", argv);
+  const prepareDirectory = argValue("--prepare-frozen", argv);
+  const verifiedDirectory = argValue("--from-verified", argv);
   const verifyPackedMinimum = hasArg("--verify-packed-minimum", argv);
   const explicitTag = argValue("--tag", argv);
-  if (!dryRun && explicitTag === null) {
-    throw new Error("--tag is required for a real publish");
+  if ([dryRun, prepareDirectory !== null, verifiedDirectory !== null].filter(Boolean).length !== 1) {
+    throw new Error("Choose exactly one release mode: --dry-run, --prepare-frozen <dir>, or --from-verified <dir>");
   }
+  if (verifyPackedMinimum && !dryRun) throw new Error("--verify-packed-minimum is for dry run; preparation always verifies it");
+  if (!dryRun && explicitTag === null) throw new Error("--tag is required for a real release");
   const tag = explicitTag || process.env.GITHUB_REF_NAME;
-  const finalDistTag = argValue("--dist-tag", argv) || "latest";
   const { publishablePackages } = validateRelease({ tag, silent: true });
+
+  if (prepareDirectory !== null) {
+    fs.mkdirSync(prepareDirectory);
+    const { expectedDigest } = prepareFrozenRelease({
+      tag, publishablePackages, directory: prepareDirectory, dryRun: false, verifyPackedMinimum: true,
+    });
+    console.log(`Verified frozen release manifest SHA-256: ${expectedDigest}`);
+    return;
+  }
+
+  const finalDistTag = argValue("--dist-tag", argv) || "latest";
   const stagingTag = stagingDistTagForRelease(tag);
   validateDistTag(finalDistTag, "final dist-tag");
   validateDistTag(stagingTag, "staging dist-tag");
-  if (finalDistTag === stagingTag) {
-    throw new Error("final dist-tag must differ from the staging dist-tag");
-  }
+  if (finalDistTag === stagingTag) throw new Error("final dist-tag must differ from the staging dist-tag");
 
-  const publishToken = process.env.NODE_AUTH_TOKEN || process.env.NPM_TOKEN;
-  if (!dryRun && !publishToken) {
-    throw new Error("NODE_AUTH_TOKEN or NPM_TOKEN is required to publish");
-  }
-  // Keep the credential only in a narrow source object passed to npm mutation
-  // children. Git, builds, pack lifecycles, and registry reads see no token.
-  const npmEnvSource = {
-    ...environmentWithoutNpmCredentials(process.env),
-    ...(publishToken ? { NODE_AUTH_TOKEN: publishToken } : {}),
-  };
-  clearProcessNpmCredentials();
-
-  let head;
-  if (!dryRun) head = assertReleaseGitState(tag);
-  runWorkspaceBuild();
-  if (!dryRun) {
-    head = assertReleaseGitState(tag);
-    assertCurrentBuildProvenance(head);
-  }
-
-  const packDestination = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-release-publish-"));
-  try {
-    const frozenPackages = freezeReleaseTarballs(publishablePackages, packDestination);
-    await executeFrozenPublish({
-      frozenPackages,
-      dryRun,
-      stagingTag,
-      finalDistTag,
-      npmEnvSource,
-      verifyTarballs: (packedPackages) => {
-        if (verifyPackedMinimum) {
-          runPackedConsumerVerification({ parsed: { tag, requireMinimum: true }, packedPackages });
-        }
-        if (!dryRun) {
-          head = assertReleaseGitState(tag);
-          assertCurrentBuildProvenance(head);
-        }
-      },
+  if (verifiedDirectory !== null) {
+    const publishToken = process.env.NODE_AUTH_TOKEN || process.env.NPM_TOKEN;
+    if (!publishToken) throw new Error("NODE_AUTH_TOKEN or NPM_TOKEN is required to publish");
+    // The credentialed process never builds, packs or installs. Only npm
+    // registry mutation children get a copy of the publish credential.
+    const npmEnvSource = { ...environmentWithoutNpmCredentials(), NODE_AUTH_TOKEN: publishToken };
+    clearProcessNpmCredentials();
+    const head = assertReleaseGitState(tag);
+    const frozenPackages = readVerifiedReleaseTarballs(verifiedDirectory, {
+      tag, head, publishablePackages, expectedDigest: process.env.FROZEN_MANIFEST_SHA256,
     });
+    await executeFrozenPublish({ frozenPackages, dryRun: false, stagingTag, finalDistTag, npmEnvSource });
+    return;
+  }
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-release-dry-run-"));
+  try {
+    const proof = prepareFrozenRelease({ tag, publishablePackages, directory, dryRun: true, verifyPackedMinimum });
+    const frozenPackages = readVerifiedReleaseTarballs(directory, { ...proof, tag, publishablePackages });
+    await executeFrozenPublish({ frozenPackages, dryRun: true, stagingTag, finalDistTag });
   } finally {
-    fs.rmSync(packDestination, { recursive: true, force: true });
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
