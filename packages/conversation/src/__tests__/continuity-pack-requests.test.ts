@@ -1,3 +1,4 @@
+import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
 import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { CONTINUITY_PACK_MAX_TOKENS, PACK_RETRIEVAL_GUIDANCE } from "../continuity/render-fit.js";
 import { createHash } from "node:crypto";
@@ -394,7 +395,7 @@ it.each([false, true])("inspects whole forwarded pack and projection exclusions 
 }, 20_000);
 
 
-it.each([false, true, "lock-early", "lock-late", "lock-resolve"] as const)("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async condition => {
+it.each([false, true, "lock-early", "lock-late", "lock-late-purge", "lock-resolve"] as const)("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async condition => {
   const eligibilityFails = condition === true;
   const f = await fixture({ summaryCapture: true });
   await f.run("Fictional source warm-up.");
@@ -420,25 +421,34 @@ it.each([false, true, "lock-early", "lock-late", "lock-resolve"] as const)("keep
   const line = `Generated summary evidence id=${JSON.stringify(summary.recordId)} sha256=${JSON.stringify(summary.sha256)}: ${JSON.stringify(retained)}\n`;
   const eligible = f.reader.eligibleRetainedSummary.bind(f.reader);
   const eligibility = vi.spyOn(f.reader, "eligibleRetainedSummary");
-  const lockAt = condition === "lock-early" ? 1 : condition === "lock-late" ? 2 : 0;
+  const purgeDuringAdmission = condition === "lock-late-purge";
+  const lockAt = condition === "lock-early" ? 1 : condition === "lock-late" || purgeDuringAdmission ? 2 : 0;
   if (lockAt) eligibility.mockImplementation((scope) => {
     if (eligibility.mock.calls.length === lockAt) {
       const lock = holdSqliteReadLock(f.reader.databasePath);
       cleanup.push(async () => lock.release());
+      if (purgeDuringAdmission) queueMicrotask(() => persistContinuityPurge(f.reader.root, { scope: "logical", conversationId: id }));
     }
     return eligible(scope);
   });
   if (eligibilityFails) eligibility.mockImplementation(() => { throw new Error("Fictional lookup details must stay private."); });
   await f.restart(); await f.run(current, "faux:other");
+  const packText = (f.requests.at(-1) as { messages: { content: unknown }[] }).messages.map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n");
+  // Decode the actual provider's text parts rather than matching escaped JSON.
+  const providerTexts = (f.requests.at(-1) as { messages: { content: string | { type: string; text?: string }[] }[] }).messages.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.filter(p => p.type === "text").map(p => p.text!));
+  if (purgeDuringAdmission) {
+    expect(eligibility.mock.results.some(result => result.type === "throw" && result.value.errcode === 5)).toBe(true);
+    expect(providerTexts.some(text => text.includes(line))).toBe(false);
+    expect(f.events).not.toContainEqual(expect.objectContaining({ type: "continuity_pack_injected" }));
+    expect(f.events).toContainEqual(expect.objectContaining({ error_code: "purge_pending" }));
+    return;
+  }
   // Late carry eligibility is independent of the quotation supplier lookup.
   if (lockAt) expect(eligibility.mock.calls.length).toBeGreaterThan(2);
   else expect(eligibility).toHaveBeenCalledTimes(2);
   expect(f.events.filter(event => event.warning_kind === "retained_summary_admission_skipped")).toHaveLength(eligibilityFails ? 2 : 0);
   expect(JSON.stringify(f.events)).not.toContain("lookup details");
   await expect(readFile(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
-  const packText = (f.requests.at(-1) as { messages: { content: unknown }[] }).messages.map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n");
-  // Decode the actual provider's text parts rather than matching escaped JSON.
-  const providerTexts = (f.requests.at(-1) as { messages: { content: string | { type: string; text?: string }[] }[] }).messages.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.filter(p => p.type === "text").map(p => p.text!));
   expect(providerTexts.some(text => text.includes(line))).toBe(true); expect(packText).not.toContain("/home/example/private");
   const journals = (await readdir(f.sessionsRoot, { recursive: true })).filter(name => name.endsWith(".jsonl"));
   expect(journals).toHaveLength(1);

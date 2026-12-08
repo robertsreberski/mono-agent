@@ -139,6 +139,8 @@ it.each(["snapshotContinuity", "continuitySnapshotVisible"] as const)("keeps pac
 it("stops a persistent exclusive lock at the pack window and shares the unavailable result", async () => {
   const f = await busyPackFixture(), lock = holdSqliteReadLock(f.reader.databasePath, 8000), emit = vi.fn();
   const start = performance.now(), history = [] as const;
+  let beats = 0;
+  const heartbeat = setInterval(() => { beats += 1; }, 25);
   try {
     const first = f.supplier(history, 8000, "cold_rebuild", emit);
     const second = f.supplier(history, 8000, "cold_rebuild", emit);
@@ -149,8 +151,27 @@ it("stops a persistent exclusive lock at the pack window and shares the unavaila
     expect(a[0]?.content).toContain("coverage gap");
     expect(emit.mock.calls.map(([event]) => event.warning_kind).filter(kind => kind === "continuity_pack_degraded")).toHaveLength(1);
     expect(emit.mock.calls.map(([event]) => event.type).filter(type => type === "continuity_pack_skipped")).toHaveLength(1);
-  } finally { lock.release(); }
-  expect(JSON.stringify(await f.supplier(history, 8000, "cold_rebuild", vi.fn()))).not.toContain("Fictional retained lock evidence.");
+  } finally { clearInterval(heartbeat); lock.release(); }
+  // Five seconds of 250 ms native waits starves a 25 ms timer; yielding
+  // backoff lets it run many more times, even under substantial scheduler lag.
+  expect.soft(beats).toBeGreaterThan(60);
+  const revalidate = vi.spyOn(f.reader, "continuitySnapshotVisible");
+  expect(JSON.stringify(await f.supplier(history, 8000, "cold_rebuild", emit))).not.toContain("Fictional retained lock evidence.");
+  expect.soft(revalidate).not.toHaveBeenCalled();
+  expect.soft(emit.mock.calls.map(([event]) => event.warning_kind).filter(kind => kind === "continuity_pack_degraded")).toHaveLength(1);
+  expect(emit.mock.calls.map(([event]) => event.type).filter(type => type === "continuity_pack_skipped")).toHaveLength(1);
+});
+
+it("suppresses a matching purge between two uncontended renders sharing a source read", async () => {
+  const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
+  const first = f.supplier(history, 8000, "cold_rebuild", emit);
+  persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+  const second = f.supplier(history, 8000, "detached_context", emit);
+  const [a, b] = await Promise.all([first, second]);
+  expect(b[0]?.content).not.toContain("Fictional retained lock evidence.");
+  expect(a[0]?.content).not.toContain("Fictional retained lock evidence.");
+  expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: "purge_pending" }));
 });
 
 it("rechecks purge before releasing a pack retried under a real lock", async () => {

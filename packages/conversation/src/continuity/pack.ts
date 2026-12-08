@@ -1,4 +1,4 @@
-import { isToolHistorySqliteBusy, retryToolHistoryRead } from "../tool-history/busy-wait.js";
+import { isToolHistorySqliteBusy, retryToolHistoryReadWithinWindow, withoutNativeToolHistoryReadWait } from "../tool-history/busy-wait.js";
 import { createHash } from "node:crypto";
 import { createLedgerSupplier } from "./upkeep.js";
 import { renderLedger, quotedOwnerRecords, quote, type LedgerGeneration } from "./ledger.js";
@@ -232,59 +232,71 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
   let scope: ContinuitySnapshotInput | undefined;
   let snapshot: ContinuitySnapshot | undefined;
   let summarySelection: RetainedSummarySelection | undefined;
-  const unavailable: ContinuitySnapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "unavailable" };
+  const sourceResult = (source: ContinuitySnapshot, ledger?: ReturnType<typeof upkeep.current>) => ({ source, ledger, gap: upkeep.gap, reported: new Set<string>() });
+  let terminalRead: ReturnType<typeof sourceResult> | undefined;
+  const unavailable = () => terminalRead ??= sourceResult({ records: [], omitted: 0, gaps: 1, degradedReason: "unavailable" });
+  const suppressed = (): ContinuitySnapshot => ({ records: [], omitted: 0, gaps: 1, degradedReason: "purge_pending" });
   const readSources = async (emit: (event: RuntimeEventLike) => void) => {
     const reader = toolHistory!.reader;
     const scopeForRead = scope ??= { logicalConversationId: toolHistory!.logicalConversationId(request.conversationId), currentConversationId: request.conversationId, currentRunId: runId,
       ...(request.continuation?.historyBoundary === undefined ? {} : { historyBoundary: request.continuation.historyBoundary }) };
-    const readSnapshot = (): ContinuitySnapshot => {
-      if (snapshot && !reader.continuitySnapshotVisible(scopeForRead, snapshot)) snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "source_changed" };
-      snapshot ??= reader.snapshotContinuity(scopeForRead);
-      return reader.continuitySuppressed(scopeForRead) ? { records: [], omitted: 0, gaps: 1, degradedReason: "purge_pending" } : snapshot;
-    };
-    const result = (source: ContinuitySnapshot, ledger?: ReturnType<typeof upkeep.current>) => ({ source, ledger, gap: upkeep.gap, reported: new Set<string>() });
-    let checkingLedger = false;
+    let ledgerBusy = false;
     try {
-      return await retryToolHistoryRead(() => {
-        checkingLedger = false;
-        const source = readSnapshot();
-        checkingLedger = true;
-        return result(source, upkeep.current(emit, source.degradedReason === "purge_pending"));
-      }, { signal: request.abortSignal });
-    } catch (error) {
-      if (checkingLedger && isToolHistorySqliteBusy(error) && !request.abortSignal.aborted) {
-        // A ledger-only outage should still render deterministic evidence. Use
-        // one final source check without retries: an earlier check may predate
-        // the final retry wait (including a newly installed purge intent).
-        try {
-          const source = readSnapshot();
+      return await retryToolHistoryReadWithinWindow(canRetry => {
+        ledgerBusy = false;
+        if (snapshot?.records.length && !reader.continuitySnapshotVisible(scopeForRead, snapshot)) snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "source_changed" };
+        snapshot ??= reader.snapshotContinuity(scopeForRead);
+        const source = reader.continuitySuppressed(scopeForRead) ? suppressed() : snapshot;
+        if (source.degradedReason === "unavailable") return unavailable();
+        try { return sourceResult(source, upkeep.current(emit, source.degradedReason === "purge_pending")); }
+        catch (error) {
+          ledgerBusy = isToolHistorySqliteBusy(error);
+          if (!ledgerBusy || canRetry() || request.abortSignal.aborted) throw error;
+          // This attempt already revalidated the source. If another retry
+          // cannot fit, use it now without the ledger or any further SQL.
           upkeep.currentUnavailable(emit);
-          return result(source);
-        } catch { /* the pack itself is now unavailable */ }
-      }
-      return result(snapshot = unavailable);
+          return sourceResult(source);
+        }
+      }, { signal: request.abortSignal });
+    } catch {
+      if (ledgerBusy && !request.abortSignal.aborted) upkeep.currentUnavailable(emit);
+      return unavailable();
     }
   };
   // Router attempts may render different layouts; coalesce only source I/O,
   // not attempt-specific headroom, canonical dedup, or selection metadata.
   let pendingRead: ReturnType<typeof readSources> | undefined;
-  const render = async (history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, onRenderedTools?: (ids: ReadonlySet<string>) => void, historyScopes?: HistoryToolAvailability): Promise<{ messages: readonly RuntimeMessage[]; summarySelection?: RetainedSummarySelection }> => {
+  const readForRender = (emit: (event: RuntimeEventLike) => void) => terminalRead ?? (pendingRead ??= readSources(emit).finally(() => { pendingRead = undefined; }));
+  const emptyPack = (degradedReason: ContinuityPack["degradedReason"], omitted = 0): ContinuityPack =>
+    ({ tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, ...(degradedReason ? { degradedReason } : {}) });
+  const render = async (history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, onRenderedTools?: (ids: ReadonlySet<string>) => void, historyScopes?: HistoryToolAvailability,
+    beforeServingSummary?: () => Promise<void>): Promise<{ messages: readonly RuntimeMessage[]; summarySelection?: RetainedSummarySelection }> => {
     summarySelection = undefined; // Never retain metadata from an earlier attempt/layout.
     if (toolHistory?.continuityEnabled !== true || toolHistory.packEnabled === false) return { messages: [] };
     let pack: ContinuityPack, reported: Set<string> | undefined;
-    if (maxTokens < 500) {
-      pack = { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: 0, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: "trigger_headroom" };
-    } else try {
-      const { source, ledger, gap, reported: sharedReports } = await (pendingRead ??= readSources(emit).finally(() => { pendingRead = undefined; }));
+    const renderChecked = ({ source, ledger, gap, reported: sharedReports }: ReturnType<typeof sourceResult>) => {
       reported = sharedReports;
-      // Purge/outage must not produce a pack. The gap is a separate content-free
-      // context marker, so legacy reconstruction and router fallback stay usable.
-      pack = source.degradedReason === "source_changed" || source.degradedReason === "purge_pending" || source.degradedReason === "unavailable" || source.degradedReason === "boundary_unavailable"
-        ? { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: source.omitted, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: source.degradedReason }
-        : renderContinuityPack(source, history, maxTokens, ledger, gap, historyScopes);
+      if (source.degradedReason === "source_changed" || source.degradedReason === "purge_pending" || source.degradedReason === "unavailable" || source.degradedReason === "boundary_unavailable") return emptyPack(source.degradedReason, source.omitted);
+      // A caller can join a shared result after a purge was installed. Check
+      // at this render's point of use, not just during snapshot validation.
+      const currentScope = scope;
+      if (currentScope && withoutNativeToolHistoryReadWait(() => toolHistory.reader.continuitySuppressed(currentScope))) return emptyPack("purge_pending", source.omitted);
+      return renderContinuityPack(source, history, maxTokens, ledger, gap, historyScopes);
+    };
+    if (maxTokens < 500) pack = emptyPack("trigger_headroom");
+    else try {
+      pack = renderChecked(await readForRender(emit));
+      if (pack.summarySelection && beforeServingSummary) {
+        await beforeServingSummary();
+        // Admission can wait for SQLite or the canonical owner. Revalidate
+        // retained evidence after that wait, then report only the final pack.
+        // A concurrent render's result may have validated before the proof.
+        if (pendingRead) await pendingRead;
+        pack = renderChecked(await readForRender(emit));
+      }
     } catch {
-      pack = { tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted: 0, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, degradedReason: "unavailable" };
-      snapshot = unavailable;
+      reported = unavailable().reported;
+      pack = emptyPack("unavailable");
     }
     // Diagnostic callbacks cannot turn a continuity failure into a failed turn.
     try {

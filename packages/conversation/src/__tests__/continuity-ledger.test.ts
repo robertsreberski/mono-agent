@@ -441,7 +441,7 @@ it("bounds a persistently busy preflight without misreporting ledger corruption"
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: "unavailable" }));
   expect(events).not.toContainEqual(expect.objectContaining({ warning_kind: "ledger_integrity" }));
 });
-it("does not latch integrity failure when a frozen ledger's current read is busy", async () => {
+it.each([false, true])("does not latch integrity failure when a frozen ledger's current read is busy (expired during backoff=%s)", async expireDuringBackoff => {
   const f = await fixture(); await owner(f);
   const source = selectLedgerSources(f.reader.snapshotContinuity(scope));
   await f.writer.publishLedger(validateLedgerOutput(output(source), source, scope));
@@ -450,12 +450,18 @@ it("does not latch integrity failure when a frozen ledger's current read is busy
   await supplier.prepare(eligible, "cold_rebuild", () => {});
   let now = performance.now();
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const revalidate = vi.spyOn(f.reader, "continuitySnapshotVisible");
   vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => {
-    now += 5_001; // The contention persists beyond the pack read window.
+    const expire = () => { now += 5_001; };
+    if (expireDuringBackoff) queueMicrotask(expire);
+    else expire();
     throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
   });
   try {
-    await supplier([], 1500, "model_change", event => events.push(event));
+    const messages = await supplier([], 1500, "model_change", event => events.push(event));
+    expect(revalidate).not.toHaveBeenCalled(); // No extra source read after the deadline.
+    if (expireDuringBackoff) expect(messages[0]?.content).toContain("coverage gap");
+    else expect(messages[0]?.content).toContain("Never send");
     await supplier([], 1500, "model_change", event => events.push(event));
   } finally { clock.mockRestore(); }
   expect(events).not.toContainEqual(expect.objectContaining({ warning_kind: "ledger_integrity" }));

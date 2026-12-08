@@ -570,23 +570,23 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
           // history. Deduplicate against what this attempt actually replays.
           const hasCanonicalReplay = !historyOmitted || budget.reason === "detached_context";
           const replayedHistory = hasCanonicalReplay ? continuityHistory : [];
-          const rendered = await routing.continuityPack!.render(replayedHistory, budget.maxTokens,
-            budget.reason === "detached_context" ? budget.reason : routing.boundaryReason ?? budget.reason, emitRuntimeEvent,
-            ids => { toolIds = ids; }, availability);
-          const messages = rendered.messages;
-          // Per-call metadata stays with these exact messages, never read from
-          // the supplier's shared last-rendered accessor across attempts.
           let proof: ReturnType<NonNullable<typeof options.toolHistory>["reader"]["eligibleRetainedSummary"]>;
-          if (budget.primaryAttempt && primaryRetainedAccess && rendered.summarySelection) {
+          const beforeServingSummary = budget.primaryAttempt && primaryRetainedAccess ? async () => {
             try {
               proof = await readRetained((routing.withContinuityOwner ?? reconciliation!.withContinuityOwner)!, () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope));
             } catch {
-              // Admission is optional; its lookup must not discard the rendered pack.
+              // Optional admission failure does not invalidate visible pack evidence.
               try { emitRuntimeEvent({ type: "runtime_warning", warning_kind: "retained_summary_admission_skipped",
                 message: "Optional retained summary admission skipped; continuity pack preserved." }); }
               catch { /* Diagnostics cannot discard continuity either. */ }
             }
-          }
+          } : undefined;
+          const rendered = await routing.continuityPack!.render(replayedHistory, budget.maxTokens,
+            budget.reason === "detached_context" ? budget.reason : routing.boundaryReason ?? budget.reason, emitRuntimeEvent,
+            ids => { toolIds = ids; }, availability, beforeServingSummary);
+          const messages = rendered.messages;
+          // Per-call metadata stays with these exact messages, never read from
+          // the supplier's shared last-rendered accessor across attempts.
           const selected = rendered.summarySelection, binding = proof?.binding;
           const retainedSummary = binding && selected && ["recordId", "generationId", "sha256", "retainedBytes"].every(key =>
             (selected as unknown as Record<string, unknown>)[key] === (binding as unknown as Record<string, unknown>)[key])
