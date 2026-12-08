@@ -2,6 +2,38 @@
   "version": 1,
   "fixtures": [
     {
+      "name": "console-appearance-patch",
+      "type": "ApiPatchConsoleAppearance",
+      "value": {
+        "name": null,
+        "monogram": "G"
+      }
+    },
+    {
+      "name": "console-appearance-input",
+      "type": "ApiConsoleAppearance",
+      "value": {
+        "name": "Garden",
+        "theme": "ocean",
+        "monogram": "G"
+      }
+    },
+    {
+      "name": "console-appearance-read",
+      "type": "ApiConsoleIdentity",
+      "value": {
+        "hostName": "fictional",
+        "displayName": "Garden",
+        "theme": "ocean",
+        "iconVersion": "0123456789abcdef",
+        "appearance": {
+          "name": "Garden",
+          "theme": "ocean",
+          "monogram": "G"
+        }
+      }
+    },
+    {
       "name": "credentials-extended-status",
       "type": "ApiCredentials",
       "value": {
@@ -2129,10 +2161,11 @@
         "type": "ready",
         "at": "2030-01-02T12:00:00.000Z",
         "payload": {
-          "version": 1
+          "version": 1,
+          "iconVersion": "0123456789abcdef"
         }
       },
-      "frame": "id: event-0\nevent: ready\ndata: {\"id\":\"event-0\",\"version\":1,\"type\":\"ready\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"version\":1}}\n\n"
+      "frame": "id: event-0\nevent: ready\ndata: {\"id\":\"event-0\",\"version\":1,\"type\":\"ready\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"version\":1,\"iconVersion\":\"0123456789abcdef\"}}\n\n"
     },
     {
       "name": "event-agents.changed",
@@ -2376,6 +2409,17 @@
         }
       },
       "frame": "id: event-11\nevent: push.pending\ndata: {\"id\":\"event-11\",\"version\":1,\"type\":\"push.pending\",\"at\":\"2030-01-02T12:00:00.000Z\",\"threadId\":\"thread-example\",\"payload\":{\"eventId\":\"push-example\",\"threadId\":\"thread-example\",\"ackToken\":\"fictional-ack-token\"}}\n\n"
+    },
+    {
+      "name": "event-console.appearance.changed",
+      "type": "ApiEvent",
+      "value": {
+        "id": "event-12",
+        "version": 1,
+        "type": "console.appearance.changed",
+        "at": "2030-01-02T12:00:00.000Z"
+      },
+      "frame": "id: event-12\nevent: console.appearance.changed\ndata: {\"id\":\"event-12\",\"version\":1,\"type\":\"console.appearance.changed\",\"at\":\"2030-01-02T12:00:00.000Z\"}\n\n"
     },
     {
       "name": "event-agent-pin",

@@ -21,6 +21,8 @@ export function renderWebHelp(): string {
     "macOS start/restart publish an owned Tailscale Serve HTTPS route only with --share-tailnet;",
     "an existing mono-agent-owned route is re-verified on restart. Linux HTTPS routes are externally managed.",
     `Themes: ${WEB_THEMES.join(", ")} (default: ${DEFAULT_WEB_THEME}).`,
+    "Settings → Console changes the name, theme, and icon without a restart.",
+    "Explicit --theme and --name replace saved choices; omitted flags leave them alone.",
     "--name sets the installed PWA label, browser tab title, and rail brand; --name - restores the hostname default.",
     "",
   ].join("\n");

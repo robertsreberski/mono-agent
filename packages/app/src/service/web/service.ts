@@ -1,3 +1,4 @@
+import { inLinuxWebServiceCgroup, inspectConsoleAppearance, managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
@@ -18,6 +19,7 @@ import {
   DEFAULT_WEB_HOST,
   DEFAULT_WEB_PORT,
   DEFAULT_WEB_THEME,
+  decodeManagedWebDefinition,
 } from "./web-service-definition.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
@@ -96,8 +98,8 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   const stderr = deps.stderr ?? process.stderr;
   const host = effectiveHost(options);
   const port = options.port ?? DEFAULT_WEB_PORT;
-  const theme = selectedWebTheme(options.theme);
-  const consoleName = selectedWebConsoleName(options.name);
+  const theme = options.theme === undefined ? undefined : selectedWebTheme(options.theme);
+  const consoleName = options.name === undefined ? undefined : selectedWebConsoleName(options.name) ?? null;
   const paths = managedWebPaths(deps.homeDir);
   await (deps.prepareState ?? defaultPrepareWebState)({ stateDir: paths.stateDir, env: options.env });
   const registryDir = resolveGlobalTraceRegistryDir(options.env);
@@ -106,6 +108,14 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   let hostUpdate: ConsoleHostUpdate | undefined;
   try {
     const startServer = deps.startServer ?? defaultStartWebServer;
+    const platform = deps.platform ?? process.platform;
+    const intent = options.env[WEB_APPEARANCE_STARTUP_ENV];
+    const managed = platform === "darwin" ? options.env[MANAGED_WEB_WORKER_ENV] === "1"
+      : platform === "linux" && await inLinuxWebServiceCgroup(deps.readLinuxSelfCgroup);
+    const appearanceStartupMode = await parseAppearanceStartup(intent, managed);
+    const appearanceSeed = appearanceStartupMode === undefined && (theme === undefined || consoleName === undefined)
+      ? await readForegroundAppearanceSeed(paths, deps).catch(() => undefined)
+      : undefined;
     const build = await processBuildIdentity();
     // Only the managed macOS console reports host updates; foreground and
     // standalone consoles answer `unsupported`. Construction does no I/O: the
@@ -120,8 +130,10 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
       host,
       port,
-      theme,
+      ...(theme === undefined ? {} : { theme }),
       ...(consoleName === undefined ? {} : { name: consoleName }),
+      ...(appearanceStartupMode === undefined ? {} : { appearanceStartupMode }),
+      ...(appearanceSeed === undefined ? {} : { appearanceSeed }),
       registryDirs: [registryDir],
       stateDir: paths.stateDir,
       env: options.env,
@@ -251,13 +263,13 @@ export async function startWebBackground(
       }
       if (options.theme !== undefined) {
         stderr.write(ui.errorLine(
-          `mono-agent web is already managed by launchd; use \`mono-agent web restart --theme ${options.theme}\` to change its theme.`,
+          `mono-agent web is already managed by launchd; use \`mono-agent web restart --theme ${options.theme}\` to change its theme, or use Settings → Console appearance.`,
         ));
         return 1;
       }
       if (options.name !== undefined) {
         stderr.write(ui.errorLine(
-          `mono-agent web is already managed by launchd; use \`mono-agent web restart --name ${shellQuote(options.name)}\` to change its name.`,
+          `mono-agent web is already managed by launchd; use \`mono-agent web restart --name ${shellQuote(options.name)}\` to change its name, or use Settings → Console appearance.`,
         ));
         return 1;
       }
@@ -485,6 +497,7 @@ export async function startWebBackground(
       ...selectBackgroundOperationalEnvironment(options.env),
       PATH: defaultPathEnv(options.env),
       [MANAGED_WEB_WORKER_ENV]: "1",
+      [WEB_APPEARANCE_STARTUP_ENV]: await managedAppearanceStartup(paths.stateDir, options),
       ...(options.env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR === undefined
         ? {}
         : { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: options.env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR }),
@@ -857,6 +870,30 @@ async function defaultPrepareWebState(options: PrepareWebStateOptions): Promise<
     prepareWebState(options: PrepareWebStateOptions): Promise<void>;
   };
   await web.prepareWebState(options);
+}
+
+// A foreground launch may be the first upgraded worker after the old managed
+// service was stopped. Its omitted flags still let the old definition seed.
+async function readForegroundAppearanceSeed(paths: ManagedWebPaths, deps: RunWebCommandDeps) {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "linux" && platform !== "darwin") return undefined;
+  // Legacy definitions are migration input only, not a prerequisite for run.
+  if (await inspectConsoleAppearance(paths.stateDir) !== undefined) return undefined;
+  if (platform === "linux") {
+    const { readSystemdDefinition, SYSTEMD_WEB_IDENTITY } = await import("../systemd/systemd.js");
+    const definition = await readSystemdDefinition(SYSTEMD_WEB_IDENTITY, {
+      ...deps.systemd,
+      ...(deps.homeDir === undefined ? {} : { homeDir: deps.homeDir }),
+    });
+    return definition === undefined ? undefined : decodeManagedWebDefinition(definition.argv);
+  }
+  if (platform === "darwin") {
+    const record = await readServiceRecord(paths.recordPath);
+    if (record.kind === "valid") return { theme: record.record.theme ?? DEFAULT_WEB_THEME, ...(record.record.name === undefined ? {} : { name: record.record.name }) };
+    const plist = await readOptionalText(paths.launchd.plistPath);
+    return plist === undefined ? undefined : installedWebDefinition(plist);
+  }
+  return undefined;
 }
 
 function effectiveHost(options: RunWebCommandOptions, priorHost?: string): string {

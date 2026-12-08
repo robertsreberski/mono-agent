@@ -1,14 +1,17 @@
 import { readServiceRecord } from "../service/web/record.js";
 import type { ManagedBackgroundRuntimeInput } from "../service/managed-runtime/types.js";
-import { createHash } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { WebConsoleStartupMode } from "@mono-agent/web";
+import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runWebCommand } from "../cli/commands/web-command.js";
+import { managedAppearanceStartup, parseAppearanceStartup } from "../service/web/appearance.js";
 import { chooseTailscaleHttpsPort, ensureTailscaleServe, removeOwnedTailscaleServe, tailscaleProxyTarget } from "../service/web/tailscale.js";
 import { DEFAULT_WEB_HOST, DEFAULT_WEB_PORT, LEGACY_DEFAULT_WEB_HOST } from "../service/web/web-service-definition.js";
 import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
@@ -289,6 +292,88 @@ describe("runWebCommand", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it("seeds an unmodified Linux systemd unit once and preserves UI choices when that unit relaunches", async () => {
+    const home = await testHome();
+    const registryDir = join(home, "registry");
+    await mkdir(registryDir, { mode: 0o700 });
+    await mkdir(join(home, ".mono-agent"), { mode: 0o700 });
+    const { startWebServer } = await import("@mono-agent/web");
+    const options = { positionals: ["run"], host: "127.0.0.1", port: 5051, theme: "plum", name: "Garden",
+      env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir } } as const;
+    async function launch(cgroup: string, mode: WebConsoleStartupMode | undefined, whileRunning: (url: string) => Promise<void>, intent?: string) {
+      let url = "";
+      expect(await runWebCommand({ ...options, env: { ...options.env,
+        ...(intent === undefined ? {} : { MONO_AGENT_WEB_APPEARANCE_STARTUP: intent }) } }, {
+        platform: "linux", homeDir: home, readLinuxSelfCgroup: async () => cgroup,
+        startServer: async (worker) => {
+          expect(worker.appearanceStartupMode).toEqual(mode);
+          const server = await startWebServer({ ...worker, port: 0, staticDir: home, discoverImpl: async () => [],
+            discoveryIntervalMs: 0, purgeIntervalMs: 0 });
+          url = server.url;
+          return server;
+        },
+        waitForShutdown: async () => await whileRunning(url), stdout: { write: () => undefined },
+      })).toBe(0);
+    }
+    const appearance = "api/v1/console/appearance";
+    await launch("0::/user.slice/user-501.slice/user@501.service/app.slice/mono-agent-web.service\n", "seed", async (url) => {
+      expect(await (await fetch(new URL(appearance, url))).json()).toMatchObject({ theme: "plum", displayName: "Garden" });
+      expect((await fetch(new URL(appearance, url), {
+        method: "PUT", headers: { "content-type": "application/json", origin: new URL(url).origin },
+        body: JSON.stringify({ theme: "ocean", name: "Studio", monogram: "S" }),
+      })).status).toBe(200);
+    });
+    await launch("1:name=systemd:/user.slice/user-501.slice/user@501.service/mono-agent-web.service\n", "seed", async (url) => {
+      expect(await (await fetch(new URL(appearance, url))).json()).toMatchObject({
+        appearance: { theme: "ocean", name: "Studio", monogram: "S" },
+      });
+    });
+    const managedIntent = { requestId: randomUUID(), previousRequestId: null, replaceTheme: false, replaceName: true };
+    await launch("0::/user.slice/user-501.slice/user@501.service/app.slice/mono-agent-web.service\n", managedIntent, async (url) => {
+      expect(await (await fetch(new URL(appearance, url))).json()).toMatchObject({
+        appearance: { theme: "ocean", name: "Garden", monogram: "S" },
+      });
+    }, JSON.stringify(managedIntent));
+    // Identical argv in a shell must still be a deliberate foreground override.
+    await launch("0::/user.slice/user-501.slice/session-3.scope\n", undefined, async (url) => {
+      expect(await (await fetch(new URL(appearance, url))).json()).toMatchObject({
+        appearance: { theme: "plum", name: "Garden", monogram: "S" },
+      });
+    }, "seed");
+  });
+
+  it("keeps Linux foreground startup independent of unreadable legacy unit files", async () => {
+    const home = await testHome();
+    const registryDir = join(home, "registry");
+    await mkdir(registryDir, { mode: 0o700 });
+    const systemd = await import("../service/systemd/systemd.js");
+    const configDir = join(home, "config");
+    const unitPath = systemd.systemdUnitPath(systemd.SYSTEMD_WEB_IDENTITY, { configDir });
+    await mkdir(join(configDir, "systemd", "user"), { recursive: true, mode: 0o700 });
+    const foreign = join(home, "foreign.service");
+    await writeFile(foreign, "[Service]\nExecStart=/bin/false\n", { mode: 0o600 });
+    await symlink(foreign, unitPath);
+    await expect(systemd.readSystemdDefinition(systemd.SYSTEMD_WEB_IDENTITY, { configDir })).rejects.toThrow("Refusing unsafe service file");
+    const inspect = vi.spyOn(systemd, "readSystemdDefinition");
+    const { startWebServer } = await import("@mono-agent/web");
+    const startServer = vi.fn(async (worker: Parameters<NonNullable<RunWebCommandDeps["startServer"]>>[0]) =>
+      await startWebServer({ ...worker, port: 0, staticDir: home, discoverImpl: async () => [], discoveryIntervalMs: 0, purgeIntervalMs: 0 }));
+    const run = () => runWebCommand({ positionals: ["run"], loopback: true, env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir } }, {
+      platform: "linux", homeDir: home, prepareState, startServer,
+      systemd: { configDir }, readLinuxSelfCgroup: async () => "0::/session-3.scope",
+      waitForShutdown: async () => undefined, stdout: { write: () => undefined },
+    });
+    // Ensure the real web state is structurally prepared, not just its parent.
+    await mkdir(join(home, ".mono-agent"), { mode: 0o700 });
+    const { prepareWebState } = await import("@mono-agent/web");
+    await prepareWebState({ stateDir: managedWebPaths(home).stateDir });
+    expect(await run()).toBe(0);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(startServer.mock.calls[0]?.[0]).not.toHaveProperty("appearanceSeed");
+    expect(await run()).toBe(0);
+    expect(inspect).toHaveBeenCalledOnce(); // Saved appearance means no legacy unit read.
+  });
+
   it("binds the managed console's listener before any host-update work", async () => {
     const home = await testHome();
     const registryDir = join(home, "registry");
@@ -430,6 +515,8 @@ describe("runWebCommand", () => {
     for (const [name, expected] of [
       ["   ", "must not be empty"],
       ["bad\u0007name", "control characters"],
+      ["\tGarden", "control characters"],
+      ["Garden\u2028", "line separators"],
       ["bad\u2028name", "line separators"],
       ["bad\u202ename", "bidirectional overrides"],
       ["x".repeat(81), "at most 80 characters"],
@@ -477,7 +564,7 @@ describe("runWebCommand", () => {
     expect(errors).toContain("mono-agent web restart --theme ocean");
 
     await expect(runWebCommand(
-      { positionals: ["start"], env: {}, name: "Robert's Console" },
+      { positionals: ["start"], env: {}, name: "Morgan's Console" },
       {
         platform: "darwin",
         homeDir: home,
@@ -491,7 +578,8 @@ describe("runWebCommand", () => {
       },
     )).resolves.toBe(1);
 
-    expect(errors).toContain("mono-agent web restart --name 'Robert'\"'\"'s Console'");
+    expect(errors).toContain("mono-agent web restart --name 'Morgan'\"'\"'s Console'");
+    expect(errors).toContain("Settings → Console appearance");
     expect(ensureManagedRuntime).not.toHaveBeenCalled();
     expect(launchctl).not.toHaveBeenCalledWith(expect.arrayContaining(["bootout"]));
     expect(launchctl).not.toHaveBeenCalledWith(expect.arrayContaining(["bootstrap"]));
@@ -1498,11 +1586,53 @@ describe("runWebCommand", () => {
     expect(plist).toContain("<string>MONO_AGENT_WEB_PUSH_SUBJECT=mailto:owner@example.test</string>");
     expect(plist).toContain("<string>--theme</string>");
     expect(plist).toContain("<string>terracotta</string>");
+    expect(plist).toContain("MONO_AGENT_WEB_APPEARANCE_STARTUP=");
     const record = JSON.parse(await readFile(paths.recordPath, "utf8")) as Record<string, unknown>;
     expect(record).toMatchObject({ theme: "terracotta", runtimeCli: "/managed/dist/cli.js", runtimeNode: expect.stringMatching(/^\//u) });
     // The canonical controller CLI lets `mono-agent update` prove which install owns the console.
     expect(record.controllerCli).toMatch(/\/dist\/cli\.js$|\/src\/cli\.js$/u);
     expect((await readServiceRecord(paths.recordPath)).kind).toBe("valid");
+  });
+
+  it("reports saved appearance instead of stale service args while the console is live", async () => {
+    const home = await testHome();
+    const paths = managedWebPaths(home);
+    await mkdir(join(home, ".mono-agent"), { mode: 0o700 });
+    const { startWebServer } = await import("@mono-agent/web");
+    const server = await startWebServer({ host: "127.0.0.1", port: 0, staticDir: home, stateDir: paths.stateDir,
+      name: "Garden", theme: "plum", env: {}, discoverImpl: async () => [], discoveryIntervalMs: 0, purgeIntervalMs: 0 });
+    try {
+      await writeFile(paths.recordPath, JSON.stringify({ schema: "mono-agent.web-service.v1", host: "127.0.0.1",
+        port: server.port, name: "Garden", theme: "plum", updatedAt: "2030-01-02T03:04:05.000Z" }), { mode: 0o600 });
+      const save = await fetch(new URL("api/v1/console/appearance", server.url), {
+        method: "PUT", headers: { "content-type": "application/json", origin: new URL(server.url).origin },
+        body: JSON.stringify({ theme: "ocean", monogram: "A" }),
+      });
+      expect(save.status).toBe(200);
+      let stdout = "";
+      // Strict status remains nonzero without a supervisor maintenance helper.
+      expect(await runWebCommand({ positionals: ["status"], env: {}, json: true }, {
+        platform: "darwin", homeDir: home, getuid: () => 501,
+        launchctl: pairedLaunchctlFixture({ worker: true }).runner, healthcheck: async () => true,
+        stdout: { write: (text) => { stdout += text; } },
+      })).toBe(1);
+      expect(JSON.parse(stdout)).toMatchObject({ console: { theme: "ocean", name: null, monogram: "A" },
+        service: { healthy: true } });
+      await server.stop();
+      const database = new DatabaseSync(join(paths.stateDir, "state.sqlite"));
+      try {
+        database.prepare("UPDATE settings SET value = ? WHERE key = 'console_appearance_v1'")
+          .run(JSON.stringify({ appearance: { theme: "ocean" }, requestId: "z".repeat(36) }));
+      } finally { database.close(); }
+      const repairIntent = await managedAppearanceStartup(paths.stateDir, { theme: "terracotta" });
+      expect(await parseAppearanceStartup(repairIntent, true)).toMatchObject({ previousRequestId: null, replaceTheme: true });
+      stdout = "";
+      expect(await runWebCommand({ positionals: ["status"], env: {}, json: true }, {
+        platform: "darwin", homeDir: home, getuid: () => 501,
+        launchctl: pairedLaunchctlFixture().runner, stdout: { write: (text) => { stdout += text; } },
+      })).toBe(1);
+      expect(JSON.parse(stdout)).toMatchObject({ console: { theme: "plum", name: "Garden" }, service: { healthy: false } });
+    } finally { await server.stop(); }
   });
 
   it("preserves the recorded theme when restart does not override it", async () => {
@@ -1558,7 +1688,9 @@ describe("runWebCommand", () => {
     expect(result, errors).toBe(0);
 
     expect(JSON.parse(await readFile(paths.recordPath, "utf8"))).toMatchObject({ theme: "plum" });
-    expect(await readFile(paths.launchd.plistPath, "utf8")).toContain("<string>plum</string>");
+    const replacement = await readFile(paths.launchd.plistPath, "utf8");
+    expect(replacement).toContain("<string>plum</string>");
+    expect(replacement).toContain("MONO_AGENT_WEB_APPEARANCE_STARTUP=seed");
   });
 
   it("preserves the recorded console name by default and clears it with --name -", async () => {

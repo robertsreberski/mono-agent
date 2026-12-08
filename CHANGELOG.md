@@ -56,6 +56,10 @@
 - Show Anthropic's own prompt for copy-code login instead of the browser
   callback wording, and label routes verified in an earlier readiness attempt
   as "already verified".
+- Let operators change the web console’s name, theme, and home-screen icon
+  from Settings without restarting the service. Add an optional icon monogram.
+  Reinstall the PWA to refresh an icon already on the home screen. Existing
+  managed services, including Linux units, need no reconfiguration.
 
 ## 0.28.0 — Unified History, update checks and Pi 1.6.0 (2026-12-07)
 

@@ -28,6 +28,7 @@
   "files": [
     "dist",
     "assets/pdf-fonts",
+    "assets/console-icons",
     "schema",
     "webapp/dist",
     "README.md"

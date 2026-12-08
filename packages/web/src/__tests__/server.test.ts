@@ -395,7 +395,7 @@ describe("web HTTP server", () => {
     expect(bootstrap.headers.get("cache-control")).toBe("private, no-cache");
     expect(bootstrap.headers.get("access-control-allow-origin")).toBeNull();
     const body = await bootstrap.json() as { console: unknown; agents: unknown[] };
-    expect(body.console).toEqual({ hostName: hostname(), displayName: hostname(), theme: "evergreen" });
+    expect(body.console).toMatchObject({ hostName: hostname(), displayName: hostname(), theme: "evergreen", appearance: { theme: "evergreen" } });
     expect(body.agents[0]).toMatchObject({ sourceId: "agent-one", status: "online", supportsAttachments: true });
     expect(body).toMatchObject({
       push: {
@@ -898,7 +898,7 @@ describe("web HTTP server", () => {
       scope: "/",
       theme_color: themeColor,
       background_color: backgroundColor,
-      icons: [{ src: "icon.svg", sizes: "any", type: "image/svg+xml" }],
+      icons: [{ src: expect.stringMatching(/^\/icon\.svg\?v=[a-f0-9]{16}$/u), sizes: "any", type: "image/svg+xml" }],
     }));
   });
 

@@ -57,6 +57,23 @@ describe("applyConsolePresentation", () => {
     expect(dark).not.toHaveAttribute("content");
   });
 
+  it("restores both an original icon href and an absent one", () => {
+    const favicon = document.createElement("link");
+    favicon.rel = "icon";
+    favicon.setAttribute("href", "./original.ico");
+    const appleIcon = document.createElement("link");
+    appleIcon.rel = "apple-touch-icon";
+    document.head.append(favicon, appleIcon);
+    try {
+      const restore = applyConsolePresentation({ hostName: "fictional", displayName: "Garden", theme: "ocean", iconVersion: "encoded/version" });
+      expect(favicon.getAttribute("href")).toBe("/favicon.ico?v=encoded%2Fversion");
+      expect(appleIcon.getAttribute("href")).toBe("/apple-touch-icon.png?v=encoded%2Fversion");
+      restore();
+      expect(favicon.getAttribute("href")).toBe("./original.ico");
+      expect(appleIcon.hasAttribute("href")).toBe(false);
+    } finally { favicon.remove(); appleIcon.remove(); }
+  });
+
   it("titles the tab with the operator-chosen name rather than the hostname", () => {
     const restore = applyConsolePresentation({
       hostName: "flockbox",
