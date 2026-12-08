@@ -14,7 +14,7 @@ export const storyStore = {
   cachedRunningThreads: [], unreadThreadIds: new Set<string>(), unreadCountByAgent: new Map<string, number>(),
   projectsByAgent: { atlas: [garden] }, tagsByAgent: { atlas: [researchTag] }, openProject: null, openProjectId: null,
   hiddenOfflineAgentCount: 0, showOfflineAgents: false, showArchived: false,
-  navigationDestination: "chats", catalogByProvider: {}, cronOverview: null,
+  navigationDestination: "chats", catalogByProvider: {}, catalogBySource: {}, cronOverview: null,
   cronLoading: false, cronError: null, selectionLoading: false, creatingThread: false,
   selectionError: null, threadListError: null, hasMoreThreads: false,
   selectedThreadDetail: null, messages: [], providerAuth: null,

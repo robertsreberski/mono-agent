@@ -211,7 +211,7 @@ describe("real route writers under mounted App settings", () => {
     await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers"));
     expect(screen.getByRole("heading", { name: "Providers", level: 1 })).toBeVisible();
     expect(currentStore?.selectedAgent?.sourceId).toBe("beta");
-    expect(document.querySelector(".settings-page .eyebrow")?.textContent).toBe("Agent · Alpha");
+    expect(screen.getByRole("button", { name: "Settings agent: Alpha, online" })).toBeVisible();
     expect(getSettingsDraft("alpha")).toEqual({ model: "provider/other", effort: "" });
     screen.getByRole("button", { name: "All settings" }).click();
     (await screen.findByRole("button", { name: /New conversations/ })).click();

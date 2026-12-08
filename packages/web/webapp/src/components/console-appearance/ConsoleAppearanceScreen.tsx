@@ -47,12 +47,8 @@ export function useConsoleAppearanceDraft() {
     ...(monogram !== latest.monogram ? { monogram: monogram || null } : {}),
   };
   const dirty = saved !== undefined && Object.keys(changes).length !== 0;
-  const update = <K extends keyof AppearanceFields>(key: K, value: AppearanceFields[K], normalize: (input: AppearanceFields[K]) => AppearanceFields[K] = (input) => input) => {
-    setDraft((current) => {
-      const field = current?.[key];
-      const basedOn = field !== undefined && normalize(field.value) !== field.basedOn ? field.basedOn : latest[key];
-      return { ...current, [key]: { basedOn, value } };
-    });
+  const update = <K extends keyof AppearanceFields>(key: K, value: AppearanceFields[K]) => {
+    setDraft(current => ({ ...current, [key]: { basedOn: latest[key], value } }));
     setStatus("");
     setError("");
   };
@@ -102,7 +98,7 @@ export function ConsoleAppearanceFields({ draft }: { readonly draft: AppearanceD
             <fieldset className="appearance-fields" disabled={busy}>
               <div className="settings-group appearance-group">
                 <label className="appearance-field" htmlFor="console-name">Console name
-                  <input id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value, normalizeName)}
+                  <input id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value)}
                     placeholder={identity?.hostName} aria-describedby="console-name-help" aria-invalid={!validName} />
                   <span id="console-name-help">{validName ? "Shown in the browser and on the home screen. Leave blank to use the hostname." : "Use at most 80 characters without line breaks or control characters."}</span>
                 </label>
@@ -123,7 +119,7 @@ export function ConsoleAppearanceFields({ draft }: { readonly draft: AppearanceD
                 </div>
                 <label className="appearance-field" htmlFor="console-monogram">Icon monogram <span>(optional)</span>
                   <input id="console-monogram" value={monogram} autoCapitalize="characters" autoComplete="off" spellCheck={false}
-                    onChange={(event) => update("monogram", event.target.value, normalizeMonogram)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
+                    onChange={(event) => update("monogram", event.target.value)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
                   <span id="console-monogram-help">Use up to two letters A–Z or digits 0–9.</span>
                 </label>
                 <p className="appearance-reinstall">Remove and reinstall the app to refresh its home-screen icon.</p>

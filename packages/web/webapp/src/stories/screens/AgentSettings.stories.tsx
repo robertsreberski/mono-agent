@@ -31,7 +31,7 @@ export const PhoneDirectProviders: Story = { args: { variant: "base", section: "
 export const AboutConsole: Story = { args: { variant: "base", section: "console-about", layout: "split" } };
 
 const openSwitcher = async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-  const trigger = canvasElement.querySelector<HTMLButtonElement>("button.settings-agent-switch-trigger");
+  const trigger = [...canvasElement.querySelectorAll<HTMLButtonElement>("button.settings-agent-switch-trigger")].find(button => button.getClientRects().length > 0);
   if (!trigger) throw new Error("Settings agent picker is not available");
   await userEvent.click(trigger);
 };
@@ -39,6 +39,7 @@ export const SwitcherClosed: Story = { args: { variant: "base", section: "provid
 export const SwitcherOpen: Story = { ...SwitcherClosed, play: openSwitcher };
 export const PhoneSwitcherClosed: Story = { args: { variant: "base", section: null, layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
 export const PhoneSwitcherOpen: Story = { ...PhoneSwitcherClosed, play: openSwitcher };
+export const PhoneLeafSwitcherOpen: Story = { ...PhoneSwitcherOpen, args: { ...PhoneSwitcherClosed.args, section: "providers" } };
 export const DarkSwitcherOpen: Story = { ...SwitcherOpen, globals: { scheme: "dark" } };
 export const SwitchedProviders: Story = { args: { variant: "base", section: "providers", layout: "split", switcher: "switched" } };
 export const VanishedSource: Story = { args: { variant: "base", section: "providers", layout: "split", switcher: "vanished" } };

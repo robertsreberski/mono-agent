@@ -8,7 +8,7 @@ import "../styles.css";
 
 const storeMock = vi.hoisted(() => ({
   selectedAgent: null as ReturnType<typeof agent> | null,
-  catalogByProvider: {},
+  catalogByProvider: {}, catalogBySource: {},
   ensureProviderCatalog: vi.fn(),
   setAgentPinned: vi.fn().mockResolvedValue(undefined),
   setAgentRunDefaults: vi.fn(),

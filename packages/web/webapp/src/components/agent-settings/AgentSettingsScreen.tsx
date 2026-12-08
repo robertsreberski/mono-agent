@@ -276,6 +276,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
       </div>
     </li>;
   };
+  const hasLeafPicker = mobile && registered?.scope === "Agent" && onSelectAgent !== undefined && (agent !== null || selectableAgents.length > 0);
   const backButton = (label: string) => <button type="button" className="project-back settings-back" aria-label={label} onClick={onBack}><Icon name="chevron-left" size={18} /></button>;
   const confirmRestart = (source: string): void => {
     if (source !== agent?.sourceId || !restart || restart.readState !== "ready") return;
@@ -304,10 +305,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
       <header className="settings-header">
         {mobile && backButton(directLeaf ? "Back from settings" : "Back to settings")}
         <div className="settings-title-block">
-          <span className="eyebrow">{registered?.scope === "Agent" ? `Agent${agent ? ` · ${agent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
+          <span className="eyebrow">{registered?.scope === "Agent" ? `Agent${!hasLeafPicker && agent ? ` · ${agent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
           <h1 ref={headerTitle} id={`${id}-title`} tabIndex={-1} className="settings-agent-name">{registered?.title ?? "Overview"}</h1>
         </div>
-        {registered?.scope === "Agent" && agent && <Status agent={agent} dot />}
+        {registered?.scope === "Agent" && !hasLeafPicker && agent && <Status agent={agent} dot />}
+        {hasLeafPicker &&
+          <div className="settings-agent-switch settings-leaf-switch">
+            <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />
+          </div>}
         {!mobile && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close settings" onClick={onClose}><Icon name="close" size={16} /></button></span>}
       </header>
       <main className="settings-content" ref={page}>

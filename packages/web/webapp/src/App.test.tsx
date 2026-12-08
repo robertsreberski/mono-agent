@@ -34,7 +34,7 @@ const storeMock = vi.hoisted(() => ({
   setAgentPinned: vi.fn(),
   setAgentRunDefaults: vi.fn(),
   clearAgentRunDefaults: vi.fn(),
-  catalogByProvider: {},
+  catalogByProvider: {}, catalogBySource: {},
   ensureProviderCatalog: vi.fn(),
   setShowArchived: vi.fn(),
   setShowOfflineAgents: vi.fn(),

@@ -1,3 +1,4 @@
+import { type ProviderCatalogState } from "./console-store";
 import { api, ApiError } from "./api";
 import { capabilityActions, capabilitySnapshot, credentialSnapshot } from "./test/capability-fixtures";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -32,7 +33,8 @@ const storeMock = vi.hoisted(() => ({
   setAgentPinned: vi.fn(),
   setAgentRunDefaults: vi.fn(),
   clearAgentRunDefaults: vi.fn(),
-  catalogByProvider: {},
+  catalogByProvider: {} as Record<string, ProviderCatalogState>,
+  catalogBySource: {} as Record<string, Record<string, ProviderCatalogState>>,
   ensureProviderCatalog: vi.fn(),
   setShowArchived: vi.fn(),
   setShowOfflineAgents: vi.fn(),
@@ -95,6 +97,9 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true } }) as never;
   storeMock.agents = [];
+  storeMock.catalogByProvider = {};
+  storeMock.catalogBySource = {};
+  storeMock.ensureProviderCatalog.mockReset();
   storeMock.openProjectId = null;
   storeMock.actionError = null;
   storeMock.setAgentPinned.mockReset();
@@ -826,8 +831,8 @@ it("uses the same qualified agent for analytics identity, refresh and confirmed 
   } finally { local.mockRestore(); history.mockRestore(); refresh.mockRestore(); clear.mockRestore(); }
 });
 
-it("does not retarget qualified Capabilities when discovery removes the source", async () => {
-  await page.viewport(1440, 900);
+it("keeps qualified phone Capabilities on a vanished source until the user picks a replacement", async () => {
+  await page.viewport(390, 844);
   const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true });
   const grove = agent("grove", { label: "Grove", supportsCapabilitySetup: true });
   storeMock.agents = [atlas, grove] as never;
@@ -844,10 +849,18 @@ it("does not retarget qualified Capabilities when discovery removes the source",
     expect(screen.getAllByText("The requested agent atlas is unavailable.").some(node => node.closest(".settings-page"))).toBe(true);
     expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
     expect(setup.mock.calls.map(([id]) => id)).not.toContain("grove");
-    fireEvent.click(screen.getByRole("button", { name: /Settings agent: Agent unavailable/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Grove, online" }));
+    const unavailablePicker = screen.getByRole("button", { name: "Settings agent: unavailable" });
+    expect(unavailablePicker.closest(".settings-header")).not.toBeNull();
+    const leaf = position();
+    unavailablePicker.focus();
+    await userEvent.keyboard("{Enter}");
+    const groveOption = await screen.findByRole("menuitemradio", { name: "Grove, online" });
+    await waitFor(() => expect(groveOption).toHaveFocus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByRole("group", { name: "Settings agent: Grove, online" })).toHaveFocus());
     await waitFor(() => expect(setup).toHaveBeenCalledWith("grove", expect.any(AbortSignal)));
     expect(screen.getByRole("heading", { name: "Capabilities" })).toBeVisible();
+    expect(position()).toBe(leaf);
   } finally { setup.mockRestore(); }
 });
 
@@ -892,16 +905,32 @@ it("stores the phone settings source without pushing or changing the Dashboard, 
   expect(await screen.findByText("Provider status needs a live connection")).toBeVisible();
   expect(screen.getByRole("heading", { name: "Providers" })).toBeVisible();
   window.history.back();
-  await screen.findByRole("button", { name: "Settings agent: Grove, offline" });
-  expect(position()).toBe(directory);
+  await waitFor(() => expect(position()).toBe(directory));
+  const nav = await screen.findByRole("navigation", { name: "Settings" });
+  expect(within(nav).getByRole("button", { name: "Settings agent: Grove, offline" })).toBeVisible();
   window.history.back();
+  await waitFor(() => expect(position()).toBe(directory - 1));
   await waitFor(() => expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull());
   expect(storeMock.selectedAgent).toBe(atlas);
   window.history.forward();
-  await screen.findByRole("button", { name: "Settings agent: Grove, offline" });
+  await waitFor(() => expect(position()).toBe(directory));
+  await screen.findByRole("navigation", { name: "Settings" });
   window.history.forward();
   await screen.findByRole("heading", { name: "Providers" });
-  expect(document.querySelector(".settings-page .eyebrow")?.textContent).toBe("Agent · Grove");
+  const leafPicker = screen.getByRole("button", { name: "Settings agent: Grove, offline" });
+  expect(leafPicker.closest(".settings-header")).not.toBeNull();
+  const leaf = position();
+  leafPicker.focus();
+  await userEvent.keyboard("{Enter}");
+  const atlasOption = await screen.findByRole("menuitemradio", { name: "Atlas, online" });
+  await userEvent.keyboard("a");
+  await waitFor(() => expect(atlasOption).toHaveFocus());
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Settings agent: Atlas, online" })).toHaveFocus());
+  expect(screen.getByRole("heading", { name: "Providers" })).toBeVisible();
+  expect(position()).toBe(leaf);
+  expect(window.history.state.monoAgentMobileNavigation.sourceId).toBe("atlas");
+  expect(storeMock.selectAgent).not.toHaveBeenCalled();
 });
 
 it("retains an Appearance edit across leaves but not across Settings visits", async () => {
@@ -1018,4 +1047,80 @@ it("clears credential fields on source change, keeps ambiguity on its source, an
     await waitFor(() => expect(restart).toHaveBeenCalledExactlyOnceWith("grove"));
     expect(save.mock.calls.map(([id]) => id)).toEqual(["atlas", "grove"]);
   } finally { setup.mockRestore(); actions.mockRestore(); credentials.mockRestore(); save.mockRestore(); restart.mockRestore(); }
+});
+
+
+it("uses only the Settings agent's catalog and retains its draft during the fetch", async () => {
+  await page.viewport(1440, 900);
+  const provider = { id: "localx", label: "Local X" };
+  const atlas = agent("atlas", { label: "Atlas", providers: [provider] });
+  const grove = agent("grove", { label: "Grove", providers: [provider] });
+  storeMock.agents = [atlas, grove] as never;
+  storeMock.selectedAgent = atlas as never;
+  const item = (id: string, name: string) => ({ id, name, provider: "localx", providerLabel: "Local X", supportsContext1M: true as const });
+  storeMock.catalogByProvider = { localx: { status: "loaded", models: [item("atlas-only", "Atlas catalog model")] } };
+  storeMock.catalogBySource = { atlas: storeMock.catalogByProvider, grove: { localx: { status: "loading", models: [] } } };
+  setSettingsDraft("grove", { model: "localx:grove-only", effort: "", context1M: true });
+  try {
+    const view = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    await chooseSettingsAgent("Grove, online");
+    fireEvent.click(screen.getByRole("button", { name: /New conversations/ }));
+    expect(storeMock.ensureProviderCatalog).toHaveBeenCalledWith("localx", "grove");
+    expect(storeMock.ensureProviderCatalog).not.toHaveBeenCalledWith("localx", "atlas");
+    fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+    await waitFor(() => expect(document.querySelector('[data-slot="model-selector-content"]')).not.toBeNull());
+    expect(screen.queryByText("Atlas catalog model")).toBeNull();
+    storeMock.catalogBySource = { ...storeMock.catalogBySource, grove: { localx: { status: "loaded", models: [item("grove-only", "Grove catalog model")] } } };
+    view.rerender(<App />);
+    const picker = within(document.querySelector<HTMLElement>('[data-slot="model-selector-content"]')!);
+    expect(await picker.findByText("Grove catalog model")).toBeVisible();
+    expect(picker.queryByText("Atlas catalog model")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.querySelector('[data-slot="model-selector-content"]')).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
+    expect(storeMock.setAgentRunDefaults).toHaveBeenCalledExactlyOnceWith("grove", "localx:grove-only", null, true);
+    expect(storeMock.selectedAgent).toBe(atlas);
+    expect(storeMock.selectAgent).not.toHaveBeenCalled();
+  } finally { discardSettingsDraft("grove"); }
+});
+
+it("refreshes the remounted source's credential card when its pending write settles", async () => {
+  await page.viewport(1440, 900);
+  const options = { supportsCapabilitySetup: true, supportsCapabilityActions: true, supportsCredentialSetup: true } as const;
+  const atlas = agent("atlas", { ...options, label: "Atlas", generation: "first" });
+  const grove = agent("grove", { ...options, label: "Grove", generation: "first" });
+  storeMock.agents = [atlas, grove] as never;
+  storeMock.selectedAgent = atlas as never;
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  const actions = vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  let committed = false;
+  const credentials = vi.spyOn(api, "credentials").mockImplementation(async sourceId => sourceId === "atlas" && committed ? {
+    ...credentialSnapshot,
+    cards: credentialSnapshot.cards.map(card => card.id === "telegram" ? { ...card, fields: [{ id: "bot", state: "set" }] } : card),
+  } : credentialSnapshot);
+  let finish!: () => void;
+  const save = vi.spyOn(api, "saveCredentials").mockImplementation((_source, input) => new Promise(resolve => {
+    finish = () => { committed = true; resolve({ outcome: "saved", card: input.card, process: input.process }); };
+  }));
+  const telegram = () => within(screen.getByRole("article", { name: "Telegram" }));
+  try {
+    render(<App />);
+    window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
+    const submit = await screen.findByRole("form", { name: "Save telegram credentials" });
+    fireEvent.change(within(submit).getByLabelText("Bot credential"), { target: { value: "fictional-atlas-credential" } });
+    fireEvent.click(within(submit).getByRole("button", { name: "Confirm Save credentials" }));
+    expect(save).toHaveBeenCalledTimes(1);
+    await chooseSettingsAgent("Grove, online");
+    expect(await screen.findByRole("form", { name: "Save telegram credentials" })).toBeVisible();
+    expect(telegram().getByText("Bot credential: not set")).toBeVisible();
+    await chooseSettingsAgent("Atlas, online");
+    expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(telegram().getByText("Bot credential: not set")).toBeVisible();
+    const readsBeforeCompletion = credentials.mock.calls.length;
+    finish();
+    expect(await telegram().findByText("Bot credential: set")).toBeVisible();
+    expect(telegram().getByText("Saved; applies on next start.")).toBeVisible();
+    expect(credentials.mock.calls.slice(readsBeforeCompletion).map(([id]) => id)).toEqual(["atlas"]);
+  } finally { setup.mockRestore(); actions.mockRestore(); credentials.mockRestore(); save.mockRestore(); }
 });

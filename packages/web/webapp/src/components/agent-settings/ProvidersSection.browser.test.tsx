@@ -6,7 +6,11 @@ import { discardSettingsDraft, setSettingsDraft } from "../../settings-drafts";
 import type { AgentSummary } from "../../types";
 import "../../styles.css";
 
-const store = vi.hoisted(() => ({ bootstrap: { console: { build: { version: "1.2.3", commit: "a".repeat(40) } } }, selectedAgent: null as AgentSummary | null, activeThreads: null, catalogByProvider: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
+declare module "@vitest/browser/context" {
+  interface BrowserCommands { tapAboutAgentRow(): Promise<void>; }
+}
+
+const store = vi.hoisted(() => ({ bootstrap: { console: { build: { version: "1.2.3", commit: "a".repeat(40) } } }, selectedAgent: null as AgentSummary | null, agents: [] as AgentSummary[], activeThreads: null, catalogByProvider: {}, catalogBySource: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
 const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn() }));
 vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mocks }));
@@ -15,6 +19,7 @@ import { AgentSettingsScreen } from "./AgentSettingsScreen";
 afterEach(async () => { await commands.emulateReducedMotion(null); });
 beforeEach(() => {
   vi.clearAllMocks();
+  store.agents = [];
   store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, supportsProviderUsage: true, supportsProviderUsageRefresh: true, supportsProviderAuthChecks: true });
   mocks.latestAgentRestart.mockResolvedValue(null);
   mocks.providerAuthStatus.mockResolvedValue({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: [
@@ -178,4 +183,21 @@ describe("settings provider density", () => {
     expect(mocks.providerAuthStatus).toHaveBeenCalledTimes(1);
   });
 
+});
+
+
+it.runIf(touch)("dismisses the picker on an outside tap without activating the underlying row", async () => {
+  await page.viewport(390, 844);
+  await commands.emulateReducedMotion("reduce");
+  store.agents = [store.selectedAgent!, agent("grove", { label: "Grove", status: "offline" })];
+  const navigate = vi.fn();
+  render(<div className="settings-region"><AgentSettingsScreen layout="stacked" section={null}
+    onClose={() => undefined} onNotice={() => undefined} onNavigate={navigate} onSelectAgent={() => undefined} /></div>);
+  await page.getByRole("button", { name: "Settings agent: Atlas, online" }).click();
+  await screen.findByRole("menu");
+  await commands.tapAboutAgentRow();
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(navigate).not.toHaveBeenCalled();
+  await commands.tapAboutAgentRow();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith("agent-about");
 });

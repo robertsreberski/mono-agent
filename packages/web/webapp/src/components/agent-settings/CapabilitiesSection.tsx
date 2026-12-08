@@ -93,7 +93,7 @@ const credentialCardsFor: Readonly<Record<string, readonly WebCredentialSaveRequ
   "channel:a2a": ["a2a"], memory: ["embeddings"], tools: ["parallel-search", "parallel-fetch", "ollama-search"],
 };
 
-type CredentialEntry = { identity: string; notice: CredentialNotice | null };
+type CredentialEntry = { identity: string; notice: CredentialNotice | null; saveRevision: number };
 const noSaves: Record<string, CapabilitySavedState> = {};
 const noCredentials: Record<string, CredentialEntry> = {};
 
@@ -128,9 +128,14 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     // Preserve ambiguity, not a previous generation’s presence observation.
     return stored?.notice?.outcome === "unknown" ? { outcome: "unknown" as const, ...(stored.notice.inFlight ? { inFlight: true as const } : {}) } : null;
   };
-  const retainCredentialNotice = (card: string, value: CredentialNotice | null) => session.setCredentialsBySource(prior =>
-    new Map(prior).set(agent.sourceId, { ...prior.get(agent.sourceId), [card]: { identity,
-      notice: value && currentIdentity.current !== identity && !["refused", "too-long"].includes(value.outcome) ? { outcome: "unknown" } : value } }));
+  const retainCredentialNotice = (card: string, value: CredentialNotice | null, settled = false) => session.setCredentialsBySource(prior => {
+    const source = prior.get(agent.sourceId);
+    // The card that started a write may be gone. A replacement for this same
+    // source/card must invalidate its possibly pre-write status on settlement.
+    const saveRevision = (source?.[card]?.saveRevision ?? 0) + (settled ? 1 : 0);
+    return new Map(prior).set(agent.sourceId, { ...source, [card]: { identity, saveRevision,
+      notice: value && currentIdentity.current !== identity && !["refused", "too-long"].includes(value.outcome) ? { outcome: "unknown" } : value } });
+  });
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -211,7 +216,7 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
         : action?.reason === "already-configured" || (action?.available && saved[action.id] && !saved[action.id]?.uncertain) ? "Check saved settings and activation below; saving does not restart the agent."
         : action?.available ? "Review and Save below, or use manual setup. Saving does not activate the feature." : undefined;
       const credentialCards = credentialCardsFor[card.id] ?? [];
-      return <CapabilityCard key={`${agent.sourceId}:${card.id}`} card={card} actionNext={actionNext}>{action && actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />}{agent.supportsCredentialSetup === true && credentialCards.map((credentialCard) => <CredentialControls key={credentialCard} agent={agent} card={credentialCard} restart={restart} notice={credentialNotice(credentialCard)} setNotice={(value) => retainCredentialNotice(credentialCard, value)} />)}</CapabilityCard>;
+      return <CapabilityCard key={`${agent.sourceId}:${card.id}`} card={card} actionNext={actionNext}>{action && actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />}{agent.supportsCredentialSetup === true && credentialCards.map((credentialCard) => <CredentialControls key={credentialCard} agent={agent} card={credentialCard} restart={restart} notice={credentialNotice(credentialCard)} saveRevision={credentialNotices[credentialCard]?.saveRevision ?? 0} setNotice={(value, settled) => retainCredentialNotice(credentialCard, value, settled)} />)}</CapabilityCard>;
     })}</div>
     {snapshot.hostPreflight && <details><summary>Host preflight (optional)</summary><ul>{snapshot.hostPreflight.checks.map((check) => <li key={check.id}>{check.id}: {check.status}</li>)}</ul></details>}
   </>;

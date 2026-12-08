@@ -9,7 +9,7 @@ import { discardSettingsDraft } from "./settings-drafts";
 import type { AgentSummary } from "./types";
 import "./styles.css";
 
-const store = vi.hoisted(() => ({ selectedAgent: null as AgentSummary | null, catalogByProvider: {}, ensureProviderCatalog: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
+const store = vi.hoisted(() => ({ selectedAgent: null as AgentSummary | null, catalogByProvider: {}, catalogBySource: {}, ensureProviderCatalog: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
 vi.mock("./console-store", () => ({ useConsoleStore: () => store }));
 const ref = "openai-codex:gpt-6.1-sol";
 const shots = import.meta.env.VITE_CONTEXT_1M_SHOTS as string | undefined;

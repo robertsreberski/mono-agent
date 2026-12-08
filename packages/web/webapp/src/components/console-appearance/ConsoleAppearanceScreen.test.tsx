@@ -54,3 +54,20 @@ it("merges unedited and reverted draft fields with incoming appearance and sends
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Appearance saved."));
   expect(save).toHaveBeenCalledWith({ theme: "terracotta" });
 });
+
+
+it("rebases an intentional edit to the old value after a live saved update", async () => {
+  save.mockReset().mockResolvedValue(undefined);
+  identity.mockReturnValue(consoleIdentity());
+  const element = <ConsoleAppearanceScreen layout="stacked" onClose={() => undefined} />;
+  const { rerender } = render(element);
+  const name = screen.getByLabelText(/^Console name/u);
+  fireEvent.change(name, { target: { value: "Fern" } });
+  identity.mockReturnValue(consoleIdentity("evergreen", "Orchard"));
+  rerender(<ConsoleAppearanceScreen {...element.props} />);
+  expect(name).toHaveValue("Fern");
+  fireEvent.change(name, { target: { value: "Garden" } });
+  expect(name).toHaveValue("Garden");
+  fireEvent.click(screen.getByRole("button", { name: "Save appearance" }));
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith({ name: "Garden" }));
+});

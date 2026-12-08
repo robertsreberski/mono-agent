@@ -26,6 +26,7 @@ const select = (variant: Variant, onPinFailure: () => void) => {
     runSettings: { config: { model: "atlas/standard", effort: "medium" }, override: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low" } : null, effective: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low", modelSource: "override", effortSource: "override" } : { model: "atlas/standard", effort: "medium", modelSource: "config", effortSource: "config" } },
     ...(variant === "loading" ? { models: ["atlas/pending"], defaultModel: "atlas/pending", modelOptions: {}, runSettings: { config: { model: "atlas/pending" }, override: null, effective: { model: "atlas/pending", modelSource: "config", effortSource: "config" } } } : {}),
   }, selectedAgentId: sourceId, activeThreads: { ...storyStore.activeThreads, runningCounts: { [sourceId]: variant === "confirm-no-running" ? 0 : 1 } } });
+  Object.assign(storyStore, { catalogBySource: { [sourceId]: storyStore.catalogByProvider } });
   if (["unsaved", "saving", "save-error"].includes(variant)) setSettingsDraft(sourceId, { model: "grove/fast", effort: "low" });
   if (variant === "draft-use") setSettingsDraft(sourceId, { model: "", effort: "" });
 };
@@ -41,7 +42,7 @@ export function Preview({ variant, section, layout, directLeaf = false, switcher
   if (switcher) Object.assign(storyStore, { agents: [storyStore.selectedAgent, grove, agent("morgan", { label: "Morgan" })] });
   const sourceId = picked ?? (switcher === "switched" ? grove.sourceId : switcher === "vanished" ? "fern-former-source" : undefined);
   if (variant === "no-agent") Object.assign(storyStore, { selectedAgent: null, selectedAgentId: null, visibleAgents: [], agents: [] });
-  useEffect(() => () => { discardSettingsDraft(`atlas-story-settings-${variant}`); Object.assign(storyStore, { selectedAgent: atlas, selectedAgentId: atlas.sourceId, setAgentRunDefaults: defaultSave, setAgentPinned: defaultPin, catalogByProvider: {}, bootstrap: originalBootstrap, visibleAgents: originalAgents, agents: originalAgents }); }, [variant]);
+  useEffect(() => () => { discardSettingsDraft(`atlas-story-settings-${variant}`); Object.assign(storyStore, { selectedAgent: atlas, selectedAgentId: atlas.sourceId, setAgentRunDefaults: defaultSave, setAgentPinned: defaultPin, catalogByProvider: {}, catalogBySource: {}, bootstrap: originalBootstrap, visibleAgents: originalAgents, agents: originalAgents }); }, [variant]);
   return <div className="app-shell is-settings-open"><div className="dashboard-panel" aria-hidden={layout === "stacked" || undefined} inert={layout === "stacked"}><Dashboard settingsOpen highlightSelected={false} /></div><div className="chat-region" aria-hidden="true" inert /><div className="settings-region"><AgentSettingsScreen {...(sourceId === undefined ? {} : { sourceId })} {...(switcher ? { onSelectAgent: setPicked } : {})} directLeaf={directLeaf && leaf !== null} section={leaf} onNavigate={next => setNavigation({ initial: section, leaf: next })} onBack={() => setNavigation({ initial: section, leaf: null })} layout={layout} onClose={() => undefined} onNotice={() => undefined} /></div>{pinError && <div className="toast" role="alert">Example pin unavailable</div>}</div>;
 }
 export async function waitForEnabledButton(root: HTMLElement, label: string): Promise<HTMLButtonElement> {

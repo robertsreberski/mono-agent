@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentSummary } from "../../types";
-import { useConsoleStore } from "../../console-store";
+import { useConsoleStore, type ProviderCatalogState } from "../../console-store";
 import { beginSettingsSave, clearSettingsDraftIfEqual, discardSettingsDraft, hasSettingsDraft, setSettingsDraft, useSettingsDraft, useSettingsSaving } from "../../settings-drafts";
 import { ModelSelector } from "../assistant-ui/ModelSelector";
-import { buildSelectorModels, effectiveModelForAgent, effortLevelsForAgentModel, findCatalogModel, providerOfModel } from "../model-catalog";
+import { buildSelectorModels, effectiveModelForAgent, effortLevelsForAgentModel, findCatalogModel, initialCatalogProviders, providerOfModel } from "../model-catalog";
 import { settingsEffortName, settingsModelName } from "./settings-labels";
+
+const emptyCatalog: Readonly<Record<string, ProviderCatalogState>> = {};
 
 export function NewConversationsSection({ agent, onNotice, onSaveError }: { readonly agent: AgentSummary; readonly onNotice: (message: string) => void; readonly onSaveError?: (message: string) => void }) {
   const store = useConsoleStore();
@@ -26,26 +28,34 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
     mounted.current = true;
     return () => { mounted.current = false; pendingCleanupRef.current?.(); };
   }, []);
-  const catalogModels = useMemo(() => Object.fromEntries(Object.entries(store.catalogByProvider).map(([provider, state]) => [provider, state.models])), [store.catalogByProvider]);
+  const { ensureProviderCatalog } = store;
+  const catalog = store.catalogBySource[agent.sourceId] ?? emptyCatalog;
+  const catalogModels = useMemo(() => Object.fromEntries(Object.entries(catalog).map(([provider, state]) => [provider, state.models])), [catalog]);
   const models = useMemo(() => buildSelectorModels({ agent, modelOptions: agent.models ?? [], defaultEffort: agent.runSettings.config.effort ?? agent.defaultEffort ?? "", catalogByProvider: catalogModels, selectedModel: model }), [agent, catalogModels, model]);
   const selectedRow = models.find((row) => row.id === model);
   const eligible = selectedRow?.supportsContext1M === true;
-  const context1M = eligible ? storedContext1M : null;
+  const effective = effectiveModelForAgent(agent, model) ?? "";
+  const metadataProviders = useMemo(() => initialCatalogProviders(agent, effective, agent.models ?? []), [agent, effective]);
+  const supportsKnown = eligible || agent.modelOptions?.[effective] !== undefined ||
+    (metadataProviders.length > 0 && metadataProviders.every(provider => catalog[provider]?.status === "loaded"));
+  // A generation refresh (or cold cache) is not evidence that a draft lost 1M support.
+  const context1M = eligible || !supportsKnown ? storedContext1M : null;
   useEffect(() => {
-    if (draft !== null && !eligible && draft.context1M != null) {
+    if (draft !== null && supportsKnown && !eligible && draft.context1M != null) {
       setSettingsDraft(agent.sourceId, { ...draft, context1M: null });
     }
-  }, [agent.sourceId, draft, eligible]);
-  const providerStatus = useMemo(() => Object.fromEntries(Object.entries(store.catalogByProvider).map(([provider, state]) => [provider, state.status])), [store.catalogByProvider]);
+  }, [agent.sourceId, draft, eligible, supportsKnown]);
+  const providerStatus = useMemo(() => Object.fromEntries(Object.entries(catalog).map(([provider, state]) => [provider, state.status])), [catalog]);
   const startModel = settingsModelName(agent, model || agent.runSettings.config.model || agent.defaultModel, catalogModels);
   const startEffort = settingsEffortName(effort || agent.runSettings.config.effort || agent.defaultEffort);
+  const requestedProviders = useMemo(() => new Set([
+    ...(agent.models ?? []).map(providerOfModel), ...(agent.providers ?? []).map(provider => provider.id), ...metadataProviders,
+  ]), [agent.models, agent.providers, metadataProviders]);
   useEffect(() => {
-    const providers = new Set((agent.models ?? []).map(providerOfModel));
-    for (const provider of agent.providers ?? []) providers.add(provider.id);
-    for (const provider of providers) void store.ensureProviderCatalog(provider);
-  }, [agent.sourceId]);
+    for (const provider of requestedProviders) void ensureProviderCatalog(provider, agent.sourceId);
+  }, [agent.sourceId, agent.generation, ensureProviderCatalog, requestedProviders]);
   useEffect(() => { clearSettingsDraftIfEqual(agent.sourceId, saved); }, [agent.sourceId, saved.model, saved.effort, saved.context1M]);
-  const update = (nextModel: string, nextEffort: string, nextContext1M: boolean | null | undefined = context1M) => { setError(null); setSettingsDraft(agent.sourceId, { model: nextModel, effort: nextEffort, context1M: models.find((row) => row.id === nextModel)?.supportsContext1M === true ? nextContext1M ?? null : null }); };
+  const update = (nextModel: string, nextEffort: string, nextContext1M: boolean | null | undefined = context1M) => { setError(null); setSettingsDraft(agent.sourceId, { model: nextModel, effort: nextEffort, context1M: nextContext1M ?? null }); };
   const chooseModel = (next: string) => {
     const effective = effectiveModelForAgent(agent, next) ?? "";
     const allowed = effortLevelsForAgentModel(agent, effective, findCatalogModel(catalogModels, effective));
@@ -105,7 +115,7 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
   return <>
     <div className="settings-field" ref={pickerFieldRef}>
       <div className="dashboard-section-label">START WITH <span className={`settings-chip${dirty ? " is-warning" : ""}`}>{saving ? "Saving…" : dirty ? "Unsaved" : agent.runSettings.override ? "Custom override" : "Agent config"}</span></div>
-      <ModelSelector models={models} agentProviders={agent.providers} value={model} effort={effort} onValueChange={chooseModel} onEffortChange={(next) => update(model, next)} context1M={context1M} onContext1MChange={(next) => update(model, effort, next)} disabled={saving || agent.status === "offline"} agentDefaultId={agent.defaultModel} providerStatus={providerStatus} onProviderRequest={(provider) => { void store.ensureProviderCatalog(provider); }} conciseValue />
+      <ModelSelector models={models} agentProviders={agent.providers} value={model} effort={effort} onValueChange={chooseModel} onEffortChange={(next) => update(model, next)} context1M={context1M} onContext1MChange={(next) => update(model, effort, next)} disabled={saving || agent.status === "offline"} agentDefaultId={agent.defaultModel} providerStatus={providerStatus} onProviderRequest={(provider) => { void ensureProviderCatalog(provider, agent.sourceId); }} conciseValue />
       {agent.status === "offline" && <p className="settings-field-note is-warning">Reconnect {agent.label} to pick a model. Using the agent config works offline.</p>}
     </div>
     <div className="settings-group">

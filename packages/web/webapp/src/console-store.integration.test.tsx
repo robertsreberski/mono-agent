@@ -2867,6 +2867,37 @@ describe("ConsoleStoreProvider integration", () => {
       expect(api.agentModels).toHaveBeenCalledTimes(2);
     });
 
+    it("scopes an explicit catalog read to a non-selected source and ignores its retired generation", async () => {
+      const alpha = withProvider("gen-1");
+      const beta = { ...alpha, sourceId: "beta", label: "Beta" };
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([alpha, beta], []));
+      vi.mocked(api.threads).mockResolvedValue({ threads: [] });
+      const store = await renderStore();
+      await act(async () => { await store.current.ensureProviderCatalog("localx"); });
+      expect(api.agentModels).toHaveBeenLastCalledWith("alpha", "localx", undefined);
+
+      let release!: () => void;
+      vi.mocked(api.agentModels).mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve({ models: [{ id: "retired", name: "Retired", provider: "localx", providerLabel: "Local X" }], nextCursor: "stale", truncated: false });
+      }));
+      let oldRead!: Promise<void>;
+      act(() => { oldRead = store.current.ensureProviderCatalog("localx", "beta"); });
+      expect(store.current.catalogBySource.beta?.localx?.status).toBe("loading");
+      expect(store.current.catalogByProvider.localx?.models.map(model => model.id)).toEqual(["one"]);
+
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([alpha, { ...beta, generation: "gen-2" }], []));
+      act(() => FakeEventSource.latest?.emit("agents.changed", { id: "event-1", version: 1, type: "agents.changed", at: "2030-01-02T09:00:00.000Z" }));
+      await waitFor(() => expect(store.current.agents.find(item => item.sourceId === "beta")?.generation).toBe("gen-2"));
+      expect(store.current.catalogBySource.beta).toBeUndefined();
+      vi.mocked(api.agentModels).mockResolvedValueOnce({ models: [{ id: "beta-only", name: "Beta only", provider: "localx", providerLabel: "Local X" }], truncated: false });
+      await act(async () => { await store.current.ensureProviderCatalog("localx", "beta"); });
+      await act(async () => { release(); await oldRead; });
+      expect(store.current.catalogBySource.beta?.localx?.models.map(model => model.id)).toEqual(["beta-only"]);
+      expect(store.current.catalogByProvider.localx?.models.map(model => model.id)).toEqual(["one"]);
+      expect(store.current.selectedAgent?.sourceId).toBe("alpha");
+      expect(vi.mocked(api.agentModels).mock.calls).toEqual([["alpha", "localx", undefined], ["beta", "localx", undefined], ["beta", "localx", undefined]]);
+    });
+
     it("revalidates a provider once its page is older than the catalog lifetime", async () => {
       // Nothing pushes a catalog change, and a live process can gain or lose
       // models without ever restarting -- so generation alone cannot see it.
