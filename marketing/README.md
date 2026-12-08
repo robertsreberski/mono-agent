@@ -101,8 +101,7 @@ generation.
 
 The former workspace infographic (`AgentOverview`) and its
 `screenshots -- --overview-assets` mode were retired with the previous homepage.
-The root README's `docs/assets/mono-agent-workspace*.png` images remain as
-committed files and can no longer be regenerated from this app.
+The root README uses the desktop console captures from `public/art/`.
 
 ## Local development
 
