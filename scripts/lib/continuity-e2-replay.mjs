@@ -15,6 +15,7 @@ import { diagnosticRecord } from "./continuity-e2-diagnostics.mjs";
 import { webGroups } from "./continuity-recorded-reconcile.mjs";
 import { callKey, digest, validateSource, attachmentReferences } from "./continuity-recorded-schema.mjs";
 import { startRecordedTools, RECORDED_SERVER_NAME } from "./continuity-recorded-tools.mjs";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
 import { openHarness, productionModules } from "./continuity-runner.mjs";
 import { createE2Models, estimatedReply, loadE2Estimators, shippingSoul, sizeContext } from "./continuity-e2-models.mjs";
 import { SOL, parts, protocolDigest, validateProtocol, e2ReplayArm, e2ProbeRequestCount, e2ContinuityPackMessage } from "./continuity-e2-protocol.mjs";
@@ -306,7 +307,7 @@ export async function runE2Sizing({ source, protocol, output, summary = "faux-sh
       const open = async () => {
         opened = await openHarness({ modules, work, authPath: real ? paidAdapter.credentialPath() : join(base, "absent-auth.json"), model: branch.models[0].model, effort: branch.models[0].effort,
           clock: { value: new Date("2042-03-01T09:00:00Z") }, tools: false, e2: paidAdapter,
-          configPatch: { runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true }, session: { continuity: { enabled: !baseline, ledgerEnabled: false, upkeep: { enabled: false } } } },
+          configPatch: { runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true, maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS }, session: { continuity: { enabled: !baseline, ledgerEnabled: false, upkeep: { enabled: false } } } },
             tools: { ...historyConfig(historySurface), allowedTools: probeMode && !baseline ? [historyTool] : [] }, providers: { piNative: { transport: "sse", piMaxRetries: 0 } } },
           onHistoryWarning: () => fail("E2_HISTORY_DEGRADED"),
           hostOptions: { runtimeOptionsForRequest: () => ({ runtimeOptions: { model: modules.host.parseMonoRuntimeModelReference(binding.model), effort: binding.effort } }) },

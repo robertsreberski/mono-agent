@@ -18,6 +18,7 @@ import { readRecordedSource } from "../lib/continuity-recorded-import.mjs";
 import { createRecordedQueue } from "../lib/continuity-recorded-tools.mjs";
 import { snapshots, CONVERSATION, AT, tool, assistant, result } from "./fixtures/continuity-recorded/snapshots.mjs";
 import { installProcessGuard } from "./fixtures/continuity-recorded/process-guard.mjs";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "../lib/continuity-arms.mjs";
 import { LUNA, SOL, validateProtocol, historicalContext } from "../lib/continuity-e2-protocol.mjs";
 import { createE2Models, loadE2Estimators, shippingSoul, sizeContext, assertEffectiveSoul } from "../lib/continuity-e2-models.mjs";
 import { excludedDispatch, freezeCheckpoint, restoreCheckpoint, treeReceipt, runE2Sizing, PLACEHOLDER, recordedTurns, e2ProbeMeasurement } from "../lib/continuity-e2-replay.mjs";
@@ -111,7 +112,10 @@ async function trace({ padding = false, steer = false, retry = false } = {}) {
 it("loads the actual shipping estimator without a copy or fallback", async () => {
   const e = await loadE2Estimators();
   expect(e.estimateFixedOverheadTokens({ systemPrompt: "1234", tools: [], messages: [] })).toEqual({ systemPromptTokens: 1, toolSchemaTokens: 0, userMessageTokens: 0, fixedOverheadTokens: 1 });
-  expect(e.resolveAgentCompactionPolicy({}, { contextWindow: 400_000 })).toMatchObject({ enabled: true, triggerTokens: 200_000, maxInputTokens: 200_000 });
+  const { resolveAgentCompactionPolicy } = await import(new URL("../../packages/turn/dist/agent/compaction.js", import.meta.url).href);
+  expect(e.resolveAgentCompactionPolicy).toBe(resolveAgentCompactionPolicy);
+  const policy = e.resolveAgentCompactionPolicy({}, { contextWindow: 400_000 });
+  expect(policy).toMatchObject({ enabled: true, triggerTokens: policy.windowTriggerTokens, triggerSource: "ratio" });
   const size = sizeContext({ systemPrompt: "1234", messages: [{ role: "user", content: "Fictional" }] }, e);
   expect(size.maximum).toBe(Math.max(size.engineFullRequest, size.serializedBytesOver3));
 });
@@ -249,7 +253,7 @@ it("prints fixed usage/refusal codes and never echoes private arguments", async 
   expect(() => parseE2Args(["size", "--source", "a", "--protocol", "p", "--output", "b", "--summary", "real"])).toThrow("E2_ARGUMENTS_INVALID");
 });
 
-it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "unified"]])("replays configured shipping compaction with %s/%s, registered boundaries and two uncontaminated snapshot probes", async (summary, historySurface) => {
+it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "unified"]])("replays the benchmark compaction setting with %s/%s, registered boundaries and two uncontaminated snapshot probes", async (summary, historySurface) => {
   const { source, protocol, dir } = await trace({ padding: true, steer: true });
   protocol.probeLookupRounds = summary === "faux-max" ? 3 : 1;
   for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]) vi.stubEnv(key, dir);
@@ -286,7 +290,7 @@ it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "uni
   expect(report.branches).toHaveLength(2);
   for (const branch of report.branches) {
     expect(branch.compactions.length).toBeGreaterThan(0); expect(branch.summaryRequests.length).toBeGreaterThan(0);
-    expect(branch.compactions.every(c => c.trigger === "proactive" && c.policy.triggerTokens === 200_000)).toBe(true);
+    expect(branch.compactions.every(c => c.trigger === "proactive" && c.policy.triggerTokens === LEGACY_BENCHMARK_MAX_INPUT_TOKENS)).toBe(true);
     expect(branch.attachments).toEqual({ labelled: 2, images: 1, imageTokensRepresented: false });
     expect(branch.excludedOutsideWebTurns).toBe(1); expect(branch.placeholderCalls).toBe(1); expect(branch.steerCount).toBe(2);
     expect(branch.transport.observed).toBeGreaterThan(0);
@@ -475,6 +479,7 @@ it("writes scoring artifacts privately and refuses outputs in the checkout", asy
 });
 const E2_IMPORT_SHAPES = {
   "scripts/lib/continuity-e2-ab.mjs": {
+    "./continuity-arms.mjs": "{ LEGACY_BENCHMARK_MAX_INPUT_TOKENS }",
     "./continuity-dataset.mjs": "{ digest as canonicalDigest }",
     // Relocation rewrites the restored copy's sidecar path pointers and scans every SQLite table read-only.
     "node:sqlite": "{ DatabaseSync }",
@@ -485,10 +490,12 @@ const E2_IMPORT_SHAPES = {
     "./continuity-e2-probe-receipts.mjs": "{ E2_PROBE_RECEIPT_LIMITS }",
   },
   "scripts/lib/continuity-e2-summary-plan.mjs": {
+    "./continuity-arms.mjs": "{ LEGACY_BENCHMARK_MAX_INPUT_TOKENS }",
     "./continuity-dataset.mjs": "{ digest }",
     "./continuity-e2-summary-receipts.mjs": "{ verifyE2SummaryResult, e2SummaryResultPath }",
   },
   "scripts/lib/continuity-e2-protected.mjs": {
+    "./continuity-arms.mjs": "{ LEGACY_BENCHMARK_MAX_INPUT_TOKENS }",
     "./continuity-e2-summary-plan.mjs": "{ E2_PROTECTED_POLICY }",
   },
   "scripts/lib/continuity-e2-sizing-process.mjs": {
@@ -518,6 +525,7 @@ const E2_IMPORT_SHAPES = {
     "./continuity-e2-controller-policy.mjs": "{ e2CacheAssignment }"
   },
   "scripts/lib/continuity-e2-replay.mjs": {
+    "./continuity-arms.mjs": "{ LEGACY_BENCHMARK_MAX_INPUT_TOKENS }",
     "./continuity-e2-sizing-identity.mjs": "{ e2SizingIdentity, assertE2SizingIdentity }",
     "./continuity-e2-probe-receipts.mjs": "{ createE2ProbeReceipts }"
   },
@@ -569,10 +577,10 @@ const E2_IMPORT_SHAPES = {
   "scripts/lib/continuity-e2-proofs.mjs": {
     "node:child_process": "{ spawn }",
     "./continuity-lookup.mjs": "{ lookupWitness, resolveSource, historyBody }",
-    "./continuity-arms.mjs": "{ E2_PROOF_PRESSURE_ARMS }"
+    "./continuity-arms.mjs": "{ E2_PROOF_PRESSURE_ARMS, LEGACY_BENCHMARK_MAX_INPUT_TOKENS }"
   },
   "scripts/lib/continuity-e2-checks.mjs": {
-    "./continuity-arms.mjs": "{ DEFAULT_MAX_INPUT_TOKENS }"
+    "./continuity-arms.mjs": "{ LEGACY_BENCHMARK_MAX_INPUT_TOKENS }"
   },
   "scripts/lib/continuity-e2-tools.mjs": {
     "node:http": "{ createServer }",
@@ -595,7 +603,7 @@ const E2_PROTECTED_IMPORTS = {
     "../../packages/turn/node_modules/@earendil-works/pi-ai/dist/index.js": ["{fauxProvider,createModels,fauxAssistantMessage}"],
     "../../packages/turn/dist/execution/pi/compaction/compaction-driver.js": ["{tryCompact}"],
     "../../packages/turn/dist/engine/retained-summary.js": ["{resolveRetainedSummaryAdmission}"],
-    "./continuity-e2-models.mjs": ["{shippingSoul}"],
+    "./continuity-e2-models.mjs": ["{loadE2Estimators,shippingSoul}"],
   },
   "scripts/lib/continuity-e2-journals.mjs": {
     'new URL("../../packages/turn/dist/engine/journal-schema.js", import.meta.url).href': ["{JournalValidator,validateJournalHeader}"],
@@ -844,7 +852,6 @@ function assertE2Capabilities(path, source) {
         expect(clause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text)).toEqual(["env"]);
       }
       if (spec === "./continuity-lookup.mjs") expect(node.importClause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text).sort()).toEqual(["historyBody", "lookupWitness", "resolveSource"]);
-      if (spec === "./continuity-arms.mjs") expect(node.importClause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text).sort()).toEqual(path === "scripts/lib/continuity-e2-checks.mjs" ? ["DEFAULT_MAX_INPUT_TOKENS"] : ["E2_PROOF_PRESSURE_ARMS"]);
       if (spec === "./continuity-runner.mjs") expect(node.importClause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text).sort()).toEqual(["openHarness", "productionModules"]);
     }
     if (ts.isCallExpression(node)) {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Raise the default `runtime.compaction.maxInputTokens` ceiling to 400,000
+  tokens. Explicit overrides and `0` (off) are unchanged.
+
 ## 0.29.0 — Resilient history, Pi 1.8.0 and console polish (2026-12-08)
 
 - Keep cold-turn continuity evidence, retained summaries, and startup accounting

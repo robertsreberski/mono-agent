@@ -15,6 +15,7 @@ import { createE2Models, estimatedReply, loadE2Estimators, shippingSoul } from "
 import { requireE2PaidRole } from "./continuity-e2-roles.mjs";
 import { validateE2Sizing, estimateE2Reservations } from "./continuity-e2-estimate.mjs";
 import { E2_RETRY_POLICY } from "./continuity-e2-retry.mjs";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
 import { E2_PHASE_DOMAIN, E2_INPUT_LIMITS } from "./continuity-e2-policy.mjs";
 export { E2_AB_REPLAY_ARM, E2_AB_ARMS, e2AbSlotArm } from "./continuity-e2-history.mjs";
 export const E2_AB_BINDING_SCHEMA = "continuity-e2-history-ab-v1";
@@ -544,7 +545,7 @@ export async function runE2HistoryAb({ source, protocol, historyAb, frozen, arm,
   const open = async () => {
     opened = await openHarness({ modules, work, authPath: real ? paidAdapter.credentialPath() : join(output, "absent-auth.json"), model: point.model.model, effort: point.model.effort,
       clock: { value: new Date("2042-03-01T09:00:00Z") }, tools: false, e2: paidAdapter, ...(contract.descriptionVariant ? { historyDescriptionVariant: contract.descriptionVariant } : {}),
-      configPatch: { runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true }, session: { continuity: { enabled: true, ledgerEnabled: false, upkeep: { enabled: false } } } },
+      configPatch: { runtime: { retry: { primaryAttempts: 1 }, fallbacks: [], compaction: { enabled: true, maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS }, session: { continuity: { enabled: true, ledgerEnabled: false, upkeep: { enabled: false } } } },
         tools: { ...historyConfig(surface), allowedTools: [toolName] }, providers: { piNative: { transport: "sse", piMaxRetries: 0 } } },
       onHistoryWarning: message => health.warn(message),
       hostOptions: { runtimeOptionsForRequest: () => ({ runtimeOptions: { model: modules.host.parseMonoRuntimeModelReference(point.model.model), effort: point.model.effort } }) },

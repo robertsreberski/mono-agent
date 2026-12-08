@@ -5,6 +5,7 @@ import { mkdtemp, readFile, readdir, realpath, rm, writeFile, mkdir, symlink } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "../lib/continuity-arms.mjs";
 import { ARMS, AVAILABLE_ARM_IDS, BASELINE_ARM, CONTINUITY_OFF, CONTINUITY_ON, CONTINUITY_PACK_ON, DEFAULT_ARMS, NOT_AVAILABLE, ORIGINAL_ARM_IDS, SMALL_PROACTIVE_COMPACTION, armById, checkpointKey, mergePatch, pressureMetrics, verifyBoundary, verifyPressure, verifyStore } from "../lib/continuity-arms.mjs";
 import { classifyHistoryResult, boundedOfferHistory, preparationDisposition, preparationInputReserve, preparationIntegrity, preparationUsage, sumPreparationUsage, liveResponseUsage, verifyLedgerTreatment } from "../lib/continuity-runner.mjs";
 import { digest, estimateCost, inventory, loadTraces, makePlan, parseSeeds, sourceOnly, validateTrace } from "../lib/continuity-dataset.mjs";
@@ -170,7 +171,7 @@ describe("continuity arms and plan", () => {
     expect(BASELINE_ARM).toBe("native");
     expect(DEFAULT_ARMS.original).toEqual(ORIGINAL_ARM_IDS);
     expect(armById("native").probeConfig).toEqual({ runtime: { compaction: { maxInputTokens: 0 } } });
-    expect(armById("ceiling").probeConfig).toEqual({});
+    expect(armById("ceiling").probeConfig).toEqual({ runtime: { compaction: { maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } } });
     expect(armById("compaction-1").probeConfig).toEqual({ runtime: { compaction: SMALL_PROACTIVE_COMPACTION } });
     expect(armById("compaction-2").midCheckpoint.kind).toBe("manual-compaction");
     expect(armById("restart-switch-compact")).toMatchObject({ restart: true, replayBinding: "alternate", expect: { probeBoundary: "model_change", probeCompactions: 1 } });

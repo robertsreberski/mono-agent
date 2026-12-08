@@ -89,10 +89,10 @@ describe("native Pi 1M context", () => {
 
   it("uses the same proactive and checkpoint threshold at 1M", () => {
     const runtime = resolvePiRuntimeModel(resolved, { context1MModels: { [reference]: true } });
-    // Default: the absolute 200k ceiling binds; the window stays 1M.
+    // Default: the absolute 400k ceiling binds; the window stays 1M.
     const policy = resolveLiveCompactionPolicy({ harness: { getModel: () => runtime.model }, runtime, resolved });
     expect(policy.contextWindow).toBe(CONTEXT_1M_TOKENS);
-    expect(policy.triggerTokens).toBe(200_000);
+    expect(policy.triggerTokens).toBe(400_000);
     expect(policy.triggerSource).toBe("max_input_tokens");
     // Opt-out restores the window-derived 0.90 trigger.
     const optOut = resolveLiveCompactionPolicy({ harness: { getModel: () => runtime.model }, runtime, resolved, compaction: { maxInputTokens: 0 } });

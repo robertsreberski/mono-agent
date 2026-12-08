@@ -1,12 +1,13 @@
 // Controller-only native request derivation. No submitted payload is an input.
 import { readFile } from "node:fs/promises";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
 import { digest } from "./continuity-dataset.mjs";
 import { verifyE2SummaryResult, e2SummaryResultPath } from "./continuity-e2-summary-receipts.mjs";
 const need = ok => { if (!ok) throw Object.assign(Error("e2_summary_receipt_invalid"), { code: "e2_summary_receipt_invalid" }); };
 export const E2_PROTECTED_POLICY = Object.freeze({ enabled: true, summaryMaxTokens: 3000, keepRecentTokens: 1000, compactionMinSavingsTokens: 0, effort: "none", failureCooldownMs: 900000 });
 // The offline protected control deliberately forwards a fixed high-effort
 // request while the faux planning model keeps the deterministic no-reasoning
-// token budget. The real production-default policy has no such override.
+// token budget. The build-derived benchmark policy has no such override.
 export const E2_PROTECTED_WIRE_EFFORT = "high";
 const CODEX_PROVIDER = "openai-codex", CODEX_API = "openai-codex-responses";
 async function loadCodexCatalog() {
@@ -25,18 +26,20 @@ export async function e2ProtectedSummaryPolicies(models) {
   const catalog = await loadCodexCatalog();
   return { version: 1, source: "protected-control-v1", trigger: "proactive", catalogSha256: catalog.sha256, models: models.map(model => {
     const target = { ...model, api: CODEX_API, input: ["text"], reasoning: false };
-    return { model: target, wireModel: catalog.find(model.provider, model.id), policy: { ...resolveAgentCompactionPolicy({}, { contextWindow: target.contextWindow }), ...E2_PROTECTED_POLICY } };
+    return { model: target, wireModel: catalog.find(model.provider, model.id), policy: { ...resolveAgentCompactionPolicy({ compaction: { maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }, { contextWindow: target.contextWindow }), ...E2_PROTECTED_POLICY } };
   }) };
 }
 export async function e2DefaultSummaryPolicies(pilot) {
   const catalog = await loadCodexCatalog();
   const { resolveAgentCompactionPolicy } = await import("../../packages/turn/dist/agent/compaction.js");
+  // Keep the receipt tag stable. Resolve the bound defaults with the same
+  // explicit ceiling as the replay and proof harnesses.
   return { version: 1, source: "bound-build-defaults-v1", trigger: "proactive", buildOutputSha256: pilot.registration.build?.outputSha256 ?? null,
     models: pilot.registration.catalog.map(row => {
       const [provider, id] = row.model.split(":");
       const model = catalog.find(provider, id);
       need(catalog.sha256 === row.fileSha256 && model.api === row.api && model.contextWindow === row.contextWindow && model.maxTokens === row.maxTokens);
-      return { model, policy: resolveAgentCompactionPolicy({}, { contextWindow: model.contextWindow }) };
+      return { model, policy: resolveAgentCompactionPolicy({ compaction: { maxInputTokens: LEGACY_BENCHMARK_MAX_INPUT_TOKENS } }, { contextWindow: model.contextWindow }) };
     }) };
 }
 // Codex's native serializer uses the catalog model, not the planning model.

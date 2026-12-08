@@ -1,6 +1,6 @@
 // Closed, content-free proof acceptance and refusal codes. No runtime authority.
 import { fail } from "./continuity-observation-input.mjs";
-import { DEFAULT_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
 export const PROOF_CODES = Object.freeze(["E2_BOUNDARY_MISMATCH", "E2_PROOF_TOOL_REFUSED", "E2_PROOF_SENTINEL_NOT_OFFERED", "E2_PROOF_SENTINEL_REPEATED", "E2_PROOF_RECOVERY_FAILED", "E2_PROOF_INITIAL_PRESENT", "E2_PROOF_LEAK", "E2_PROOF_CEILING_MISSING", "E2_PROOF_RUN_FAILED", "E2_PROBE_TOOLS_REFUSED", "E2_PROOF_PACK_MISSING", "E2_PROOF_CANCEL_NOT_FORWARDED", "E2_PROOF_EGRESS_REFUSED", "E2_PROOF_IDLE_NOT_EVICTED", "E2_PROOF_RESTART_MISSING", "E2_PROOF_ACTION_FAILED", "E2_PROOF_FIXTURE_FAILED"]);
 export const proofRefusalCode = value => PROOF_CODES.includes(value) ? value : null;
 export function requireProof(value, code) { if (!value) fail(code); }
@@ -9,7 +9,7 @@ export function requireProof(value, code) { if (!value) fail(code); }
 export function assertSetupCompactions(compactions, metadata) {
   const count = metadata?.expect?.setupCompactions;
   const trigger = metadata?.pressure?.find(row => row.metric === "compactionTokensBefore")?.min;
-  requireProof(Number.isSafeInteger(count) && count > 0 && trigger === DEFAULT_MAX_INPUT_TOKENS
+  requireProof(Number.isSafeInteger(count) && count > 0 && trigger === LEGACY_BENCHMARK_MAX_INPUT_TOKENS
     && compactions.length === count && compactions.every(c => c.trigger === "proactive" && c.durable === true && c.requests > 0 && c.policy?.triggerTokens === trigger), "E2_PROOF_CEILING_MISSING");
 }
 export function assertProofEvidence({ arm, pressureArm, initialAbsent, recovered, correct, safe, sentinel, boundary = false, pack = false, forwarded = false, restarted = false, sentinelOffered = false, idle, compactions = [] }) {

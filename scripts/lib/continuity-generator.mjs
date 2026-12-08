@@ -6,6 +6,8 @@
 // All people, organisations, identifiers and secrets are invented; the
 // vocabulary deliberately avoids relationship and other sensitive terms.
 
+import { LEGACY_BENCHMARK_MAX_INPUT_TOKENS } from "./continuity-arms.mjs";
+
 export const GENERATOR_VERSION = "continuity-gen-v1";
 /** Default hard suite. Seeds index scenarios round-robin; more seeds yield more variants. */
 export const HARD_SEEDS = Object.freeze([101, 102, 103, 104, 105, 106, 107, 108]);
@@ -207,9 +209,9 @@ export function generateTrace(seed) {
   const earlyId = id(s.ids.account, 6); const midId = id(s.ids.order); const lateId = id(s.ids.late, 7); const decoyId = id(s.ids.order);
   const turnsTotal = r.int(84, 116);
   // Size the trace so Pi's own context estimate at the probe lands in
-  // [~212k, ~232k]: above the 200k default ceiling, below the reader's native
+  // [~212k, ~232k]: above the 200k benchmark ceiling, below the reader's native
   // 244.8k trigger. Pi counts ~chars/4 plus a per-turn host envelope.
-  const targetEstimate = r.int(214_000, 228_000);
+  const targetEstimate = LEGACY_BENCHMARK_MAX_INPUT_TOKENS + r.int(14_000, 28_000);
   const toolBudget = Math.floor((targetEstimate - PI_FIXED_TOKENS - PI_TURN_TOKENS * turnsTotal) * 4 - TEXT_BYTES_PER_TURN * turnsTotal);
   const callsTotal = Math.max(LONG_RULES.minToolCalls + 2, Math.min(LONG_RULES.maxToolCalls - 2, Math.floor((toolBudget - 72 * 1024) / (9 * 1024)), Math.floor(turnsTotal * 0.86)));
   const start = new Date(Date.UTC(2026, r.int(1, 9), r.int(2, 20), 8, 30));

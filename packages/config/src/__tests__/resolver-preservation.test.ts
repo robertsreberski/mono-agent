@@ -45,14 +45,13 @@ const valid: Record<string, unknown> = {
     runtime: { ...base.runtime, fallbacks: [{ model: "zebra:fictional", attempts: 2 }] } },
 };
 
-// Preserve the pre-outage-budget view fingerprints as a differential guard:
-// removing only the intentionally added row must recover every original byte,
-// including field/section order and absent-versus-present properties.
+// Pin the view without the outage-budget row, including the approved 400k
+// compaction ceiling, field/section order, and absent-versus-present properties.
 const legacyViews: Record<string, string> = {
-  defaults: "1b57115c7f3e1e6d5cd9fe777bb9009c9237c9223ff54399793727ca8baf6945",
-  domains: "6abff74b3da455a00c07144859ff8ad376f84ce4c21892956e77f8c826a0abcb",
-  providers: "47b5a6c08d6c6b43fc6e0beaf9f790d2cc9693b8ec6b4f88efa25d778fab52e3",
-  sparse: "6ac10ec1ba6eab684cb887c4649f6d551e1e802b6a0706ce5b299af2d1288169",
+  defaults: "3a5e97571eb3265d4b5745ecaacfa110fedf2639bef9c9fb6bdad783b3caf4cb",
+  domains: "adcbaf209255f79b6582d0cf286350f0185f16ae2ff142cd95853c41322ecbd0",
+  providers: "d1952abcdead5b36c704aeca0aff93d9d5dde8c6cb3309c26019c1a03191bf64",
+  sparse: "d2599b4e1b9addb55fb3e5c187a41cda68c38e8542c94d4d42fc76ae16a942e2",
 };
 
 const invalid: Record<string, { json: unknown; cwd?: string }> = {

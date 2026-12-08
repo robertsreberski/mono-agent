@@ -126,15 +126,16 @@ describe("resolveAgentCompactionPolicy MCP call timeouts", () => {
 });
 
 describe("resolveAgentCompactionPolicy adaptive defaults", () => {
-  // Windows whose window-derived trigger exceeds the default 200k absolute
+  // Windows whose window-derived trigger exceeds the default 400k absolute
   // ceiling compact at the ceiling instead.
   const cases = [
     { window: 32_000, trigger: 16_000, source: "reserve", keep: 4_000, summary: 2_000, savings: 4_000 },
     { window: 128_000, trigger: 112_000, source: "reserve", keep: 12_800, summary: 5_120, savings: 12_800 },
     { window: 200_000, trigger: 180_000, source: "ratio", keep: 20_000, summary: 8_000, savings: 20_000 },
-    { window: 272_000, trigger: 200_000, source: "max_input_tokens", keep: 20_000, summary: 10_880, savings: 20_000 },
-    { window: 372_000, trigger: 200_000, source: "max_input_tokens", keep: 20_000, summary: 12_000, savings: 20_000 },
-    { window: 400_000, trigger: 200_000, source: "max_input_tokens", keep: 20_000, summary: 12_000, savings: 20_000 },
+    { window: 272_000, trigger: 244_800, source: "ratio", keep: 20_000, summary: 10_880, savings: 20_000 },
+    { window: 372_000, trigger: 334_800, source: "ratio", keep: 20_000, summary: 12_000, savings: 20_000 },
+    { window: 400_000, trigger: 360_000, source: "ratio", keep: 20_000, summary: 12_000, savings: 20_000 },
+    { window: 1_000_000, trigger: 400_000, source: "max_input_tokens", keep: 20_000, summary: 12_000, savings: 20_000 },
   ];
 
   for (const row of cases) {
@@ -146,7 +147,7 @@ describe("resolveAgentCompactionPolicy adaptive defaults", () => {
         triggerRatio: 0.90,
         triggerTokens: row.trigger,
         triggerSource: row.source,
-        maxInputTokens: 200_000,
+        maxInputTokens: 400_000,
         keepRecentTokens: row.keep,
         summaryMaxTokens: row.summary,
         compactionMinSavingsTokens: row.savings,
@@ -176,12 +177,12 @@ describe("resolveAgentCompactionPolicy adaptive defaults", () => {
 
   it("honors a configured 0.9 on large windows while the 16k floor still protects small ones", () => {
     // The absolute ceiling is disabled here so the window arms are visible.
-    // 272k: headroom floor(27200) < ratio arm, so the full 0.9 binds.
+    // 272k: 27,200 tokens of headroom leaves the trigger at 90% of the window.
     expect(resolveAgentCompactionPolicy(
       { compaction: { triggerRatio: 0.9, maxInputTokens: 0 } },
       { contextWindow: 272_000 },
     ).triggerTokens).toBe(244_800);
-    // 400k: headroom hits the 48k ceiling; the ratio arm still binds.
+    // 400k: 40,000 tokens of headroom still leaves 90% of the window.
     expect(resolveAgentCompactionPolicy(
       { compaction: { triggerRatio: 0.9, maxInputTokens: 0 } },
       { contextWindow: 400_000 },
@@ -230,11 +231,13 @@ describe("resolveAgentCompactionPolicy absolute maxInputTokens ceiling", () => {
     { window: 200_000, today: 180_000, todaySource: "ratio" },
     { window: 272_000, today: 244_800, todaySource: "ratio" },
     { window: 400_000, today: 360_000, todaySource: "ratio" },
+    { window: 444_445, today: 400_000, todaySource: "ratio" },
+    { window: 444_446, today: 400_001, todaySource: "ratio" },
     { window: 1_000_000, today: 900_000, todaySource: "ratio" },
     { window: 2_000_000, today: 1_800_000, todaySource: "ratio" },
   ];
   const settings = [
-    { name: "default", compaction: {}, ceiling: 200_000 },
+    { name: "default", compaction: {}, ceiling: 400_000 },
     { name: "overridden 300k", compaction: { maxInputTokens: 300_000 }, ceiling: 300_000 },
     { name: "opt-out 0", compaction: { maxInputTokens: 0 }, ceiling: 0 },
   ];
@@ -261,13 +264,13 @@ describe("resolveAgentCompactionPolicy absolute maxInputTokens ceiling", () => {
 
   it("drains a 1M window through the existing summary and retained-tail budgets", () => {
     const policy = resolveAgentCompactionPolicy({}, { contextWindow: 1_000_000 });
-    expect(policy).toMatchObject({ triggerTokens: 200_000, keepRecentTokens: 20_000, summaryMaxTokens: 12_000, compactionMinSavingsTokens: 20_000 });
+    expect(policy).toMatchObject({ triggerTokens: 400_000, keepRecentTokens: 20_000, summaryMaxTokens: 12_000, compactionMinSavingsTokens: 20_000 });
   });
 
   it("treats omitted or null as the default and clamps non-zero values into 32k-10M", () => {
     const window = { contextWindow: 2_000_000 };
-    expect(resolveAgentCompactionPolicy({ compaction: { maxInputTokens: null as unknown as number } }, window).maxInputTokens).toBe(200_000);
-    expect(resolveAgentCompactionPolicy({ compaction: { maxInputTokens: "soon" as unknown as number } }, window).maxInputTokens).toBe(200_000);
+    expect(resolveAgentCompactionPolicy({ compaction: { maxInputTokens: null as unknown as number } }, window).maxInputTokens).toBe(400_000);
+    expect(resolveAgentCompactionPolicy({ compaction: { maxInputTokens: "soon" as unknown as number } }, window).maxInputTokens).toBe(400_000);
     expect(resolveAgentCompactionPolicy({ compaction: { maxInputTokens: 1_000 } }, window).maxInputTokens).toBe(32_000);
     expect(resolveAgentCompactionPolicy({ compaction: { maxInputTokens: 20_000_000 } }, window).maxInputTokens).toBe(10_000_000);
   });
@@ -278,14 +281,14 @@ describe("liftCompactionCeilingFloor", () => {
 
   it("keeps a binding ceiling when the fixed overhead leaves room to drain", () => {
     const policy = ceilingPolicy();
-    // 110k overhead + 12k summary + 20k tail + 20k savings = 162k <= 200k.
-    expect(liftCompactionCeilingFloor(policy, 110_000)).toEqual({ policy, floorTokens: null });
+    // 348k overhead + 12k summary + 20k tail + 20k savings = 400k.
+    expect(liftCompactionCeilingFloor(policy, 348_000)).toEqual({ policy, floorTokens: null });
   });
 
   it("lifts a binding ceiling to overhead + summary + tail + minimum savings", () => {
-    const { policy, floorTokens } = liftCompactionCeilingFloor(ceilingPolicy(), 190_000);
-    expect(floorTokens).toBe(242_000);
-    expect(policy).toMatchObject({ triggerTokens: 242_000, triggerSource: "max_input_tokens_floor", maxInputTokens: 200_000 });
+    const { policy, floorTokens } = liftCompactionCeilingFloor(ceilingPolicy(), 390_000);
+    expect(floorTokens).toBe(442_000);
+    expect(policy).toMatchObject({ triggerTokens: 442_000, triggerSource: "max_input_tokens_floor", maxInputTokens: 400_000 });
   });
 
   it("never lifts beyond the window-derived trigger", () => {
