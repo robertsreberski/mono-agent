@@ -14,6 +14,7 @@ import { reclaimProgress, upkeepBytes } from "../continuity/progress.js";
 import { fitsLedgerPrefix } from "../continuity/render-fit.js";
 import { ledgerHash, fitLedgerSelection, projectedLedgerPayloadBytes, LEDGER_PAYLOAD_BYTES, normalizeLedger, renderLedger, selectLedgerSources, spanKey, validateLedgerOutput, type LedgerEntry } from "../continuity/ledger.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
+import { settleContinuityAccounting } from "./fixtures/continuity-accounting.js";
 import { seedPurgedTerminalUpkeepTail } from "./fixtures/continuity-journal-tail.js";
 
 const word = (n: number) => String.fromCharCode(97 + Math.floor(n / 676) % 26, 97 + Math.floor(n / 26) % 26, 97 + n % 26);
@@ -50,27 +51,24 @@ async function fixture() {
     }
   };
   const db = <T>(fn: (db: DatabaseSync) => T, writable = false): T => { const database = new DatabaseSync(reader.databasePath, { readOnly: !writable }); try { database.exec("PRAGMA busy_timeout=5000;PRAGMA foreign_keys=ON"); return fn(database); } finally { database.close(); } };
-  // Raw fixture writes bypass the store's single-writer contract. An RPC ack is
-  // not accounting-export completion. Drain real terminal exports, then verify
-  // no pending row can arm another retry before opening a writable connection.
-  const settleAccounting = async () => {
-    await writer.replayUpkeepAccounting();
-    const pending = db(database => database.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_upkeep_accounting'").get()
-      ? database.prepare("SELECT count(*) n FROM continuity_upkeep_accounting WHERE exported IS NULL").get() : { n: 0 });
-    expect(pending).toEqual({ n: 0 });
-  };
+  const settleAccounting = () => settleContinuityAccounting(writer, reader);
   const mutateDb = async <T>(fn: (db: DatabaseSync) => T): Promise<T> => {
     await settleAccounting();
     return db(fn, true);
   };
-  const prepare = async (maxTokens = 8000, physical = "fictional", twice = false) => {
+  const prepareUndrained = async (maxTokens = 8000, physical = "fictional", twice = false) => {
     const runId = randomUUID(); await recording(runId, physical);
     const events: any[] = [], supplier = createContinuityPackSupplier({ toolHistory: ports } as unknown as ConversationHarnessOptions, { conversationId: physical, userMessage: "Current fictional boundary.", abortSignal: new AbortController().signal }, runId)!;
     await supplier.prepare({ ...eligibility, maxTokens }, "cold_rebuild", event => events.push(event));
     if (twice) await supplier.prepare({ ...eligibility, maxTokens }, "cold_rebuild", event => events.push(event));
     return { events, pack: () => JSON.stringify(supplier([], maxTokens, "cold_rebuild", () => {})) };
   };
-  return { root, writer, reader, complete, capture, prepare, selections, budgets, caps, db, mutateDb, settleAccounting, recording, ports, respond: (fn: typeof response) => { response = fn; } };
+  const prepare = async (...args: Parameters<typeof prepareUndrained>) => {
+    const result = await prepareUndrained(...args);
+    await settleAccounting();
+    return result;
+  };
+  return { root, writer, reader, complete, capture, prepare, prepareUndrained, selections, budgets, caps, db, mutateDb, settleAccounting, recording, ports, respond: (fn: typeof response) => { response = fn; } };
 }
 
 it("progresses beyond 512 records, preserves earlier stable entries, and reaches actual tool interiors", async () => {
@@ -81,7 +79,6 @@ it("progresses beyond 512 records, preserves earlier stable entries, and reaches
   let first: LedgerEntry | undefined;
   for (let i = 0; i < 24; i++) {
     const result = await f.prepare();
-    await f.settleAccounting(); // The preparation RPCs do not drain post-ack exports.
     expect(f.reader.ledger(scope), JSON.stringify(result.events)).toBeDefined(); const generation = f.reader.ledger(scope)!.generation;
     expect(result.events).toContainEqual(expect.objectContaining({ status: "valid", generationId: generation.id }));
     first ??= generation.entries[0]; expect(generation.entries).toContainEqual(first);
@@ -378,6 +375,7 @@ it("rechecks actual headroom after the provider returns and rejects only the del
   await f.recording(runId);
   const supplier = createContinuityPackSupplier({ toolHistory: f.ports } as unknown as ConversationHarnessOptions, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, runId)!;
   await supplier.prepare(context, "cold_rebuild", event => events.push(event));
+  await f.settleAccounting();
   expect(events).toContainEqual(expect.objectContaining({ failure: "ledger_render_budget" }));
   expect(publish).not.toHaveBeenCalled(); expect(f.reader.ledger(scope)!.generation.id).toBe(prior.id);
 });
@@ -511,7 +509,7 @@ it("does not rewind a frontier beyond 512 represented anchors on an old tombston
 });
 
 it("prevents a post-drain retry from interposing a raw fixture mutation", async () => {
-  const f = await fixture(); await f.capture(); await f.prepare();
+  const f = await fixture(); await f.capture(); await f.prepareUndrained(); // Exercise mutateDb's own drain, not the normal prepare barrier.
   const replay = f.writer.replayUpkeepAccounting.bind(f.writer);
   let retryStarted = false, finishRetry = () => {};
   vi.spyOn(f.writer, "replayUpkeepAccounting").mockImplementationOnce(async () => {
@@ -693,7 +691,7 @@ it("bounds reconstruction per span across five successive retention invalidation
 });
 
 it.each(["request", "stream_abort"] as const)("settles an empty %s delta as analyzed without publishing or losing its prior", async mode => {
-  const f = await fixture(); await f.capture(); await f.prepare(); await f.settleAccounting();
+  const f = await fixture(); await f.capture(); await f.prepare();
   const prior = f.reader.ledger(scope)!.generation;
   await f.capture(1, "Unrelated neutral archive text.", "fictional", true);
   const publish = vi.spyOn(f.ports, "publishLedger"), complete = f.complete.getMockImplementation()!;
@@ -706,9 +704,6 @@ it.each(["request", "stream_abort"] as const)("settles an empty %s delta as anal
   // Valid "nothing new" analysis is not a degraded ledger: no warning is emitted.
   expect(result.events).not.toContainEqual(expect.objectContaining({ type: "runtime_warning" }));
   expect(publish).not.toHaveBeenCalled();
-  // The result RPC can finish before its accounting export commits. This test
-  // checks empty-delta semantics, not how the sync renderer handles a locked store.
-  await f.settleAccounting();
   expect(f.reader.ledger(scope)!.generation).toEqual(prior);
   expect(result.pack()).toContain(prior.entries[0]!.value);
   const row = f.db(db => db.prepare("SELECT state,outcome,operation_id FROM continuity_upkeep_operations ORDER BY rowid DESC LIMIT 1").get()) as any;

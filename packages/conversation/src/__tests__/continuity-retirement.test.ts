@@ -7,7 +7,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
-import { runWithinToolHistoryBusyDeadline } from "../tool-history/busy-wait.js";
 import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
 import { createProgressSchema, dispatchProgress, readProgress, reclaimUpkeepQuota, upkeepBytes } from "../continuity/progress.js";
 import { readRetired, writeRetired } from "../continuity/retirement.js";
@@ -16,6 +15,7 @@ import { mutateUpkeep, type UpkeepReservation } from "../continuity/admission.js
 import { retainContinuity } from "../tool-history/continuity-storage.js";
 import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
 import { canonicalHistoryRoot } from "../tool-history/paths.js";
+import { settleContinuityAccounting } from "./fixtures/continuity-accounting.js";
 
 const word = (n: number) => String.fromCharCode(97 + Math.floor(n / 676) % 26, 97 + Math.floor(n / 26) % 26, 97 + n % 26);
 const scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "next" };
@@ -30,9 +30,6 @@ async function fixture(text = "Neutral source.", count = 4) {
   const f = { root, writer: await ToolHistoryWriter.open({ root, continuityEnabled: true, persistenceCeilingMs: 5000 }) }; resources.push(f);
   const reader = new ToolHistoryReader(root);
   const recorderNamespaces = new Map<string, string>();
-  // Reads before the outbox drain in finish can still race post-ack accounting exports.
-  // Match upkeep.ts's 10 s read ceiling.
-  const read = <T>(operation: () => T) => runWithinToolHistoryBusyDeadline(operation, 10_000);
   let serial = 0;
   const capture = async (physical = "fictional") => {
     const generationId = continuityGenerationId(), digest = ledgerHash(generationId);
@@ -42,18 +39,11 @@ async function fixture(text = "Neutral source.", count = 4) {
   };
   const generation = await capture();
   const db = <T>(fn: (d: DatabaseSync) => T) => { const d = new DatabaseSync(reader.databasePath); d.exec("PRAGMA busy_timeout=5000;PRAGMA foreign_keys=ON;BEGIN IMMEDIATE"); try { const result = fn(d); d.exec("COMMIT"); return result; } catch (e) { d.exec("ROLLBACK"); throw e; } finally { d.close(); } };
-  // Mutation acknowledgement is not export completion. Real terminal origins
-  // plus a drained, empty outbox prevent a later retry racing raw fixture reads.
-  const settleAccounting = async () => {
-    await f.writer.replayUpkeepAccounting();
-    const pending = db(d => d.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_upkeep_accounting'").get()
-      ? d.prepare("SELECT count(*) n FROM continuity_upkeep_accounting WHERE exported IS NULL").get() : { n: 0 });
-    expect(pending).toEqual({ n: 0 });
-  };
+  const settleAccounting = () => settleContinuityAccounting(f.writer, reader);
   const choose = (ordinals?: number[], physical = "fictional") => {
-    const snapshot = read(() => reader.snapshotContinuity({ ...scope, currentConversationId: physical, selection: "upkeep" }));
+    const snapshot = reader.snapshotContinuity({ ...scope, currentConversationId: physical, selection: "upkeep" });
     // Explicit sparse request isolates accounting from the ranked caller policy.
-    return selectLedgerSources({ ...snapshot, records: ordinals ? snapshot.records.filter(r => ordinals.includes(r.ordinal)) : snapshot.records }, read(() => reader.ledger({ ...scope, currentConversationId: physical }))?.generation, 128000);
+    return selectLedgerSources({ ...snapshot, records: ordinals ? snapshot.records.filter(r => ordinals.includes(r.ordinal)) : snapshot.records }, reader.ledger({ ...scope, currentConversationId: physical })?.generation, 128000);
   };
   const reserve = async (selection = choose(), physical = "fictional") => {
     let recorderNamespace = recorderNamespaces.get(physical);
@@ -66,10 +56,17 @@ async function fixture(text = "Neutral source.", count = 4) {
     const expected = (await f.writer.mutateUpkeep({ kind: "inspect", scope: { logicalId: "fictional", conversationId: physical } }))!;
     const fence = expected.ownerToken ? expected : (await f.writer.mutateUpkeep({ kind: "claim", expected, ownerToken: "owner" }))!;
     const reservation: UpkeepReservation = { ...fence, operationId: randomUUID(), runId: "next", recorderNamespace, model: "fictional:model", manifest: selection.manifest,
-      parent: read(() => reader.ledger({ ...scope, currentConversationId: physical }))?.generation.id ?? null, budget: fence.bootstrap ? "bootstrap" : "incremental", progress: selection.progress! };
+      parent: reader.ledger({ ...scope, currentConversationId: physical })?.generation.id ?? null, budget: fence.bootstrap ? "bootstrap" : "incremental", progress: selection.progress! };
     await f.writer.mutateUpkeep({ kind: "reserve", reservation }); return reservation;
   };
-  const dispatch = (reservation: UpkeepReservation) => f.writer.mutateUpkeep({ kind: "dispatch", reservation });
+  const dispatch = async (reservation: UpkeepReservation) => {
+    await f.writer.mutateUpkeep({ kind: "dispatch", reservation });
+    await settleAccounting();
+  };
+  const outcome = async (reservation: UpkeepReservation, result: ContinuityUpkeepReceipt) => {
+    await f.writer.mutateUpkeep({ kind: "outcome", reservation, receipt: result });
+    await settleAccounting();
+  };
   const finish = async (reservation: UpkeepReservation, saturated = false) => {
     await f.writer.mutateUpkeep({ kind: "outcome", reservation, receipt: receipt(reservation) });
     await f.writer.mutateUpkeep({ kind: "settle", reservation, saturated, analysisOnly: true });
@@ -77,7 +74,7 @@ async function fixture(text = "Neutral source.", count = 4) {
   };
   const compact = () => db(d => reclaimUpkeepQuota(d, () => false));
   const counts = () => db(d => [...(d.prepare("SELECT ordinal,start,end,offer_count count,state FROM continuity_upkeep_offers ORDER BY ordinal,start").all() as any[]), ...readRetired(d, "fictional", "fictional")]);
-  return { f, reader, db, choose, reserve, dispatch, finish, compact, counts, capture, generation };
+  return { f, reader, db, choose, reserve, dispatch, outcome, finish, compact, counts, capture, generation };
 }
 
 it("keeps sparse late offers exact across LRU/restart/replay, leaves early holes payable, and rejects a third offer", async () => {
@@ -105,7 +102,7 @@ it("keeps sparse late offers exact across LRU/restart/replay, leaves early holes
 it("refunds proven non-invocation, including a second dispatch, without granting a third paid offer", async () => {
   const x = await fixture("Neutral source.", 1), selection = x.choose(), first = await x.reserve(selection);
   await x.dispatch(first);
-  const release = async (r: UpkeepReservation) => x.f.writer.mutateUpkeep({ kind: "outcome", reservation: r, receipt: receipt(r, { providerInvoked: false, status: "skipped", reason: "cap_unsupported" }) });
+  const release = async (r: UpkeepReservation) => x.outcome(r, receipt(r, { providerInvoked: false, status: "skipped", reason: "cap_unsupported" }));
   await release(first); await release(first);
   expect(x.counts()).toMatchObject([{ count: 0, state: "available" }]);
   expect(x.db(d => readProgress(d, "fictional", "fictional", 1).cursor?.ordinal)).toBe(1);
@@ -121,7 +118,7 @@ it("counts uncertainty conservatively and never compacts pending/uncertain work;
   const x = await fixture(), r = await x.reserve(); await x.dispatch(r); x.compact();
   expect(x.counts()).toHaveLength(4); expect(x.counts().every(s => s.count === 1 && s.state === "uncertain")).toBe(true);
   expect(x.db(d => readRetired(d, "fictional", "fictional"))).toEqual([]);
-  await x.f.writer.mutateUpkeep({ kind: "outcome", reservation: r, receipt: receipt(r, { providerInvoked: false, status: "invalid", reason: "lost" }) });
+  await x.outcome(r, receipt(r, { providerInvoked: false, status: "invalid", reason: "lost" }));
   await expect(x.reserve()).rejects.toMatchObject({ code: "upkeep_repeat_suppressed" });
   for (let i = 0; i < 2; i++) { persistContinuityPurge(x.f.root, { scope: "physical", conversationId: "fictional" }); await x.f.writer.stats(); }
   expect(x.counts()).toHaveLength(4); expect(x.counts().every(s => s.ordinal === 0 && s.start === 0 && s.end === 0 && s.count === 1)).toBe(true);
@@ -312,7 +309,7 @@ it("seeds legacy representation once, crosses the first source page, and permits
       expect(x.counts()).toMatchObject([{ ordinal: 1, state: "represented", count: 1 }]);
       const colliding = { ...r, operationId: legacy.id, manifest: ledgerHash("legacy-refund-collision") };
       await x.f.writer.mutateUpkeep({ kind: "reserve", reservation: colliding }); await x.dispatch(colliding);
-      await x.f.writer.mutateUpkeep({ kind: "outcome", reservation: colliding, receipt: receipt(colliding, { providerInvoked: false, status: "skipped", reason: "cap_unsupported" }) });
+      await x.outcome(colliding, receipt(colliding, { providerInvoked: false, status: "skipped", reason: "cap_unsupported" }));
       expect(x.counts().find(s => s.ordinal === 1)).toMatchObject({ state: "represented", count: 1 });
     }
     await x.dispatch(r); await x.finish(r);
