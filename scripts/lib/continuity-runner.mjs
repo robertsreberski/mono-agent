@@ -70,9 +70,12 @@ export async function productionModules(root) {
     if (typeof host[name] !== "function") throw new ContinuityError("production_module_missing", name);
   }
   if (typeof config.resolveJsonMonoAgentConfig !== "function" || typeof pi.fauxProvider !== "function") throw new ContinuityError("production_module_missing");
-  const conversation = await import("@mono-agent/conversation");
+  const [conversation, { runWithinToolHistoryBusyDeadline }] = await Promise.all([
+    import("@mono-agent/conversation"),
+    import(pathToFileURL(join(root, "packages/conversation/dist/tool-history/busy-wait.js")).href),
+  ]);
   if (typeof conversation.ToolHistoryReader !== "function") throw new ContinuityError("production_module_missing", "ToolHistoryReader");
-  return { config, app, host, pi: { ...pi, builtinModels: providers.builtinModels }, conversation, coordinator };
+  return { config, app, host, pi: { ...pi, builtinModels: providers.builtinModels }, conversation, coordinator, runWithinToolHistoryBusyDeadline };
 }
 
 /** Faux models posing as the given bound references (one faux provider per provider id). */
