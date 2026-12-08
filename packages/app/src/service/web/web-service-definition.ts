@@ -1,5 +1,8 @@
 import { basename } from "node:path";
 
+import { isBackgroundOperationalEnvName } from "../background/background-environment.js";
+import { isLauncherRuntimePaths, launcherPaths, WEB_LAUNCHD_LABEL } from "../launchd/launcher-paths.js";
+
 import type { WebTheme } from "@mono-agent/web";
 
 /**
@@ -162,4 +165,36 @@ export function decodeManagedWebDefinition(argv: readonly string[]): ManagedWebD
   const name = values.get("--name");
   if (name !== undefined && invalidWebConsoleName(name) !== undefined) return undefined;
   return { host, port, theme, ...(name === undefined ? {} : { name }) };
+}
+
+export const MANAGED_WEB_WORKER_ENV = "MONO_AGENT_MANAGED_WEB_WORKER";
+
+/** Keep historical bare definitions readable; require the current exact producer tail for bundles. */
+export function decodeLaunchdWebWorker(argv: readonly string[], home: string) {
+  const launcherPath = argv[0] === "/usr/bin/env" ? undefined : launcherPaths(home, WEB_LAUNCHD_LABEL).executable;
+  if (launcherPath !== undefined && argv[0] !== launcherPath) return undefined;
+  const args = launcherPath === undefined ? argv : argv.slice(1);
+  const definition = decodeManagedWebDefinition(args);
+  if (definition === undefined || args.some((arg) => /[\u0000-\u001f\u007f]/u.test(arg))) return undefined;
+  let i = 2;
+  let previous = "";
+  let hasMarker = false;
+  let hasPath = false;
+  while (MANAGED_WEB_ENVIRONMENT_ASSIGNMENT.test(args[i] ?? "")) {
+    const arg = args[i++]!;
+    const name = arg.slice(0, arg.indexOf("="));
+    if (launcherPath !== undefined && (name <= previous || (!isBackgroundOperationalEnvName(name)
+      && ![MANAGED_WEB_WORKER_ENV, "MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR", "MONO_AGENT_WEB_ALLOWED_HOSTS",
+        "MONO_AGENT_WEB_PUSH_SUBJECT"].includes(name)))) return undefined;
+    previous = name;
+    if (arg === `${MANAGED_WEB_WORKER_ENV}=1`) hasMarker = true;
+    if (name === "PATH" && arg !== "PATH=") hasPath = true;
+  }
+  const nodePath = args[i]!;
+  const cliPath = args[i + 1]!;
+  if (launcherPath !== undefined && (!hasMarker || !hasPath || !isLauncherRuntimePaths(home, nodePath, cliPath)
+    || args[i + 2] !== "web" || args[i + 3] !== "run" || args[i + 4] !== "--host"
+    || args[i + 6] !== "--port" || args[i + 7] !== String(definition.port) || args[i + 8] !== "--theme"
+    || (args.length !== i + 10 && (args.length !== i + 12 || args[i + 10] !== "--name")))) return undefined;
+  return { definition, nodePath, cliPath, ...(launcherPath === undefined ? {} : { launcherPath }) };
 }

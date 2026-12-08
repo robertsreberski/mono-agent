@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
+import { isLauncherRuntimePaths, launcherConfigHash, launcherPaths, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import {
   isBackgroundOperationalEnvName,
@@ -43,6 +44,8 @@ interface LaunchdMaintenancePaths {
 }
 
 export interface PlistInput {
+  /** Trusted account home when published with a provisioned privacy bundle. */
+  readonly launcherHome?: string;
   readonly label: string;
   readonly nodePath: string;
   readonly cliPath: string;
@@ -93,6 +96,7 @@ export interface WebMaintenancePlistInput {
 }
 
 export interface WebPlistInput {
+  readonly launcherHome?: string;
   readonly label: string;
   readonly nodePath: string;
   readonly cliPath: string;
@@ -114,6 +118,7 @@ export interface LaunchdServiceInfo {
 }
 
 export interface LaunchdManagedWorkerDefinition {
+  readonly launcherPath?: string;
   readonly plistPath: string;
   readonly nodePath: string;
   readonly cliPath: string;
@@ -125,13 +130,6 @@ export interface LaunchdManagedWorkerDefinition {
   readonly stdoutPath: string;
   readonly stderrPath: string;
   readonly environment: Readonly<Record<string, string>>;
-}
-
-interface LaunchdManagedWorkerInfo extends LaunchdServiceInfo {
-  /** Present only when launchctl exposes the exact current producer shape. */
-  readonly definition?: LaunchdManagedWorkerDefinition;
-  /** Fail closed unless the loaded policy explicitly relaunches nonzero exits. */
-  readonly relaunchOnFailure: boolean;
 }
 
 export interface LaunchdWebMaintenanceDefinition {
@@ -156,7 +154,7 @@ const PATH_EXTRAS = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 export const INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND = "__launchd-log-maintenance";
 export const MANAGED_LAUNCHD_LOG_MAINTENANCE_ENV = "MONO_AGENT_MANAGED_LOG_MAINTENANCE";
-export const WEB_LAUNCHD_LABEL = "com.mono-agent-web";
+export { WEB_LAUNCHD_LABEL };
 export const WEB_MAINTENANCE_LAUNCHD_LABEL = "com.mono-agent-web-maintenance";
 export const INTERNAL_WEB_LOG_MAINTENANCE_COMMAND = "__web-log-maintenance";
 
@@ -175,7 +173,7 @@ export function deriveLaunchdLabel(configPath: string): string {
     .replace(/^-+|-+$/gu, "")
     .slice(0, MAX_FOLDER_SEGMENT)
     .replace(/-+$/gu, "");
-  const hash = createHash("sha256").update(resolved).digest("hex").slice(0, 8);
+  const hash = launcherConfigHash(resolved).slice(0, 8);
   return `${LABEL_PREFIX}.${folder.length === 0 ? "agent" : folder}-${hash}`;
 }
 
@@ -464,7 +462,11 @@ ${argsXml}
 /** Exact argv persisted by the managed LaunchAgent producer. */
 export function buildLaunchdProgramArguments(input: PlistInput): readonly string[] {
   const environmentArguments = buildEnvironmentArguments(input.environment);
+  if (input.launcherHome !== undefined && input.label !== deriveLaunchdLabel(input.configPath)) {
+    throw new Error("An agent launcher must match the canonical config label.");
+  }
   const arguments_ = [
+    ...launcherPrefix(input),
     "/usr/bin/env",
     "-i",
     ...environmentArguments,
@@ -534,7 +536,11 @@ export function buildWebMaintenanceProgramArguments(
 
 /** Exact argv persisted for the always-on web console. */
 export function buildWebLaunchdProgramArguments(input: WebPlistInput): readonly string[] {
+  if (input.launcherHome !== undefined && input.label !== WEB_LAUNCHD_LABEL) {
+    throw new Error("A web launcher must match the canonical console label.");
+  }
   const arguments_ = [
+    ...launcherPrefix(input),
     "/usr/bin/env",
     "-i",
     ...buildEnvironmentArguments(input.environment),
@@ -552,6 +558,10 @@ export function buildWebLaunchdProgramArguments(input: WebPlistInput): readonly 
   ];
   for (const argument of arguments_) assertControlFree(argument, "web launchd program argument");
   return arguments_;
+}
+
+function launcherPrefix(input: { readonly launcherHome?: string; readonly label: string }): readonly string[] {
+  return input.launcherHome === undefined ? [] : [launcherPaths(input.launcherHome, input.label).executable];
 }
 
 export function buildEnvironmentArguments(environment: Readonly<Record<string, string>>): string[] {
@@ -649,33 +659,12 @@ export async function launchdServiceInfo(
   return pid === undefined ? { loaded: true } : { loaded: true, pid };
 }
 
-/**
- * Read and strictly parse the definition launchd currently owns. This does not
- * trust the on-disk plist: launchd can retain an older definition after that
- * file is replaced, which is exactly the state the recovery controller must
- * distinguish during upgrades.
- */
-export async function launchdManagedWorkerInfo(
-  runner: LaunchctlRunner,
-  label: string,
-  uid: number,
-): Promise<LaunchdManagedWorkerInfo> {
-  const result = await runner(["print", serviceTarget(label, uid)]);
-  if (result.code !== 0) return { loaded: false, relaunchOnFailure: false };
-  const pid = parseLaunchdServicePid(result.stdout);
-  const definition = parseLaunchdManagedWorkerDefinition(result.stdout);
-  // launchctl print encodes KeepAlive.SuccessfulExit=false as a semaphore,
-  // not as plist syntax: `semaphores = { successful exit => 0 }`. Restrict
-  // the match to that block and refuse absent, duplicated or changed flags.
-  const semaphoreBlock = /\bsemaphores\s*=\s*\{([^{}]*)\}/u.exec(result.stdout)?.[1];
-  const successfulExitFlags = semaphoreBlock?.split("\n").map((line) => line.trim())
+/** launchctl encodes KeepAlive.SuccessfulExit=false in its semaphore block. */
+export function launchdRelaunchesOnFailure(output: string): boolean {
+  const block = /\bsemaphores\s*=\s*\{([^{}]*)\}/u.exec(output)?.[1];
+  const flags = block?.split("\n").map((line) => line.trim())
     .filter((line) => line.startsWith("successful exit")) ?? [];
-  return {
-    loaded: true,
-    relaunchOnFailure: successfulExitFlags.length === 1 && successfulExitFlags[0] === "successful exit => 0",
-    ...(pid === undefined ? {} : { pid }),
-    ...(definition === undefined ? {} : { definition }),
-  };
+  return flags.length === 1 && flags[0] === "successful exit => 0";
 }
 
 /** Read the cached definition, not merely the mutable helper plist on disk. */
@@ -758,38 +747,58 @@ export function parseLaunchdWebMaintenanceDefinition(
   };
 }
 
+/** Extract a unique, top-level launchctl print field. */
+export function readLaunchdField(output: string, name: string): string | undefined {
+  const prefix = `\t${name} = `;
+  const matches = output.split("\n").filter((line) => line.startsWith(prefix));
+  const value = matches.length === 1 ? matches[0]!.slice(prefix.length) : "";
+  return value.length > 0 && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
+}
+
+export function readLaunchdArguments(output: string): string[] | undefined {
+  const lines = output.split("\n");
+  const starts = lines.flatMap((line, index) => line === "\targuments = {" ? [index] : []);
+  if (starts.length !== 1) return undefined;
+  const start = starts[0]!;
+  const end = lines.indexOf("\t}", start + 1);
+  if (end <= start + 1) return undefined;
+  const args = lines.slice(start + 1, end).map((line) => line.startsWith("\t\t") ? line.slice(2) : "");
+  return args.some((arg) => arg.length === 0 || /[\u0000-\u001f\u007f]/u.test(arg)) ? undefined : args;
+}
+
 /** Parse only the exact managed-worker launchctl-print shape emitted here. */
 export function parseLaunchdManagedWorkerDefinition(
   output: string,
+  trusted?: { readonly label: string; readonly home: string },
 ): LaunchdManagedWorkerDefinition | undefined {
-  const lines = output.endsWith("\n") ? output.slice(0, -1).split("\n") : output.split("\n");
-  const oneValue = (name: string): string | undefined => {
-    const prefix = `\t${name} = `;
-    const matches = lines.filter((line) => line.startsWith(prefix));
-    if (matches.length !== 1) return undefined;
-    const value = matches[0]!.slice(prefix.length);
-    return value.length > 0 && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
-  };
-  const blockStarts = lines
-    .map((line, index) => line === "\targuments = {" ? index : -1)
-    .filter((index) => index >= 0);
-  if (blockStarts.length !== 1) return undefined;
-  const blockStart = blockStarts[0]!;
-  const blockEnd = lines.indexOf("\t}", blockStart + 1);
-  if (blockEnd <= blockStart + 1) return undefined;
-  const arguments_ = lines.slice(blockStart + 1, blockEnd).map((line) =>
-    line.startsWith("\t\t") ? line.slice(2) : undefined);
-  if (arguments_.some((argument) => argument === undefined
-    || argument.length === 0
-    || /[\u0000-\u001f\u007f]/u.test(argument))) return undefined;
-  const args = arguments_ as string[];
-  if (oneValue("program") !== "/usr/bin/env" || args[0] !== "/usr/bin/env" || args[1] !== "-i") {
-    return undefined;
-  }
+  const oneValue = (name: string) => readLaunchdField(output, name);
+  const program = oneValue("program");
+  const args = readLaunchdArguments(output);
+  if (program === undefined || args === undefined || args[0] !== program) return undefined;
+  const invocation = parseLaunchdManagedWorkerArguments(args, trusted);
+  if (invocation === undefined) return undefined;
+  const plistPath = oneValue("path");
+  const cwd = oneValue("working directory");
+  const stdoutPath = oneValue("stdout path");
+  const stderrPath = oneValue("stderr path");
+  if (plistPath === undefined || cwd === undefined || stdoutPath === undefined || stderrPath === undefined
+    || ![plistPath, cwd, stdoutPath, stderrPath].every((path) => isAbsolute(path))) return undefined;
+  return { ...invocation, plistPath, cwd, stdoutPath, stderrPath };
+}
+
+/** Parse the shared exact agent invocation from a cached or on-disk definition. */
+export function parseLaunchdManagedWorkerArguments(
+  args: readonly string[],
+  trusted?: { readonly label: string; readonly home: string },
+): Omit<LaunchdManagedWorkerDefinition, "plistPath" | "cwd" | "stdoutPath" | "stderrPath"> | undefined {
+  const launcherPath = args[0] === "/usr/bin/env" ? undefined : args[0];
+  if (args.some((arg) => arg.length === 0 || /[\u0000-\u001f\u007f]/u.test(arg))) return undefined;
+  const prefix = launcherPath === undefined ? 0 : 1;
+  if (args[prefix] !== "/usr/bin/env" || args[prefix + 1] !== "-i") return undefined;
 
   const environment: Record<string, string> = {};
   const environmentNames: string[] = [];
-  let index = 2;
+  let index = prefix + 2;
   while (index < args.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(args[index]!)) {
     const assignment = args[index]!;
     const separator = assignment.indexOf("=");
@@ -814,11 +823,17 @@ export function parseLaunchdManagedWorkerDefinition(
   }
   const configPath = args[index++];
   if (configPath === undefined || !isAbsolute(configPath)) return undefined;
+  if (launcherPath !== undefined) {
+    if (trusted === undefined || configPath !== resolve(configPath)
+      || trusted.label !== deriveLaunchdLabel(configPath)
+      || !isLauncherRuntimePaths(trusted.home, nodePath, cliPath)
+      || launcherPaths(trusted.home, trusted.label).executable !== launcherPath) return undefined;
+  }
   let envFile: string | undefined;
   if (args[index] === "--env-file") {
     index += 1;
     envFile = args[index++];
-    if (envFile === undefined || !isAbsolute(envFile)) return undefined;
+    if (envFile === undefined || !isAbsolute(envFile) || (launcherPath !== undefined && resolve(envFile) !== envFile)) return undefined;
   }
   if (args[index++] !== "--expected-background-snapshot") return undefined;
   const expectedBackgroundSnapshot = args[index++];
@@ -831,23 +846,14 @@ export function parseLaunchdManagedWorkerDefinition(
     || !/^[A-Za-z0-9_-]+$/u.test(expectedManagedRuntimeLaunch)
     || index !== args.length) return undefined;
 
-  const plistPath = oneValue("path");
-  const cwd = oneValue("working directory");
-  const stdoutPath = oneValue("stdout path");
-  const stderrPath = oneValue("stderr path");
-  if (plistPath === undefined || cwd === undefined || stdoutPath === undefined || stderrPath === undefined
-    || ![plistPath, cwd, stdoutPath, stderrPath].every((path) => isAbsolute(path))) return undefined;
   return {
-    plistPath,
+    ...(launcherPath === undefined ? {} : { launcherPath }),
     nodePath,
     cliPath,
     configPath,
-    cwd,
     ...(envFile === undefined ? {} : { envFile }),
     expectedBackgroundSnapshot,
     expectedManagedRuntimeLaunch,
-    stdoutPath,
-    stderrPath,
     environment,
   };
 }
@@ -876,4 +882,17 @@ export async function kickstart(runner: LaunchctlRunner, label: string, uid: num
  */
 export async function bootout(runner: LaunchctlRunner, label: string, uid: number): Promise<LaunchctlResult> {
   return await runner(["bootout", serviceTarget(label, uid)]);
+}
+
+/** Read the only ProgramArguments form emitted by our plist builders. */
+export function readLaunchdPlistArguments(xml: string): string[] | undefined {
+  if (/<key>Program<\/key>/u.test(xml)) return undefined;
+  const arrays = [...xml.matchAll(/<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/gu)];
+  const contents = arrays.length === 1 ? arrays[0]?.[1] : undefined;
+  if (contents === undefined) return undefined;
+  const strings = /<string>([^<]*)<\/string>/gu;
+  if (contents.replace(strings, "").trim() !== "") return undefined;
+  return [...contents.matchAll(strings)].map((match) => match[1]!
+    .replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&quot;/gu, '"')
+    .replace(/&apos;/gu, "'").replace(/&amp;/gu, "&"));
 }

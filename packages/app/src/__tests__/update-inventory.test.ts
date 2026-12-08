@@ -57,7 +57,7 @@ function printOutput(label: string, plistPath: string, cwd: string, args: readon
   return [
     `${label} = {`,
     `\tpath = ${plistPath}`,
-    "\tprogram = /usr/bin/env",
+    `\tprogram = ${args[0]}`,
     `\tworking directory = ${cwd}`,
     ...extra,
     "\targuments = {",
@@ -326,6 +326,32 @@ describe("update inventory", () => {
     expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli }, { ...binding, port: 5051 })).toBe("mismatch");
     h.printed.delete(WEB_LAUNCHD_LABEL);
     expect(await verify({ pid: 4242, node: runtimeNode, cli: runtimeCli })).toBe("unavailable");
+  });
+
+  it("binds a bundled console to the worker PID under the injected account home", async () => {
+    const h = host();
+    writeFileSync(join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
+    const runtimeCli = join(h.home, ".mono-agent/runtimes/agent-app/test/node_modules/@mono-agent/app/dist/cli.js");
+    const runtimeNode = "/mock/runtime/bin/node";
+    const record = { host: "127.0.0.1", port: 5050, theme: "ocean", controllerCli: h.ownCli, runtimeCli, runtimeNode };
+    const args = buildWebLaunchdProgramArguments({
+      label: WEB_LAUNCHD_LABEL, launcherHome: h.home, nodePath: runtimeNode, cliPath: runtimeCli,
+      cwd: h.home, host: record.host, port: record.port, theme: record.theme, stdoutPath: "/dev/null", stderrPath: "/dev/null",
+      environment: { PATH: "/usr/bin", MONO_AGENT_MANAGED_WEB_WORKER: "1" },
+    });
+    h.printed.set(WEB_LAUNCHD_LABEL, printOutput(WEB_LAUNCHD_LABEL, "/mock/console.plist", h.home, args));
+    const observed = (pid: number) => ({ pid, incarnation: { schema: "mono-agent.process-incarnation.v2" as const,
+      bootSessionId: "fixture", processStartId: String(pid) } });
+    const probeLauncher = vi.fn(async () => ({ service: observed(4242), worker: observed(4243) }));
+    const build = { version: "0.28.0", commit: "b".repeat(40), sourceState: "clean" as const };
+    const inventory = await inventoryOf(h, { webRecord: async () => record, consoleProcess: { pid: 4243, build }, probeLauncher });
+    expect(inventory.services.find((service) => service.kind === "web-console")?.runningBuild).toMatchObject({ state: "known", version: build.version });
+    const verify = async (pid: number, homeDir = h.home) => servingConsoleMatchesRecord({ launchctl: h.launchctl, uid: 501,
+      homeDir, record, self: { pid, node: runtimeNode, cli: runtimeCli }, canonicalPath: async (path) => path, probeLauncher });
+    expect(await verify(4243)).toBe("match");
+    expect(await verify(4242)).toBe("mismatch");
+    expect(await verify(4243, "/mock/other-home")).not.toBe("match");
+    expect(probeLauncher).toHaveBeenCalledWith({ pid: 4242, uid: 501, launcherPath: args[0], nodePath: runtimeNode });
   });
 
   it("reports loaded evidence only when both the helper and the worker are loaded", async () => {

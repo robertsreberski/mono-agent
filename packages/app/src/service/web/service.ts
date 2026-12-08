@@ -1,4 +1,10 @@
 import { inLinuxWebServiceCgroup, inspectConsoleAppearance, managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
+import { accountHomeDirectory } from "../../host/account-home.js";
+import { prepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
+import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-worker.js";
+import { publishedLauncherForm } from "../launchd/launcher-publication.js";
+import { unloadLaunchdService } from "../background/background-lifecycle-utils.js";
+import { MANAGED_WEB_WORKER_ENV } from "./web-service-definition.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
@@ -87,7 +93,6 @@ import type {
 import * as ui from "../../cli/ui.js";
 // Deliberately outside `com.mono-agent.*`: fleet discovery reserves that prefix
 // for configured agent instances.
-const MANAGED_WEB_WORKER_ENV = "MONO_AGENT_MANAGED_WEB_WORKER";
 const DEFAULT_LOG_LINES = 200;
 const READY_TIMEOUT_MS = 15_000;
 const READY_POLL_MS = 200;
@@ -201,13 +206,14 @@ export async function startWebBackground(
   let previous: PreviousWebServiceSnapshot | undefined;
   let previousStopped = false;
   let replacementLaunchAttempted = false;
+  const replacementWriters = new LaunchdWriterHistory();
   let publicationAttempted = false;
   let publicationSnapshot: WebPublicationSnapshot | undefined;
   let pendingMaintenanceIntent: Awaited<ReturnType<typeof readLaunchdLogMaintenanceIntent>>;
   const fail = async (message: string, error?: unknown): Promise<number> => {
     stderr.write(ui.errorLine(`${message}${error === undefined ? "" : `: ${errorMessage(error)}`}`));
     if (previousStopped && previous !== undefined) {
-      const recovery = await restorePreviousWebService(previous, paths, launchctl, getuid(), deps);
+      const recovery = await restorePreviousWebService(previous, paths, launchctl, getuid(), deps, replacementWriters);
       if (recovery.ok) {
         stderr.write(ui.style.yellow("⚠ The failed restart was rolled back and the previous web worker is running again.\n"));
       } else {
@@ -227,9 +233,9 @@ export async function startWebBackground(
               deps,
             );
           }
-          const replacement = await launchdServiceInfo(launchctl, WEB_LAUNCHD_LABEL, getuid());
-          if (replacement.loaded) {
-            const stopped = await stopLaunchdOnly(WEB_LAUNCHD_LABEL, replacement, launchctl, getuid(), deps);
+          const replacement = await readWebWorker(launchctl, getuid(), deps);
+          if (replacement.loaded || replacementWriters.readings.length > 0 || replacementWriters.incomplete) {
+            const stopped = await stopLaunchdOnly(WEB_LAUNCHD_LABEL, replacement, launchctl, getuid(), deps, replacementWriters);
             safeToRestorePublication = safeToRestorePublication && stopped;
             stderr.write(stopped
               ? ui.style.yellow("⚠ The failed initial web worker was stopped.\n")
@@ -252,7 +258,7 @@ export async function startWebBackground(
   };
   try {
     const uid = getuid();
-    const existing = await launchdServiceInfo(launchctl, WEB_LAUNCHD_LABEL, uid);
+    const existing = await readWebWorker(launchctl, uid, deps);
     let helper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
     if (existing.loaded && !restart) {
       if (options.shareTailnet === true) {
@@ -345,7 +351,7 @@ export async function startWebBackground(
     // definition must fail with nothing changed rather than after mutation.
     const priorRecord = recordRead.kind === "valid" ? recordRead.record : undefined;
     const priorDefinition = priorRecord === undefined && existingPlist !== undefined
-      ? installedWebDefinition(existingPlist)
+      ? installedWebDefinition(existingPlist, deps.homeDir)
       : undefined;
     if (priorRecord === undefined && existingPlist !== undefined && priorDefinition === undefined) {
       return await fail(
@@ -418,6 +424,19 @@ export async function startWebBackground(
       });
     } catch (error) {
       return await fail("Could not install the durable web runtime", error);
+    }
+    let launcherHome: string | undefined;
+    try {
+      const home = deps.homeDir ?? accountHomeDirectory();
+      const form = await publishedLauncherForm(paths.launchd.plistPath, WEB_LAUNCHD_LABEL, home, existing);
+      if (form === "bundled" || form === "absent" || restart) {
+        const prepareLauncher = deps.prepareLauncher ?? ((input) => prepareLaunchdLauncher(input, {
+          home, uid, platform: deps.platform ?? process.platform,
+        }));
+        launcherHome = await prepareLauncher({ runtimeCliPath: runtime.cliPath, identity: { kind: "web" } });
+      }
+    } catch (error) {
+      return await fail("Could not prepare the macOS web console privacy identity", error);
     }
     const helperInputs = maintenanceInputsForRuntime(runtime, paths);
     if (publicationSnapshot.plist !== undefined && publicationSnapshot.helperInputs === undefined) {
@@ -520,6 +539,7 @@ export async function startWebBackground(
     };
     const plist = buildWebPlistXml({
       label: WEB_LAUNCHD_LABEL,
+      ...(launcherHome === undefined ? {} : { launcherHome }),
       nodePath: runtime.nodePath,
       cliPath: runtime.cliPath,
       cwd: paths.stateDir,
@@ -551,7 +571,7 @@ export async function startWebBackground(
       writeCommandDetail(stderr, bootstrapped);
       return await fail(`launchctl could not start mono-agent web (exit ${String(bootstrapped.code)})`);
     }
-    const ready = await waitForWebReady(host, port, launchctl, uid, deps);
+    const ready = await waitForWebReady(host, port, launchctl, uid, deps, replacementWriters);
     if (!ready) {
       stderr.write(ui.hint("Inspect `mono-agent web logs`, then retry `mono-agent web restart`."));
       return await fail("mono-agent web did not become healthy before the startup timeout");
@@ -679,7 +699,7 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
   const launchctl = deps.launchctl ?? makeLaunchctlRunner();
   const uid = (deps.getuid ?? requiredUid)();
   const paths = managedWebPaths(deps.homeDir);
-  const initialService = await launchdServiceInfo(launchctl, WEB_LAUNCHD_LABEL, uid);
+  const initialService = await readWebWorker(launchctl, uid, deps);
   const initialHelper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
   // A running worker owns the backend state lease. Stop must reach launchd
   // bootout without opening or preparing that state first. On a pristine,
@@ -711,7 +731,7 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
       stderr.write(ui.errorLine("Could not prove mono-agent web maintenance stopped; both LaunchAgents were preserved."));
       return 1;
     }
-    const service = await launchdServiceInfo(launchctl, WEB_LAUNCHD_LABEL, uid);
+    const service = await readWebWorker(launchctl, uid, deps);
     if (service.loaded && !await stopLaunchdOnly(WEB_LAUNCHD_LABEL, service, launchctl, uid, deps)) {
       if (helperWasLoaded) {
         let helperRestored = false;
@@ -797,7 +817,7 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
     const launchctl = deps.launchctl ?? makeLaunchctlRunner();
     const uid = (deps.getuid ?? requiredUid)();
     const [service, helper] = await Promise.all([
-      launchdServiceInfo(launchctl, WEB_LAUNCHD_LABEL, uid),
+      readWebWorker(launchctl, uid, deps),
       launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid),
     ]);
     if (service.loaded || helper.loaded) {
@@ -1058,7 +1078,16 @@ async function stopLaunchdOnly(
   runner: LaunchctlRunner,
   uid: number,
   deps: RunWebCommandDeps,
+  writers?: LaunchdWriterHistory,
 ): Promise<boolean> {
+  if (label === WEB_LAUNCHD_LABEL) {
+    const stopped = await unloadLaunchdService(label, service, [], {
+      runner, now: deps.now ?? Date.now,
+      sleep: deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms))),
+      isAlive: deps.isAlive ?? processIsAlive,
+    }, uid, { timeoutMs: READY_TIMEOUT_MS, intervalMs: READY_POLL_MS }, undefined, webWorkerOptions(deps), writers);
+    return stopped.ok;
+  }
   const result = await bootout(runner, label, uid);
   if (result.code !== 0) return false;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms)));
@@ -1078,6 +1107,7 @@ async function restorePreviousWebService(
   runner: LaunchctlRunner,
   uid: number,
   deps: RunWebCommandDeps,
+  writers: LaunchdWriterHistory,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> {
   try {
     const currentHelper = await launchdServiceInfo(runner, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
@@ -1090,8 +1120,9 @@ async function restorePreviousWebService(
     )) {
       return { ok: false, detail: "the failed replacement helper could not be stopped" };
     }
-    const current = await launchdServiceInfo(runner, WEB_LAUNCHD_LABEL, uid);
-    if (current.loaded && !await stopLaunchdOnly(WEB_LAUNCHD_LABEL, current, runner, uid, deps)) {
+    const current = await readWebWorker(runner, uid, deps);
+    if ((current.loaded || writers.readings.length > 0 || writers.incomplete)
+      && !await stopLaunchdOnly(WEB_LAUNCHD_LABEL, current, runner, uid, deps, writers)) {
       return { ok: false, detail: "the failed replacement worker could not be stopped" };
     }
     const writer = deps.writePrivateFile ?? writeOwnerPrivateLaunchdFile;
@@ -1113,8 +1144,8 @@ async function restorePreviousWebService(
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms)));
     const deadline = now() + READY_TIMEOUT_MS;
     for (;;) {
-      const restored = await launchdServiceInfo(runner, WEB_LAUNCHD_LABEL, uid);
-      const alive = restored.pid !== undefined && (deps.isAlive ?? processIsAlive)(restored.pid);
+      const restored = await readWebWorker(runner, uid, deps);
+      const alive = restored.workerPid !== undefined && (deps.isAlive ?? processIsAlive)(restored.workerPid);
       const healthy = snapshot.record === undefined
         ? true
         : await (deps.healthcheck ?? webHealthcheck)(healthUrl(snapshot.record.host, snapshot.record.port));
@@ -1151,14 +1182,16 @@ async function waitForWebReady(
   launchctl: LaunchctlRunner,
   uid: number,
   deps: RunWebCommandDeps,
+  writers?: LaunchdWriterHistory,
 ): Promise<boolean> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms)));
   const healthcheck = deps.healthcheck ?? webHealthcheck;
   const deadline = now() + READY_TIMEOUT_MS;
   for (;;) {
-    const service = await launchdServiceInfo(launchctl, WEB_LAUNCHD_LABEL, uid);
-    if (service.loaded && service.pid !== undefined && (deps.isAlive ?? processIsAlive)(service.pid)
+    const service = await readWebWorker(launchctl, uid, deps);
+    writers?.observe(service);
+    if (service.loaded && service.workerPid !== undefined && (deps.isAlive ?? processIsAlive)(service.workerPid)
       && await healthcheck(healthUrl(host, port))) return true;
     if (now() >= deadline) return false;
     await sleep(READY_POLL_MS);
@@ -1209,4 +1242,13 @@ function mergeWebAllowedHosts(configured: string | undefined, tailscaleDnsName: 
   ].map((host) => host.trim()).filter((host) => host.length > 0);
   const merged = [...new Set(hosts)].join(",");
   return merged.length === 0 ? undefined : merged;
+}
+
+function webWorkerOptions(deps: RunWebCommandDeps) {
+  return { ...(deps.homeDir === undefined ? {} : { home: deps.homeDir }),
+    ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }) };
+}
+
+async function readWebWorker(runner: LaunchctlRunner, uid: number, deps: RunWebCommandDeps) {
+  return await launchdWorkerInfo(runner, WEB_LAUNCHD_LABEL, uid, webWorkerOptions(deps));
 }

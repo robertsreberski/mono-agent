@@ -83,6 +83,34 @@ The LaunchAgent enters Node through `/usr/bin/env -i` and restores only the revi
 
 Every worker must acquire one owner-only canonical per-config lifetime lease. Canonicalization covers HOME variants, symlink-parent and filename-case aliases, and PID reuse. An existing launchd worker therefore cannot be duplicated by a second managed start or a manual foreground start of the same config.
 
+### macOS privacy identity for managed services
+
+New launchd workers and the managed web console run through separate signed
+app bundles. macOS can attribute ordinary Node descendants (including shell
+tools and MCP servers) to `Mono Agent – <agent name>` with a short, stable
+config suffix, or to `Mono Agent Console`. These identities do not grant any
+access by themselves and are not a sandbox. macOS can attribute a descendant
+that launches a separate application to that application instead. Foreground
+runs and scheduled maintenance helpers do not use the bundles.
+
+Existing services migrate on an explicit terminal `mono-agent restart` for
+an agent, or `mono-agent web restart` for the console. Scheduled recovery and
+supervised self-restart preserve the installed launch mode. Previous `node`
+privacy grants do not transfer: expect new prompts when a protected resource
+is first accessed, and approve only the access you intend. Each agent needs its
+own grant. Node and managed-runtime upgrades reuse the signed bundle unchanged;
+a config move or launcher replacement can require reauthorization. Renaming an
+agent does not change the existing bundle's display name.
+
+Ordinary stop retains the bundle for the next start. To discard one identity,
+first stop that service successfully, then remove **only** its app bundle at
+`~/.mono-agent/launchers/<canonical-launchd-label>/MonoAgent.app`, or for the
+console, `~/.mono-agent/launchers/com.mono-agent-web/MonoAgentConsole.app`.
+The canonical agent label appears in the lifecycle output. Leave other
+bundles and grants alone. If rolling back to a CLI that does not read bundled
+jobs, use the new CLI to stop first, then start with the older CLI so it
+publishes a matching worker and helper. Keep the bundle for re-adoption.
+
 ### Recovery controller and bounded launchd logs
 
 The controller installs a separate one-shot LaunchAgent beside each managed

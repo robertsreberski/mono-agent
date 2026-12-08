@@ -3,7 +3,9 @@
 `launcher` is the unsigned universal input for the per-service app bundles. It
 supports arm64 and x86_64 with a macOS 13 deployment target. End users do not
 build it: the managed runtime ships these bytes and macOS signs each staged
-bundle using `/usr/bin/codesign` with hardened runtime enabled.
+bundle using `/usr/bin/codesign` with hardened runtime enabled. The npm tarball
+stores this non-`bin` resource at mode `0644`; provisioning copies it into the
+private bundle at mode `0700`. No package script runs or signs it at install time.
 
 Rebuild with Xcode 27.2 (build 27B52, macOS 27.2 SDK):
 

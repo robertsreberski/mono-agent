@@ -1,3 +1,4 @@
+import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
 import type { MaintenanceActivityRequest } from "../launchd/launchd-maintenance-activity.js";
 import type { LaunchctlRunner, LaunchdPaths } from "../launchd/launchd.js";
 import type { LaunchdLogInspection, LaunchdLogMaintenanceIntent } from "../launchd/launchd-logs.js";
@@ -13,6 +14,8 @@ export interface AdditionalLaunchdLogMaintenanceResult {
 
 /** Narrow mutation port shared by agent maintenance and the isolated web helper. */
 export interface LaunchdLogMaintenanceDeps {
+  readonly probeLauncher?: ProbeLaunchdLauncher;
+  readonly launcherHome?: string;
   /** Agent helper only; deliberately absent from web and explicit lifecycle mutations. */
   readonly maintenanceNotNeeded?: () => Promise<void>;
   readonly maintenanceCompleted?: () => Promise<void>;

@@ -1,3 +1,4 @@
+import { buildLaunchdProgramArguments } from "../service/launchd/launchd.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -7,13 +8,19 @@ import type { BackgroundLifecycleTarget } from "../service/launchd/launchd-lifec
 import type { WorkerActivityProbe } from "../durable-state/activity-snapshot.js";
 
 const target: BackgroundLifecycleTarget = { label: "com.mono-agent.policy-01234567", paths: { logDir: "/fictional/logs", stdoutPath: "/fictional/logs/out", stderrPath: "/fictional/logs/err", launchAgentsDir: "/fictional", plistPath: "/fictional/main.plist" } };
+const args = buildLaunchdProgramArguments({ label: target.label, ...target.paths,
+  cwd: "/fictional", configPath: "/fictional/mono-agent.config.json", nodePath: "/managed/node", cliPath: "/managed/dist/cli.js",
+  expectedBackgroundSnapshot: "snapshot", expectedManagedRuntimeLaunch: "launch", environment: { PATH: "/usr/bin", MONO_AGENT_MANAGED_WORKER: "1" },
+});
+const loadedWorker = `\tpid = 1234\n\tprogram = /usr/bin/env\n\targuments = {\n${args.map((arg) => `\t\t${arg}`).join("\n")}\n\t}\n`
+  + `\tpath = ${target.paths.plistPath}\n\tworking directory = /fictional\n\tstdout path = ${target.paths.stdoutPath}\n\tstderr path = ${target.paths.stderrPath}\n`;
 function harness() {
   let status: LaunchdMaintenanceActivityStatus | undefined;
   let now = 1_000_000;
   let activity: WorkerActivityProbe = { disposition: "busy", counts: { turns: 1, jobs: 0, asks: 0 } };
   let observedPid: number | undefined;
   const deps = {
-    runner: async () => ({ code: 0, stdout: "state = running\npid = 1234\n", stderr: "" }),
+    runner: async () => ({ code: 0, stdout: loadedWorker, stderr: "" }),
     getuid: () => 501, now: () => now, isAlive: () => true,
     probe: async (_label: string, _paths: unknown, pid: number | undefined) => { observedPid = pid; return activity; },
     readStatus: async () => status,

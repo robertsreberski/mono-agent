@@ -40,7 +40,7 @@
 // day; the 7-consecutive-day counter is human-audited from the dated comments.
 
 import { readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -73,6 +73,7 @@ import {
   runCommandSync,
   runManagedRuntimeAttestation,
   runProcessIdentityProbe,
+  resolveLaunchdWorker,
 } from "./fleet-green-check/probes.mjs";
 
 export { MANAGED_BACKGROUND_ENV_NAMES } from "./fleet-green-check/constants.mjs";
@@ -109,7 +110,8 @@ export async function runFleetGreenCheck(options = {}) {
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
   const runCommand = options.runCommand ?? runCommandSync;
-  const launchAgentsDir = options.launchAgentsDir ?? join(homedir(), "Library", "LaunchAgents");
+  const accountHome = options.homeDir ?? userInfo().homedir;
+  const launchAgentsDir = options.launchAgentsDir ?? join(accountHome, "Library", "LaunchAgents");
   const readdir = options.readdir ?? readdirSync;
   const inspectLaunchdPath = options.inspectLaunchdPath ?? inspectCanonicalLaunchdPath;
   const inspectExecutable = options.inspectExecutablePath ?? inspectExecutablePath;
@@ -128,7 +130,7 @@ export async function runFleetGreenCheck(options = {}) {
     return { exitCode: 0 };
   }
 
-  const discovery = discoverInstances(launchAgentsDir, runCommand, readdir, inspectLaunchdPath);
+  const discovery = discoverInstances(launchAgentsDir, runCommand, readdir, inspectLaunchdPath, accountHome);
   const discovered = discovery.byLabel;
   const selectedLabels = args.labels ?? args.expectLabels ?? [...discovered.keys()];
   const initialFleetLabelError = evaluateExpectedLabels(discovered.keys(), args.expectLabels);
@@ -217,6 +219,7 @@ export async function runFleetGreenCheck(options = {}) {
       entry.label,
       runCommand,
       inspectLaunchdPath,
+      accountHome,
     );
     instance.loaded.plistRecheck = rechecked.status === "ok"
       ? {
@@ -241,8 +244,10 @@ export async function runFleetGreenCheck(options = {}) {
 
   for (const { entry, instance } of provenanceSelections) {
     instance.loaded.launchDefinitionTerminal = launchctlPrint(entry, instance.service.pid, runCommand);
-    instance.loaded.processIdentity = runProcessIdentityProbe(
-      instance.service.pid,
+    const worker = resolveLaunchdWorker(entry, instance.service.pid, inspectExecutable, runCommand);
+    if (entry.launcherPath !== undefined) instance.loaded.bundledWorkerFinal = worker;
+    instance.loaded.processIdentity = worker === null ? { ran: false } : runProcessIdentityProbe(
+      worker.pid,
       entry.programArguments,
       entry.dir,
       entry.nodePath,

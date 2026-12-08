@@ -1,3 +1,7 @@
+import { accountHomeDirectory } from "../../host/account-home.js";
+import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
+import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
+import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { createHash } from "node:crypto";
 import { parseBuildIdentity } from "@mono-agent/contracts";
 import type { BuildIdentity } from "@mono-agent/contracts";
@@ -9,7 +13,8 @@ import {
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
   launchdMaintenanceEntrypointPathForCli,
   parseLaunchdManagedWorkerDefinition,
-  parseLaunchdServicePid,
+  readLaunchdArguments,
+  readLaunchdField,
   serviceTarget,
   WEB_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
@@ -42,6 +47,7 @@ import { sanitizeUntrustedText } from "./untrusted-text.js";
 export interface UpdateInventoryDeps {
   readonly platform: NodeJS.Platform;
   readonly homeDir: string;
+  readonly probeLauncher?: ProbeLaunchdLauncher;
   readonly uid: number;
   readonly launchctl: LaunchctlPrinter;
   readonly readPlist?: (path: string) => Promise<{ readonly contents: string }>;
@@ -209,7 +215,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       ownershipEvidence: assessed.ownership === "unknown" ? "none" : assessed.evidence,
       ownershipReason: assessed.reason,
       loaded: main.state === "unreadable" ? null : main.state === "loaded",
-      runningBuild: agentRunningBuild(main, assessed.helper?.configPath, sources),
+      runningBuild: agentRunningBuild(main, assessed.helper?.configPath, sources, await inventoryWorkerPid(deps, label, main)),
       needsRestart: false,
     });
     const helper = assessed.helper;
@@ -237,7 +243,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       record = undefined;
     }
     const state = await printState(deps, WEB_LAUNCHD_LABEL);
-    const assessed = await assessWebConsole(record, state, ownCli, canonicalPath);
+    const assessed = await assessWebConsole(record, state, ownCli, canonicalPath, deps.homeDir);
     services.push({
       id,
       kind: "web-console",
@@ -246,7 +252,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       ownershipEvidence: assessed.ownership === "unknown" ? "none" : assessed.evidence,
       ownershipReason: assessed.reason,
       loaded: state.state === "unreadable" ? null : state.state === "loaded",
-      runningBuild: consoleRunningBuild(state, deps.consoleProcess),
+      runningBuild: consoleRunningBuild(state, deps.consoleProcess, await inventoryWorkerPid(deps, WEB_LAUNCHD_LABEL, state)),
       needsRestart: false,
     });
     details.push({
@@ -341,7 +347,7 @@ async function assessAgent(input: {
     }
   }
   if (input.main.state === "loaded") {
-    const definition = input.main.output === undefined ? undefined : parseLaunchdManagedWorkerDefinition(input.main.output);
+    const definition = input.main.output === undefined ? undefined : parseLaunchdManagedWorkerDefinition(input.main.output, { home: input.deps.homeDir, label: input.label });
     if (definition === undefined) return unknown("the loaded agent definition could not be read", helper);
     let entryPath: string | undefined;
     try {
@@ -384,6 +390,7 @@ async function assessWebConsole(
   state: PrintState,
   ownCli: string,
   canonicalPath: (path: string) => Promise<string>,
+  home: string,
 ): Promise<AgentAssessment> {
   const unknown = (reason: string): AgentAssessment => ({ ownership: "unknown", evidence: "on-disk", reason });
   if (record?.controllerCli === undefined || record.runtimeCli === undefined || record.runtimeNode === undefined) {
@@ -391,7 +398,7 @@ async function assessWebConsole(
   }
   if (state.state === "unreadable") return unknown("launchd state could not be read");
   if (state.state === "loaded") {
-    const loaded = state.output === undefined ? undefined : parseLoadedManagedWeb(state.output);
+    const loaded = state.output === undefined ? undefined : parseLoadedManagedWeb(state.output, home);
     if (loaded === undefined) return unknown("the loaded console definition could not be read");
     if (!webDefinitionMatchesRecord(loaded, record)) {
       return unknown("the loaded console differs from its service record; restart the console once to reconcile");
@@ -442,9 +449,12 @@ export function parseManagedWebArguments(args: readonly string[]): ManagedWebArg
 }
 
 /** The loaded managed console definition, when `launchctl print` shows exactly that grammar. */
-export function parseLoadedManagedWeb(output: string): ManagedWebArguments | undefined {
-  const args = loadedArguments(output);
-  return args === undefined ? undefined : parseManagedWebArguments(args);
+export function parseLoadedManagedWeb(output: string, home = accountHomeDirectory()): ManagedWebArguments | undefined {
+  const args = readLaunchdArguments(output);
+  if (args === undefined || readLaunchdField(output, "program") !== args[0]) return undefined;
+  if (args[0] === "/usr/bin/env") return parseManagedWebArguments(args);
+  const worker = decodeLaunchdWebWorker(args, home);
+  return worker === undefined ? undefined : { node: worker.nodePath, cli: worker.cliPath, ...worker.definition };
 }
 
 /**
@@ -455,6 +465,8 @@ export function parseLoadedManagedWeb(output: string): ManagedWebArguments | und
 export async function servingConsoleMatchesRecord(input: {
   readonly launchctl: LaunchctlPrinter;
   readonly uid: number;
+  readonly homeDir?: string;
+  readonly probeLauncher?: ProbeLaunchdLauncher;
   readonly record: WebRecordBinding;
   readonly self: { readonly pid: number; readonly node: string; readonly cli: string | undefined };
   readonly canonicalPath?: (path: string) => Promise<string>;
@@ -463,8 +475,11 @@ export async function servingConsoleMatchesRecord(input: {
   const state = await printState(input, WEB_LAUNCHD_LABEL);
   // launchd could not be read (or not yet): transient, retried by the caller.
   if (state.state !== "loaded" || state.output === undefined) return "unavailable";
-  if (parseLaunchdServicePid(state.output) !== input.self.pid) return "mismatch";
-  const loaded = parseLoadedManagedWeb(state.output);
+  const homeDir = input.homeDir ?? accountHomeDirectory();
+  const loaded = parseLoadedManagedWeb(state.output, homeDir);
+  const pid = await inventoryWorkerPid({ ...input, homeDir }, WEB_LAUNCHD_LABEL, state);
+  if (pid === undefined) return "unavailable";
+  if (pid !== input.self.pid) return "mismatch";
   if (loaded === undefined || !webDefinitionMatchesRecord(loaded, input.record) || input.self.cli === undefined) return "mismatch";
   let paths: string[];
   try {
@@ -486,10 +501,23 @@ export function webDefinitionMatchesRecord(loaded: ManagedWebArguments, record: 
     && loaded.name === record.name;
 }
 
-function agentRunningBuild(main: PrintState, configPath: string | undefined, sources: readonly RunningSource[] | undefined): UpdateRunningBuild {
+async function inventoryWorkerPid(
+  deps: Pick<UpdateInventoryDeps, "launchctl" | "uid" | "homeDir" | "probeLauncher">,
+  label: string, state: PrintState,
+): Promise<number | undefined> {
+  if (state.state !== "loaded" || state.output === undefined) return undefined;
+  try {
+    return (await launchdWorkerInfo(deps.launchctl, label, deps.uid, { home: deps.homeDir,
+      ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
+    }, { code: 0, stdout: state.output, stderr: "" })).workerPid;
+  } catch {
+    return undefined;
+  }
+}
+
+function agentRunningBuild(main: PrintState, configPath: string | undefined, sources: readonly RunningSource[] | undefined, pid: number | undefined): UpdateRunningBuild {
   if (main.state !== "loaded") return { state: "unknown", reason: main.state === "not-loaded" ? "not_running" : "build_identity_unavailable" };
-  const pid = main.output === undefined ? undefined : parseLaunchdServicePid(main.output);
-  if (pid === undefined) return { state: "unknown", reason: "not_running" };
+  if (pid === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
   if (sources === undefined || configPath === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
   // Bound to the live launchd PID and the same config: a stale manifest, a
   // reused PID from another agent or a stopped generation never matches.
@@ -500,11 +528,11 @@ function agentRunningBuild(main: PrintState, configPath: string | undefined, sou
   return knownBuild(parseBuildIdentity(matches[0]!.metadata?.build));
 }
 
-function consoleRunningBuild(state: PrintState, own: UpdateInventoryDeps["consoleProcess"]): UpdateRunningBuild {
+function consoleRunningBuild(state: PrintState, own: UpdateInventoryDeps["consoleProcess"], workerPid: number | undefined): UpdateRunningBuild {
   if (state.state === "not-loaded") return { state: "unknown", reason: "not_running" };
   if (state.state !== "loaded" || own === undefined || state.output === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
   // Only this console process can vouch for its build, and only when it is the loaded one.
-  return parseLaunchdServicePid(state.output) === own.pid ? knownBuild(own.build) : { state: "unknown", reason: "build_identity_unavailable" };
+  return workerPid === own.pid ? knownBuild(own.build) : { state: "unknown", reason: "build_identity_unavailable" };
 }
 
 function knownBuild(build: BuildIdentity | undefined): UpdateRunningBuild {

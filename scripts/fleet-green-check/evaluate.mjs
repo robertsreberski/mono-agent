@@ -380,6 +380,10 @@ export function evaluateLoaded(loaded, service, runtime, expected = {}) {
       return { status: "fail", note: "managed runtime attestation failed" };
     }
   }
+  if (Object.hasOwn(loaded, "bundledWorker") && (loaded.bundledWorker === null
+    || JSON.stringify(loaded.bundledWorker) !== JSON.stringify(loaded.bundledWorkerFinal))) {
+    return { status: "fail", note: "launcher or worker incarnation changed during probe" };
+  }
   if (loaded.serviceRecheck?.timedOut === true) {
     return { status: "fail", note: "service recheck timed out" };
   }

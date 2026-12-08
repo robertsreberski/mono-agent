@@ -1,14 +1,14 @@
 import { inspectConsoleAppearance } from "./appearance.js";
+import { launchdWorkerInfo, type LaunchdWorkerServiceInfo } from "../launchd/launchd-worker.js";
 import process from "node:process";
 
 import { DEFAULT_WEB_HOST, DEFAULT_WEB_PORT, DEFAULT_WEB_THEME } from "./web-service-definition.js";
 import {
-  launchdServiceInfo,
   launchdWebMaintenanceInfo,
   makeLaunchctlRunner,
   WEB_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
-import type { LaunchdServiceInfo, LaunchdWebMaintenanceInfo } from "../launchd/launchd.js";
+import type { LaunchdWebMaintenanceInfo } from "../launchd/launchd.js";
 import { inspectOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { inspectLaunchdLogs, readLaunchdLogMaintenanceIntent } from "../launchd/launchd-logs.js";
 import { inspectLegacyManagedWebLogArtifacts } from "./managed-web-logs.js";
@@ -39,7 +39,7 @@ export async function statusWeb(
   // unreadable definition stays unknown and is never advertised as the fresh
   // default.
   const installedPlist = record === undefined ? await readOptionalText(paths.launchd.plistPath) : undefined;
-  const recoveredDefinition = installedPlist === undefined ? undefined : installedWebDefinition(installedPlist);
+  const recoveredDefinition = installedPlist === undefined ? undefined : installedWebDefinition(installedPlist, deps.homeDir);
   const definitionUnknown = installedPlist !== undefined && recoveredDefinition === undefined;
   const configured = record ?? recoveredDefinition;
   const listenerSource = definitionUnknown
@@ -54,17 +54,20 @@ export async function statusWeb(
   const saved = await inspectConsoleAppearance(paths.stateDir).then((value) => value?.appearance, () => null);
   const theme = saved === null ? null : saved?.theme ?? configured?.theme ?? DEFAULT_WEB_THEME;
   const consoleName = saved === undefined ? configured?.name : saved?.name;
-  let service: LaunchdServiceInfo = { loaded: false };
+  let service: LaunchdWorkerServiceInfo = { loaded: false };
   let helper: LaunchdWebMaintenanceInfo = { loaded: false };
   if ((deps.platform ?? process.platform) === "darwin") {
     const runner = deps.launchctl ?? makeLaunchctlRunner();
     const uid = (deps.getuid ?? requiredUid)();
     [service, helper] = await Promise.all([
-      launchdServiceInfo(runner, WEB_LAUNCHD_LABEL, uid),
+      launchdWorkerInfo(runner, WEB_LAUNCHD_LABEL, uid, {
+        ...(deps.homeDir === undefined ? {} : { home: deps.homeDir }),
+        ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
+      }),
       (deps.inspectMaintenanceService ?? launchdWebMaintenanceInfo)(runner, uid),
     ]);
   }
-  const healthState = recordRead.kind === "invalid" || definitionUnknown || !service.loaded
+  const healthState = recordRead.kind === "invalid" || definitionUnknown || !service.loaded || service.workerPid === undefined
     ? "unavailable"
     : deps.healthcheck === undefined
       ? await webHealthStatus(healthUrl(host, port))
@@ -213,7 +216,7 @@ export async function statusWeb(
         state: paths.stateDir,
         ...(saved === null ? { appearanceError: "Saved console appearance is unavailable." } : {}),
       },
-      service: { state: serviceState, pid: service.pid ?? null, healthy },
+      service: { state: serviceState, pid: service.workerPid ?? null, healthy },
       authentication: "none",
       ownedTailscaleRoute: ownedRoute,
       maintenance: { summary: maintenanceSummary, problems: uniqueProblems },
@@ -235,7 +238,7 @@ export async function statusWeb(
       : saved === null ? "saved appearance unavailable" : consoleName ?? "— (machine hostname)"],
     ...(saved?.monogram === undefined ? [] : [["monogram", saved.monogram] as const]),
     ["state", paths.stateDir],
-    ["pid", service.pid === undefined ? "—" : String(service.pid)],
+    ["pid", service.workerPid === undefined ? "—" : String(service.workerPid)],
     ["log maintenance", maintenanceSummary],
     ["authentication", "none (no application login; network reachability is the access boundary)"],
   ]));

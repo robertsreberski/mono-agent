@@ -4,6 +4,9 @@ import {
 } from "../launchd/launchd.js";
 import type { LaunchctlResult, LaunchctlRunner } from "../launchd/launchd.js";
 
+import { launchdWorkerInfo, type LaunchdWorkerOptions, type LaunchdWorkerServiceInfo, type LaunchdWriterHistory } from "../launchd/launchd-worker.js";
+import { launchdProcessStillLive, type LaunchdProcessIdentity } from "../launchd/launcher-process.js";
+
 export interface PollOptions {
   readonly timeoutMs: number;
   readonly intervalMs: number;
@@ -22,14 +25,40 @@ type UnloadLaunchdServiceResult =
 
 export async function unloadLaunchdService(
   label: string,
-  service: { readonly loaded: boolean; readonly pid?: number },
+  service: LaunchdWorkerServiceInfo,
   ownedPids: readonly number[],
   deps: LifecyclePollDeps,
   uid: number,
   poll: PollOptions,
   beforeLoadedBootout?: () => Promise<void>,
+  worker?: LaunchdWorkerOptions,
+  history?: LaunchdWriterHistory,
 ): Promise<UnloadLaunchdServiceResult> {
   const observedPids = new Set(uniquePids([service.pid, ...ownedPids]));
+  const incarnations = new Map<string, LaunchdProcessIdentity>();
+  const unverified = new Set<number>();
+  const observe = (info: LaunchdWorkerServiceInfo): boolean => {
+    if (info.processes !== undefined) {
+      unverified.delete(info.processes.service.pid);
+      for (const identity of [info.processes.service, info.processes.worker]) {
+        observedPids.delete(identity.pid);
+        incarnations.set(`${identity.pid}:${JSON.stringify(identity.incarnation)}`, identity);
+      }
+    } else if (info.pid !== undefined && ![...incarnations.values()].some((identity) => identity.pid === info.pid)) {
+      observedPids.add(info.pid);
+    }
+    // A live launcher can have a writer even before the trace/HTTP endpoint
+    // is ready. Ambiguous executable/child evidence never permits bootout.
+    return worker === undefined || !info.loaded || info.form === "legacy"
+      || (info.form === "bundled" && (info.cleanDormant === true || info.processes !== undefined));
+  };
+  const read = async (): Promise<LaunchdWorkerServiceInfo> => worker === undefined
+    ? await launchdServiceInfo(deps.runner, label, uid)
+    : await launchdWorkerInfo(deps.runner, label, uid, worker);
+  for (const prior of history?.readings ?? []) {
+    if (!observe(prior) && prior.pid !== undefined) unverified.add(prior.pid);
+  }
+  if (!observe(service)) return unprovenWriter();
   try {
     await beforeLoadedBootout?.();
   } catch (error) {
@@ -38,24 +67,38 @@ export async function unloadLaunchdService(
       failure: { code: 1, stdout: "", stderr: maintenanceErrorMessage(error) },
     };
   }
-  let current = await launchdServiceInfo(deps.runner, label, uid);
-  if (current.pid !== undefined) observedPids.add(current.pid);
+  let current = await read();
+  if (!observe(current)) return unprovenWriter();
+  const capturedServicePid = current.pid;
   const removed = current.loaded
     ? await bootout(deps.runner, label, uid)
     : { code: 0, stdout: "", stderr: "" };
+  let lostWriter = history?.incomplete === true;
   const stopped = await pollUntil(deps, poll, async () => {
-    current = await launchdServiceInfo(deps.runner, label, uid);
-    if (current.pid !== undefined) observedPids.add(current.pid);
-    return !current.loaded && [...observedPids].every((pid) => !deps.isAlive(pid));
+    current = await read();
+    // launchctl may continue to report the stopping job after its children
+    // exit. If a new PID appears we still need evidence for that incarnation.
+    if (!observe(current) && current.pid !== capturedServicePid) {
+      lostWriter = true;
+    }
+    return !lostWriter && unverified.size === 0 && !current.loaded && [...observedPids].every((pid) => !deps.isAlive(pid))
+      && (await Promise.all([...incarnations.values()].map((identity) => (worker?.isProcessLive ?? launchdProcessStillLive)(identity)))).every((alive) => !alive);
   });
   if (!stopped) {
     const livePids = [...observedPids].filter((pid) => deps.isAlive(pid));
-    const detail = current.loaded
-      ? `launchd still reports ${label} loaded after bootout`
-      : `${label} pid(s) ${livePids.join(", ")} remained alive after bootout`;
+    for (const identity of incarnations.values()) {
+      if (await (worker?.isProcessLive ?? launchdProcessStillLive)(identity)) livePids.push(identity.pid);
+    }
+    const detail = lostWriter || unverified.size > 0 ? "A replacement writer appeared without verifiable worker ownership"
+      : current.loaded ? `launchd still reports ${label} loaded after bootout`
+        : `${label} pid(s) ${uniquePids(livePids).join(", ")} remained alive after bootout`;
     return { ok: false, failure: lifecycleFailure(removed, detail) };
   }
   return { ok: true };
+}
+
+function unprovenWriter(): UnloadLaunchdServiceResult {
+  return { ok: false, failure: { code: 1, stdout: "", stderr: "Could not verify the launchd worker and its writer PID before bootout; definitions were preserved." } };
 }
 
 export async function pollUntil(

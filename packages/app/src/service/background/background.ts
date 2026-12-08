@@ -1,3 +1,6 @@
+import { readMonoAgentConfigJson } from "@mono-agent/config";
+import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-worker.js";
+import { publishedLauncherForm } from "../launchd/launcher-publication.js";
 import { formatManagedRuntimeProgress } from "../managed-runtime/managed-runtime-progress.js";
 import {
   MaintenanceDeferred, logPermissionRepairNeeded,
@@ -15,7 +18,6 @@ import {
   buildPlistXml,
   deriveLaunchdMaintenanceLabel,
   isLoaded,
-  launchdManagedWorkerInfo,
   launchdMaintenanceEntrypointPathForCli,
   launchdServiceInfo,
   launchdMaintenanceCalendarMinute,
@@ -95,13 +97,13 @@ export async function startBackground(
   return (await ensureBackgroundReady(target, deps, poll)).ok ? 0 : 1;
 }
 
-/** Restart is behaviourally identical: ensure a single fresh running instance. */
+/** Explicit restart can adopt the macOS privacy bundle before replacing the pair. */
 export async function restartBackground(
   target: InstanceTarget,
   deps: BackgroundDeps,
   poll?: PollOptions,
 ): Promise<number> {
-  return (await ensureBackgroundReady(target, deps, poll)).ok ? 0 : 1;
+  return (await ensureBackgroundReady(target, deps, poll, { migrateLauncher: true })).ok ? 0 : 1;
 }
 
 /**
@@ -137,7 +139,7 @@ async function maintainLaunchdControllerWithLifecycleLease(
   let resultCode = 1;
   try {
     const [worker, sources, startupRefusal] = await Promise.all([
-      launchdManagedWorkerInfo(deps.runner, target.label, uid),
+      readWorker(target, deps, uid),
       findInstances(target, deps),
       readLaunchdStartupRefusal(target.label, target.paths),
     ]);
@@ -167,14 +169,14 @@ async function maintainLaunchdControllerWithLifecycleLease(
         // trust any identity or execute its advertised CLI.
       }
     }
-    const source = worker.pid === undefined
+    const source = worker.workerPid === undefined
       ? undefined
-      : sources.find((candidate) => candidate.pid === worker.pid);
+      : sources.find((candidate) => candidate.pid === worker.workerPid);
     const durableSnapshotStillMatches = await snapshotStillMatches(target, deps);
     const workerReady = startupRefusal === undefined
       && worker.loaded
-      && worker.pid !== undefined
-      && deps.isAlive(worker.pid)
+      && worker.workerPid !== undefined
+      && deps.isAlive(worker.workerPid)
       && source !== undefined
       && isReady(source);
     const snapshotMatches = source !== undefined
@@ -304,6 +306,16 @@ export async function forceRestartBackground(
   }
   try {
     const controlPoll = poll ?? DEFAULT_CONTROL_POLL;
+    if (deps.prepareLauncher !== undefined) {
+      try {
+        const runtime = await deps.ensureManagedRuntime({ currentCliPath: target.cliPath, nodePath: target.nodePath,
+          additionalPackages: await deps.resolveManagedRuntimePackages?.(target) ?? [] });
+        await prepareAgentLauncher(target, deps, runtime.cliPath);
+      } catch (error) {
+        reportLifecycleException(target, deps, "prepare the macOS privacy identity before clearing sessions", error);
+        return 1;
+      }
+    }
     const stopCode = await stopBackgroundUnlocked(target, deps, controlPoll);
     if (stopCode !== 0) return stopCode;
     await deps.invalidateApprovedSnapshots?.(target);
@@ -313,6 +325,7 @@ export async function forceRestartBackground(
       deps,
       controlPoll,
       poll ?? DEFAULT_READINESS_POLL,
+      { migrateLauncher: true },
     )).ok ? 0 : 1;
   } finally {
     await release().catch((error: unknown) => {
@@ -333,6 +346,7 @@ export async function ensureBackgroundReady(
   target: InstanceTarget,
   deps: BackgroundDeps,
   poll?: PollOptions,
+  options: BackgroundReadyInternalOptions = {},
 ): Promise<BackgroundLaunchResult> {
   const release = await deps.acquireLifecycleLock(target);
   if (release === undefined) {
@@ -346,6 +360,7 @@ export async function ensureBackgroundReady(
       deps,
       poll ?? DEFAULT_CONTROL_POLL,
       poll ?? DEFAULT_READINESS_POLL,
+      options,
     );
   } finally {
     await release().catch((error: unknown) => {
@@ -516,6 +531,21 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
     return { ok: false, action: "start", reason: "runtime" };
   }
 
+  try {
+    if (deps.prepareLauncher !== undefined) {
+      const existing = await publishedLauncherForm(target.paths.plistPath, target.label,
+        workerOptions(target, deps).home, await readWorker(target, deps, uid));
+      const automatic = options.preserveMaintenanceService === true;
+      if (automatic && existing === "absent") throw new Error("Scheduled recovery has no worker launch form to preserve.");
+      if (existing === "bundled" || (!automatic && (existing === "absent" || options.migrateLauncher === true))) {
+        launchTarget = { ...launchTarget, launcherHome: await prepareAgentLauncher(target, deps, launchTarget.cliPath) };
+      }
+    }
+  } catch (error) {
+    reportLifecycleException(target, deps, "prepare the macOS privacy identity", error);
+    return { ok: false, action: "start", reason: "preparation" };
+  }
+
   // Exact-closure copying and integrity verification can take time. Recheck the
   // approved files after runtime preparation and before writing any
   // LaunchAgent state.
@@ -566,7 +596,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
     await prepareLaunchdDirectories(launchTarget, deps);
     let interruptedMaintenance = await deps.readLaunchdLogMaintenanceIntent(launchTarget.paths);
     if (interruptedMaintenance?.phase === "stopping" || interruptedMaintenance?.phase === "restoring") {
-      const current = await launchdServiceInfo(deps.runner, launchTarget.label, uid);
+      const current = await readWorker(launchTarget, deps, uid);
       if (!current.loaded) {
         throw new Error(
           "Interrupted launchd-log maintenance lost its writer PID before durable stopped-writer proof; refusing restart.",
@@ -579,9 +609,12 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
         if (!inspection.canMaintain) throw new Error("Unsafe launchd log inventory before unattended replacement.");
         // Runtime preparation can outlast startup. The override belongs to the
         // current launchd PID's readiness NOW, not the reconciliation-entry trace.
-        const current = await launchdServiceInfo(deps.runner, launchTarget.label, uid);
-        const currentSource = (await findInstances(launchTarget, deps)).find((source) => source.pid === current.pid);
-        const readyNow = current.loaded && current.pid !== undefined && deps.isAlive(current.pid)
+        const current = await readWorker(launchTarget, deps, uid);
+        if (current.loaded && current.workerPid === undefined && current.cleanDormant !== true) {
+          throw new MaintenanceDeferred();
+        }
+        const currentSource = (await findInstances(launchTarget, deps)).find((source) => source.pid === current.workerPid);
+        const readyNow = current.loaded && current.workerPid !== undefined && deps.isAlive(current.workerPid)
           && currentSource !== undefined && isReady(currentSource)
           && await readLaunchdStartupRefusal(launchTarget.label, launchTarget.paths) === undefined;
         const override = interruptedMaintenance !== undefined || inspection.pendingTransaction
@@ -647,20 +680,22 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
   }
   deps.stdout(ui.hint("Waiting for the worker to report ready…"));
   let ready: TraceSourceListItem | undefined;
+  const writers = new LaunchdWriterHistory();
   try {
     ready = await pollInstanceReady(launchTarget, deps, {
       ...readinessPoll,
       sinceMs,
+      observeWriter: (info) => writers.observe(info),
     });
   } catch (error) {
     reportReadinessException(deps, error);
-    const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options);
+    const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers);
     reportReadinessCleanup(launchTarget, deps, stopped, options);
     return { ok: false, action, reason: "readiness" };
   }
   if (ready === undefined) {
     if (!(await snapshotStillMatches(launchTarget, deps))) {
-      const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options) ? 0 : 1;
+      const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers) ? 0 : 1;
       reportSnapshotDrift(launchTarget, deps);
       if (stopped === 0) {
         deps.stderr(ui.style.dim("The drifted LaunchAgent was stopped before returning control.") + "\n");
@@ -670,7 +705,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
       return { ok: false, action, reason: "snapshot" };
     }
     reportTimeout(deps);
-    const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options);
+    const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers);
     reportReadinessCleanup(launchTarget, deps, stopped, options);
     return { ok: false, action, reason: "timeout" };
   }
@@ -708,6 +743,7 @@ async function writePlists(target: InstanceTarget, deps: BackgroundDeps): Promis
   const maintenance = maintenancePathsForTarget(target);
   const mainXml = buildPlistXml({
     label: target.label,
+    ...(target.launcherHome === undefined ? {} : { launcherHome: target.launcherHome }),
     nodePath: target.nodePath,
     cliPath: target.cliPath,
     configPath: target.configPath,
@@ -756,7 +792,7 @@ async function bootstrapOrRestart(
 ): Promise<LaunchOutcome> {
   const maintenance = maintenancePathsForTarget(target);
   const [service, maintenanceService] = await Promise.all([
-    launchdServiceInfo(deps.runner, target.label, uid),
+    readWorker(target, deps, uid),
     launchdServiceInfo(deps.runner, maintenance.label, uid),
   ]);
   const restarted = service.loaded;
@@ -802,6 +838,7 @@ async function bootstrapOrRestart(
       uid,
       poll,
       beforeMainBootout,
+      workerOptions(target, deps),
     );
     if (!mainStopped.ok) {
       const restoreFailure = options.preserveMaintenanceService === true
@@ -909,19 +946,19 @@ async function findOwnershipConflict(
   uid: number,
 ): Promise<string | undefined> {
   const [service, sources] = await Promise.all([
-    launchdServiceInfo(deps.runner, target.label, uid),
+    readWorker(target, deps, uid),
     findInstances(target, deps),
   ]);
   const live = sources.filter(
     (source) => source.health !== "stopped" && source.pid !== undefined && deps.isAlive(source.pid),
   );
   if (live.length === 0) return undefined;
-  if (!service.loaded || service.pid === undefined || !deps.isAlive(service.pid)) {
+  if (!service.loaded || service.workerPid === undefined || !deps.isAlive(service.workerPid)) {
     return `live matching trace pid(s) ${live.map((source) => source.pid).join(", ")} are not owned by a live ${target.label} launchd job`;
   }
-  const foreign = live.filter((source) => source.pid !== service.pid);
+  const foreign = live.filter((source) => source.pid !== service.workerPid);
   if (foreign.length > 0) {
-    return `live matching trace pid(s) ${foreign.map((source) => source.pid).join(", ")} differ from launchd pid ${service.pid}`;
+    return `live matching trace pid(s) ${foreign.map((source) => source.pid).join(", ")} differ from launchd worker pid ${service.workerPid}`;
   }
   return undefined;
 }
@@ -954,6 +991,7 @@ async function stopBackgroundUnlocked(
   target: InstanceTarget,
   deps: BackgroundDeps,
   poll: PollOptions,
+  writers?: LaunchdWriterHistory,
 ): Promise<number> {
   let releaseSharedLogLock: (() => Promise<void>) | undefined;
   try {
@@ -969,7 +1007,7 @@ async function stopBackgroundUnlocked(
     return 1;
   }
   try {
-    return await stopBackgroundWithSharedLogLock(target, deps, poll);
+    return await stopBackgroundWithSharedLogLock(target, deps, poll, writers);
   } finally {
     await releaseSharedLogLock().catch((error: unknown) => {
       deps.stderr(ui.errorLine(
@@ -983,12 +1021,13 @@ async function stopBackgroundWithSharedLogLock(
   target: InstanceTarget,
   deps: BackgroundDeps,
   poll: PollOptions,
+  writers?: LaunchdWriterHistory,
 ): Promise<number> {
   const uid = deps.getuid();
   const maintenance = maintenancePathsForTarget(target);
   const existing = await findInstances(target, deps);
   const [service, maintenanceService] = await Promise.all([
-    launchdServiceInfo(deps.runner, target.label, uid),
+    readWorker(target, deps, uid),
     launchdServiceInfo(deps.runner, maintenance.label, uid),
   ]);
   let maintenanceIntent: LaunchdLogMaintenanceIntent | undefined;
@@ -1009,7 +1048,7 @@ async function stopBackgroundWithSharedLogLock(
   const liveTracePids = uniquePids(existing
     .filter((source) => source.health !== "stopped" && source.pid !== undefined && deps.isAlive(source.pid))
     .map((source) => source.pid));
-  if (liveTracePids.some((pid) => pid !== service.pid)) {
+  if (liveTracePids.some((pid) => pid !== service.workerPid)) {
     deps.stderr(ui.errorLine(
       `Refusing to stop ${target.label}: matching live trace pid(s) ${liveTracePids.join(", ")} are not owned by that launchd job.`,
     ));
@@ -1047,6 +1086,8 @@ async function stopBackgroundWithSharedLogLock(
         maintenanceIntent = await deps.markLaunchdLogMaintenanceStopping(target.paths, stoppedIntent);
       }
     },
+    workerOptions(target, deps),
+    writers,
   );
   if (!mainStopped.ok) {
     const result = mainStopped.failure;
@@ -1122,10 +1163,11 @@ export async function pollInstanceReady(
 ): Promise<TraceSourceListItem | undefined> {
   const deadline = deps.now() + options.timeoutMs;
   for (;;) {
-    const service = await launchdServiceInfo(deps.runner, target.label, deps.getuid());
-    if (service.loaded && service.pid !== undefined && deps.isAlive(service.pid)) {
+    const service = await readWorker(target, deps, deps.getuid());
+    options.observeWriter?.(service);
+    if (service.loaded && service.workerPid !== undefined && deps.isAlive(service.workerPid)) {
       const matches = await findInstances(target, deps);
-      const match = matches.find((source) => source.pid === service.pid);
+      const match = matches.find((source) => source.pid === service.workerPid);
       if (match !== undefined
         && isReady(match)
         && await readLaunchdStartupRefusal(target.label, target.paths) === undefined
@@ -1187,13 +1229,14 @@ async function cleanUpUnreadyBackground(
   target: InstanceTarget,
   deps: BackgroundDeps,
   poll: PollOptions,
-  options: BackgroundReadyInternalOptions = {},
+  options: BackgroundReadyInternalOptions,
+  writers: LaunchdWriterHistory,
 ): Promise<boolean> {
   try {
     if (options.preserveDefinitionsOnFailure === true) {
       const uid = deps.getuid();
       const [service, sources] = await Promise.all([
-        launchdServiceInfo(deps.runner, target.label, uid),
+        readWorker(target, deps, uid),
         findInstances(target, deps),
       ]);
       const liveTracePids = uniquePids(sources
@@ -1201,7 +1244,7 @@ async function cleanUpUnreadyBackground(
           && source.pid !== undefined
           && deps.isAlive(source.pid))
         .map((source) => source.pid));
-      if (liveTracePids.some((pid) => pid !== service.pid)) return false;
+      if (liveTracePids.some((pid) => pid !== service.workerPid)) return false;
       const stopped = await unloadLaunchdService(
         target.label,
         service,
@@ -1209,14 +1252,32 @@ async function cleanUpUnreadyBackground(
         deps,
         uid,
         poll,
+        undefined,
+        workerOptions(target, deps),
+        writers,
       );
       return stopped.ok;
     }
-    return await stopBackgroundUnlocked(target, { ...deps, stdout: () => undefined }, poll) === 0;
+    return await stopBackgroundUnlocked(target, { ...deps, stdout: () => undefined }, poll, writers) === 0;
   } catch (error) {
     deps.stderr(ui.errorLine(
       `Failed while trying to stop the unready LaunchAgent: ${error instanceof Error ? error.message : String(error)}`,
     ));
     return false;
   }
+}
+
+function workerOptions(target: BackgroundLifecycleTarget, deps: Pick<BackgroundDeps, "probeLauncher">) {
+  return { home: dirname(dirname(target.paths.logDir)), ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }) };
+}
+
+async function readWorker(target: BackgroundLifecycleTarget, deps: BackgroundDeps, uid: number) {
+  return await launchdWorkerInfo(deps.runner, target.label, uid, workerOptions(target, deps));
+}
+
+async function prepareAgentLauncher(target: InstanceTarget, deps: BackgroundDeps, runtimeCliPath: string): Promise<string> {
+  const { json } = await readMonoAgentConfigJson(target.configPath);
+  return await deps.prepareLauncher!({ runtimeCliPath, identity: {
+    kind: "agent", configPath: target.configPath, name: typeof json.agent?.name === "string" ? json.agent.name : "",
+  } });
 }
