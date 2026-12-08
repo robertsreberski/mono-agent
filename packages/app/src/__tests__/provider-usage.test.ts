@@ -7,6 +7,15 @@ const NOW = Date.parse("2026-09-14T12:00:00Z");
 const RESET = "2026-09-15T12:00:00.000Z";
 // Synthetic fixtures shaped like the researched responses; identifiers are canaries, never real data.
 const codex = { plan_type: "pro", email: "DROP_EMAIL", account_id: "DROP_ACCOUNT", user_id: "DROP_USER", rate_limit: { primary_window: { used_percent: 48, limit_window_seconds: 604800, reset_at: NOW / 1000 + 86400 }, secondary_window: null }, credits: { balance: 100 }, additional_rate_limits: [{ name: "spark" }] };
+const codexEnterprise = {
+  plan_type: "ent26", email: "fixture@example.test", account_id: "fixture-account", user_id: "fixture-user",
+  rate_limit: null, code_review_rate_limit: null, additional_rate_limits: null,
+  credits: { has_credits: true, unlimited: false, balance: null },
+  spend_control: { reached: false, individual_limit: {
+    source: "workspace_spend_controls", unit: "usd", limit: "200", used: "9.00", remaining: "191.00",
+    used_percent: 4, remaining_percent: 96, reset_after_seconds: 2_000_000, reset_at: 1798761600,
+  } },
+};
 const claude = { five_hour: { utilization: 38, resets_at: RESET }, seven_day: { utilization: 30 }, seven_day_sonnet: { utilization: 99 }, extra_usage: {}, limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Fable" } }, percent: 31, resets_at: RESET }] };
 const go = { usage: { rolling: { percent: 0, status: "ok", resetsAt: RESET }, weekly: { percent: 1, resetsAt: RESET }, monthly: { percent: 17, resetsAt: RESET } } };
 const bodies = { "github-copilot": { quota_snapshots: { premium_interactions: { percent_remaining: 57.9 } } }, anthropic: claude, "openai-codex": codex, "opencode-go": go };
@@ -36,7 +45,27 @@ describe("subscription core mappers", () => {
       { kind: "weekly", label: "Weekly", usedPercent: 100, periodMs: 604800000 },
     ] });
   });
-  it.each([["prolite", "Pro 5x"], ["plus", "Plus"], ["business_team", "Business Team"]])("maps plan %s", (raw, plan) => {
+  it("appends the spend-control window after the Codex request windows", () => {
+    const result = mapProviderUsage("openai-codex", { ...codexEnterprise, rate_limit: {
+      primary_window: codex.rate_limit.primary_window,
+      secondary_window: { used_percent: 5, limit_window_seconds: 18000 },
+    }, spend_control: { individual_limit: { used: "9.50", limit: "200", reset_after_seconds: 86400 } } }, new Headers(), NOW);
+    expect(result.windows.map((w) => w.kind)).toEqual(["session", "weekly", "monthly"]);
+    expect(result.windows[2]).toEqual({ kind: "monthly", label: "Monthly", usedPercent: 4.75, resetsAt: RESET, periodMs: 2592000000 });
+  });
+  it.each([
+    [120, 100], [-5, 0], [0, 0],
+  ])("clamps the spend-control percentage %s to %s", (used_percent, expected) => {
+    const result = mapProviderUsage("openai-codex", { spend_control: { individual_limit: { used_percent } } }, new Headers(), NOW);
+    expect(result.windows[0]?.usedPercent).toBe(expected);
+  });
+  it.each([
+    { used: "10", limit: "0" }, { used: "10", limit: -1 }, { used: "Infinity", limit: 100 },
+    { used: " ", limit: 100 }, { used: "10", limit: "Infinity" }, { used_percent: "10", used: 10, limit: 100 },
+  ])("omits an unusable spend-control window (%j)", (individual_limit) => {
+    expect(mapProviderUsage("openai-codex", { plan_type: "enterprise", rate_limit: null, spend_control: { individual_limit } }, new Headers(), NOW)).toEqual({ plan: "Enterprise", windows: [] });
+  });
+  it.each([["prolite", "Pro 5x"], ["plus", "Plus"], ["business_team", "Business Team"], ["ent26", "Enterprise"], ["enterprise", "Enterprise"], ["constructor", "Constructor"]])("maps plan %s", (raw, plan) => {
     expect(mapProviderUsage("openai-codex", { ...codex, plan_type: raw }, new Headers(), NOW).plan).toBe(plan);
   });
   it("maps Claude's exact Fable scope only, without plan or Sonnet", () => {
@@ -73,6 +102,29 @@ describe("shared provider usage cache and safe failures", () => {
     expect(f.outcomes.recordAccountSuccess).toHaveBeenCalledExactlyOnceWith(provider, 0, new Date(NOW).toISOString());
     expect(f.outcomes.recordAccountFailure).not.toHaveBeenCalled();
     expect(f.tracker.get(provider)).toEqual({ accountVerifiedAt: new Date(NOW).toISOString() });
+  });
+  it("returns a validated Monthly window for a spend-controlled Codex account", async () => {
+    const f = fixture("openai-codex");
+    f.fetch.mockResolvedValueOnce(Response.json(codexEnterprise));
+    const result = await f.service.snapshot();
+    expect(result).toEqual({ schema: PROVIDER_USAGE_SCHEMA, providers: [{
+      providerId: "openai-codex", label: "Codex", plan: "Enterprise", fetchedAt: new Date(NOW).toISOString(), stale: false,
+      windows: [{ kind: "monthly", label: "Monthly", usedPercent: 4, resetsAt: "2027-01-01T00:00:00.000Z", periodMs: 2592000000 }],
+    }] });
+    expect(parseProviderUsageSnapshot(result)).toEqual(result);
+  });
+  it("returns plan-only usage when Codex explicitly reports no rate limit", async () => {
+    const f = fixture("openai-codex");
+    f.fetch.mockResolvedValueOnce(Response.json({ plan_type: "ent26", rate_limit: null, spend_control: null }));
+    const result = await f.service.snapshot();
+    expect(result.providers[0]).toMatchObject({ plan: "Enterprise", stale: false, windows: [] });
+    expect(result.providers[0]?.error).toBeUndefined();
+    expect(parseProviderUsageSnapshot(result)).toEqual(result);
+  });
+  it.each([[null], [[]], [{}], [{ rate_limit: null }], [{ plan_type: "-team", rate_limit: null }], [{ plan_type: "ent26" }], [{ plan_type: "ent26", rate_limit: [] }]])("rejects an unrecognized Codex body (%j)", async (body) => {
+    const f = fixture("openai-codex");
+    f.fetch.mockResolvedValueOnce(Response.json(body));
+    expect((await f.service.snapshot()).providers[0]?.error?.code).toBe("invalid_response");
   });
   it("returns stale last-good immediately and coalesces its refresh", async () => {
     const f = fixture();

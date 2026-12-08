@@ -42,6 +42,24 @@ describe("bounded Copilot projection", () => {
   });
 });
 
+describe("monthly window projection", () => {
+  it.each([
+    ["openai-codex", "Codex", true], ["opencode-go", "OpenCode Go", true],
+    ["anthropic", "Claude", false], ["github-copilot", "GitHub Copilot", false],
+  ])("validates monthly windows for %s", (providerId, label, allowed) => {
+    const fetchedAt = "2026-12-17T00:00:00.000Z";
+    const window = { kind: "monthly", label: "Monthly", usedPercent: 25, periodMs: 2592000000, resetsAt: "2027-01-01T00:00:00.000Z" } as const;
+    const snapshot = { ...good, providers: [{ providerId, label, fetchedAt, stale: false, windows: [window] }] };
+    if (allowed) {
+      const parsed = parseProviderUsageSnapshot(snapshot);
+      expect(parsed).toEqual(snapshot);
+      expect(projectProviderUsageWindow(parsed.providers[0]!.windows[0]!, fetchedAt)).toMatchObject({ pace: 0.5, elapsedFraction: 0.5 });
+    } else {
+      expect(() => parseProviderUsageSnapshot(snapshot)).toThrow("Invalid provider usage projection");
+    }
+  });
+});
+
 const weekMs = 604800000;
 const weekReset = "2026-09-26T08:10:22.000Z";
 const halfWeek = "2026-09-22T20:10:22.000Z";

@@ -100,7 +100,10 @@ describe("ProviderUsage tool", () => {
   });
   it("projects burn pace with a warning for over-pace windows and omits it on track", async () => {
     const codex = { providerId: "openai-codex" as const, label: "Codex", plan: "Pro 20x", fetchedAt: "2026-09-22T09:35:00.000Z", stale: false,
-      windows: [{ kind: "weekly" as const, label: "Weekly" as const, usedPercent: 96, resetsAt: "2026-09-26T08:10:22.000Z", periodMs: 604800000 }] };
+      windows: [
+        { kind: "weekly" as const, label: "Weekly" as const, usedPercent: 96, resetsAt: "2026-09-26T08:10:22.000Z", periodMs: 604800000 },
+        { kind: "monthly" as const, label: "Monthly" as const, usedPercent: 25, resetsAt: "2026-10-07T09:35:00.000Z", periodMs: 2592000000 },
+      ] };
     const snapshot = { schema: "mono-agent.provider-usage.v1" as const, providers: [codex] };
     const bound = await createProviderUsageRuntimeExtension({ snapshot: async () => snapshot }, { allowedTools: ["ProviderUsage"] })(request());
     const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-provider-usage"]!;
@@ -125,6 +128,7 @@ describe("ProviderUsage tool", () => {
       expect(Date.parse(window.exhaustsAt as string)).toBeLessThan(Date.parse(codex.windows[0]!.resetsAt!));
       expect(window.leadMs).toBe(Date.parse(codex.windows[0]!.resetsAt!) - Date.parse(window.exhaustsAt as string));
       expect(window).not.toHaveProperty("projectedUnusedPercent");
+      expect(projection.providers[0]!.windows[1]).toEqual({ kind: "monthly", pace: 0.5, elapsedFraction: 0.5, severity: "ok", confidence: "normal", projectedUnusedPercent: 50 });
       expect(projection.warning).toMatch(/Codex Weekly is projected to run out \S+, \d+d \d+h before its \S+ reset\./);
       expect(projection.warning).toContain(`${formatProviderUsageLead(window.leadMs as number)} before its`);
       expect(JSON.parse((result.content as [{ text: string }])[0]!.text)).toEqual(body);
