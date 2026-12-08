@@ -1,3 +1,4 @@
+import { availableNightly, view as hostUpdateView } from "../src/test/host-update-fixtures";
 import { capabilitySnapshot, capabilityActions, credentialSnapshot } from "../src/test/capability-fixtures";
 import type { Preview } from "@storybook/react-vite";
 import { useEffect } from "react";
@@ -29,6 +30,9 @@ const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const pathname = new URL(url, location.href).pathname;
+  if (pathname === "/api/v1/host/update" && new URLSearchParams(location.search).get("id")?.startsWith("screens-agentsettings--")) {
+    return Promise.resolve(Response.json(hostUpdateView(availableNightly)));
+  }
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capability-actions" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(capabilityActions));
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/credentials" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(credentialSnapshot));
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capabilities" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(capabilitySnapshot));

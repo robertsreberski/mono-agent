@@ -313,7 +313,7 @@ At startup, mono-agent inspects the existing Tailscale Serve configuration. It p
 
 ## Discover optional capabilities
 
-Open **Agent settings → Capabilities** to see memory (Lite, Journal or BuJo),
+Open **Settings → Agent → Capabilities** to see memory (Lite, Journal or BuJo),
 webhook, Telegram, Slack, OpenAI-compatible API, cron, sandbox, MCP/tools and
 built-in tracing. A compact responsive grid shows purpose, status (text and icon)
 and the primary next step; expand a card for requirements, qualitative usage/cost,
@@ -525,11 +525,9 @@ proxies and browsers off the console listener.
 
 ## Provider authentication
 
-Agent settings uses the same compact responsive sheet as project/tag settings:
-a bottom sheet on mobile and a centered panel on desktop. Model defaults,
-favorites, authentication, live checks and revert controls keep their existing
-behavior. Pin and close match the dashboard header: 36×36px with 10px corners,
-on desktop and coarse-touch screens. Provider text actions remain 28px high.
+Open **Settings → Agent → Providers** to manage provider access. On desktop
+the directory stays beside the selected page; on mobile, Back returns to the
+directory after opening a page from it. Pin remains beside the agent identity.
 
 ### Subscription usage
 
@@ -617,7 +615,7 @@ no quota purchase/reset endpoint is called.
 
 ### Usage analytics
 
-Open **Agent settings → Usage analytics**, or **View history** in the context
+Open **Settings → Agent → Usage analytics**, or **View history** in the context
 popover. `?agent=<source-id>&settings=usage` is the existing settings handoff
 shape. Opening analytics reads local history and retained console accounting;
 it does not mount the live quota polling owner or add vendor checks. **Refresh
@@ -1036,7 +1034,7 @@ order. Only a cron channel has an address of its own, so only a URL naming one
 opens on the conversation. The Dashboard's gutters grow into the horizontal
 safe area on notched devices.
 
-Add or remove the selected agent from favorites with the star in the agent settings dialog (behind the Dashboard header's gear) or the command palette's pin command. Pin state is persisted in the web service's SQLite settings rather than in browser storage, so favorites stay consistent when the same console is opened through localhost, a LAN address, or Tailscale. Pinned agents sort first and remain visible while offline.
+Add or remove the selected agent from favorites with the star in the Agent group of Settings (behind the Dashboard header's gear) or the command palette's pin command. Pin state is persisted in the web service's SQLite settings rather than in browser storage, so favorites stay consistent when the same console is opened through localhost, a LAN address, or Tailscale. Pinned agents sort first and remain visible while offline.
 
 Selecting an agent filters its conversations; each conversation is permanently bound to that source id so a label change or a different agent cannot inherit its history. The dashboard lists ordinary conversations under **Recent** and offers **Automations** as the list's second chip beside **Chats**, on desktop and on the phone's entrance screen; the chip swaps the rows in place, with no separate view to return from. Recent uses server-side scoped paging and search that excludes cron channels before limits and cursors are applied; webhook conversations remain ordinary conversations. The unscoped API default stays backward-compatible. Automations reads and searches the complete bounded agent-scoped cron overview instead, so configured jobs appear before their first run and independently of which conversation page is loaded. The shared search field changes meaning with the active chip and clears when the chip changes. Automations adds no project persistence, membership, folders, tags, or runtime context beyond the per-turn project envelope described above. Unpinned agents that remain discovered but are temporarily offline are hidden by default behind a subtle **Show N offline** control shared by the agent strip and the command palette. Pinned agents and the currently selected agent remain visible while that source is still discovered. When a successful discovery refresh omits a source, the console removes it from every picker and from the offline count regardless of its prior pin or selection. Its rows, conversations, and pin remain retained in SQLite and return if the same source id is discovered again. A discovery error only marks current sources offline; it is not treated as an authoritative removal. The offline filter resets to hidden on a full page load, and sending stays disabled until the exact source is reachable again. A pinned agent's square carries the same star the settings dialog pins with, so the order pinned agents sort into has a reason on it. A Recent row is marked as the open conversation only where that conversation is on screen — beside the list on desktop, and on a phone only once it has been pushed over the entrance screen — while the console's selection itself is unchanged.
 
@@ -1328,8 +1326,8 @@ bounded route chain, same-model retries, route effort, and Pi's effective thinki
 level. Failed chains name the last attempt without claiming that it answered.
 Raw provider errors and request identifiers remain outside browser payloads.
 
-In **Agent settings → About**, compare the running agent and console server
-builds. The display shows the package version, an abbreviated commit when known,
+Open **Settings → Agent → About this agent** for the running agent build
+and **Settings → Console → About this console** for the server build. The display shows the package version, an abbreviated commit when known,
 and **modified** for a build from dirty sources. The agent shows **Differs from
 console** if the package versions differ, if both commits are known and differ,
 or if both source states are known and one is clean while the other is dirty.
@@ -1338,8 +1336,8 @@ agent can show **Unknown build** without affecting capability detection or
 stored history. This is independent of the browser service worker's update
 notification; it does not check for or apply updates.
 
-The dashboard header also has a separate **Agent settings** dialog for defaults used
-when the web console creates a new conversation. Model and effort can each
+Open **Settings → Agent → New conversations** for the defaults used when
+the web console creates a new conversation. Model and effort can each
 inherit resolved config or be overridden. **Revert to config** clears both
 overrides in one click.
 Creation snapshots the effective pair into the new conversation, so later

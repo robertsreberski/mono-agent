@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Organize web settings into Agent and Console groups with direct pages,
+  a desktop directory, and mobile drill-down. Existing settings links still work.
+
 - Raise the default `runtime.compaction.maxInputTokens` ceiling to 400,000
   tokens. Explicit overrides and `0` (off) are unchanged.
 - Let the web console's open background jobs shelf fit its rows up to the

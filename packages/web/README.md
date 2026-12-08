@@ -184,7 +184,7 @@ credential access or exfiltration. There is no new authentication layer.
 
 ### Usage analytics screen
 
-Open **Agent settings → Usage analytics**, the context popover's **View history**,
+Open **Settings → Agent → Usage analytics**, the context popover's **View history**,
 or the existing `?agent=<id>&settings=usage` handoff. The responsive screen has
 6h/24h/7d/30d/90d ranges, per-window quota lines/reset/account markers and measured
 pace, stacked model token/cost bars, accessible observation/bucket tables, and
@@ -562,7 +562,7 @@ or `--loopback` to bind only `127.0.0.1`.
 
 ### Console appearance
 
-Open **Settings → Console appearance** to change the console name, theme, or
+Open **Settings → Console → Appearance** to change the console name, theme, or
 home-screen icon. Blank names use the machine hostname. The four themes are
 `evergreen` (default), `ocean`, `plum`, and `terracotta`. Each tints the Woven
 Thread icon. Add up to two ASCII letters or digits for an optional uppercase
@@ -681,8 +681,7 @@ console data and is cleared with it.
 A Recent row is marked as the open conversation only where that conversation
 is on screen: beside the list on desktop, and on a phone only once it has been
 pushed over the Dashboard. The service-side selection is unaffected; a phone
-showing only the list simply has nothing to point at with it. The agent
-settings dialog opens over whichever screen is showing and closing it leaves
+showing only the list simply has nothing to point at with it. The settings workspace opens over whichever screen is showing and closing it leaves
 the operator there; only the new-conversation control navigates.
 
 On narrow touch screens the console opens on the Dashboard; a
@@ -713,7 +712,7 @@ is removed from the strip and from that count regardless of its prior pin or
 selection. Its rows, conversations, and pin stay retained in SQLite and return
 if the same source id is discovered again. The same filter applies to the
 agent strip and the command palette. Pin or unpin the selected agent with the
-star in the agent settings dialog or the palette's pin command; pins live in
+star in the Agent group of Settings or the palette's pin command; pins live in
 the web service so favorites stay consistent over localhost, LAN, and Tailscale,
 and pinned agents sort first on the strip, which marks each pinned square with
 the same star.
@@ -823,7 +822,9 @@ changes since the previous dispatch attempt, after project/tag context. Resume
 context includes the idle duration and server-local timestamp with zone and
 numeric offset. Stored operator text stays untouched.
 
-The dashboard header's settings action opens a separate **Agent settings** dialog.
+The dashboard’s **Settings** button opens a desktop directory or a mobile
+drill-down. Select **Agent → New conversations** for agent defaults or open the
+**Console** group for shared appearance, updates, and console build information.
 Its model and effort choices become the defaults for subsequently created web
 console conversations for that agent. Either field may inherit resolved config,
 and **Revert to config** clears both overrides in one action. These settings live
@@ -1292,7 +1293,7 @@ not zero. Promptless manual receipts are additive to the prior answer, while
 normal run accounting already includes summary spend.
 
 
-Agent settings uses the compact project/tag sheet layout and shows core subscription meters beneath matching Claude, Codex, OpenCode Go and GitHub Copilot auth rows. Only providers activated by this agent’s enabled provider declarations or effective model references (including enabled subagent routes) appear; credentials alone do not activate providers. Declaring a provider does not add a fallback. When Provider authentication is supported, unmatched usage rows are not rendered, even while auth status is loading. Operators advertising usage without authentication render their scoped snapshot as meter-only cards, without auth badges or controls. Paid Copilot shows Credits; free shows Chat/Completions. Pin/close controls match the dashboard’s 36×36px/10px-radius geometry on desktop and coarse touch; provider text actions remain 10px/28px. The live-only `supportsProviderUsage` capability enables an independent no-store `/api/v1/agents/:id/provider-usage` proxy, with connection-generation fencing. The web host never reads the Pi store; the agent shares its five-minute cache with the read-only `ProviderUsage` tool. An additive live `supportsProviderUsageRefresh` capability exposes the compact **Refresh usage** text button next to **Check access**. Its exact-origin, no-store `POST /api/v1/agents/:id/provider-usage/refresh` awaits fresh account-usage data, bypassing successful cache freshness but not backoff. Pending/failure feedback retains usable meters and actual fetch timestamps; late responses are fenced to the sheet owner. Refresh usage supplies passive **Credential OK** evidence only for agent-owned Pi credentials, never inference proof; Copilot local fallback tokens add no auth evidence. Check access probes configured authentication providers. Older agents retain cached reads without the manual control.
+**Settings → Agent → Providers** shows core subscription meters beneath matching Claude, Codex, OpenCode Go and GitHub Copilot auth rows. Only providers activated by this agent’s enabled provider declarations or effective model references (including enabled subagent routes) appear; credentials alone do not activate providers. Declaring a provider does not add a fallback. When Provider authentication is supported, unmatched usage rows are not rendered, even while auth status is loading. Operators advertising usage without authentication render their scoped snapshot as meter-only cards, without auth badges or controls. Paid Copilot shows Credits; free shows Chat/Completions. Pin is beside the agent identity in the settings directory; provider text actions remain 10px/28px. The live-only `supportsProviderUsage` capability enables an independent no-store `/api/v1/agents/:id/provider-usage` proxy, with connection-generation fencing. The web host never reads the Pi store; the agent shares its five-minute cache with the read-only `ProviderUsage` tool. An additive live `supportsProviderUsageRefresh` capability exposes the compact **Refresh usage** text button next to **Check access**. Its exact-origin, no-store `POST /api/v1/agents/:id/provider-usage/refresh` awaits fresh account-usage data, bypassing successful cache freshness but not backoff. Pending/failure feedback retains usable meters and actual fetch timestamps; late responses are fenced to the sheet owner. Refresh usage supplies passive **Credential OK** evidence only for agent-owned Pi credentials, never inference proof; Copilot local fallback tokens add no auth evidence. Check access probes configured authentication providers. Older agents retain cached reads without the manual control.
 
 ### Conversation PDF source map
 
