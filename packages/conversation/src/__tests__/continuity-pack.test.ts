@@ -9,6 +9,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderContinuityPack, createContinuityPackSupplier } from "../continuity/pack.js";
 import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
+import { captureFinalizedToolText } from "../tool-history/continuity-lifecycle.js";
+import { toolHistoryRecordId } from "../tool-history/contracts.js";
+import { boundedToolHistoryPayload, TOOL_HISTORY_ARGUMENT_MAX_BYTES, TOOL_HISTORY_RESULT_MAX_BYTES } from "../tool-history/payload.js";
 import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
 import { persistContinuityPurge, pendingContinuityPurges, acknowledgeContinuityPurge } from "../tool-history/continuity-purge.js";
 import type { ContinuitySnapshotRecord, ContinuityRecordInput } from "../tool-history/continuity-contracts.js";
@@ -376,15 +379,46 @@ it("retains a redacted summary exactly, including its retained digest and JSON q
   expect(overflow.text).toContain("whole entry required");
 });
 
+async function seedShortlistTools(f: Awaited<ReturnType<typeof fixture>>, count: number) {
+  // The shortlist consumes already-finalized evidence. Keep real lifecycle
+  // joins and retained text, but avoid a durable worker round trip per event.
+  await f.writer.replayUpkeepAccounting(); // Drain startup work before the fixture writes directly.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(f.reader.databasePath);
+  try {
+    const binding = { conversationId: scope.currentConversationId, logicalConversationId: scope.logicalConversationId,
+      runId: "old-tools", isolated: false, continuityEnabled: true, finalizedContinuity: true } as const;
+    const { conversationId, logicalConversationId, runId } = binding;
+    const toolName = "mail_read", content = "Fictional lookup detail. ".repeat(80), now = Date.now();
+    const result = boundedToolHistoryPayload(content, TOOL_HISTORY_RESULT_MAX_BYTES);
+    // These limits are fixture capacity, not the snapshot and pack bounds under test.
+    const limits = { maxCompletedCalls: count, maxBytes: 8 * 1024 * 1024, maxAgeMs: 60_000, maxTombstones: 0, tombstoneMaxAgeMs: 60_000 };
+    db.exec("BEGIN IMMEDIATE");
+    db.prepare(`INSERT INTO runs (conversation_id,logical_id,run_id,isolated,status,next_seq,started_at_ms,terminal_at_ms)
+      VALUES (?,?,?,0,'completed',?,?,?)`).run(conversationId, logicalConversationId, runId, count * 2 + 1, now, now);
+    const insertCall = db.prepare(`INSERT INTO tool_calls
+      (conversation_id,run_id,tool_call_id,tool_name,start_seq,end_seq,state,started_at_ms,ended_at_ms)
+      VALUES (?,?,?,?,?,?,'success',?,?)`);
+    const insertRecord = db.prepare(`INSERT INTO tool_records
+      (record_id,conversation_id,run_id,tool_call_id,phase,seq,payload_json,payload_sha256,search_text,original_bytes,retained_bytes,truncated)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+    for (let i = 0; i < count; i++) {
+      const toolCallId = `pressure-${i}`, start = 2 * i + 1;
+      insertCall.run(conversationId, runId, toolCallId, toolName, start, start + 1, now, now);
+      const invocation = boundedToolHistoryPayload({ id: i }, TOOL_HISTORY_ARGUMENT_MAX_BYTES);
+      for (const [phase, seq, payload] of [["invocation", start, invocation], ["result", start + 1, result]] as const) {
+        insertRecord.run(toolHistoryRecordId(conversationId, runId, toolCallId, phase), conversationId, runId, toolCallId,
+          phase, seq, payload.json, payload.sha256, payload.searchText, payload.originalBytes, payload.retainedBytes, Number(payload.truncated));
+      }
+      captureFinalizedToolText(db, binding, { phase: "result", toolCallId, toolName, state: "success", content }, toolName, limits, () => {});
+    }
+    db.exec("COMMIT");
+  } finally { db.close(); }
+}
+
 it("carries the pinned summary through a >512-tool shortlist and crowded pack, without changing either bound", async () => {
   const f = await fixture();
-  const binding = { conversationId: "fictional", logicalConversationId: "fictional", runId: "old-tools", isolated: false, continuityEnabled: true as const, finalizedContinuity: true as const };
-  for (let i = 0; i < 520; i++) {
-    const toolCallId = `pressure-${i}`;
-    await f.writer.persist(binding, { phase: "invocation", toolCallId, toolName: "mail_read", arguments: { id: i } });
-    await f.writer.persist(binding, { phase: "result", toolCallId, toolName: "mail_read", state: "success", content: "Fictional lookup detail. ".repeat(80) });
-  }
-  await f.writer.finishRun(binding, "completed");
+  await seedShortlistTools(f, 520);
   for (let i = 0; i < 30; i++) await publish(f.writer, "Owner rule. ".repeat(100), `owner-${i}`);
   await publish(f.writer, "Complete fictional summary 🦊: keep cobalt. ".repeat(150), "summary");
   const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(f.reader.databasePath);
