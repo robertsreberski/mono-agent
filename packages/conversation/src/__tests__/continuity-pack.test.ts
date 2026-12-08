@@ -196,15 +196,16 @@ it("rechecks purge before releasing a pack retried under a real lock", async () 
   const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
   await f.supplier(history, 8000, "cold_rebuild", emit);
   const visible = f.reader.continuitySnapshotVisible.bind(f.reader);
-  const conflict = Promise.withResolvers<unknown>();
+  let observeConflict!: (error: unknown) => void;
+  const conflict = new Promise<unknown>(resolve => { observeConflict = resolve; });
   vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementation((...args) => {
     try { return visible(...args); }
-    catch (error) { conflict.resolve(error); throw error; }
+    catch (error) { observeConflict(error); throw error; }
   });
   const lock = holdSqliteReadLock(f.reader.databasePath, 2000);
   try {
     const read = f.supplier(history, 8000, "cold_rebuild", emit);
-    expect(isToolHistorySqliteBusy(await Promise.race([conflict.promise, read]))).toBe(true);
+    expect(isToolHistorySqliteBusy(await Promise.race([conflict, read]))).toBe(true);
     persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
     expect(JSON.stringify(await read)).not.toContain("Fictional retained lock evidence.");
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: "purge_pending" }));
