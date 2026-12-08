@@ -52,6 +52,13 @@ agents and reinstall/rebuild with that same Node before restarting them.
 
 ## Install the CLI
 
+On macOS, managed agents and the managed web console have separate privacy
+identities. After upgrading an existing installation, use `mono-agent restart`
+for each agent you want to migrate and `mono-agent web restart` for the managed
+console. Old `node` permissions do not transfer; expect fresh macOS prompts.
+[Setup security and managed runtime](/reference/setup-security/#macos-privacy-identity-for-managed-services)
+explains the grant and bundle-removal behavior.
+
 ### Private Node installer (macOS and Linux)
 
 ```sh

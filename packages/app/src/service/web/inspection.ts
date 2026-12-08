@@ -1,11 +1,13 @@
 import process from "node:process";
 
-import { decodeManagedWebDefinition } from "./web-service-definition.js";
+import { accountHomeDirectory } from "../../host/account-home.js";
+import { decodeLaunchdWebWorker } from "./web-service-definition.js";
 import type { ManagedWebDefinition } from "./web-service-definition.js";
 import {
   buildEnvironmentArguments,
   buildWebMaintenancePlistXml,
   INTERNAL_WEB_LOG_MAINTENANCE_COMMAND,
+  readLaunchdPlistArguments,
   WEB_MAINTENANCE_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
 import type { LaunchdWebMaintenanceDefinition } from "../launchd/launchd.js";
@@ -22,14 +24,9 @@ import type { WebMaintenancePublicationInputs } from "./types.js";
  * recognized managed `web run` invocation, so the caller refuses instead of
  * guessing a fresh default for an existing service.
  */
-export function installedWebDefinition(xml: string): ManagedWebDefinition | undefined {
-  let args: readonly string[];
-  try {
-    args = plistProgramArguments(xml);
-  } catch {
-    return undefined;
-  }
-  return decodeManagedWebDefinition(args);
+export function installedWebDefinition(xml: string, home = accountHomeDirectory()): ManagedWebDefinition | undefined {
+  const args = readLaunchdPlistArguments(xml);
+  return args === undefined ? undefined : decodeLaunchdWebWorker(args, home)?.definition;
 }
 
 export async function inspectInstalledWebMaintenanceHelper(

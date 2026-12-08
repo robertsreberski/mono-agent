@@ -1,3 +1,4 @@
+import { withLegacyWebWorker } from "./fixtures/launchd-worker-print.js";
 import { readServiceRecord } from "../service/web/record.js";
 import type { ManagedBackgroundRuntimeInput } from "../service/managed-runtime/types.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -10,8 +11,8 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { runWebCommand } from "../cli/commands/web-command.js";
 import { managedAppearanceStartup, parseAppearanceStartup } from "../service/web/appearance.js";
+import { runWebCommand as runWebCommandImpl } from "../cli/commands/web-command.js";
 import { chooseTailscaleHttpsPort, ensureTailscaleServe, removeOwnedTailscaleServe, tailscaleProxyTarget } from "../service/web/tailscale.js";
 import { DEFAULT_WEB_HOST, DEFAULT_WEB_PORT, LEGACY_DEFAULT_WEB_HOST } from "../service/web/web-service-definition.js";
 import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
@@ -45,6 +46,14 @@ afterEach(async () => {
   if (dir !== undefined) await rm(dir, { recursive: true, force: true });
   dir = undefined;
 });
+
+function runWebCommand(options: Parameters<typeof runWebCommandImpl>[0], deps: Parameters<typeof runWebCommandImpl>[1] = {}) {
+  return runWebCommandImpl(options, {
+    ...deps,
+    ...(deps.launchctl === undefined ? {} : { launchctl: withLegacyWebWorker(deps.launchctl) }),
+    prepareLauncher: deps.prepareLauncher ?? (async () => join(deps.homeDir!, ".mono-agent/launchers/com.mono-agent-web/Mono Agent Console.app/Contents/MacOS/launcher")),
+  });
+}
 
 async function testHome(): Promise<string> {
   dir = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-web-command-")));
@@ -1382,7 +1391,10 @@ describe("runWebCommand", () => {
     const paths = managedWebPaths(home);
     await mkdir(paths.launchd.logDir, { recursive: true, mode: 0o700 });
     await mkdir(paths.launchd.launchAgentsDir, { recursive: true, mode: 0o700 });
-    await writeFile(paths.launchd.plistPath, "prior main plist\n", { mode: 0o600 });
+    await writeFile(paths.launchd.plistPath, buildWebPlistXml({
+      label: WEB_LAUNCHD_LABEL, nodePath: "/managed/node", cliPath: "/managed/dist/cli.js", cwd: paths.stateDir,
+      host: "127.0.0.1", port: 5050, theme: "evergreen", environment: {}, ...paths.launchd,
+    }), { mode: 0o600 });
     await writeFile(paths.recordPath, `${JSON.stringify({
       schema: "mono-agent.web-service.v1",
       host: "127.0.0.1",
@@ -2448,6 +2460,24 @@ function absentRouteRunner(): CommandRunner {
 }
 
 describe("web console exposure contract", () => {
+  it("preserves both definitions and the listener when explicit restart cannot sign its bundle", async () => {
+    const home = await testHome();
+    const paths = managedWebPaths(home);
+    const { fixture, captured, deps } = await managedStartHarness(home, { tailscale: absentRouteRunner() });
+    expect(await runWebCommand({ positionals: ["start"], env: {} }, deps)).toBe(0);
+    const [main, helper] = await Promise.all([readFile(paths.launchd.plistPath), readFile(paths.maintenancePlistPath)]);
+    const launchctl = vi.fn(fixture.runner);
+    expect(await runWebCommand({ positionals: ["restart"], env: {} }, { ...deps, launchctl,
+      prepareLauncher: async () => { throw new Error("fixture signing denied"); },
+    })).toBe(1);
+    expect(launchctl.mock.calls.some(([[verb]]) => verb === "bootout")).toBe(false);
+    expect(fixture.loaded.get(WEB_LAUNCHD_LABEL)).toBe(true);
+    expect(fixture.loaded.get(WEB_MAINTENANCE_LAUNCHD_LABEL)).toBe(true);
+    expect(await readFile(paths.launchd.plistPath)).toEqual(main);
+    expect(await readFile(paths.maintenancePlistPath)).toEqual(helper);
+    expect(captured.stderr).toContain("fixture signing denied");
+  });
+
   it("binds loopback on a pristine start and never runs the Tailscale CLI", async () => {
     const home = await testHome();
     const paths = managedWebPaths(home);

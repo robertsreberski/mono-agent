@@ -1,3 +1,4 @@
+import { withLegacyWebWorker } from "./fixtures/launchd-worker-print.js";
 import { errorLine } from "../cli/ui.js";
 import { maintainLaunchdLogsWithLifecycleLockOperation } from "../service/launchd/background-log-maintenance.js";
 import { ensureManagedBackgroundRuntime, defaultManagedBackgroundRuntimeDeps, verifyManagedRuntimeLaunch } from "../service/managed-runtime/background-runtime.js";
@@ -188,7 +189,6 @@ type StatefulRunner = LaunchctlRunner & {
 
 function makeRunner(opts: RunnerOptions): { runner: StatefulRunner; calls: string[][] } {
   const calls: string[][] = [];
-  const maintenanceLabel = "com.mono-agent-maintenance.demo-0a1b2c3d";
   const main: { loaded: boolean; pid?: number } = {
     loaded: opts.loaded,
     ...(opts.loaded ? { pid: opts.initialPid ?? 4321 } : {}),
@@ -198,7 +198,7 @@ function makeRunner(opts: RunnerOptions): { runner: StatefulRunner; calls: strin
     ...(opts.maintenancePid === undefined ? {} : { pid: opts.maintenancePid }),
   };
   const stateForLabel = (label: string | undefined): { loaded: boolean; pid?: number } =>
-    label === maintenanceLabel ? maintenance : main;
+    label?.startsWith("com.mono-agent-maintenance.") ? maintenance : main;
   const labelFromTarget = (target: string | undefined): string | undefined => target?.split("/").at(-1);
   const runner = (async (args: readonly string[]) => {
     calls.push([...args]);
@@ -206,7 +206,7 @@ function makeRunner(opts: RunnerOptions): { runner: StatefulRunner; calls: strin
       case "print": {
         const label = labelFromTarget(args[1]);
         const state = stateForLabel(label);
-        const detailed = label === maintenanceLabel ? undefined : opts.mainPrintOutput;
+        const detailed = label?.startsWith("com.mono-agent-maintenance.") ? undefined : opts.mainPrintOutput;
         const stdout = detailed === undefined
           ? state.loaded && state.pid !== undefined ? `pid = ${state.pid}\n` : ""
           : detailed.replace(/^\s*pid\s*=\s*\d+\s*$/mu, `\tpid = ${String(state.pid ?? 0)}`);
@@ -232,7 +232,7 @@ function makeRunner(opts: RunnerOptions): { runner: StatefulRunner; calls: strin
         return { code: opts.kickstartCode ?? 0, stdout: "", stderr: "" };
       case "bootout": {
         const label = labelFromTarget(args[1]);
-        const isMaintenance = label === maintenanceLabel;
+        const isMaintenance = label?.startsWith("com.mono-agent-maintenance.") === true;
         const state = stateForLabel(label);
         const keepsLoaded = isMaintenance ? opts.maintenanceBootoutKeepsLoaded : opts.bootoutKeepsLoaded;
         if (!keepsLoaded) {
@@ -315,7 +315,14 @@ function makeHarness(opts: {
     : () => false);
   let clock = CLOCK_START;
   const deps: BackgroundDeps = {
-    runner: opts.runner,
+    runner: async (args) => {
+      const result = await opts.runner(args);
+      if (args[0] !== "print" || args[1]?.includes("mono-agent-maintenance.") || result.code !== 0
+        || result.stdout.includes("program =")) return result;
+      const pid = /\bpid = (\d+)/u.exec(result.stdout)?.[1];
+      const detail = managedLaunchctlPrint(makeTarget(), { pid: Number(pid ?? 0) });
+      return { ...result, stdout: detail };
+    },
     getuid: () => 501,
     currentPid: opts.currentPid ?? (() => 9001),
     now: opts.now ?? (() => clock),
@@ -701,7 +708,8 @@ describe("startBackground", () => {
       };
       const webStart = runWebCommand({ positionals: ["start"], env: {}, loopback: true }, {
         platform: "darwin", homeDir, getuid: () => 501, prepareState: async () => undefined,
-        acquireLifecycleLock: async () => async () => undefined, launchctl: webRunner, healthcheck: async () => true,
+        acquireLifecycleLock: async () => async () => undefined, launchctl: withLegacyWebWorker(webRunner), healthcheck: async () => true,
+        prepareLauncher: async () => join(homeDir, ".mono-agent", "launchers", "com.mono-agent-web", "Mono Agent Console.app", "Contents/MacOS/launcher"),
         isAlive: () => true, stdout: { write: (text) => { webOutput += text; } }, stderr: { write: (text) => { webErrors += text; } },
         ensureManagedRuntime: async (input) => ensureManagedBackgroundRuntime({ ...input, currentCliPath, packageSource, homeDir, nodePath: process.execPath }, {
           ...defaults, now: () => CLOCK_START + waited,
@@ -1693,6 +1701,20 @@ describe("LaunchAgent private filesystem boundary", () => {
 });
 
 describe("maintainLaunchdController", () => {
+  it("revives a loaded legacy worker with no PID through unattended recovery", async () => {
+    const target = makeTarget();
+    const { runner, calls } = makeRunner({ loaded: true, initialPid: 0, bootstrapPid: 4321,
+      maintenanceLoaded: true, maintenancePid: process.pid, mainPrintOutput: managedLaunchctlPrint(target) });
+    const harness = makeHarness({ runner, currentPid: () => process.pid, list: listReturning(() => [makeSource(target)]) });
+    const allowUnattendedStop = vi.fn(async () => true);
+    const status = await maintainLaunchdController(target, { ...harness.deps, allowUnattendedStop },
+      { sourceAvailable: false, controlPoll: POLL, readinessPoll: POLL });
+    expect(status, harness.err.join(" ")).toBe(0);
+    expect(allowUnattendedStop).toHaveBeenCalledWith(expect.objectContaining({ label: target.label }), expect.objectContaining({ override: "worker-unready" }));
+    expect(calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
+    expect(calls).toContainEqual(["bootstrap", "gui/501", target.paths.plistPath]);
+  });
+
   const recoveryKinds = ["unhealthy worker", "snapshot drift", "definition drift", "runtime upgrade"] as const;
   const checkoutStates = ["complete dirty build", ...checkoutBlockers, "marker replaced during staging",
     "lock appears during staging", "hold appears during staging", "staging failed with changed fingerprint",
@@ -2331,6 +2353,20 @@ describe("maintainLaunchdController", () => {
 });
 
 describe("runLogMaintenanceFixture", () => {
+  it("does not stop, rotate, or reload a scheduled worker with unrecognized cached argv and no PID", async () => {
+    const target = makeTarget();
+    const { runner, calls } = makeRunner({ loaded: true, initialPid: 0, mainPrintOutput: "\tprogram = /mock/historical-worker\n" });
+    const begin = vi.fn(async () => undefined);
+    const harness = makeHarness({ runner, list: listReturning(() => []),
+      inspectLaunchdLogs: async () => emptyLogInspection({ present: true, needsMaintenance: true }),
+      beginLaunchdLogMaintenanceIntent: begin });
+    expect(await runLogMaintenanceFixture(target, harness.deps, POLL)).toBe(1);
+    expect(harness.err.join(" ")).toContain("Unrecognized cached worker definition");
+    expect(begin).not.toHaveBeenCalled();
+    expect(harness.rotations).toEqual([]);
+    expect(calls.some(([command]) => command === "bootout" || command === "bootstrap")).toBe(false);
+  });
+
   it("does nothing and never resurrects a main service that was not loaded", async () => {
     const { runner, calls } = makeRunner({ loaded: false });
     const target = makeTarget();
@@ -2862,6 +2898,109 @@ describe("runLogMaintenanceFixture", () => {
 });
 
 describe("restartBackground", () => {
+  it("preserves a running legacy agent on start but explicitly migrates it on restart", async () => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-migration-")));
+    try {
+      const configPath = join(fixture, "mono-agent.config.json");
+      await writeFile(configPath, '{"agent":{"name":"Morgan"}}');
+      const target = makeTarget({ configPath, label: deriveLaunchdLabel(configPath) });
+      const setup = (scheduled = false) => {
+        const fake = makeRunner({ loaded: true, mainPrintOutput: managedLaunchctlPrint(target, {
+          ...(scheduled ? { snapshot: makeSnapshot(target, "prior") } : {}),
+        }), ...(scheduled ? { maintenanceLoaded: true, maintenancePid: process.pid } : {}) });
+        const harness = makeHarness({ runner: fake.runner, currentPid: () => process.pid, list: listReturning(() => [makeSource(target)]) });
+        const prepareLauncher = vi.fn(async () => {
+          expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
+          return `/home/u/.mono-agent/launchers/${target.label}/Mono Agent – Morgan.app/Contents/MacOS/launcher`;
+        });
+        return { harness, prepareLauncher, deps: { ...harness.deps, prepareLauncher } };
+      };
+      const legacy = setup();
+      expect(await startBackground(target, legacy.deps, POLL), legacy.harness.err.join(" ")).toBe(0);
+      expect(legacy.prepareLauncher).not.toHaveBeenCalled();
+      expect(legacy.harness.written[0]?.data).not.toContain("MonoAgent.app");
+      const scheduled = setup(true);
+      expect(await maintainLaunchdController(target, scheduled.deps, { sourceAvailable: false,
+        controlPoll: POLL, readinessPoll: POLL }), scheduled.harness.err.join(" ")).toBe(0);
+      expect(scheduled.prepareLauncher).not.toHaveBeenCalled();
+      expect(scheduled.harness.written[0]?.data).not.toContain("MonoAgent.app");
+      const migration = setup();
+      expect(await restartBackground(target, migration.deps, POLL), migration.harness.err.join(" ")).toBe(0);
+      expect(migration.prepareLauncher).toHaveBeenCalledOnce();
+      expect(migration.harness.written[0]?.data).toContain("Mono Agent – Morgan.app/Contents/MacOS/launcher");
+      expect(migration.harness.written[1]?.data).not.toContain("MonoAgent.app");
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it.each([stopBackground, restartBackground])("preserves both definitions when a historical job has a foreign live trace writer (%p)", async (command) => {
+    const target = makeTarget();
+    const fake = makeRunner({ loaded: true, maintenanceLoaded: true, maintenancePid: 4444,
+      mainPrintOutput: "\tprogram = /mock/historical-worker\n\tpid = 4321\n" });
+    const harness = makeHarness({ runner: fake.runner, isAlive: (pid) => pid === 5222 || fake.runner.isAlive(pid),
+      list: listReturning(() => [makeSource(target, { pid: 5222 })]) });
+    const probeProcessGroup = vi.fn(async () => false);
+    const result = await command(target, { ...harness.deps, probeProcessGroup }, POLL);
+    expect(result).toBe(1);
+    expect(probeProcessGroup).toHaveBeenCalledWith(4321, [5222], 501);
+    expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
+    expect(harness.err.join(" ")).toContain("not owned by");
+    expect(harness.removed).toEqual([]);
+  });
+
+  it("allows explicit bootout when a historical job's trace belongs to its launchd process group", async () => {
+    const target = makeTarget();
+    const fake = makeRunner({ loaded: true, mainPrintOutput: "\tprogram = /mock/historical-worker\n\tpid = 4321\n" });
+    const harness = makeHarness({ runner: fake.runner, isAlive: (pid) => (pid === 5222 && fake.runner.isLoaded(target.label)) || fake.runner.isAlive(pid),
+      list: listReturning(() => [makeSource(target, { pid: 5222 })]) });
+    const probeProcessGroup = vi.fn(async () => true);
+    expect(await stopBackground(target, { ...harness.deps, probeProcessGroup }, POLL)).toBe(0);
+    expect(probeProcessGroup).toHaveBeenCalledWith(4321, [5222], 501);
+    expect(fake.calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
+  });
+
+  it("explicitly restarts a worker whose previous cached definition cannot be recognized", async () => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-historical-")));
+    try {
+      const configPath = join(fixture, "mono-agent.config.json");
+      await writeFile(configPath, '{"agent":{"name":"Morgan"}}');
+      const target = makeTarget({ configPath, label: deriveLaunchdLabel(configPath) });
+      let published = false;
+      const fake = makeRunner({ loaded: true, get mainPrintOutput() {
+        return published ? managedLaunchctlPrint(target) : "\tprogram = /mock/historical-worker\n\tpid = 4321\n";
+      } });
+      const harness = makeHarness({ runner: fake.runner, isAlive: fake.runner.isAlive, list: listReturning(() => [makeSource(target)]) });
+      const prepareLauncher = vi.fn(async () => `/home/u/.mono-agent/launchers/${target.label}/Mono Agent – Morgan.app/Contents/MacOS/launcher`);
+      const result = await restartBackground(target, { ...harness.deps, prepareLauncher, writeFile: async (path, data) => {
+        published ||= path === target.paths.plistPath;
+        await harness.deps.writeFile(path, data);
+      } }, POLL);
+      expect(result, harness.err.join(" ")).toBe(0);
+      expect(prepareLauncher).toHaveBeenCalledOnce();
+      expect(fake.calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
+      expect(harness.err.join(" ")).toContain("controlling it by the launchd service PID only");
+      expect(harness.written[0]?.data).toContain("Mono Agent – Morgan.app");
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it("does not stop or clear sessions when pre-stop privacy signing fails", async () => {
+    const fixture = await mkdtemp(join(tmpdir(), "mono-launcher-fail-"));
+    try {
+      const configPath = join(fixture, "mono-agent.config.json");
+      await writeFile(configPath, '{"agent":{"name":"Taylor"}}');
+      const target = makeTarget({ configPath, label: deriveLaunchdLabel(configPath) });
+      const { runner, calls } = makeRunner({ loaded: true, mainPrintOutput: managedLaunchctlPrint(target) });
+      const harness = makeHarness({ runner, list: listReturning(() => [makeSource(target)]) });
+      const deps = { ...harness.deps, prepareLauncher: async () => { throw new Error("fixture signing denied"); } };
+      const purge = vi.fn(async () => undefined);
+      expect(await restartBackground(target, deps, POLL)).toBe(1);
+      expect(await forceRestartBackground(target, deps, purge, POLL)).toBe(1);
+      expect(calls.some(([verb]) => verb === "bootout")).toBe(false);
+      expect(purge).not.toHaveBeenCalled();
+      expect(harness.written).toEqual([]);
+      expect(harness.err.join(" ")).toContain("fixture signing denied");
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
   it("keeps one lifecycle lock across stop, stopped-worker mutation, and start", async () => {
     const { runner } = makeRunner({ loaded: true, initialPid: 4321, bootstrapPid: 4321 });
     const target = makeTarget();

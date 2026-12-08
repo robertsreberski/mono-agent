@@ -1,3 +1,6 @@
+import type { LaunchdWorkerServiceInfo } from "../launchd/launchd-worker.js";
+import type { PrepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
+import type { ProbeLaunchdLauncher, ProbeLaunchdProcessGroup } from "../launchd/launcher-process.js";
 import type { listRecordedRuns, listTraceSources, TraceSourceListItem } from "@mono-agent/observability";
 
 import type { ApprovedBackgroundSnapshotBinding } from "./approved-background-snapshot.js";
@@ -34,6 +37,7 @@ export interface BackgroundCliArgs {
 }
 
 export interface InstanceTarget {
+  readonly launcherPath?: string;
   readonly cwd: string;
   readonly configPath: string;
   readonly label: string;
@@ -74,6 +78,9 @@ export interface ResolveInstanceTargetInput {
 }
 
 export interface BackgroundDeps {
+  readonly prepareLauncher?: PrepareLaunchdLauncher;
+  readonly probeLauncher?: ProbeLaunchdLauncher;
+  readonly probeProcessGroup?: ProbeLaunchdProcessGroup;
   /** One fixed-text checkout guard diagnostic, independent of worker log descriptors. */
   readonly logCheckoutSourceSkip?: (message: string) => Promise<void>;
   readonly maintenanceNotNeeded?: () => Promise<void>;
@@ -154,6 +161,7 @@ export interface BackgroundDeps {
 }
 
 export interface ReadyPollOptions extends PollOptions {
+  readonly observeWriter?: (info: LaunchdWorkerServiceInfo) => void;
   /** Only accept a worker that started at or after this time (restart safety). */
   readonly sinceMs: number;
 }
@@ -188,6 +196,7 @@ export interface LaunchdControllerOptions {
 }
 
 export interface BackgroundReadyInternalOptions {
+  readonly migrateLauncher?: boolean;
   readonly unattendedMaintenance?: MaintenanceActivityRequest;
   readonly checkoutRecovery?: NonNullable<LaunchdControllerOptions["checkoutSource"]> & {
     readonly upgradeOnly: boolean;

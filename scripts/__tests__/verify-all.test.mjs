@@ -305,13 +305,34 @@ describe("verify-all", () => {
 
     expect(verdict.name).toBe("Required verdict");
     expect(verdict.if).toBe("always()");
-    expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "website", "marketing", "webapp-browser", "release-dry-run"]);
+    expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "release-dry-run"]);
     expect(verdict).not.toHaveProperty("continue-on-error");
     expect(verdict.steps).toHaveLength(1);
     expect(Object.keys(verdict.steps[0]).sort()).toEqual(["env", "name", "run"]);
     expect(verdict.steps[0].run).toContain("CI VERDICT: GREEN");
     expect(verdict.steps[0].run).toContain("CI VERDICT: FAILED");
     expect(Object.values(workflow.jobs).filter((job) => job.name === "Required verdict")).toHaveLength(1);
+  });
+
+  it("requires a pinned native launcher rebuild and compares the distributable bytes", () => {
+    const launcher = parseDocument(readCiWorkflow()).toJS().jobs["macos-launcher"];
+    expect(Object.keys(launcher).sort()).toEqual(["env", "name", "runs-on", "steps", "timeout-minutes"]);
+    expect(launcher["runs-on"]).toBe("xcode-27");
+    expect(launcher.env).toEqual({ DEVELOPER_DIR: "/Applications/Xcode_27.2.app/Contents/Developer" });
+    expect(launcher.steps).toHaveLength(7);
+    expect(launcher.steps[0]).toEqual({ uses: "actions/checkout@v4" });
+    expect(Object.keys(launcher.steps[1]).sort()).toEqual(["name", "run"]);
+    expect(launcher.steps[1].run).toContain('"$resources/build.sh" "$rebuilt"');
+    expect(launcher.steps[1].run).toContain('lipo -archs "$rebuilt"');
+    expect(launcher.steps[1].run).toContain('cmp "$resources/launcher" "$rebuilt"');
+    expect(launcher.steps[1].run).toContain('shasum -a 256 "$rebuilt"');
+    expect(launcher.steps[2]).toEqual({ uses: "actions/setup-node@v4", with: { "node-version-file": ".nvmrc" } });
+    expect(launcher.steps.slice(3).map((step) => step.run)).toEqual([
+      "npm install --global pnpm@11.18.0",
+      "pnpm install --frozen-lockfile",
+      "pnpm --filter @mono-agent/app... run build",
+      "pnpm exec vitest run packages/app/src/__tests__/launchd-launcher.test.ts",
+    ]);
   });
 
   it("caches apt archives without dropping Playwright system dependencies", () => {
@@ -426,6 +447,7 @@ describe("verify-all", () => {
       EVENT_NAME: "${{ github.event_name }}",
       VERIFY_RESULT: "${{ needs.verify.result }}",
       CHECKS_AND_PACKAGING_RESULT: "${{ needs.checks-and-packaging.result }}",
+      MACOS_LAUNCHER_RESULT: "${{ needs.macos-launcher.result }}",
       WEBSITE_RESULT: "${{ needs.website.result }}",
       MARKETING_RESULT: "${{ needs.marketing.result }}",
       WEBAPP_BROWSER_RESULT: "${{ needs.webapp-browser.result }}",
@@ -451,6 +473,7 @@ describe("verify-all", () => {
       expect(passed.status).toBe(0);
       expect(passed.stdout).toContain("- Package tests: success");
       expect(passed.stdout).toContain("- Checks and packaging: success");
+      expect(passed.stdout).toContain("- macOS launcher: success");
       expect(passed.stdout).toContain("CI VERDICT: GREEN");
       for (const key of Object.keys(green).filter((key) => key !== "EVENT_NAME")) {
         for (const result of ["failure", "cancelled", "skipped"]) {
@@ -1164,10 +1187,11 @@ function parseCiVerifyJob(source) {
   const jobFields = readYamlMap(jobs, "ci.yml jobs");
   assertExactMapFields(
     jobFields,
-    ["verify", "checks-and-packaging", "website", "marketing", "webapp-browser", "release-dry-run", "verdict"],
+    ["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "release-dry-run", "verdict"],
     "CI workflow jobs",
   );
 
+  requireYamlMap(jobFields.get("macos-launcher"), "ci.yml macOS launcher job");
   requireYamlMap(jobFields.get("website"), "ci.yml website job");
   requireYamlMap(jobFields.get("marketing"), "ci.yml marketing job");
   requireYamlMap(jobFields.get("webapp-browser"), "ci.yml webapp-browser job");

@@ -1,3 +1,4 @@
+import { webPrintFixture } from "./fixtures/launchd-worker-print.js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { LaunchdLogMaintenanceDeps } from "../service/background/log-maintenance-types.js";
@@ -63,7 +64,7 @@ function harness(options: {
     if (args[0] === "print") {
       if (helper) return { code: 0, stdout: "pid = 900\n", stderr: "" };
       return workerLoaded
-        ? { code: 0, stdout: `pid = ${String(workerPid)}\n`, stderr: "" }
+        ? { code: 0, stdout: webPrintFixture(`pid = ${String(workerPid)}\n`), stderr: "" }
         : { code: 1, stdout: "", stderr: "not loaded" };
     }
     if (args[0] === "bootout" && !helper) {
@@ -179,7 +180,7 @@ describe("runWebLogMaintenanceCommand", () => {
     expect(test.calls.findIndex((args) => args[0] === "bootout"))
       .toBeLessThan(test.calls.findIndex((args) => args[0] === "bootstrap"));
     const restored = await test.deps.runner(["print", `gui/501/${WEB_LAUNCHD_LABEL}`]);
-    expect(restored).toMatchObject({ code: 0, stdout: "pid = 701\n" });
+    expect(restored).toMatchObject({ code: 0, stdout: expect.stringContaining("pid = 701\n") });
     expect(test.deps.isAlive(701)).toBe(true);
     expect(test.statuses.at(-1)).toMatchObject({ state: "success", phase: "complete" });
   });

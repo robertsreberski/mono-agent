@@ -1,4 +1,5 @@
-import { deriveLaunchdLabel, launchdManagedWorkerInfo, type LaunchctlRunner } from "../launchd/launchd.js";
+import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
+import { deriveLaunchdLabel, type LaunchctlRunner } from "../launchd/launchd.js";
 import { AGENT_RESTART_EXIT_CODE } from "./supervised-restart-latch.js";
 import {
   inspectSystemd,
@@ -84,9 +85,9 @@ async function verifyLaunchdRestart(
     return { supported: false, reason: "Agent restart needs the supervised-service check, which is unavailable." };
   }
   const label = deriveLaunchdLabel(deps.configPath);
-  let info: Awaited<ReturnType<typeof launchdManagedWorkerInfo>>;
+  let info: Awaited<ReturnType<typeof launchdWorkerInfo>>;
   try {
-    info = await launchdManagedWorkerInfo(runner, label, uid);
+    info = await launchdWorkerInfo(runner, label, uid);
   } catch (error) {
     deps.logger?.warn("Supervised restart check failed; advertising restart as unsupported.", {
       error: error instanceof Error ? error.message : String(error),
@@ -96,11 +97,11 @@ async function verifyLaunchdRestart(
   if (!info.loaded) {
     return { supported: false, reason: "No supervised service is registered for this worker." };
   }
-  if (info.pid !== pid) {
-    return { supported: false, reason: "The supervised service does not own this process." };
-  }
   if (info.definition === undefined) {
     return { supported: false, reason: "The loaded service definition is not a managed mono-agent worker." };
+  }
+  if (info.workerPid !== pid) {
+    return { supported: false, reason: "The supervised service does not own this process." };
   }
   if (info.definition.configPath !== deps.configPath) {
     return { supported: false, reason: "The loaded service definition does not match this worker." };

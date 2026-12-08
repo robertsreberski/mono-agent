@@ -1,3 +1,4 @@
+import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
 import { type PreflightResult } from "../../service/start-preflight.js";
@@ -74,7 +75,7 @@ import type { ValidationSection, ValidationStatus } from "../../doctor/doctor-ty
 import { readCliConfigSnapshot } from "../../service/background/source-inputs.js";
 import { buildRunsHealthDisplay, RUNS_HEALTH_MAX_RUNS } from "../../diagnostics/runs-health.js";
 import { purgeConversationState, type PurgeConversationStateResult } from "../../conversation-admin/sessions.js";
-import { deriveLaunchdLabel, launchdManagedWorkerInfo, launchdPathsFor, makeLaunchctlRunner } from "../../service/launchd/launchd.js";
+import { deriveLaunchdLabel, launchdPathsFor, makeLaunchctlRunner } from "../../service/launchd/launchd.js";
 import { waitForManagedRuntimePublication } from "../../service/managed-runtime/managed-runtime-publication.js";
 import * as ui from "../ui.js";
 
@@ -265,11 +266,11 @@ export async function prepareSupervisedRestartInputs(input: {
     try { release = await acquireFilesystemLifecycleLock({ label: binding.label, paths: lockPaths }, { waitTimeoutMs: 0 }); }
     catch { return await refuse("Startup approval lifecycle lock is unavailable. The old worker is still serving."); }
     if (release === undefined) return await refuse("Another lifecycle command is active. Retry after it finishes; the old worker is still serving.");
-    let worker: Awaited<ReturnType<typeof launchdManagedWorkerInfo>>;
-    try { worker = await launchdManagedWorkerInfo(input.runner, binding.label, input.uid ?? process.getuid!()); }
+    let worker: Awaited<ReturnType<typeof launchdWorkerInfo>>;
+    try { worker = await launchdWorkerInfo(input.runner, binding.label, input.uid ?? process.getuid!()); }
     catch { return await refuse("Loaded supervisor verification failed. The old worker is still serving."); }
     const definition = worker.definition;
-    if (!worker.loaded || worker.pid !== (input.pid ?? process.pid) || worker.relaunchOnFailure !== true
+    if (!worker.loaded || worker.workerPid !== (input.pid ?? process.pid) || worker.relaunchOnFailure !== true
       || definition === undefined || definition.configPath !== input.configPath || definition.cwd !== input.cwd
       || definition.envFile !== input.args.envFile
       || definition.expectedBackgroundSnapshot !== binding.encodedSnapshot

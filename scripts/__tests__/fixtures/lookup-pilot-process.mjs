@@ -55,6 +55,9 @@ export async function pilotProcessFixture({ configured = false, runDeadlineMs = 
     await fs.writeFile(join(f.repo, ".npmrc"), "offline=true\nverify-deps-before-run=false\nmanage-package-manager-versions=false\n");
     await fs.writeFile(join(f.repo, "packages/app/package.json"), JSON.stringify({ name: "@mono-agent/app", private: true, scripts: { build: `node --input-type=module -e "import{mkdirSync,writeFileSync}from'node:fs';mkdirSync('dist',{recursive:true});writeFileSync('dist/index.js','export const fictional = true;')"` } }));
     if (configured) {
+      // The packed app includes both dist and resources. Preserve that layout:
+      // compiled modules import the launcher directory helper relative to dist.
+      await fs.cp(join(ROOT, "packages/app/resources"), join(f.repo, "packages/app/resources"), { recursive: true });
       // Build-owned physical runtime artifacts at the registered root, no runtime redirection.
       const script = `import {cpSync,mkdirSync} from 'node:fs'; mkdirSync('dist',{recursive:true}); cpSync(${JSON.stringify(join(base, "app-runtime"))},'dist',{recursive:true});`;
       await fs.writeFile(join(f.repo, "packages/app/package.json"), JSON.stringify({ name: "@mono-agent/app", private: true, type: "module", scripts: { build: `node --input-type=module -e ${JSON.stringify(script)}` } }));
