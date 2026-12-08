@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, type TestContext } from "vitest";
 
 import { SandboxUnavailableError, createSandboxPolicy, createSrtSandboxEngine, describeSandboxEffectiveState, failClosedSandboxPolicy, mergeSandboxPolicies, networkPolicyAllowsUrl, prepareSandboxedCommand, protectSandboxRoots, resolveSandboxEffectiveState, sandboxEffectiveStateWarning, sandboxPolicyToRuntimeOptions, srtSettingsForPolicy } from "@mono-agent/turn/host/sandbox";
 
@@ -51,26 +51,46 @@ afterEach(async () => {
 });
 
 const realSrtFixture = fileURLToPath(new URL("./fixtures/real-srt-proof.mjs", import.meta.url));
-async function runSrtFixture(proof: "protected-state" | "open-network") {
-  // Allocate from the inherited writable temp root, not the checkout. Only
-  // the separate probe process gets a different cwd / relative TMPDIR.
-  const suppliedTmp = tmpdir();
-  const tempRoot = resolve(suppliedTmp);
-  const base = await realpath(await mkdtemp(join(tempRoot, "sandbox-srt-proof-")));
-  const deepPath = Buffer.byteLength(join(tempRoot, "srt-mux-2147483647-zzzzz.sock")) >= 104;
+const REAL_SRT_PROOF_TIMEOUT_MS = 240_000;
+async function runSrtFixture(proof: "protected-state" | "open-network", { onTestFinished }: TestContext) {
+  const deadline = performance.now() + REAL_SRT_PROOF_TIMEOUT_MS;
+  const cancellation = new AbortController();
+  let childClosed: Promise<void> | undefined;
+  onTestFinished(async () => {
+    cancellation.abort();
+    // execFile can reject before the child's stdio closes on abort.
+    await childClosed;
+  });
+  let scratch: string | undefined;
   let completed = false;
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [realSrtFixture, proof], {
+    // Allocate from the inherited writable temp root, not the checkout. Only
+    // the separate probe process gets a different cwd / relative TMPDIR.
+    const suppliedTmp = tmpdir();
+    const tempRoot = resolve(suppliedTmp);
+    scratch = await mkdtemp(join(tempRoot, "sandbox-srt-proof-"));
+    cancellation.signal.throwIfAborted();
+    const base = await realpath(scratch);
+    const deepPath = Buffer.byteLength(join(tempRoot, "srt-mux-2147483647-zzzzz.sock")) >= 104;
+    cancellation.signal.throwIfAborted();
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw new Error("Real SRT proof exhausted its deadline during setup.");
+    const running = promisify(execFile)(process.execPath, [realSrtFixture, proof], {
       cwd: base,
       env: { ...process.env, TMPDIR: suppliedTmp === "." || deepPath ? "." : tempRoot },
-      timeout: 240_000,
+      timeout: remaining,
+      signal: cancellation.signal,
+      killSignal: "SIGKILL",
     });
+    childClosed = new Promise((resolveClose) => running.child.once("close", () => resolveClose()));
+    const { stdout } = await running;
+    await childClosed;
     completed = true;
     expect(JSON.parse(stdout.trim())).toEqual({ proof, result: "passed" });
   } finally {
     // A timed-out process may not have reaped a nested SRT command. Do not
     // remove its isolated cwd from under it; the runner temp root owns it.
-    if (completed) await rm(base, { recursive: true, force: true });
+    if (scratch && (!childClosed || completed)) await rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -516,8 +536,8 @@ describe("srt integration contract", () => {
 
   it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))(
     "keeps protected process-job state unreadable and immutable through real SRT while siblings work",
-    { timeout: 240_000 },
-    () => runSrtFixture("protected-state"),
+    { timeout: REAL_SRT_PROOF_TIMEOUT_MS },
+    (context) => runSrtFixture("protected-state", context),
   );
 
   it("accepts an all-network posture with the sandbox off or native", () => {
@@ -593,8 +613,8 @@ describe("srt integration contract", () => {
 
   it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))(
     "enforces filesystem scopes while leaving the network open under all-network mode",
-    { timeout: 240_000 },
-    () => runSrtFixture("open-network"),
+    { timeout: REAL_SRT_PROOF_TIMEOUT_MS },
+    (context) => runSrtFixture("open-network", context),
   );
 
   it("canonicalizes policy roots so macOS /tmp and /var aliases remain usable", async () => {

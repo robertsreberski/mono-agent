@@ -4,20 +4,35 @@ import { registerHooks } from "node:module";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mock } from "node:test";
 import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fireOwnerTimer } from "./managed-crash-owner-timers.mjs";
 
 // Keep transitive public/private self imports on the same built graph too.
 const turnSourceRoot = new URL("../../../../turn/src/", import.meta.url).href;
 const turnDistRoot = new URL("../../../../turn/dist/", import.meta.url).href;
-registerHooks({ resolve(specifier, context, nextResolve) {
-  const resolved = nextResolve(specifier, context);
-  return resolved.url.startsWith(turnSourceRoot)
-    ? { ...resolved, url: turnDistRoot + resolved.url.slice(turnSourceRoot.length) } : resolved;
-} });
+const agentToolUrl = new URL("tools/delegation/agent-tool.js", turnDistRoot).href;
+const ownerTimerModule = new URL("./managed-crash-owner-timers.mjs", import.meta.url).href;
+const mode = process.argv[2] ?? "running";
+const simulatedOwnerDeadline = mode === "owner" && (process.argv[4] === "terminal" || process.argv[4]?.startsWith("certificate-"));
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    return resolved.url.startsWith(turnSourceRoot)
+      ? { ...resolved, url: turnDistRoot + resolved.url.slice(turnSourceRoot.length) } : resolved;
+  },
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (!simulatedOwnerDeadline || url !== agentToolUrl) return loaded;
+    assert.equal(loaded.format, "module");
+    const source = typeof loaded.source === "string" ? loaded.source : Buffer.from(loaded.source).toString("utf8");
+    // Only the Agent module's owner deadline/grace use the test clock. Its
+    // imports (including Exec, process jobs and their cleanup) keep real time.
+    return { ...loaded, source: `import { scheduleOwnerTimer as setTimeout, clearOwnerTimer as clearTimeout } from ${JSON.stringify(ownerTimerModule)};\n${source}` };
+  },
+});
 const { JournalReader } = await import("../../../../turn/dist/engine/journal-reader.js");
 const { salvageDurableNativeSession } = await import("../../../../turn/dist/engine/sessions.js");
 const { loadMonoAgentConfig } = await import("@mono-agent/config");
@@ -30,7 +45,7 @@ const { createSubagentInstanceRegistry, subagentConversationRoot } = await impor
 const { buildSubagentsOptions } = await import("../../../dist/composition/configured-subagents.js");
 const { openProcessJobStore } = await import("../../../dist/process-jobs/process-jobs-store.js");
 const { readProcessIncarnation, processIncarnationsEqual } = await import("@mono-agent/conversation/process-incarnation");
-const { createAgentTool } = await import("../../../../turn/dist/tools/delegation/agent-tool.js");
+const { createAgentTool } = await import(agentToolUrl);
 const { createRuntime } = await import("../../../../turn/dist/runtime/create-runtime.js");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
 
@@ -39,7 +54,6 @@ assert.equal(process.cwd(), ROOT);
 const assignedScratch = process.env.MONO_AGENT_MANAGED_CRASH_SCRATCH;
 assert(assignedScratch && isAbsolute(assignedScratch), "Managed crash driver needs a private scratch parent from its test.");
 const verification = await realpath(assignedScratch);
-const mode = process.argv[2] ?? "running";
 const origin = { conversationId: "web:crash", baseConversationId: "web:crash", bucket: null,
   replyToConversationId: "web:crash", normalizedReplyTarget: "web:crash", runId: "crash", historyBoundary: "crash", channel: "web" };
 const spec = { id: "proof", name: "verifier", systemPrompt: "Verification", definition: { name: "verifier", description: "Verification", systemPrompt: "Verification" } };
@@ -184,7 +198,6 @@ async function owner(root, scenario) {
       fauxAssistantMessage([fauxText("Verification returned.")])]
     : [fauxAssistantMessage([command("start", shortCommand ? "done" : undefined)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
   phaseProgress("admitting managed child");
-  if (shortCommand) mock.timers.enable({ apis: ["setTimeout"] });
   const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
   if (shortCommand) {
     phaseProgress("waiting for native result and physical command exit");
@@ -193,11 +206,9 @@ async function owner(root, scenario) {
     // real Exec) must finish while settlement is held. Only then drive the
     // production timeout and its grace; the wake, certificate and reopen still
     // use real storage and OS ownership.
-    try {
-      await until("native result held", () => providerResultHeld);
-      mock.timers.tick(timeoutMs);
-      mock.timers.tick(5_000); // Agent's post-abort grace for a still-pending runner.
-    } finally { mock.timers.reset(); }
+    await until("native result held", () => providerResultHeld);
+    fireOwnerTimer(timeoutMs);
+    fireOwnerTimer(5_000); // Agent's post-abort grace for a still-pending runner.
   }
   phaseProgress("waiting for durable crash boundary");
   const record = await until("owner durable crash boundary", async () => {
@@ -221,7 +232,11 @@ async function owner(root, scenario) {
     if (scenario === "terminal" ? record.state === "timed_out" && record.wake.state === "delivered" : record.subagentOwnership.command.state === "running") return record;
   });
   assert.equal(record.subagentOwnership.owner.settlement, certificateScenario ? "settled" : "running");
-  if (shortCommand) assert.equal(record.subagentOwnership.command.state, "released");
+  if (shortCommand) {
+    assert.equal(record.subagentOwnership.command.state, "released");
+    // The gate leader can exit zero even when its command watchdog fired.
+    assert.equal(record.subagentCommandReceipts.commands[0].timedOut, false);
+  }
   if (certificateScenario) {
     const records = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
     assert.deepEqual(records[0].recovery && {
