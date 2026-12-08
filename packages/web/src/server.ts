@@ -1,3 +1,5 @@
+import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
+import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
 import { registerCredentialRoutes } from "./credential-routes.js";
 import { registerCapabilityActionRoutes } from "./capability-action-routes.js";
 import { voiceFormat, WEB_VOICE_LIMITS } from "./transcription.js";
@@ -35,13 +37,10 @@ import compression from "compression";
 import express, { type NextFunction, type Request, type Response } from "express";
 
 import {
-  DEFAULT_WEB_THEME,
   WEB_API_VERSION,
-  WEB_CONSOLE_NAME_MAX_CHARACTERS,
   WEB_MAX_PROJECT_CONTEXT_CHARACTERS,
   WEB_MAX_PROJECT_NAME_CHARACTERS,
   WEB_MAX_TURN_TEXT_CHARACTERS,
-  WEB_THEMES,
   type CreateWebProjectInput,
   type CreateWebThreadInput,
   type CreateWebUploadInput,
@@ -53,6 +52,7 @@ import {
   type StartWebTurnInput,
   type StartWebSubmissionInput,
   type WebEvent,
+  type WebConsoleAppearance,
   type WebConsoleIdentity,
   type WebMessageChangedPayload,
   type WebMessageDelta,
@@ -137,7 +137,10 @@ export interface StartWebServerOptions extends CreateWebServiceOptions {
   readonly port?: number;
   readonly theme?: WebTheme;
   /** Operator-chosen console label for the PWA manifest, tab title, and rail brand. Defaults to the machine hostname. */
-  readonly name?: string;
+  readonly name?: string | null;
+  /** Managed launch definitions seed legacy values; a request can override once. */
+  readonly appearanceStartupMode?: WebConsoleStartupMode;
+  readonly appearanceSeed?: Pick<WebConsoleAppearance, "theme" | "name">;
   readonly staticDir?: string;
   /** Exact additional DNS hostnames accepted at the browser boundary (for example this node's Tailscale DNSName). */
   readonly allowedHosts?: readonly string[];
@@ -224,16 +227,12 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   const host = normalizeHostForBind(options.host ?? DEFAULT_WEB_HOST);
   const port = normalizePort(options.port ?? DEFAULT_WEB_PORT);
   const staticDir = options.staticDir ?? defaultStaticDir();
-  const theme = resolveWebTheme(options.theme);
+  const theme = options.theme === undefined ? undefined : resolveWebTheme(options.theme);
+  const name = options.name === null ? null : resolveWebConsoleName(options.name);
   const hostName = systemHostname().trim() || "localhost";
   const build = parseBuildIdentity(options.build);
-  const consoleIdentity: WebConsoleIdentity = {
-    ...(build === undefined ? {} : { build }),
-    hostName,
-    displayName: resolveWebConsoleName(options.name) ?? hostName,
-    theme,
-  };
-  const webManifest = await loadWebManifest(staticDir, consoleIdentity);
+  const webManifest = await loadWebManifest(staticDir);
+  const icons = createConsoleIcons(staticDir);
   // Wrap every diagnostic sink through the redacting logger. Known environment
   // credential values are supplied where available; request, header and body
   // objects are never logged.
@@ -243,6 +242,16 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // service lease so an embedding typo cannot strand SQLite ownership.
   const allowedHosts = resolveAllowedHosts(options.allowedHosts, options.env ?? process.env);
   const service = await WebService.create({ ...options, ...(options.logger === undefined ? {} : { logger }) });
+  let stored: ReturnType<typeof selectStartupAppearance>;
+  let iconVersion: string;
+  const consoleIdentity = (): WebConsoleIdentity => ({
+    ...(build === undefined ? {} : { build }),
+    hostName,
+    displayName: stored.appearance.name ?? hostName,
+    theme: stored.appearance.theme,
+    appearance: stored.appearance,
+    iconVersion,
+  });
   const app = express();
   app.use((_req, res, next) => {
     const json = res.json.bind(res);
@@ -359,7 +368,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         limit: boundedQueryLimit(req.query.limit, WEB_THREAD_PAGE_MAX, WEB_THREAD_PAGE_DEFAULT),
         scope: optionalThreadListScope(req.query.scope),
       })
-        .then((bootstrap) => res.status(200).json({ ...bootstrap, console: consoleIdentity }))
+        .then((bootstrap) => res.status(200).json({ ...bootstrap, console: consoleIdentity() }))
         .catch(next);
     } catch (error) {
       next(error);
@@ -371,12 +380,50 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     res.status(200).type("html").send(MCP_APP_PROXY_DOCUMENT);
   });
 
+  app.get("/api/v1/console/appearance", (_req, res) => {
+    res.json(consoleIdentity());
+  });
+  const saveConsoleAppearance = (appearance: WebConsoleAppearance): WebConsoleIdentity => {
+    const nextVersion = consoleIconVersion(appearance);
+    if (nextVersion !== iconVersion) {
+      const next = { ...stored, appearance };
+      service.updateConsoleAppearance(next);
+      stored = next;
+      iconVersion = nextVersion;
+    }
+    return consoleIdentity();
+  };
+  app.put("/api/v1/console/appearance", (req, res) => {
+    exactRequestOrigin(req);
+    res.json(saveConsoleAppearance(parseConsoleAppearance(req.body)));
+  });
+  app.patch("/api/v1/console/appearance", (req, res) => {
+    exactRequestOrigin(req);
+    res.json(saveConsoleAppearance(applyConsoleAppearancePatch(stored.appearance, req.body)));
+  });
+
   if (webManifest !== undefined) {
     app.get("/manifest.webmanifest", (_req, res) => {
       res.setHeader("Cache-Control", "no-cache, no-transform");
-      res.type("application/manifest+json").send(JSON.stringify(webManifest));
+      res.type("application/manifest+json").send(JSON.stringify(renderWebManifest(webManifest, consoleIdentity())));
     });
   }
+  app.use(async (req, res, next) => {
+    const file = req.path.slice(1) as ConsoleIcon;
+    if ((req.method !== "GET" && req.method !== "HEAD") || !Object.hasOwn(ICON_TYPES, file)) {
+      next();
+      return;
+    }
+    const body = await icons.get(file, stored.appearance);
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.type(ICON_TYPES[file]).send(body);
+  });
+  app.get("/console-icon-preview.png", async (req, res) => {
+    const theme = resolveWebTheme(req.query.theme);
+    const monogram = resolveWebMonogram(req.query.monogram);
+    res.setHeader("Cache-Control", "private, no-cache");
+    res.type("image/png").send(await icons.preview(theme, monogram));
+  });
 
   app.patch("/api/v1/agents/:id", (req, res, next) => {
     try {
@@ -1472,7 +1519,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     heartbeat.unref();
     activeStreams.add(closeStream);
     res.once("close", closeStream);
-    send(service.readyEvent());
+    send(service.readyEvent(iconVersion));
   });
 
   app.use("/api", (_req, res) => {
@@ -1528,10 +1575,19 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   };
 
   try {
+    const previous = service.store.consoleAppearance(() => {
+      const message = "Saved console appearance is invalid; restoring startup defaults.";
+      if (logger?.warn !== undefined) logger.warn(message);
+      else process.emitWarning(message, { code: "MONO_WEB_APPEARANCE_REPAIR" });
+    });
+    stored = selectStartupAppearance(previous, theme, name, options.appearanceStartupMode, options.appearanceSeed);
+    iconVersion = consoleIconVersion(stored.appearance);
     const address = await listen(server, port, host, {
       listenFailed: (reason) => new WebConsoleError("listen_failed", `Web console failed to listen: ${reason}`, 500),
       noAddress: () => new WebConsoleError("listen_failed", "Web console did not receive a TCP address.", 500),
     });
+    // A competing listener must not consume this one-shot launch request.
+    if (JSON.stringify(previous) !== JSON.stringify(stored)) service.store.writeConsoleAppearance(stored);
     notificationIngress = await startWebNotificationIngress(service, logger, options.env ?? process.env);
     const url = `http://${hostForUrl(host)}:${address.port}/`;
     return {
@@ -1551,51 +1607,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   }
 }
 
-/**
- * Normalize the operator-chosen console label. Control characters are rejected rather
- * than stripped so a typo cannot silently install under a different name than requested.
- */
-function resolveWebConsoleName(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") {
-    throw new WebConsoleError("invalid_console_name", "Web console name must be a string.", 400);
-  }
-  const name = value.trim();
-  if (name.length === 0) {
-    throw new WebConsoleError("invalid_console_name", "Web console name must not be empty.", 400);
-  }
-  if (/[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/u.test(name)) {
-    throw new WebConsoleError(
-      "invalid_console_name",
-      "Web console name must not contain control characters, line separators, or bidirectional overrides.",
-      400,
-    );
-  }
-  if ([...name].length > WEB_CONSOLE_NAME_MAX_CHARACTERS) {
-    throw new WebConsoleError(
-      "invalid_console_name",
-      `Web console name must be at most ${String(WEB_CONSOLE_NAME_MAX_CHARACTERS)} characters.`,
-      400,
-    );
-  }
-  return name;
-}
-
-function resolveWebTheme(value: unknown): WebTheme {
-  if (value === undefined) return DEFAULT_WEB_THEME;
-  if (typeof value === "string" && (WEB_THEMES as readonly string[]).includes(value)) {
-    return value as WebTheme;
-  }
-  throw new WebConsoleError(
-    "invalid_theme",
-    `Web console theme must be one of: ${WEB_THEMES.join(", ")}.`,
-    400,
-  );
-}
-
 async function loadWebManifest(
   staticDir: string,
-  identity: WebConsoleIdentity,
 ): Promise<Readonly<Record<string, unknown>> | undefined> {
   let contents: string;
   try {
@@ -1615,9 +1628,18 @@ async function loadWebManifest(
   if (template === null || typeof template !== "object" || Array.isArray(template)) {
     throw new WebConsoleError("invalid_static_manifest", "The web console manifest must be a JSON object.", 500);
   }
+  return template as Readonly<Record<string, unknown>>;
+}
+
+function renderWebManifest(template: Readonly<Record<string, unknown>>, identity: WebConsoleIdentity) {
   const colors = WEB_THEME_MANIFEST_COLORS[identity.theme];
   return {
-    ...(template as Readonly<Record<string, unknown>>),
+    ...template,
+    ...(Array.isArray(template.icons) ? { icons: template.icons.map((icon: { readonly src?: string }) => ({
+      ...icon,
+      ...(typeof icon?.src === "string" && Object.hasOwn(ICON_TYPES, icon.src)
+        ? { src: `/${icon.src}?v=${identity.iconVersion}` } : {}),
+    })) } : {}),
     name: `${identity.displayName} · mono-agent Console`,
     short_name: identity.displayName,
     theme_color: colors.themeColor,
@@ -2193,12 +2215,12 @@ function exactRequestOrigin(req: Request): string {
   }
   const rawOrigin = req.headers.origin ?? claimedOrigin;
   if (rawOrigin === undefined) {
-    throw new WebConsoleError("origin_required", "Push subscription changes require an exact same-origin request.", 403);
+    throw new WebConsoleError("origin_required", "This request requires an exact console origin.", 403);
   }
   const origin = validateExactOrigin(req, rawOrigin);
   if (req.headers.origin !== undefined && claimedOrigin !== undefined
     && validateExactOrigin(req, claimedOrigin) !== origin) {
-    throw new WebConsoleError("origin_mismatch", "Push subscription changes must come from this exact console origin.", 403);
+    throw new WebConsoleError("origin_mismatch", "The request must come from this exact console origin.", 403);
   }
   return origin;
 }
@@ -2213,7 +2235,7 @@ function validateExactOrigin(req: Request, rawOrigin: string): string {
   const host = normalizedAuthority(req.headers.host);
   if ((origin.protocol !== "http:" && origin.protocol !== "https:") || origin.host.toLowerCase() !== host.authority
     || origin.username !== "" || origin.password !== "" || origin.pathname !== "/" || origin.search !== "" || origin.hash !== "") {
-    throw new WebConsoleError("origin_mismatch", "Push subscription changes must come from this exact console origin.", 403);
+    throw new WebConsoleError("origin_mismatch", "The request must come from this exact console origin.", 403);
   }
   return origin.origin;
 }

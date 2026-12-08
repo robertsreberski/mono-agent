@@ -385,7 +385,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5183-5215-src_api-contract.ts-5157-5216-src_api-contract.ts-5142-5216-src_api-contract.ts-5140-5218-src_api-contract.ts-5108-5219-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
         }
       },
       "required": [
@@ -477,6 +477,12 @@
     "ApiCompaction": {
       "$ref": "#/definitions/AgentManualCompactionResult"
     },
+    "ApiConsoleAppearance": {
+      "$ref": "#/definitions/WebConsoleAppearance"
+    },
+    "ApiConsoleIdentity": {
+      "$ref": "#/definitions/WebConsoleIdentity"
+    },
     "ApiCreateProject": {
       "$ref": "#/definitions/CreateWebProjectInput"
     },
@@ -551,7 +557,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3461-3491-src_api-contract.ts-3436-3492-src_api-contract.ts-3404-3493-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -575,7 +581,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3365-3402-src_api-contract.ts-3340-3403-src_api-contract.ts-3311-3404-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -786,7 +792,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5375-5404-src_api-contract.ts-5349-5405-src_api-contract.ts-5334-5405-src_api-contract.ts-5332-5407-src_api-contract.ts-5304-5408-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
         }
       },
       "required": [
@@ -886,6 +892,9 @@
     },
     "ApiPatchAgent": {
       "$ref": "#/definitions/PatchWebAgentInput"
+    },
+    "ApiPatchConsoleAppearance": {
+      "$ref": "#/definitions/PatchWebConsoleAppearance"
     },
     "ApiPatchProject": {
       "$ref": "#/definitions/PatchWebProjectInput"
@@ -1298,7 +1307,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4671-4715-src_api-contract.ts-4645-4716-src_api-contract.ts-4630-4716-src_api-contract.ts-4628-4718-src_api-contract.ts-4604-4719-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
         }
       },
       "required": [
@@ -2454,7 +2463,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-4671-4715-src_api-contract.ts-4645-4716-src_api-contract.ts-4630-4716-src_api-contract.ts-4628-4718-src_api-contract.ts-4604-4719-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
       "anyOf": [
         {
           "type": "object",
@@ -2609,7 +2618,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5183-5215-src_api-contract.ts-5157-5216-src_api-contract.ts-5142-5216-src_api-contract.ts-5140-5218-src_api-contract.ts-5108-5219-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
       "type": "object",
       "properties": {
         "type": {
@@ -2657,7 +2666,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5375-5404-src_api-contract.ts-5349-5405-src_api-contract.ts-5334-5405-src_api-contract.ts-5332-5407-src_api-contract.ts-5304-5408-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
       "type": "object",
       "properties": {
         "type": {
@@ -2768,6 +2777,28 @@
         "pinned"
       ],
       "additionalProperties": false
+    },
+    "PatchWebConsoleAppearance": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "theme": {
+          "$ref": "#/definitions/WebTheme"
+        },
+        "monogram": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "Update only supplied fields. Null clears the name or monogram."
     },
     "PatchWebProjectInput": {
       "type": "object",
@@ -5290,6 +5321,25 @@
       ],
       "additionalProperties": false
     },
+    "WebConsoleAppearance": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "theme": {
+          "$ref": "#/definitions/WebTheme"
+        },
+        "monogram": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "theme"
+      ],
+      "additionalProperties": false,
+      "description": "Complete replacement; omit the name/monogram to return to the default."
+    },
     "WebConsoleIdentity": {
       "type": "object",
       "properties": {
@@ -5303,10 +5353,16 @@
         },
         "displayName": {
           "type": "string",
-          "description": "Operator-chosen console label (`mono-agent web --name`), falling back to `hostName`."
+          "description": "Operator-chosen console label, falling back to `hostName`."
         },
         "theme": {
           "$ref": "#/definitions/WebTheme"
+        },
+        "appearance": {
+          "$ref": "#/definitions/WebConsoleAppearance"
+        },
+        "iconVersion": {
+          "type": "string"
         }
       },
       "required": [
@@ -5573,7 +5629,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3365-3402-src_api-contract.ts-3340-3403-src_api-contract.ts-3311-3404-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
       "anyOf": [
         {
           "type": "object",
@@ -5624,7 +5680,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3461-3491-src_api-contract.ts-3436-3492-src_api-contract.ts-3404-3493-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
       "anyOf": [
         {
           "type": "object",
@@ -5988,12 +6044,18 @@
             "version": {
               "type": "number",
               "const": 1
+            },
+            "iconVersion": {
+              "type": "string"
             }
           },
           "required": [
             "version"
           ],
           "additionalProperties": false
+        },
+        "console.appearance.changed": {
+          "not": {}
         },
         "agents.changed": {
           "type": "object",
@@ -9324,6 +9386,9 @@
                 "version": {
                   "type": "number",
                   "const": 1
+                },
+                "iconVersion": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -9353,6 +9418,35 @@
             "at",
             "id",
             "payload",
+            "type",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "console.appearance.changed"
+            },
+            "id": {
+              "type": "string"
+            },
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "at": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "at",
+            "id",
             "type",
             "version"
           ]

@@ -28,11 +28,11 @@ export function isWebTheme(value: unknown): value is WebTheme {
 
 /** Reject labels the manifest, launchd argv, or launcher cannot carry faithfully. */
 export function invalidWebConsoleName(value: string): string | undefined {
-  const name = value.trim();
-  if (name.length === 0) return "--name must not be empty.";
-  if (/[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/u.test(name)) {
+  if (/[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/u.test(value)) {
     return "--name must not contain control characters, line separators, or bidirectional overrides.";
   }
+  const name = value.trim();
+  if (name.length === 0) return "--name must not be empty.";
   if ([...name].length > WEB_CONSOLE_NAME_MAX_CHARACTERS) {
     return `--name must be at most ${String(WEB_CONSOLE_NAME_MAX_CHARACTERS)} characters.`;
   }
@@ -54,6 +54,21 @@ const MANAGED_WEB_OPTION_NAMES: readonly string[] = ["--host", "--port", "--them
  * (`buildEnvironmentArguments` / `operationalEnvironment`).
  */
 const MANAGED_WEB_ENVIRONMENT_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+
+function managedWebEnvironmentEnd(argv: readonly string[]): number | undefined {
+  if (argv[0] !== "/usr/bin/env" || argv[1] !== "-i") return undefined;
+  let end = 2;
+  while (end < argv.length && MANAGED_WEB_ENVIRONMENT_ASSIGNMENT.test(argv[end] ?? "")) end++;
+  return end;
+}
+
+/** Read only launcher assignments, never user-provided data in worker arguments. */
+export function managedWebEnvironmentValue(argv: readonly string[], name: string): string | undefined {
+  const end = managedWebEnvironmentEnd(argv);
+  if (end === undefined) return undefined;
+  const prefix = `${name}=`;
+  return argv.slice(2, end).find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+}
 
 /** A launcher/entrypoint token: non-empty and not another option. */
 function isPathToken(value: string | undefined): value is string {
@@ -122,12 +137,8 @@ export function decodeManagedWebDefinition(argv: readonly string[]): ManagedWebD
   // workerArgv). The command is decoded only at this fixed boundary — never by
   // searching for marker tokens anywhere in argv — so option values such as a
   // console named `web` or `run` stay data.
-  let index = 0;
-  if (argv[index] !== "/usr/bin/env") return undefined;
-  index += 1;
-  if (argv[index] !== "-i") return undefined;
-  index += 1;
-  while (index < argv.length && MANAGED_WEB_ENVIRONMENT_ASSIGNMENT.test(argv[index] ?? "")) index += 1;
+  let index = managedWebEnvironmentEnd(argv);
+  if (index === undefined) return undefined;
   // Node executable, then the optional Linux `--` separator, then the CLI
   // entrypoint. Filenames are validated (not merely token positions), so an
   // unrelated env-wrapped command cannot be reinterpreted as the worker.

@@ -5,7 +5,7 @@ import {
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
 import type { ChannelDriver } from "../channels/types.js";
-import { collectUsedProviderReferences } from "./provider-auth-status.js";
+import { collectProviderActivation } from "./provider-auth-status.js";
 
 /** Agent/config scope only: credential identity, backoff and flights belong to the shared service. */
 export function createAgentProviderUsage(options: {
@@ -17,9 +17,10 @@ export function createAgentProviderUsage(options: {
   async function activeIds(provider?: ProviderUsageId) {
     // Reload channel references just like auth status. Never retain a mutable
     // allowlist in the path-shared service or across config generations.
-    const refs = await collectUsedProviderReferences(options.config, options.drivers, options.input);
-    const active = new Set(refs.map(({ ref }) => ref.provider as string));
-    return PROVIDER_USAGE_IDS.filter((id) => active.has(id) && (provider === undefined || id === provider));
+    const { byProvider, configured } = await collectProviderActivation(options);
+    // A custom endpoint shadowing a Pi id does not use that subscription.
+    return PROVIDER_USAGE_IDS.filter((id) => byProvider.has(id) && configured.byId.get(id)?.type === undefined
+      && (provider === undefined || id === provider));
   }
   async function read(method: "snapshot" | "refresh", provider?: ProviderUsageId) {
     const ids = await activeIds(provider);

@@ -1,3 +1,4 @@
+import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
 /** Immutable destination/settings for an admitted attachment send, not UI selection. */
 export interface AttachmentSubmissionSnapshot {
@@ -193,6 +194,7 @@ export interface ActiveThreadsState {
 }
 
 interface ConsoleStoreValue {
+  readonly saveConsoleAppearance: (input: PatchWebConsoleAppearance) => Promise<void>;
   readonly bootstrap: Bootstrap | null;
   readonly agents: readonly AgentSummary[];
   readonly visibleAgents: readonly AgentSummary[];
@@ -4633,12 +4635,17 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         readonly removed?: boolean;
         readonly sourceId?: string;
         readonly pinned?: boolean;
+        readonly iconVersion?: string;
         readonly turn?: RunState;
         readonly project?: ProjectSummary;
         readonly projectId?: string;
       };
       const threadId = webEvent.threadId ?? payload.threadId;
       switch (webEvent.type) {
+        case "console.appearance.changed":
+          scheduleRefreshRef.current({ bootstrap: true });
+          return;
+
         case "push.pending":
           window.dispatchEvent(
             new CustomEvent("mono-agent:push-pending", { detail: webEvent.payload }),
@@ -4660,13 +4667,17 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           // included: closing one socket and registering the next loses a round
           // trip of events, and `thread.changed` is broadcast to every
           // connection. The FIRST `ready` buys one conditional read of the
-          // selected conversation after the subscription exists. It never buys
-          // another bootstrap, and if the mount snapshot is still pending the
+          // selected conversation after the subscription exists. If the mount snapshot is still pending, the
           // obligation waits until that snapshot establishes the selection.
           const firstReady = !initialStreamReadyRef.current;
           if (firstReady) {
             initialStreamReadyRef.current = true;
             initialStreamSyncOwedRef.current = true;
+          }
+          // A change can land between the initial bootstrap and subscription,
+          // or while this tab was disconnected. Compare the presentation only.
+          if (payload.iconVersion !== undefined && payload.iconVersion !== persistedSnapshotRef.current?.console.iconVersion) {
+            scheduleRefreshRef.current({ bootstrap: true });
           }
           const gapped = resyncOnReadyRef.current;
           const refreshCronAfterRecovery = staleBucketRef.current;
@@ -4961,6 +4972,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     };
     const eventTypes: WebEvent["type"][] = [
       "ready",
+      "console.appearance.changed",
       "agents.changed",
       "cron.changed",
       "threads.changed",
@@ -7420,9 +7432,18 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     };
   }, [context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
 
+  const saveConsoleAppearance = useCallback(async (input: PatchWebConsoleAppearance) => {
+    const identity = await boundedRequest((signal) => api.saveConsoleAppearance(input, signal), THREAD_READ_TIMEOUT_MS);
+    setBootstrap((current) => current === null ? current : { ...current, console: identity });
+    // Even if disconnected, re-read after admission (and after any older
+    // refresh in flight). Other clients receive the same invalidation via SSE.
+    scheduleRefresh({ bootstrap: true });
+  }, [scheduleRefresh]);
+
   const value = useMemo<ConsoleStoreValue>(
     () => ({
       bootstrap,
+      saveConsoleAppearance,
       selectionGeneration: operatorSelectionGeneration,
       captureAttachmentSubmission,
       agents,
@@ -7545,6 +7566,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }),
     [
       actionError,
+      saveConsoleAppearance,
       agents,
       archiveThread,
       clearCachedData,

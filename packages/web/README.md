@@ -558,13 +558,37 @@ when its staged service worker is applied.
 
 Bare `mono-agent web` reports status and usable URLs; it does not implicitly
 start or mutate the service. Use `mono-agent web run` for a foreground process
-or `--loopback` to bind only `127.0.0.1`. The curated `--theme` values are
-`evergreen` (default), `ocean`, `plum`, and `terracotta`. `--name <label>` sets
-the console label used for the installed PWA name/short name, browser title, and
-the Dashboard's eyebrow, defaulting to the machine hostname. Managed starts persist both
-selections, restarts retain them unless explicitly replaced, `--name -` clears
-the stored label back to the hostname default, and `web status` reports the
-effective values.
+or `--loopback` to bind only `127.0.0.1`.
+
+### Console appearance
+
+Open **Settings → Console appearance** to change the console name, theme, or
+home-screen icon. Blank names use the machine hostname. The four themes are
+`evergreen` (default), `ocean`, `plum`, and `terracotta`. Each tints the Woven
+Thread icon. Add up to two ASCII letters or digits for an optional uppercase
+monogram. The install sizes and settings preview use anti-aliased Noto Sans
+Bold lettering. The small favicon and standalone scalable SVG omit the
+monogram to keep the weave legible; the install manifest uses PNGs only.
+Open tabs pick up the saved title and theme without a restart; remove and
+reinstall the PWA to refresh an icon already on your home screen.
+
+Appearance lives in the existing owner-private web SQLite settings and is
+shared by every browser connected to that console. Its first upgraded managed
+launch seeds from existing service options, including old Linux units without
+any republish step. Explicit `--theme` and `--name` on `start`, `restart`, or `run`
+override only those choices; omitted flags preserve settings. An explicit
+change remains applied if the worker saves it before a restart is rolled back.
+Use `--name -` to restore the hostname. `web status` reports
+the effective theme and name, using service options or defaults when no
+saved appearance exists. The existing `web reset --all --yes` clears saved
+appearance with the other web settings; the next launch uses its configured
+CLI defaults or legacy service options for its initial appearance.
+
+`GET /api/v1/console/appearance` returns the console identity and current
+appearance. `PUT` replaces appearance (requires the theme and exact origin;
+omit name and monogram to clear them). `PATCH` changes only supplied fields
+(use `null` to clear the name or monogram), so settings edits in different tabs
+can coexist. Bootstrap and SSE keep clients in sync.
 
 Install this package directly only when embedding the server in another host:
 
@@ -590,9 +614,9 @@ the default display name. An operator-selected `name` replaces that default in
 the desktop/mobile header, browser title, and installed PWA name while the
 hostname continues to key browser cache ownership. The selected theme changes
 shell and accent colors while keeping content, status, warning, and danger
-semantics consistent across hosts. The generated PWA manifest remains
-network-fetched rather than service-worker-cached so its console identity cannot
-be masked by a generic build-time manifest.
+semantics consistent across hosts. The server serves the manifest and versioned
+icon URLs with revalidation, not service-worker precaching, so a generic icon
+or label cannot mask the selected appearance.
 
 Private IP literals, localhost, the machine hostname, and its exact `.local`
 name are accepted as browser hosts. Set `MONO_AGENT_WEB_ALLOWED_HOSTS` to a
@@ -1268,7 +1292,7 @@ not zero. Promptless manual receipts are additive to the prior answer, while
 normal run accounting already includes summary spend.
 
 
-Agent settings uses the compact project/tag sheet layout and shows core subscription meters beneath matching Claude, Codex, OpenCode Go and GitHub Copilot auth rows. Only providers activated by this agent’s effective model references appear; credentials alone do not activate providers. When Provider authentication is supported, unmatched usage rows are not rendered, even while auth status is loading. Operators advertising usage without authentication render their scoped snapshot as meter-only cards, without auth badges or controls. Paid Copilot shows Credits; free shows Chat/Completions. Pin/close controls match the dashboard’s 36×36px/10px-radius geometry on desktop and coarse touch; provider text actions remain 10px/28px. The live-only `supportsProviderUsage` capability enables an independent no-store `/api/v1/agents/:id/provider-usage` proxy, with connection-generation fencing. The web host never reads the Pi store; the agent shares its five-minute cache with the read-only `ProviderUsage` tool. An additive live `supportsProviderUsageRefresh` capability exposes the compact **Refresh usage** text button next to **Check access**. Its exact-origin, no-store `POST /api/v1/agents/:id/provider-usage/refresh` awaits fresh account-usage data, bypassing successful cache freshness but not backoff. Pending/failure feedback retains usable meters and actual fetch timestamps; late responses are fenced to the sheet owner. Refresh usage supplies passive **Credential OK** evidence only for agent-owned Pi credentials, never inference proof; Copilot local fallback tokens add no auth evidence. Check access probes configured authentication providers. Older agents retain cached reads without the manual control.
+Agent settings uses the compact project/tag sheet layout and shows core subscription meters beneath matching Claude, Codex, OpenCode Go and GitHub Copilot auth rows. Only providers activated by this agent’s enabled provider declarations or effective model references (including enabled subagent routes) appear; credentials alone do not activate providers. Declaring a provider does not add a fallback. When Provider authentication is supported, unmatched usage rows are not rendered, even while auth status is loading. Operators advertising usage without authentication render their scoped snapshot as meter-only cards, without auth badges or controls. Paid Copilot shows Credits; free shows Chat/Completions. Pin/close controls match the dashboard’s 36×36px/10px-radius geometry on desktop and coarse touch; provider text actions remain 10px/28px. The live-only `supportsProviderUsage` capability enables an independent no-store `/api/v1/agents/:id/provider-usage` proxy, with connection-generation fencing. The web host never reads the Pi store; the agent shares its five-minute cache with the read-only `ProviderUsage` tool. An additive live `supportsProviderUsageRefresh` capability exposes the compact **Refresh usage** text button next to **Check access**. Its exact-origin, no-store `POST /api/v1/agents/:id/provider-usage/refresh` awaits fresh account-usage data, bypassing successful cache freshness but not backoff. Pending/failure feedback retains usable meters and actual fetch timestamps; late responses are fenced to the sheet owner. Refresh usage supplies passive **Credential OK** evidence only for agent-owned Pi credentials, never inference proof; Copilot local fallback tokens add no auth evidence. Check access probes configured authentication providers. Older agents retain cached reads without the manual control.
 
 ### Conversation PDF source map
 
@@ -1509,6 +1533,7 @@ OperatorInfo
 OperatorTurnInput
 OperatorTurnResult
 PatchWebAgentInput
+PatchWebConsoleAppearance
 PatchWebProjectInput
 PatchWebTagInput
 PatchWebThreadInput
@@ -1554,8 +1579,10 @@ WebCapabilityActionSaveInput
 WebCapabilityActionSaved
 WebCapabilityActionsSnapshot
 WebCapabilitySetupSnapshot
+WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity
+WebConsoleStartupMode
 WebConsoleToolScope
 WebConversationMarkerPart
 WebCronReplyContextPart
@@ -1633,9 +1660,11 @@ defaultWebStateDir
 deliverWebNotification
 discoverAcpBridgeAgents
 discoverOperatorAgents
+inspectWebConsoleAppearance
 isTrustedOperatorBaseUrl
 markWebExternalConversationGone
 operatorBaseUrlFromMetadata
+parseManagedWebAppearanceStartup
 prepareWebState
 prepareWebStatePaths
 resetWebState
@@ -1830,6 +1859,14 @@ then runs focused unit checks, typecheck, production build and the full browser
 suite. It copies the canonical contract source and the existing pure web helpers,
 not a contracts package install or dist tree. Normal local browser tests still use
 `pnpm --dir packages/web/webapp run test:browser`.
+
+### Console appearance browser smoke
+
+With the web package built and Playwright Chromium installed, run
+`node packages/web/webapp/scripts/test-console-appearance.mjs` from the repository
+root. This exercises draft/save, live updates between two tabs, and versioned
+install icons with an ephemeral console and writes screenshots under the
+webapp’s `node_modules/.cache/console-appearance-settings/`.
 
 ### Tablet layout coverage
 

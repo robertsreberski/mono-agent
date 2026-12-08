@@ -47,6 +47,21 @@ describe("agent-scoped provider usage", () => {
     } finally { f.service.stop(); }
   });
 
+  it("does not poll a disabled declaration or the Pi subscription shadowed by a custom endpoint", async () => {
+    const f = fixture();
+    const usage = createAgentProviderUsage({
+      config: { ...config("openai:model"), providers: { entries: [
+        { id: "github-copilot", enabled: false },
+        { id: "opencode-go", type: "openai_compat", baseUrl: "http://127.0.0.1:9999/v1" },
+      ] } }, drivers: [], input, service: f.service,
+    });
+    try {
+      expect(await usage.snapshot()).toEqual({ schema: PROVIDER_USAGE_SCHEMA, providers: [] });
+      expect(f.resolver.readCredential).not.toHaveBeenCalled();
+      expect(f.fetch).not.toHaveBeenCalled();
+    } finally { f.service.stop(); }
+  });
+
   it("reloads enabled memory/cron/webhook references using auth semantics, without a retained allowlist", async () => {
     const read = vi.fn(async (providerId?: ProviderUsageId) => ({ schema: PROVIDER_USAGE_SCHEMA, providers: providerId ? [{ providerId, label: providerId, windows: [], fetchedAt: "2026-09-14T12:00:00Z", stale: false }] : [] }));
     let cron = { jobs: [{ model: "opencode-go:model", enabled: true }, { model: "github-copilot:model", enabled: false }] };

@@ -25,6 +25,8 @@ export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly
   const draft = useSettingsDraft(selectedAgent?.sourceId ?? "");
   const saved = selectedAgent?.runSettings.override;
   const hasDraft = draft !== null && (draft.model !== (saved?.model ?? "") || draft.effort !== (saved?.effort ?? ""));
+  const consoleOnly = selectedAgent === null && bootstrap?.console.appearance !== undefined;
+  const settingsLabel = consoleOnly ? "Console appearance" : "Agent settings";
   const consoleName = bootstrap?.console.displayName ?? "mono-agent";
 
   return (
@@ -44,15 +46,15 @@ export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly
         <button
           type="button"
           className="agent-settings-button"
-          aria-label="Agent settings"
-          title="Agent settings"
+          aria-label={settingsLabel}
+          title={settingsLabel}
           aria-expanded={settingsOpen}
-          disabled={!selectedAgent}
+          disabled={!selectedAgent && !consoleOnly}
           // The dialog is not a destination: it opens over the screen the
           // operator is on, and closing it leaves them there. Navigating first
           // pushed the phone's conversation underneath it, and popping the
           // dialog revealed a conversation nobody asked for.
-          onClick={() => { window.dispatchEvent(new CustomEvent("mono-agent:agent-settings")); }}
+          onClick={() => { window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: consoleOnly ? { section: "console" } : undefined })); }}
         >
           <Icon name="settings" size={16} />
           {hasDraft && <span className="settings-dot" aria-hidden="true" />}

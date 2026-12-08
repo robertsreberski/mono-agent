@@ -90,6 +90,20 @@ pricing and `context1M` eligibility. Sol costs $2/$10 and Astra $8/$40 per milli
 input/output tokens; above 272K prompt tokens, input/cache rates double and
 output is 1.5x for the whole request.
 
+OpenCode Go offers these routes with text and image input through Pi:
+
+| Model route | Effort levels | Context / maximum output tokens |
+| --- | --- | --- |
+| `opencode-go:glm-5.4` | `low`, `high`, `max` | 1,000,000 / 131,072 |
+| `opencode-go:minimax-m4` | `low`, `medium`, `high`, `xhigh`, `max` | 1,000,000 / 262,144 |
+| `opencode-go:subq-savant-1.4-free` | `low`, `high`, `max` | 4,194,304 / 4,194,304 |
+
+GLM-5.4 is native to Pi. Mono-agent temporarily backfills MiniMax M4 and SubQ
+Savant until the pinned Pi catalog includes their matching provider and model
+IDs. Output allowances fit within the remaining context, and Pi chat does not
+currently expose PDF input. SubQ Savant is free and in beta, but it does not
+offer zero data retention: requests may be retained and reviewed.
+
 Gemini 4 Neon is available through `google:gemini-4-neon` (Google AI Studio's
 Gemini API) or `github-copilot:gemini-4-neon` (depending on Copilot account
 access). Both offer a 1,048,576-token context, 65,536-token maximum output and

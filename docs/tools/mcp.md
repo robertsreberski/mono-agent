@@ -606,11 +606,15 @@ of the web console's writable-turn tools. It returns the same
 `providers[]` with provider id/label, optional plan, core windows
 (`kind`, `label`, `usedPercent`, optional `resetsAt`, nominal `periodMs`),
 `fetchedAt`, `stale`, and optional fixed `error.code`/`error.message`.
-Only providers activated by this agent’s effective primary/fallback, agent-host
-memory LLM, and enabled cron/webhook model references are eligible. An explicit
-inactive provider returns an empty snapshot without credential lookup or vendor
-requests. Credentials alone do not activate providers. Providers without usable credentials are omitted; an empty providers array does not
-prove any remaining quota. Last-good stale data is not current quota truth.
+Only providers activated by this agent’s enabled `providers` declarations or
+effective model routes are eligible. Routes include primary and fallback, enabled
+subagents, continuity upkeep, agent-host memory, and enabled cron/webhook
+overrides. A local endpoint that shadows a Pi provider id does not read that Pi
+subscription. An explicit inactive provider returns an empty snapshot without
+credential lookup or vendor requests. Credentials alone do not activate
+providers. Providers without usable credentials are omitted; an empty providers
+array does not prove any remaining quota. Last-good stale data is not current
+quota truth.
 
 The tool prefers this agent's `providers.piAuthPath`, using the existing Pi
 resolver for Claude/Codex OAuth refresh. Copilot OAuth quota reads use the GitHub

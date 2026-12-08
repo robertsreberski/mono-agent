@@ -1,3 +1,4 @@
+import { inspectConsoleAppearance } from "./appearance.js";
 import process from "node:process";
 
 import { DEFAULT_WEB_HOST, DEFAULT_WEB_PORT, DEFAULT_WEB_THEME } from "./web-service-definition.js";
@@ -50,8 +51,9 @@ export async function statusWeb(
         : "fresh default";
   const host = configured?.host ?? DEFAULT_WEB_HOST;
   const port = configured?.port ?? DEFAULT_WEB_PORT;
-  const theme = configured?.theme ?? DEFAULT_WEB_THEME;
-  const consoleName = configured?.name;
+  const saved = await inspectConsoleAppearance(paths.stateDir).then((value) => value?.appearance, () => null);
+  const theme = saved === null ? null : saved?.theme ?? configured?.theme ?? DEFAULT_WEB_THEME;
+  const consoleName = saved === undefined ? configured?.name : saved?.name;
   let service: LaunchdServiceInfo = { loaded: false };
   let helper: LaunchdWebMaintenanceInfo = { loaded: false };
   if ((deps.platform ?? process.platform) === "darwin") {
@@ -207,7 +209,9 @@ export async function statusWeb(
       console: {
         theme: recordRead.kind === "invalid" ? null : theme,
         name: consoleName ?? null,
+        ...(saved?.monogram === undefined ? {} : { monogram: saved.monogram }),
         state: paths.stateDir,
+        ...(saved === null ? { appearanceError: "Saved console appearance is unavailable." } : {}),
       },
       service: { state: serviceState, pid: service.pid ?? null, healthy },
       authentication: "none",
@@ -225,10 +229,11 @@ export async function statusWeb(
   stdout.write(ui.keyValue([
     ["service", serviceState],
     ["listener", listenerDetail],
-    ["theme", recordRead.kind === "invalid" ? "invalid service record" : theme],
+    ["theme", recordRead.kind === "invalid" ? "invalid service record" : theme ?? "saved appearance unavailable"],
     ["name", recordRead.kind === "invalid"
       ? "invalid service record"
-      : consoleName ?? "— (machine hostname)"],
+      : saved === null ? "saved appearance unavailable" : consoleName ?? "— (machine hostname)"],
+    ...(saved?.monogram === undefined ? [] : [["monogram", saved.monogram] as const]),
     ["state", paths.stateDir],
     ["pid", service.pid === undefined ? "—" : String(service.pid)],
     ["log maintenance", maintenanceSummary],

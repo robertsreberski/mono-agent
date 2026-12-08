@@ -1,15 +1,17 @@
-import type {
-  ProviderAuthMethod,
-  ProviderAuthProviderStatus,
-  ProviderAuthStatusSnapshot,
-  ProviderAuthUsage,
+import { resolveConfiguredProviders, subagentProviderRoutes, type MonoAgentConfig } from "@mono-agent/config";
+import {
+  MAX_PROVIDER_AUTH_ITEMS,
+  MAX_PROVIDER_AUTH_STRING_BYTES,
+  type ProviderAuthMethod,
+  type ProviderAuthProviderStatus,
+  type ProviderAuthStatusSnapshot,
+  type ProviderAuthUsage,
 } from "@mono-agent/contracts";
-import type { MonoAgentConfig } from "@mono-agent/config";
 import {
   checkPiProviderAuth,
   describePiProviderAuth,
 } from "@mono-agent/turn/ai";
-import { modelReferenceKey, parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
+import { localProviderDefinitionFor, modelReferenceKey, parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { type RuntimeModelReference } from "@mono-agent/turn/host/types";
 
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
@@ -103,26 +105,59 @@ export interface ProviderAuthStatusOptions {
   readonly observations: ProviderAuthObservationTracker;
 }
 
+interface ProviderActivation {
+  readonly byProvider: ReadonlyMap<string, readonly ProviderAuthUsage[]>;
+  readonly configured: ReturnType<typeof resolveConfiguredProviders>;
+  readonly configuredRoutes: readonly RuntimeModelReference[];
+}
+
+/** Collect agent activation independently of credentials and of the v1 usage projection. */
+export async function collectProviderActivation(
+  { config, drivers, input }: Pick<ProviderAuthStatusOptions, "config" | "drivers" | "input">,
+): Promise<ProviderActivation> {
+  const configured = resolveConfiguredProviders(config);
+  const used = await collectUsedProviderReferences(config, drivers, input);
+  const byProvider = new Map<string, ProviderAuthUsage[]>();
+  const configuredRoutes = used.map(({ ref }) => ref);
+  for (const { ref, usage } of used) {
+    const usages = byProvider.get(ref.provider) ?? [];
+    usages.push(usage);
+    byProvider.set(ref.provider, usages);
+  }
+  const activate = (id: string) => {
+    if (!byProvider.has(id)) byProvider.set(id, []);
+  };
+  if (config.subagents?.enabled === true) {
+    for (const { model } of subagentProviderRoutes(config.subagents)) {
+      if (configured.byId.get(model.provider)?.enabled === false) continue;
+      configuredRoutes.push(model);
+      activate(model.provider);
+    }
+  }
+  for (const provider of configured.entries) {
+    if (provider.enabled !== false) activate(provider.id);
+  }
+  return { byProvider, configured, configuredRoutes };
+}
+
 export async function providerAuthStatusSnapshot(
   options: ProviderAuthStatusOptions,
+  activation?: ProviderActivation,
 ): Promise<ProviderAuthStatusSnapshot> {
-  const used = await collectUsedProviderReferences(options.config, options.drivers, options.input);
-  const byProvider = new Map<string, { refs: RuntimeModelReference[]; usages: ProviderAuthUsage[] }>();
-  for (const item of used) {
-    const providerId = item.ref.provider as string;
-    const current = byProvider.get(providerId) ?? { refs: [], usages: [] };
-    current.refs.push(item.ref);
-    current.usages.push(item.usage);
-    byProvider.set(providerId, current);
-  }
-  options.observations.retainProviders([...byProvider.keys()]);
+  const { byProvider, configured } = activation ?? await collectProviderActivation(options);
+  // Preserve the wire bounds and prioritize existing routes over new activation
+  // sources. A declaration/subagent-only row needs no v1 `usages` entries.
+  const rows = [...byProvider].filter(([id]) => Buffer.byteLength(id, "utf8") <= MAX_PROVIDER_AUTH_STRING_BYTES)
+    .slice(0, MAX_PROVIDER_AUTH_ITEMS);
+  options.observations.retainProviders(rows.map(([id]) => id));
   const authPath = options.config.providers?.piAuthPath;
   const inspection = authPath === undefined ? { status: "missing" as const } : await inspectPiAuthStore(authPath);
   const localById = new Map((options.config.providers?.local ?? []).map((provider) => [provider.id, provider] as const));
   const providers: ProviderAuthProviderStatus[] = [];
-  for (const [providerId, group] of byProvider) {
+  for (const [providerId, usages] of rows) {
     const observation = options.observations.get(providerId);
-    const local = localById.get(providerId);
+    const declaration = configured.byId.get(providerId);
+    const local = localById.get(providerId) ?? (declaration === undefined ? undefined : localProviderDefinitionFor(declaration));
     if (local !== undefined) {
       const keyInEnv = local.apiKeyEnv !== undefined && nonEmpty(options.env[local.apiKeyEnv]);
       const hasKey = keyInEnv || nonEmpty(local.apiKey);
@@ -132,7 +167,7 @@ export async function providerAuthStatusSnapshot(
       providers.push({
         providerId,
         label: providerId,
-        usages: group.usages,
+        usages,
         state,
         ...(keyless ? {} : { credentialType: "api_key" as const }),
         ...(hasKey ? { source: keyInEnv ? "environment" as const : "config" as const } : {}),
@@ -214,7 +249,7 @@ export async function providerAuthStatusSnapshot(
     providers.push({
       providerId,
       label: description?.label ?? providerId,
-      usages: group.usages,
+      usages,
       state,
       ...(credentialType === undefined ? {} : { credentialType }),
       ...(source === undefined ? {} : { source }),

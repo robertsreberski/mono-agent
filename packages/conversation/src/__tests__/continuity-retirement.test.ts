@@ -12,9 +12,10 @@ import { continuityGenerationId, continuityRecordId } from "../tool-history/cont
 import { createProgressSchema, dispatchProgress, readProgress, reclaimUpkeepQuota, upkeepBytes } from "../continuity/progress.js";
 import { readRetired, writeRetired } from "../continuity/retirement.js";
 import { ledgerHash, selectLedgerSources, spanKey, validateLedgerOutput } from "../continuity/ledger.js";
-import type { UpkeepReservation } from "../continuity/admission.js";
+import { mutateUpkeep, type UpkeepReservation } from "../continuity/admission.js";
 import { retainContinuity } from "../tool-history/continuity-storage.js";
 import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
+import { canonicalHistoryRoot } from "../tool-history/paths.js";
 
 const word = (n: number) => String.fromCharCode(97 + Math.floor(n / 676) % 26, 97 + Math.floor(n / 26) % 26, 97 + n % 26);
 const scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "next" };
@@ -246,19 +247,42 @@ it("uses one identity allowance across working and packed state and validates th
 });
 
 it("keeps current-fence acknowledgements until ownership changes, then safely trims the old journal tail", async () => {
-  const x = await fixture("Neutral.", 72); let old: UpkeepReservation | undefined;
-  for (let ordinal = 1; ordinal <= 70; ordinal++) {
-    const r = await x.reserve(x.choose([ordinal])); await x.dispatch(r); await x.finish(r); if (ordinal === 2) old = r;
-  }
-  expect(x.db(d => d.prepare("SELECT count(*) n FROM continuity_upkeep_operations").get())).toEqual({ n: 70 });
-  await x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old! });
-  await expect(x.dispatch(old!)).rejects.toThrow("upkeep_admission_conflict");
-  expect(x.counts().every(s => s.count === 1)).toBe(true);
+  const x = await fixture("Neutral.", 72);
+  const first = await x.reserve(x.choose([1])); await x.dispatch(first); await x.finish(first);
+  const old = await x.reserve(x.choose([2])); await x.dispatch(old); await x.finish(old);
+  // Construct ordinary same-fence acknowledgements through production admission
+  // in one transaction. Each selection uses distinct retained source evidence.
+  const snapshot = x.reader.snapshotContinuity({ ...scope, selection: "upkeep" });
+  const root = canonicalHistoryRoot(x.f.root);
+  x.db(d => {
+    const clearFixtureExport = d.prepare("DELETE FROM continuity_upkeep_accounting WHERE operation_id=?");
+    for (let ordinal = 3; ordinal < 70; ordinal++) {
+      const selection = selectLedgerSources({ ...snapshot, records: snapshot.records.filter(r => r.ordinal === ordinal) }, undefined, 128000);
+      const reservation: UpkeepReservation = { ...old, operationId: randomUUID(), manifest: selection.manifest, progress: selection.progress! };
+      mutateUpkeep(d, root, { kind: "reserve", reservation });
+      mutateUpkeep(d, root, { kind: "dispatch", reservation });
+      mutateUpkeep(d, root, { kind: "outcome", reservation, receipt: receipt(reservation) });
+      mutateUpkeep(d, root, { kind: "settle", reservation, saturated: false, analysisOnly: true });
+      // Do not schedule intermediary fixture exports. The real worker still
+      // settles and exports the operations on either side of the boundary.
+      expect(clearFixtureExport.run(reservation.operationId).changes).toBe(2);
+    }
+  });
+  const last = await x.reserve(x.choose([70])); await x.dispatch(last); await x.finish(last);
+  expect(x.db(d => d.prepare(`SELECT count(*) n,
+    sum(CASE WHEN fence=? AND state='terminal' AND outcome IS NOT NULL AND json_type(reservation,'$.progress')='object'
+      AND coalesce(json_extract(reservation,'$.purged'),0)=0 THEN 1 ELSE 0 END) ordinary
+    FROM continuity_upkeep_operations`).get(old.fence))).toEqual({ n: 70, ordinary: 70 });
+  await x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old });
+  await expect(x.dispatch(old)).rejects.toThrow("upkeep_admission_conflict");
+  expect(x.counts().map(({ ordinal, count, state }) => ({ ordinal, count, state })).sort((a, b) => a.ordinal - b.ordinal))
+    .toEqual(Array.from({ length: 70 }, (_, i) => ({ ordinal: i + 1, count: 1, state: "analyzed" })));
   const expected = (await x.f.writer.mutateUpkeep({ kind: "inspect", scope: { logicalId: "fictional", conversationId: "fictional" } }))!;
   await x.f.writer.mutateUpkeep({ kind: "claim", expected, ownerToken: "new-owner" });
   const next = await x.reserve(x.choose([71])); await x.dispatch(next); await x.finish(next);
   expect(x.db(d => d.prepare("SELECT count(*) n FROM continuity_upkeep_operations").get())).toEqual({ n: 64 });
-  await expect(x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old! })).rejects.toThrow("upkeep_admission_conflict");
+  expect(x.db(d => d.prepare("SELECT 1 FROM continuity_upkeep_operations WHERE operation_id=?").get(old.operationId))).toBeUndefined();
+  await expect(x.f.writer.mutateUpkeep({ kind: "reserve", reservation: old })).rejects.toThrow("upkeep_admission_conflict");
   expect(x.counts().every(s => s.count === 1)).toBe(true);
 });
 

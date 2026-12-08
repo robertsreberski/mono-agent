@@ -91,10 +91,17 @@ it("persists unique bounded ASCII cache keys for every slot", async () => {
 });
 
 it("accepts a fixed guard refusal after settled holds without stopping the next slot", async () => {
-  const { result, options } = await run(["request_limit", "lost"], undefined, 3.93);
+  const f = suite.fixture, clock = join(f.base, "request-limit-clock.json");
+  await fs.writeFile(clock, JSON.stringify({ action: "request-limit-clock" }), { mode: 0o600 });
+  const { result, options } = await run(["request_limit", "lost"], undefined, 3.93, { LOOKUP_FIXTURE_FAULT: clock });
   expect(result.failed).toBeUndefined(); expect(result.result.receipts[0]).toMatchObject({ terminal: "refused_pre_send", terminalCode: "lookup_request_limit", calls: { admitted: 10, consumed: 10, settled: 10 } });
   expect(result.result.counts.invalid).toBe(0); expect(result.result.counts.admitted).toBe(2);
   expect(JSON.parse(await fs.readFile(join(options.outputRoot, "report.json"))).stop).toBe("budget_admission");
+  const state = JSON.parse(await fs.readFile(join(options.outputRoot, "lookup-pilot-controller.json")));
+  expect(state.slots[0].holds.map(h => [h.round, h.consumed, h.settlement?.kind]))
+    .toEqual(Array.from({ length: 10 }, (_, i) => [i + 1, true, "settled"]));
+  const witness = JSON.parse(await fs.readFile(join(f.base, "witnesses", `${state.controller.pid}.json`)));
+  expect(witness.pausedRequestLimitWatchdogs).toEqual([options.authorization.timeoutMs]);
 });
 
 it.each([["guard-model-switch", "lookup_model_switch_forbidden"], ["guard-cache-key", "lookup_prompt_cache_key_forbidden"], ["guard-after-hold", "lookup_model_switch_forbidden"]])("makes real-child %s policy refusal a sticky stop", async (action, code) => {

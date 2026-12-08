@@ -33,6 +33,13 @@ Contributors: run `pnpm run clean` once after updating a checkout built before t
 - Pi AI and Pi Agent Core are exact-pinned to `1.8.0`, including fixture pins
   and packed-consumer resolution. Agent Core's low-level run loop has not
   changed; the mono-agent engine still owns admission, steering, and storage.
+- OpenCode Go accepts `opencode-go:glm-5.4` natively and temporarily backfills
+  `opencode-go:minimax-m4` (Chat Completions) and
+  `opencode-go:subq-savant-1.4-free` (Responses). Each backfill is removed when
+  the pinned Pi catalog supplies the same provider and model ID; native rows
+  already take precedence. SubQ Savant is free and in beta, and does not offer
+  zero data retention. The Pi chat surface supports text and images on these
+  routes, not PDF input.
 - The Google Gemini adapter now sends native `XHIGH` for Gemini 4 Neon and
   Hydrogen. Neon offers `xhigh` on Google AI Studio and Copilot; the temporary
   Google catalog filter is removed. Google auth is still API-key only.

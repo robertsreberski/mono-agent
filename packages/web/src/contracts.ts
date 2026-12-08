@@ -69,12 +69,9 @@ export interface AcpBridgeDiscovery {
 /** Version of the browser-facing JSON and SSE contract. */
 export const WEB_API_VERSION = 1 as const;
 
-/** Curated console themes accepted by the server, CLI, and browser client. */
-export const WEB_THEMES = ["evergreen", "ocean", "plum", "terracotta"] as const;
-export type WebTheme = (typeof WEB_THEMES)[number];
-export const DEFAULT_WEB_THEME: WebTheme = "evergreen";
-/** Canonical upper bound on the operator-chosen console label. */
-export const WEB_CONSOLE_NAME_MAX_CHARACTERS = 80;
+export { WEB_THEMES, DEFAULT_WEB_THEME, WEB_CONSOLE_NAME_MAX_CHARACTERS } from "./appearance-contract.js";
+export type { WebTheme } from "./appearance-contract.js";
+import type { WebTheme } from "./appearance-contract.js";
 
 /**
  * How many running conversations {@link WebActiveThreads} carries.
@@ -1119,14 +1116,30 @@ export interface WebChannelConfigView {
   readonly fields: readonly WebChannelConfigViewField[];
 }
 
+/** Complete replacement; omit the name/monogram to return to the default. */
+export interface WebConsoleAppearance {
+  readonly name?: string;
+  readonly theme: WebTheme;
+  readonly monogram?: string;
+}
+
+/** Update only supplied fields. Null clears the name or monogram. */
+export interface PatchWebConsoleAppearance {
+  readonly name?: string | null;
+  readonly theme?: WebTheme;
+  readonly monogram?: string | null;
+}
+
 export interface WebConsoleIdentity {
   /** Build of the running console server, not its service worker. */
   readonly build?: BuildIdentity;
   /** Machine hostname; the default display name and the LAN identity operators recognise. */
   readonly hostName: string;
-  /** Operator-chosen console label (`mono-agent web --name`), falling back to `hostName`. */
+  /** Operator-chosen console label, falling back to `hostName`. */
   readonly displayName: string;
   readonly theme: WebTheme;
+  readonly appearance?: WebConsoleAppearance;
+  readonly iconVersion?: string;
 }
 
 export interface WebPushBootstrap {
@@ -1209,6 +1222,7 @@ export interface WebBootstrap {
 
 export type WebEventType =
   | "ready"
+  | "console.appearance.changed"
   | "agents.changed"
   | "cron.changed"
   | "threads.changed"
@@ -1334,7 +1348,8 @@ export interface WebEvent {
 
 /** Payload vocabulary for the v1 SSE wire; omitted payloads are invalidation hints. */
 export interface WebEventPayloadMap {
-  readonly ready: { readonly version: typeof WEB_API_VERSION };
+  readonly ready: { readonly version: typeof WEB_API_VERSION; readonly iconVersion?: string };
+  readonly "console.appearance.changed": undefined;
   readonly "agents.changed": WebAgentsChangedPayload;
   readonly "cron.changed": { readonly sourceId: string; readonly jobId?: string };
   readonly "threads.changed": WebThreadChangedPayload | undefined;

@@ -5,13 +5,11 @@
 import {
   builtinModels,
   builtinProviders,
-  getBuiltinModels,
   getBuiltinProviders,
-  type BuiltinProvider,
 } from "@earendil-works/pi-ai/providers/all";
 import { getPiOAuthAuth, resolveOAuthApiKey, toAuthInteraction } from "./oauth-compat.js";
 import { reasoningLevelsForPiModel as resolveReasoningLevels } from "./models.js";
-import { getNativePiModel } from "./builtin-models.js";
+import { getPiCatalogModel, listPiCatalogModels } from "./builtin-models.js";
 
 // Derive all catalog data fields from the pinned upstream model, including
 // optional thinking-map entries and new input/cache metadata. The facade has
@@ -119,18 +117,18 @@ function cloneInteropValue<T>(value: T): T {
 }
 
 /**
- * List defensive snapshots of Pi's built-in chat models for one provider.
- * Callers cannot mutate the upstream catalog's shared state.
+ * List defensive snapshots of the runtime's built-in Pi chat catalog.
+ * Callers cannot mutate shared native or backfill rows.
  */
 export function listPiBuiltinModels(providerId: string): PiBuiltinModelSnapshot[] {
-  return cloneInteropValue(getBuiltinModels(providerId as BuiltinProvider));
+  return cloneInteropValue(listPiCatalogModels(providerId));
 }
 
 /**
- * Read a defensive snapshot of one Pi built-in chat model.
+ * Read a defensive snapshot of one built-in Pi chat route.
  */
 export function getPiBuiltinModel(providerId: string, modelId: string): PiBuiltinModelSnapshot | undefined {
-  const model = getNativePiModel(providerId, modelId);
+  const model = getPiCatalogModel(providerId, modelId);
   return model === undefined ? undefined : cloneInteropValue(model);
 }
 

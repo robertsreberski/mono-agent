@@ -38,6 +38,8 @@
         "../src/push-preview.ts",
         "../src/project-context.ts",
         "../src/contracts.ts",
+        "../src/appearance-contract.ts",
+
         "../../contracts/src/provider-usage.ts",
         "../../contracts/src/upkeep-accounting.ts"
       ],

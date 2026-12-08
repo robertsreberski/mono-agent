@@ -2,11 +2,13 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { MonoAgentConfig } from "@mono-agent/config";
+import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
+import { MAX_PROVIDER_AUTH_ITEMS, parseProviderAuthStatusSnapshot } from "@mono-agent/contracts";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { ChannelDriver } from "../channels/types.js";
+import { collectStaticTriggerCredentialRefs } from "../doctor/cross-checks.js";
 import { createProviderAuthObservationTracker } from "../providers/provider-auth-observations.js";
 import { collectUsedProviderReferences, providerAuthStatusSnapshot } from "../providers/provider-auth-status.js";
 
@@ -58,6 +60,56 @@ describe("provider auth status", () => {
       ["memory_llm", "anthropic:claude-sonnet-4-5"],
       ["cron", "anthropic:claude-sonnet-4-5"],
     ]);
+  });
+
+  it("keeps selectable providers and enabled subagent routes in v1 auth status without adding fallbacks", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mono-agent-provider-activation-"));
+    tempDirs.push(dir);
+    const authPath = join(dir, "auth.json");
+    await writeFile(authPath, JSON.stringify({ google: { type: "api_key", key: "fixture-key" } }), { mode: 0o600 });
+    const config = resolveJsonMonoAgentConfig({ cwd: dir, json: {
+      context: { identityPath: "IDENTITY.md" },
+      runtime: { model: "openai:gpt-5.5" },
+      providers: {
+        piAuthPath: authPath,
+        "opencode-go": {},
+        "fixture-local": { type: "openai_compat", baseUrl: "http://127.0.0.1:9999/v1", apiKeyEnv: "FIXTURE_LOCAL_KEY" },
+        "openai-codex": { enabled: false },
+      },
+      subagents: {
+        enabled: true,
+        models: ["anthropic:claude-sonnet-4-5"],
+        definitions: [{ name: "reviewer", description: "Checks work", prompt: "Review", model: "github-copilot:gpt-5" }],
+      },
+    } });
+    const input = { cwd: dir, configPath: join(dir, "config.json"), env: { FIXTURE_LOCAL_KEY: "fixture-local-key" } };
+    const options = { config, env: input.env, drivers: [], input, observations: createProviderAuthObservationTracker() };
+    const snapshot = await providerAuthStatusSnapshot(options);
+    expect(parseProviderAuthStatusSnapshot(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot);
+    expect(snapshot.providers).toMatchObject([
+      { providerId: "openai", usages: [{ kind: "primary", model: "openai:gpt-5.5" }] },
+      { providerId: "anthropic", usages: [] },
+      { providerId: "github-copilot", usages: [] },
+      { providerId: "fixture-local", usages: [], state: "present", source: "environment", credentialType: "api_key", methods: [] },
+      { providerId: "opencode-go", usages: [], state: "missing", methods: [{ authType: "api_key" }] },
+    ]);
+    expect(config.runtime.fallbacks).toBeUndefined();
+    expect(await collectStaticTriggerCredentialRefs(config, [], input)).toEqual([]);
+    const dormant = await providerAuthStatusSnapshot({
+      ...options, config: { ...config, subagents: { ...config.subagents!, enabled: false } },
+    });
+    expect(dormant.providers.map(({ providerId }) => providerId)).toEqual(["openai", "fixture-local", "opencode-go"]);
+  });
+
+  it("keeps v1 status parseable when declarations exceed the row limit", async () => {
+    const config = { ...configWith("/missing"), providers: { entries: Array.from({ length: MAX_PROVIDER_AUTH_ITEMS }, (_, index) => ({
+      id: `fixture-local-${index}`, type: "openai_compat" as const, baseUrl: "http://127.0.0.1:9999/v1",
+    })) } };
+    const snapshot = await providerAuthStatusSnapshot({ config, env: {}, drivers: [],
+      input: { cwd: "/synthetic", configPath: "/synthetic/config.json", env: {} }, observations: createProviderAuthObservationTracker(),
+    });
+    expect(parseProviderAuthStatusSnapshot(snapshot).providers).toHaveLength(MAX_PROVIDER_AUTH_ITEMS);
+    expect(snapshot.providers.slice(0, 3).map(({ providerId }) => providerId)).toEqual(["opencode-go", "openai-codex", "anthropic"]);
   });
 
   it("offers both OpenAI methods in provider settings while retaining Codex OAuth", async () => {

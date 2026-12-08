@@ -529,8 +529,9 @@ on desktop and coarse-touch screens. Provider text actions remain 28px high.
 ### Subscription usage
 
 Agents with the `providerUsage` v1 capability show subscription meters under
-matching provider-auth rows, only for providers activated by this agent’s configured
-primary/fallback, agent-host memory LLM, and enabled cron/webhook model references.
+matching provider-auth rows, scoped to this agent’s enabled `providers`
+declarations and effective model routes. A local endpoint that shadows a Pi
+provider id does not show meters for that Pi subscription.
 Credentials alone do not activate a provider. With Provider authentication support,
 unmatched usage is not displayed, even while auth status is loading. Operators
 advertising usage without authentication show their scoped snapshot as meter-only
@@ -765,8 +766,11 @@ spend, personal Credits counts or Extra Usage are requested or projected.
 ### Authentication and live checks
 
 For every current app-owned agent, **Agent settings** includes one compact
-provider-authentication row for each provider used by the agent's effective
-primary, fallback, memory, and enabled static trigger routes. A row says **OK**
+provider-authentication row for providers declared and enabled in `providers`, or
+used by the agent's effective routes: primary, fallback, continuity upkeep,
+agent-host memory, enabled subagents, and enabled static trigger routes. An enabled
+provider declaration alone is enough; it does not add the provider to automatic
+failover. A row says **OK**
 only after a retained real inference request succeeds (`verified_by_live_request`).
 **Credential OK** (`verified_by_account_request`) means the vendor accepted the
 credential at its account/usage API; inference and model entitlement are not

@@ -1,0 +1,19 @@
+.appearance-pane { max-width: 640px; }
+.appearance-fields, .appearance-themes { border: 0; min-inline-size: 0; padding: 0; margin: 0; }
+.appearance-fields { display: grid; gap: 14px; }
+.appearance-group { gap: 18px; padding: 16px; }
+.appearance-field { display: block; min-width: 0; color: var(--text); font-weight: 600; }
+.appearance-field input { display: block; box-sizing: border-box; width: 100%; min-height: 44px; margin-block: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 16px; }
+.appearance-field span, .appearance-reinstall { color: var(--text-soft); font-size: .85rem; font-weight: 400; }
+.appearance-themes legend { padding: 0; margin-bottom: 6px; color: var(--text); font-weight: 600; }
+.appearance-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 6px; }
+.appearance-swatches label { display: flex; align-items: center; gap: 7px; padding: 7px; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.appearance-swatches label:has(:checked) { border-color: var(--accent); background: var(--surface-subtle); }
+.appearance-swatches input { margin: 0; accent-color: var(--accent); }
+.appearance-swatch { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--text-soft); }
+.settings-group.appearance-icon { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 16px; row-gap: 12px; }
+.appearance-preview img { display: block; border-radius: 20%; }
+.appearance-icon input { width: 5rem; }
+.appearance-reinstall { grid-column: 1 / -1; margin: 0; }
+.appearance-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.appearance-status { color: var(--text-soft); min-height: 1.25em; font-size: .85rem; }
