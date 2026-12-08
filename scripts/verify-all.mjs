@@ -13,9 +13,8 @@ export const CI_RELEASE_TAG_EXPRESSION = "${{ steps.release-smoke.outputs.tag }}
  * Intentional semantic differences from the combined CI verification lanes.
  *
  * scripts/__tests__/verify-all.test.mjs checks the complete ordered action,
- * environment, and combined gate sequence for every CI Node-matrix leg,
- * including shared setup/build duplication across verify and checks-and-packaging.
- * The separate website job is not a repo gate.
+ * environment, and gate sequence across Verify and Checks and packaging.
+ * The separate site/browser jobs and Release dry run are not repo gates.
  */
 export const VERIFY_GATE_DELTA = Object.freeze({
   ciSetup: Object.freeze([
@@ -27,7 +26,7 @@ export const VERIFY_GATE_DELTA = Object.freeze({
     Object.freeze({
       key: "Node setup",
       after: "checkout",
-      reason: "CI selects each exact Node-matrix runtime; local verify:all uses the active supported runtime.",
+      reason: "CI selects the Node support floor from .nvmrc; local verify:all uses the active supported runtime.",
     }),
     Object.freeze({
       key: "pnpm setup",
@@ -45,8 +44,6 @@ export const VERIFY_GATE_DELTA = Object.freeze({
       reason: "CI exports the manifest-derived smoke tag for later steps; local verify:all reads that manifest value in-process.",
     }),
   ]),
-  ciOnly: Object.freeze([]),
-  verifyAllOnly: Object.freeze([]),
   commandDifferences: Object.freeze([
     Object.freeze({
       label: "check:secrets",
@@ -75,18 +72,32 @@ export const VERIFY_GATE_DELTA = Object.freeze({
       reason: "CI runs the pinned gitleaks container; the local gate uses the host-aware check:secrets wrapper.",
     }),
     Object.freeze({
+      label: "check:node",
+      ci: Object.freeze({
+        label: "check:node",
+        command: "node",
+        args: Object.freeze(["scripts/node-version.mjs"]),
+      }),
+      verifyAll: Object.freeze({
+        label: "check:node",
+        command: "pnpm",
+        args: Object.freeze(["run", "check:node"]),
+      }),
+      reason: "CI invokes the same check directly to prove the floor before pnpm can auto-install the workspace.",
+    }),
+    Object.freeze({
       label: "test",
       ci: Object.freeze({
         label: "test",
         command: "pnpm",
-        args: Object.freeze(["test"]),
+        args: Object.freeze(["run", "test:ci:${{ matrix.suite }}"]),
       }),
       verifyAll: Object.freeze({
         label: "test",
         command: "pnpm",
         args: Object.freeze(["run", "test"]),
       }),
-      reason: "pnpm test and pnpm run test invoke the same package script.",
+      reason: "CI partitions the same coverage over script, app and remaining workspace test groups.",
     }),
   ]),
   relocatedCommandDifferences: Object.freeze([
@@ -123,7 +134,6 @@ export const VERIFY_GATE_DELTA = Object.freeze({
       reason: "CI runs the production advisory gate immediately after its frozen install; local verify:all runs it after license policy.",
     }),
   ]),
-  matrixDifferences: Object.freeze([]),
 });
 
 export function createRepoGate({ releaseTag, nodeVersion = process.versions.node }) {

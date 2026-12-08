@@ -13,14 +13,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  installer:
-    name: Installer fixtures (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  installer-linux:
+    name: Installer fixtures (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    outputs:
+      run-macos: ${{ steps.inputs.outputs.run-macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check for changes to macOS installer inputs
+        id: inputs
+        env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Compare the exact checked-out merge/push tree. If the base is
+          # missing (e.g. a force push), git diff fails and we run the Apple job.
+          if git diff --quiet "$DIFF_BASE" HEAD -- \
+            .github/workflows/installer.yml .nvmrc scripts/installer/ \
+            marketing/public/install.sh marketing/public/install.sh.sha256 \
+            packages/app/src/cli/cli-args.ts; then
+            echo 'run-macos=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run-macos=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: node scripts/installer/generate.mjs --check
+      - run: node --test scripts/installer/test/*.test.mjs
+      - run: sh -n marketing/public/install.sh
+      - run: shellcheck -s sh marketing/public/install.sh
+
+  installer-macos:
+    name: Installer fixtures (macos-latest)
+    # Hosted macOS arm64 jobs can be cancelled in the queue, before the job
+    # timeout starts. Don't request a runner for unrelated changes.
+    needs: installer-linux
+    if: ${{ !cancelled() && needs.installer-linux.outputs.run-macos != 'false' }}
+    runs-on: macos-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,5 +62,3 @@ jobs:
       - run: node scripts/installer/generate.mjs --check
       - run: node --test scripts/installer/test/*.test.mjs
       - run: sh -n marketing/public/install.sh
-      - if: runner.os == 'Linux'
-        run: shellcheck -s sh marketing/public/install.sh
