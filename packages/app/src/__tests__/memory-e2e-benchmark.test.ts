@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -39,16 +40,20 @@ function withStructuredExtractor<T extends { extractor: { run(system: string, op
   };
 }
 
-async function fixture() {
+async function fixture(selectCorpus?: (corpus: any) => any) {
   const dataset = await script("memory-e2e-dataset");
   const providers = await script("memory-e2e-providers");
   const runner = await script("memory-e2e-runner");
   const loaded = await dataset.loadCorpus();
-  const plan = dataset.makePlan(loaded);
+  const corpus = selectCorpus ? selectCorpus(loaded.corpus) : loaded.corpus;
+  if (selectCorpus) dataset.validateCorpus(corpus);
+  const sha256 = selectCorpus ? createHash("sha256").update(JSON.stringify(corpus)).digest("hex") : loaded.sha256;
+  const plan = dataset.makePlan({ corpus, sha256 });
   await mkdir(join(root, ".worklab-tmp"), { recursive: true });
   const directory = await mkdtemp(join(root, ".worklab-tmp", "memory-e2e-test-")); dirs.push(directory);
   return {
-    ...loaded,
+    corpus,
+    sha256,
     plan,
     directory,
     modules,
@@ -57,6 +62,10 @@ async function fixture() {
     runner,
     providers,
   };
+}
+
+function singleHistory(groupId: string) {
+  return fixture((corpus) => ({ ...corpus, groups: corpus.groups.filter((group: { id: string }) => group.id === groupId) }));
 }
 
 describe("fictional E2E production-path contract, not model quality", () => {
@@ -72,19 +81,22 @@ describe("fictional E2E production-path contract, not model quality", () => {
     });
   });
 
-  it("replays strong completed turns, drains real SQLite, shares Recall and never captures QA", async () => {
-    const input = await fixture();
+  // Each history runs five real arms. Keep both histories, but let each own
+  // its production-path proof instead of serializing two proofs in one case.
+  it.each([["dev-fact", "Mira"], ["dev-noise", "Oren"]])("replays strong completed turns, drains real SQLite, shares Recall and never captures QA (%s)", async (groupId, speaker) => {
+    const input = await singleHistory(groupId);
     const admissions: any[] = []; const requests: any[] = []; const stores: bujo.BujoMemoryStore[] = [];
     const report = await input.runner.runBenchmark({ ...input, hooks: {
       store: (value: bujo.BujoMemoryStore) => stores.push(value),
       admission: (turn: unknown) => admissions.push(turn),
       readerInput: (_system: string, options: any, tag: any) => requests.push({ ...tag, options }),
     } });
-    expect(report.trials).toHaveLength(10);
-    expect(report.trials.map((trial: any) => trial.status)).toEqual(Array(10).fill("completed"));
-    expect(admissions).toHaveLength(24); // 2 histories × 4 turns × 3 memory tiers; no QA write.
-    expect(admissions.filter((turn) => turn.captureText !== undefined)).toHaveLength(8);
-    expect(admissions[0].summary).toContain("User (Mira):");
+    expect(report.manifest.trialsNotStarted).toBe(0);
+    expect(report.trials).toHaveLength(5);
+    expect(report.trials.map((trial: any) => trial.status)).toEqual(Array(5).fill("completed"));
+    expect(admissions).toHaveLength(12); // 4 turns × 3 memory tiers per history; no QA write.
+    expect(admissions.filter((turn) => turn.captureText !== undefined)).toHaveLength(4);
+    expect(admissions[0].summary).toContain(`User (${speaker}):`);
     expect(admissions[8].captureText).toContain("Assistant: Thanks for telling me.");
     // The legacy lenient capture and scheduling surfaces no longer exist on the store,
     // so the admissions below are the only completed-turn write path in this run.
@@ -104,11 +116,11 @@ describe("fictional E2E production-path contract, not model quality", () => {
       expect(report.trials.find((trial: any) => trial.arm === arm).tools).toHaveLength(0);
     }
     // Same QA query goes through automatic retrieval and actual MCP Recall, using one query vector.
-    const queryEmbeddings = report.events.filter((event: any) => event.groupId === "dev-fact" && event.arm === "journal" && event.stage === "embedding");
+    const queryEmbeddings = report.events.filter((event: any) => event.groupId === groupId && event.arm === "journal" && event.stage === "embedding");
     expect(queryEmbeddings).toHaveLength(5); // four captured vectors + one shared query
     expect(report.capture.find((row: any) => row.arm === "lite" && row.stage === "inventory").records[0].createdAt).toBe("2025-01-10T12:00:00.000Z");
     expect((await readdir(input.directory)).filter((name) => name.startsWith("work-"))).toEqual([]);
-    expect(stores).toHaveLength(6);
+    expect(stores).toHaveLength(3);
   }, 30000);
 
   it("captures a batched conversation once and answers independent question contexts", async () => {
@@ -244,14 +256,48 @@ describe("fictional E2E production-path contract, not model quality", () => {
     expect((await readdir(input.directory)).filter((name) => name.startsWith("work-"))).toEqual([]);
   }, 30000);
 
-  it("malformed strict extraction leaves a visible not-ready trial despite successful flush", async () => {
-    const input = await fixture();
+  it.each(["dev-fact", "dev-noise"])("malformed strict extraction leaves a visible not-ready trial despite successful flush (%s)", async (groupId) => {
+    const input = await singleHistory(groupId);
     const report = await input.runner.runBenchmark({ ...input, providerFactory: (args: any) => {
       const value = input.providers.scriptedProviders(args);
       return { ...value, extractor: { run: async () => ({ text: "{malformed" }) } };
     } });
-    expect(report.trials.filter((trial: any) => trial.arm === "bujo").map((trial: any) => trial.status)).toEqual(["capture_not_ready", "capture_not_ready"]);
+    expect(report.manifest.trialsNotStarted).toBe(0);
+    expect(report.trials.filter((trial: any) => trial.arm === "bujo").map((trial: any) => trial.status)).toEqual(["capture_not_ready"]);
     expect(report.trials.filter((trial: any) => trial.arm !== "bujo").every((trial: any) => trial.status === "completed")).toBe(true);
+    expect((await readdir(input.directory)).filter((name) => name.startsWith("work-"))).toEqual([]);
+  }, 30000);
+
+  it("continues to the next history after malformed strict extraction and reports both groups", async () => {
+    // One turn and one arm per group are enough to prove the cross-group
+    // failure boundary without running the ten-trial benchmark again.
+    const input = await fixture((corpus) => ({
+      ...corpus,
+      arms: ["bujo"],
+      turnsPerGroup: { min: 1, max: 1 },
+      groups: corpus.groups.filter((group: { split: string }) => group.split === "development").map((group: any) => ({
+        ...group,
+        source: { ...group.source, turns: group.source.turns.slice(0, 1) },
+      })),
+    }));
+    const report = await input.runner.runBenchmark({ ...input, providerFactory: (args: any) => {
+      const providers = input.providers.scriptedProviders(args);
+      return args.tag.groupId === "dev-fact"
+        ? { ...providers, extractor: { run: async () => ({ text: "{malformed" }) } }
+        : withStructuredExtractor(providers);
+    } });
+    expect(report.manifest.trialsNotStarted).toBe(0);
+    expect(report.trials).toMatchObject([
+      { groupId: "dev-fact", arm: "bujo", status: "capture_not_ready", cleanup: "removed_owned_store" },
+      { groupId: "dev-noise", arm: "bujo", status: "completed", cleanup: "removed_owned_store" },
+    ]);
+    expect(report.events.filter((event: any) => ["provider_setup", "cleanup"].includes(event.stage)))
+      .toMatchObject([
+        { groupId: "dev-fact", stage: "provider_setup" },
+        { groupId: "dev-fact", stage: "cleanup" },
+        { groupId: "dev-noise", stage: "provider_setup" },
+        { groupId: "dev-noise", stage: "cleanup" },
+      ]);
     expect((await readdir(input.directory)).filter((name) => name.startsWith("work-"))).toEqual([]);
   }, 30000);
 
@@ -749,8 +795,8 @@ describe("fictional E2E production-path contract, not model quality", () => {
     expect((await readdir(input.directory)).filter((name) => name.startsWith("work-"))).toEqual([]);
   }, 30000);
 
-  it("empty valid extraction is ready, not a fabricated capture success metric", async () => {
-    const input = await fixture();
+  it.each(["dev-fact", "dev-noise"])("empty valid extraction is ready, not a fabricated capture success metric (%s)", async (groupId) => {
+    const input = await singleHistory(groupId);
     const report = await input.runner.runBenchmark({
       ...input,
       providerFactory: (args: any) => withStructuredExtractor({
@@ -758,6 +804,7 @@ describe("fictional E2E production-path contract, not model quality", () => {
         extractor: { run: async () => ({ text: '{"memories":[],"entities":[],"relations":[]}' }) },
       }),
     });
+    expect(report.manifest.trialsNotStarted).toBe(0);
     for (const trial of report.trials.filter((trial: any) => trial.arm === "bujo")) {
       expect(trial.status).toBe("completed"); expect(trial.health.counts.memories).toBe(0);
     }

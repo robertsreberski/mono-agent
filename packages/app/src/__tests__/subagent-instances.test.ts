@@ -183,7 +183,18 @@ describe("persistent subagent registry", () => {
 
   it("bounds same-day terminal churn and prunes by bytes before writing", async () => {
     const { handle, root } = await setup();
-    for (let n = 0; n < SUBAGENT_TERMINAL_MAX_COUNT + 3; n++) {
+    const seed = await handle.create({ ...spec, id: "terminal-template" });
+    await handle.close(seed.id);
+    const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
+    const [closed] = JSON.parse(await readFile(file, "utf8"));
+    // Put the registry at its count limit in one write, then exercise real
+    // same-day create/close churn across it. Each seeded row uses a distinct
+    // instance and session identity while preserving the persisted shape.
+    await writeJsonAtomic(file, Array.from({ length: SUBAGENT_TERMINAL_MAX_COUNT }, (_, n) => {
+      const id = `churn-${n}`;
+      return { ...closed, id, incarnation: randomUUID(), sessionId: subagentInstanceSessionId("conversation", id) };
+    }));
+    for (let n = SUBAGENT_TERMINAL_MAX_COUNT; n < SUBAGENT_TERMINAL_MAX_COUNT + 3; n++) {
       const record = await handle.create({ ...spec, id: `churn-${n}` });
       await handle.close(record.id);
     }
@@ -192,7 +203,7 @@ describe("persistent subagent registry", () => {
     const one = await handle.create({ ...spec, id: "large-one", systemPrompt: large, definition: { ...spec.definition, systemPrompt: large } });
     await handle.close(one.id);
     const two = await handle.create({ ...spec, id: "large-two", systemPrompt: large, definition: { ...spec.definition, systemPrompt: large } });
-    const bytes = await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"));
+    const bytes = await readFile(file);
     expect(bytes.byteLength).toBeLessThanOrEqual(SUBAGENT_REGISTRY_MAX_BYTES);
     expect(await handle.get(two.id)).toMatchObject({ status: "idle" });
     const oversized = "x".repeat(SUBAGENT_REGISTRY_MAX_BYTES);
