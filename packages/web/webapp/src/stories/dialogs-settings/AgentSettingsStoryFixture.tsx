@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { AgentSettingsScreen } from "../../components/agent-settings/AgentSettingsScreen";
 import { Dashboard } from "../../components/dashboard/Dashboard";
 import { setSettingsDraft, discardSettingsDraft } from "../../settings-drafts";
-import { atlas } from "../fixtures";
+import { atlas, grove } from "../fixtures";
+import { agent } from "../../test/fixtures";
 import { storyStore } from "../store";
 
 export type Variant = "no-agent" | "capabilities" | "base" | "dense" | "stress" | "offline" | "unsaved" | "confirm" | "progress" | "success" | "override" | "draft-use" | "saving" | "save-error" | "loading" | "read-error" | "failure" | "not-confirmed" | "unsupported" | "unpinned" | "usage-only" | "no-usage" | "needs-action" | "usage-stale" | "provider-unsupported" | "provider-loading" | "checks-running" | "checks-complete" | "device-code" | "prompt" | "pin-pending" | "pin-failed" | "no-recent" | "restart-loading" | "confirm-no-running" | "idle";
@@ -28,17 +29,20 @@ const select = (variant: Variant, onPinFailure: () => void) => {
   if (["unsaved", "saving", "save-error"].includes(variant)) setSettingsDraft(sourceId, { model: "grove/fast", effort: "low" });
   if (variant === "draft-use") setSettingsDraft(sourceId, { model: "", effort: "" });
 };
-export function Preview({ variant, section, layout, directLeaf = false }: { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; directLeaf?: boolean }) {
+export function Preview({ variant, section, layout, directLeaf = false, switcher }: { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; directLeaf?: boolean; switcher?: "active" | "switched" | "vanished" }) {
   const [pinError, setPinError] = useState(false);
+  const [picked, setPicked] = useState<string>();
   const [navigation, setNavigation] = useState<{ initial: SettingsLeaf | null; leaf: SettingsLeaf | null }>({ initial: section, leaf: section });
   const leaf = navigation.initial === section ? navigation.leaf : section;
   useEffect(() => { setNavigation({ initial: section, leaf: section }); }, [section]);
   select(variant, () => setPinError(true));
   Object.assign(storyStore, { bootstrap: { ...originalBootstrap, console: { ...originalBootstrap.console,
     appearance: { name: "Garden Console", theme: "evergreen", monogram: "GC" } } } });
+  if (switcher) Object.assign(storyStore, { agents: [storyStore.selectedAgent, grove, agent("morgan", { label: "Morgan" })] });
+  const sourceId = picked ?? (switcher === "switched" ? grove.sourceId : switcher === "vanished" ? "fern-former-source" : undefined);
   if (variant === "no-agent") Object.assign(storyStore, { selectedAgent: null, selectedAgentId: null, visibleAgents: [], agents: [] });
   useEffect(() => () => { discardSettingsDraft(`atlas-story-settings-${variant}`); Object.assign(storyStore, { selectedAgent: atlas, selectedAgentId: atlas.sourceId, setAgentRunDefaults: defaultSave, setAgentPinned: defaultPin, catalogByProvider: {}, bootstrap: originalBootstrap, visibleAgents: originalAgents, agents: originalAgents }); }, [variant]);
-  return <div className="app-shell is-settings-open"><div className="dashboard-panel" aria-hidden={layout === "stacked" || undefined} inert={layout === "stacked"}><Dashboard settingsOpen highlightSelected={false} /></div><div className="chat-region" aria-hidden="true" inert /><div className="settings-region"><AgentSettingsScreen directLeaf={directLeaf && leaf !== null} section={leaf} onNavigate={next => setNavigation({ initial: section, leaf: next })} onBack={() => setNavigation({ initial: section, leaf: null })} layout={layout} onClose={() => undefined} onNotice={() => undefined} /></div>{pinError && <div className="toast" role="alert">Example pin unavailable</div>}</div>;
+  return <div className="app-shell is-settings-open"><div className="dashboard-panel" aria-hidden={layout === "stacked" || undefined} inert={layout === "stacked"}><Dashboard settingsOpen highlightSelected={false} /></div><div className="chat-region" aria-hidden="true" inert /><div className="settings-region"><AgentSettingsScreen {...(sourceId === undefined ? {} : { sourceId })} {...(switcher ? { onSelectAgent: setPicked } : {})} directLeaf={directLeaf && leaf !== null} section={leaf} onNavigate={next => setNavigation({ initial: section, leaf: next })} onBack={() => setNavigation({ initial: section, leaf: null })} layout={layout} onClose={() => undefined} onNotice={() => undefined} /></div>{pinError && <div className="toast" role="alert">Example pin unavailable</div>}</div>;
 }
 export async function waitForEnabledButton(root: HTMLElement, label: string): Promise<HTMLButtonElement> {
   for (let attempt = 0; attempt < 40; attempt++) {

@@ -27,8 +27,8 @@ Every console save changes the config file, not the running agent. The card says
 | Feature | What the agent gets | How to turn it on | Learn more |
 | --- | --- | --- | --- |
 | Browser console | Persistent conversations, attachments, projects, tags, notifications, PDF export | Always on. Start it with `mono-agent web run --loopback`. | [Web console](/observability/web-console/) |
-| Model routes and fallbacks | A primary model, ordered fallbacks, and per-route effort | **Config:** `runtime.model`, `runtime.fallbacks`. The `init` wizard sets these up. In the console, you choose among configured routes per conversation and in **Agent settings → New conversations**. | [Runtime](/runtime/), [Fallback](/runtime/fallback/) |
-| Provider sign-in | Subscription or API-key access to cloud models | **CLI:** `mono-agent auth login <provider>`. In the console, **Agent settings → Providers** shows sign-in state and usage, and its **Authenticate** action signs in from the browser. | [Install](/getting-started/install/#prerequisites), [Provider authentication](/observability/web-console/#authentication-and-live-checks) |
+| Model routes and fallbacks | A primary model, ordered fallbacks, and per-route effort | **Config:** `runtime.model`, `runtime.fallbacks`. The `init` wizard sets these up. In the console, you choose among configured routes per conversation and in **Settings → Agent → New conversations**. | [Runtime](/runtime/), [Fallback](/runtime/fallback/) |
+| Provider sign-in | Subscription or API-key access to cloud models | **CLI:** `mono-agent auth login <provider>`. In the console, **Settings → Agent → Providers** shows sign-in state and usage, and its **Authenticate** action signs in from the browser. | [Install](/getting-started/install/#prerequisites), [Provider authentication](/observability/web-console/#authentication-and-live-checks) |
 | Local models | Ollama or LM Studio models, no account needed | **Config:** a model ref such as `ollama:<model>`; `providers.local[]` | [Local providers](/runtime/local-providers/) |
 | Identity and role | What the agent is for and how it behaves | **Config:** edit `IDENTITY.md` (referenced by `context.identityPath`) | [Identity & soul](/context/identity-and-soul/) |
 
@@ -75,7 +75,7 @@ Every console save changes the config file, not the running agent. The card says
 
 *Synthetic example. Credential fields are always empty; status shows only "set" or "not set".*
 
-Credential fields are write-only. Values are saved only to the agent's owner-only `.env` file and never shown again, and status shows only whether a value is set. A blank field keeps the saved value. **Confirm Save credentials** checks local prerequisites, then writes `.env` and the config. Telegram and Slack need an allowlist (or an explicit allow-all setting you made yourself); the console never sets allow-all. No vendor calls are made, and nothing is active until the next start. Model-provider sign-in is not on these cards: use `mono-agent auth login` or **Agent settings → Providers**.
+Credential fields are write-only. Values are saved only to the agent's owner-only `.env` file and never shown again, and status shows only whether a value is set. A blank field keeps the saved value. **Confirm Save credentials** checks local prerequisites, then writes `.env` and the config. Telegram and Slack need an allowlist (or an explicit allow-all setting you made yourself); the console never sets allow-all. No vendor calls are made, and nothing is active until the next start. Model-provider sign-in is not on these cards: use `mono-agent auth login` or **Settings → Agent → Providers**.
 
 If the `.env` save succeeds but the config write does not, the card shows **Saved; config pending** with **Retry configuration only**, so you do not have to enter the secret again. The [web console guide](/observability/web-console/#discover-optional-capabilities) covers every credential state, environment-name rule, and refusal.
 

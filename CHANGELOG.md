@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Switch the agent you are configuring without changing your Dashboard or
+  conversation. Keep unsaved Appearance edits when moving between settings pages.
+
 - Organize web settings into Agent and Console groups with direct pages,
   a desktop directory, and mobile drill-down. Existing settings links still work.
 - Return to the original settings row and scroll position when going Back on a phone.
