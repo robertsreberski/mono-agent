@@ -1,3 +1,4 @@
+import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { createContinuityPackSupplier } from "../continuity/pack.js";
 import { quote } from "../continuity/ledger.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
@@ -5,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import { createConversationHarness } from "../harness/index.js";
 import { createRunDriver, JsonlSessionRepo } from "@mono-agent/turn/engine";
@@ -102,13 +103,30 @@ describe("owned portable summary publication", () => {
       expect(new ToolHistoryReader(historyRoot).resolveRetainedSummary(scope, proof.binding)).toEqual(proof);
       const supplier = createContinuityPackSupplier({ toolHistory: { reader, continuityEnabled: true, logicalConversationId: () => id } } as unknown as ConversationHarnessOptions,
         { conversationId: id, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
-      const messages = supplier([], 8000, "cold", () => {});
+      const messages = await supplier([], 8000, "cold", () => {});
       expect(supplier.lastRenderedSummary()).toMatchObject({ recordId: proof.binding.recordId, sha256: proof.binding.sha256 });
       expect(messages[0]!.content).toContain(quote(proof.text));
       expect(Object.keys(messages[0]!)).toEqual(["role", "content", "timestamp"]);
       expect(await Promise.all(journals.map(path => readFile(join(sessionsRoot, path))))).toEqual(before);
       expect((await readdir(sessionsRoot, { recursive: true })).filter(path => path.endsWith(".jsonl"))).toEqual(journals);
     } finally { await harness.dispose?.(); await runtime.disposeAllSessions?.(); }
+  });
+
+  it("captures a checkpoint when the idempotence probe hits a real exclusive lock", async () => {
+    const f = await fixture(), read = f.reader.getContinuity.bind(f.reader);
+    let lock: ReturnType<typeof holdSqliteReadLock> | undefined;
+    const probe = vi.spyOn(f.reader, "getContinuity").mockImplementation((input) => {
+      lock ??= holdSqliteReadLock(f.reader.databasePath);
+      return read(input);
+    });
+    try {
+      const cut = await f.driver.compact({ continuityTrigger: "manual" });
+      expect((await f.writer.stats()).continuity).toMatchObject({ prepared: 1 });
+      await f.turn.recordCompaction!(record(cut.continuityCheckpoint!));
+      const summary = f.reader.latestContinuitySummary(scope)!;
+      expect(f.reader.getContinuity({ ...scope, recordId: summary.recordId })).toMatchObject({ status: "available", chunk: "Morgan chose the cobalt design." });
+      expect(f.reader.continuityGaps(id).total).toBe(0);
+    } finally { lock?.release(); probe.mockRestore(); }
   });
 
   it("awaits recovered summary publication before next-turn model-change retirement", async () => {

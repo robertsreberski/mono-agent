@@ -1,3 +1,4 @@
+import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -188,9 +189,9 @@ it("freezes one generation across retry, preserves the host receipt and suppress
   expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(1);
   expect(events.filter((event: any) => event.type === "continuity_upkeep")).toHaveLength(1);
   expect(events).toContainEqual(expect.objectContaining({ generationId: expect.any(String) }));
-  expect(JSON.stringify(supplier([], 8000, "cold_rebuild", () => {}))).toContain("### Continuity ledger");
+  expect(JSON.stringify(await supplier([], 8000, "cold_rebuild", () => {}))).toContain("### Continuity ledger");
   persistContinuityPurge(f.root, { scope: "physical", conversationId: "fictional" });
-  expect(JSON.stringify(supplier([], 8000, "detached_context", () => {}))).not.toContain("Never send");
+  expect(JSON.stringify(await supplier([], 8000, "detached_context", () => {}))).not.toContain("Never send");
 });
 
 it("read-only ledger reuse makes no completion and explicit disabled controls render no ledger", async () => {
@@ -202,10 +203,30 @@ it("read-only ledger reuse makes no completion and explicit disabled controls re
     const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled, upkeep: { enabled: false, complete } } } as unknown as ConversationHarnessOptions;
     const supplier = createContinuityPackSupplier(options, request, "current")!;
     await supplier.prepare(eligible, "cold_rebuild", () => {});
-    expect(JSON.stringify(supplier([], 8000, "cold_rebuild", () => {})).includes("### Continuity ledger")).toBe(ledgerEnabled);
+    expect(JSON.stringify(await supplier([], 8000, "cold_rebuild", () => {})).includes("### Continuity ledger")).toBe(ledgerEnabled);
   }
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled();
 });
+it("keeps the frozen ledger when its revalidation hits a real exclusive lock", async () => {
+  const f = await fixture(); await owner(f);
+  const selection = selectLedgerSources(f.reader.snapshotContinuity(scope));
+  await f.writer.publishLedger(validateLedgerOutput(output(selection), selection, scope));
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
+  const emit = vi.fn();
+  await supplier.prepare(eligible, "cold_rebuild", emit);
+  const read = f.reader.ledger.bind(f.reader);
+  let lock: ReturnType<typeof holdSqliteReadLock> | undefined;
+  vi.spyOn(f.reader, "ledger").mockImplementation(scope => {
+    lock ??= holdSqliteReadLock(f.reader.databasePath);
+    return read(scope);
+  });
+  try {
+    expect(JSON.stringify(await supplier([], 8000, "cold_rebuild", emit))).toContain("### Continuity ledger");
+    expect(emit.mock.calls.map(([event]) => event.warning_kind)).not.toContain("continuity_upkeep_degraded");
+  } finally { lock?.release(); }
+});
+
 it("invalid output never publishes a generation or removes canonical owner dedup proof", async () => {
   const f = await fixture(); await owner(f); const events: any[] = [];
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete: async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => ({ text: "INVALID", receipt: { operationId: budget.operationId, model: "bound-completion", status: "valid", providerInvoked: true } }) }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
@@ -214,7 +235,7 @@ it("invalid output never publishes a generation or removes canonical owner dedup
   expect(f.reader.ledger(scope)).toBeUndefined();
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "invalid" }));
   const record = f.reader.snapshotContinuity(scope).records[0]!;
-  supplier([{ role: "user", content: record.text, runId: record.runId, timestamp: "2026-01-01T00:00:00Z" }], 8000, "cold_rebuild", event => events.push(event));
+  await supplier([{ role: "user", content: record.text, runId: record.runId, timestamp: "2026-01-01T00:00:00Z" }], 8000, "cold_rebuild", event => events.push(event));
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_pack_injected", degradedReason: "upkeep_gap", ownerDeduped: 1, ownerEntries: 0 }));
 });
 
@@ -228,9 +249,9 @@ it("rejects a corrupted ledger payload before any paid extraction while preservi
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", event => events.push(event));
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled();
-  expect(JSON.stringify(supplier([], 8000, "cold_rebuild", () => {}))).toContain("Never send");
+  expect(JSON.stringify(await supplier([], 8000, "cold_rebuild", () => {}))).toContain("Never send");
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", providerInvoked: false }));
-  supplier([], 8000, "cold_rebuild", event => events.push(event));
+  await supplier([], 8000, "cold_rebuild", event => events.push(event));
   expect(events.filter(event => event.warning_kind === "ledger_integrity").length).toBeGreaterThanOrEqual(2);
 });
 
@@ -427,9 +448,16 @@ it("does not latch integrity failure when a frozen ledger's current read is busy
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled: true } } as unknown as ConversationHarnessOptions;
   const events: any[] = [], supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", () => {});
-  vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => { throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 }); });
-  supplier([], 1500, "model_change", event => events.push(event));
-  supplier([], 1500, "model_change", event => events.push(event));
+  let now = performance.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => {
+    now += 5_001; // The contention persists beyond the pack read window.
+    throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+  });
+  try {
+    await supplier([], 1500, "model_change", event => events.push(event));
+    await supplier([], 1500, "model_change", event => events.push(event));
+  } finally { clock.mockRestore(); }
   expect(events).not.toContainEqual(expect.objectContaining({ warning_kind: "ledger_integrity" }));
   expect(events).toContainEqual(expect.objectContaining({ warning_kind: "continuity_upkeep_degraded", error_code: "unavailable" }));
 });

@@ -61,7 +61,7 @@ async function fixture() {
     const events: any[] = [], supplier = createContinuityPackSupplier({ toolHistory: ports } as unknown as ConversationHarnessOptions, { conversationId: physical, userMessage: "Current fictional boundary.", abortSignal: new AbortController().signal }, runId)!;
     await supplier.prepare({ ...eligibility, maxTokens }, "cold_rebuild", event => events.push(event));
     if (twice) await supplier.prepare({ ...eligibility, maxTokens }, "cold_rebuild", event => events.push(event));
-    return { events, pack: () => JSON.stringify(supplier([], maxTokens, "cold_rebuild", () => {})) };
+    return { events, pack: async () => JSON.stringify(await supplier([], maxTokens, "cold_rebuild", () => {})) };
   };
   const prepare = async (...args: Parameters<typeof prepareUndrained>) => {
     const result = await prepareUndrained(...args);
@@ -82,7 +82,7 @@ it("progresses beyond 512 records, preserves earlier stable entries, and reaches
     expect(f.reader.ledger(scope), JSON.stringify(result.events)).toBeDefined(); const generation = f.reader.ledger(scope)!.generation;
     expect(result.events).toContainEqual(expect.objectContaining({ status: "valid", generationId: generation.id }));
     first ??= generation.entries[0]; expect(generation.entries).toContainEqual(first);
-    expect(result.pack()).toContain("### Continuity ledger");
+    expect(await result.pack()).toContain("### Continuity ledger");
     if (f.selections.at(-1)!.some(row => row.text.includes("FABLE-Z91"))) break;
   }
   expect(f.selections.flat().some(row => row.ordinal > 512 && row.start > 0 && row.text.includes("FABLE-Z91"))).toBe(true);
@@ -163,7 +163,7 @@ it("preserves the injectable prior and makes zero calls when smaller boundary he
   await f.capture(1, "Additional rule."); f.complete.mockClear(); const result = await f.prepare(1100);
   expect(f.complete).not.toHaveBeenCalled(); expect(f.reader.ledger(scope)!.generation.id).toBe(prior.generation.id);
   expect(result.events).toContainEqual(expect.objectContaining({ reason: "source_oversized", providerInvoked: false }));
-  expect(result.pack()).toContain("### Continuity ledger"); expect(result.pack()).toContain("Upkeep coverage gap");
+  expect(await result.pack()).toContain("### Continuity ledger"); expect(await result.pack()).toContain("Upkeep coverage gap");
 });
 
 it("rejects actual escaped rendering overflow without replacing the prior", async () => {
@@ -214,7 +214,7 @@ it("enforces 64 aggregate and 24/request or 8/Codex delta bounds, with stable le
   expect(fitsLedgerPrefix(renderLedger(prior, source.records), 8000)).toBe(true);
   await f.writer.publishLedger(prior); await f.capture(1, "Additional rule.");
   await f.writer.publishLedger({ ...sixtyFour, parent: prior.id });
-  f.complete.mockClear(); const result = await f.prepare(); expect(f.complete).not.toHaveBeenCalled(); expect(result.pack()).toContain("### Continuity ledger");
+  f.complete.mockClear(); const result = await f.prepare(); expect(f.complete).not.toHaveBeenCalled(); expect(await result.pack()).toContain("### Continuity ledger");
   expect(result.events).toContainEqual(expect.objectContaining({ reason: "ledger_aggregate_capacity" }));
 });
 
@@ -290,7 +290,7 @@ it("skips an intrinsically oversized owner paragraph durably without paying for 
   const result = await f.prepare(); expect(f.complete).toHaveBeenCalledTimes(1);
   expect(f.selections[0]!.map(row => row.text).sort()).toEqual(["After.", "Before."]);
   expect(f.db(db => db.prepare("SELECT ordinal,state FROM continuity_upkeep_offers WHERE state='oversized'").all())).toEqual([{ ordinal: 2, state: "oversized" }]);
-  expect(result.pack()).toContain("Upkeep coverage gap");
+  expect(await result.pack()).toContain("Upkeep coverage gap");
   await f.capture(1, "Later."); await f.prepare(); expect(f.selections[1]!.some(row => row.text === "Later.")).toBe(true);
 });
 
@@ -364,7 +364,7 @@ it("keeps a near-limit legacy ledger injectable without rendering newly assigned
   }
   const rendered = renderLedger(prior, source.records); expect(rendered).not.toContain(" id=");
   expect(fitsLedgerPrefix(rendered, 8000)).toBe(true); expect(fitsLedgerPrefix(rendered + "x".repeat(28 * 64), 8000)).toBe(false);
-  await f.writer.publishLedger(prior); const result = await f.prepare(); expect(result.pack()).toContain("### Continuity ledger");
+  await f.writer.publishLedger(prior); const result = await f.prepare(); expect(await result.pack()).toContain("### Continuity ledger");
 });
 
 it("rechecks actual headroom after the provider returns and rejects only the delta", async () => {
@@ -707,7 +707,7 @@ it.each(["request", "stream_abort"] as const)("settles an empty %s delta as anal
   expect(result.events).not.toContainEqual(expect.objectContaining({ type: "runtime_warning" }));
   expect(publish).not.toHaveBeenCalled();
   expect(f.reader.ledger(scope)!.generation).toEqual(prior);
-  expect(result.pack()).toContain(prior.entries[0]!.value);
+  expect(await result.pack()).toContain(prior.entries[0]!.value);
   const row = f.db(db => db.prepare("SELECT state,outcome,operation_id FROM continuity_upkeep_operations ORDER BY rowid DESC LIMIT 1").get()) as any;
   expect(row.state).toBe("terminal"); expect(JSON.parse(row.outcome)).toMatchObject({ inputTokens: 25, outputTokens: 5, costUsd: 0.002 });
   expect(f.db(db => db.prepare("SELECT DISTINCT state FROM continuity_upkeep_offers WHERE operation_id=?").all(row.operation_id))).toEqual([{ state: "analyzed" }]);

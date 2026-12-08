@@ -1,3 +1,4 @@
+import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { CONTINUITY_PACK_MAX_TOKENS, PACK_RETRIEVAL_GUIDANCE } from "../continuity/render-fit.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, writeFile, rm, readdir, readFile } from "node:fs/promises";
@@ -37,6 +38,7 @@ async function fixture({ summaryCapture = false, available = false, durable = tr
   const native = createMonoRuntime({ workspace: root });
   cleanup.push(async () => { await native.disposeAllSessions?.(); });
   const coldHooks: boolean[] = [], runtimeMessageCounts: number[] = [], coldBudgets: number[] = [];
+  const retainedResolutions: (string | undefined)[] = [];
   let lastSession: string | undefined;
   let interrupt: "resume-error" | "runtime-result" | "cancelled" | undefined;
   const runtime: MonoRuntimeLike = { ...native, async run(prompt, options) {
@@ -47,6 +49,12 @@ async function fixture({ summaryCapture = false, available = false, durable = tr
     if (mode === "resume-error") throw Object.assign(new Error("Fictional unavailable session."), { failureKind: "session_not_found" });
     if (mode === "runtime-result") return { text: null, failureKind: "session_not_found", error: "Fictional unavailable session." };
     if (mode === "cancelled") return { text: null, cancelled: true, ...(typeof options.sessionId === "string" ? { providerSessionId: options.sessionId } : {}) };
+    const access = options.retainedSummaryAccess;
+    if (access) options = { ...options, retainedSummaryAccess: { ...access, resolve: async binding => {
+      let text: string | undefined;
+      try { const proof = await access.resolve(binding); text = proof?.text; return proof; }
+      finally { retainedResolutions.push(text); }
+    } } };
     const cold = options.coldContext;
     const result = await native.run(prompt, cold ? { ...options, coldContext: async budget => { coldBudgets.push(budget.maxTokens); return await cold(budget); } } : options);
     if (typeof result.providerSessionId === "string") lastSession = result.providerSessionId;
@@ -87,7 +95,7 @@ async function fixture({ summaryCapture = false, available = false, durable = tr
       ...(model ? { metadata: { source: "web", web: { model } } } : {}), ...(continuation ? { continuation } : {}), ...requestPatch, onEvent: e => { events.push(e as unknown as Record<string, unknown>); } });
     if (cancelled) expect(result.failure?.kind).toBe("cancelled"); else expect(result.failure).toBeUndefined(); return result;
   }
-  return { run, requests, events, coldHooks, coldBudgets, runtimeMessageCounts, reader, writer, root, sessionsRoot, history, native,
+  return { run, requests, events, retainedResolutions, coldHooks, coldBudgets, runtimeMessageCounts, reader, writer, root, sessionsRoot, history, native,
     sessionId: () => lastSession,
     setCompaction: (value: typeof compaction) => { compaction = value; },
     interrupt: (mode: typeof interrupt) => { interrupt = mode; },
@@ -386,7 +394,8 @@ it.each([false, true])("inspects whole forwarded pack and projection exclusions 
 }, 20_000);
 
 
-it.each([false, true])("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async eligibilityFails => {
+it.each([false, true, "lock-early", "lock-late", "lock-resolve"] as const)("keeps the exact retained pack through source retirement/restart even when eligibility fails (%s)", async condition => {
+  const eligibilityFails = condition === true;
   const f = await fixture({ summaryCapture: true });
   await f.run("Fictional source warm-up.");
   const { JsonlSessionRepo, createRunDriver } = await import("@mono-agent/turn/engine");
@@ -409,11 +418,21 @@ it.each([false, true])("keeps the exact retained pack through source retirement/
   expect(summary.redacted).toBe(true);
   const retained = f.reader.getContinuity({ ...scope, recordId: summary.recordId }).chunk!;
   const line = `Generated summary evidence id=${JSON.stringify(summary.recordId)} sha256=${JSON.stringify(summary.sha256)}: ${JSON.stringify(retained)}\n`;
+  const eligible = f.reader.eligibleRetainedSummary.bind(f.reader);
   const eligibility = vi.spyOn(f.reader, "eligibleRetainedSummary");
+  const lockAt = condition === "lock-early" ? 1 : condition === "lock-late" ? 2 : 0;
+  if (lockAt) eligibility.mockImplementation((scope) => {
+    if (eligibility.mock.calls.length === lockAt) {
+      const lock = holdSqliteReadLock(f.reader.databasePath);
+      cleanup.push(async () => lock.release());
+    }
+    return eligible(scope);
+  });
   if (eligibilityFails) eligibility.mockImplementation(() => { throw new Error("Fictional lookup details must stay private."); });
   await f.restart(); await f.run(current, "faux:other");
   // Late carry eligibility is independent of the quotation supplier lookup.
-  expect(eligibility).toHaveBeenCalledTimes(2);
+  if (lockAt) expect(eligibility.mock.calls.length).toBeGreaterThan(2);
+  else expect(eligibility).toHaveBeenCalledTimes(2);
   expect(f.events.filter(event => event.warning_kind === "retained_summary_admission_skipped")).toHaveLength(eligibilityFails ? 2 : 0);
   expect(JSON.stringify(f.events)).not.toContain("lookup details");
   await expect(readFile(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -429,7 +448,20 @@ it.each([false, true])("keeps the exact retained pack through source retirement/
   expect(f.events.filter(e => e.type === "continuity_pack_injected")).toHaveLength(1);
   await f.run("Fictional warm continuation.", "faux:other");
   expect(f.events.filter(e => e.type === "continuity_pack_injected")).toHaveLength(0);
+  if (condition === "lock-resolve") {
+    f.retainedResolutions.length = 0;
+    const resolve = f.reader.resolveRetainedSummary.bind(f.reader);
+    vi.spyOn(f.reader, "resolveRetainedSummary").mockImplementationOnce((...args) => {
+      const lock = holdSqliteReadLock(f.reader.databasePath);
+      cleanup.push(async () => lock.release());
+      return resolve(...args);
+    });
+  }
   await f.restart(); await f.run("Fictional restored continuation.", "faux:other");
+  if (condition === "lock-resolve") {
+    expect(f.reader.resolveRetainedSummary).toHaveBeenCalled();
+    expect(f.retainedResolutions[0]).toBe(retained);
+  }
   expect(f.events.filter(e => e.type === "continuity_pack_injected")).toHaveLength(0);
   const restored = JSON.stringify(f.requests.at(-1));
   expect(restored.match(/Generated summary evidence/g)).toHaveLength(1);

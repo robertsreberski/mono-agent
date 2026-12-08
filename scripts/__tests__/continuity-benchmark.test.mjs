@@ -538,19 +538,38 @@ it("keeps distractor actual facts and byte pressure identical while pricing all 
   expect(cost.arms["continuity-ledger-cold"].inputTokens - cost.arms["continuity-pack-cold"].inputTokens).toBe(2 * (128000 + 64000 + 64000));
 });
 
-it.each(["harness", "ledger", "skip", "read_only", "overrun", "output_overrun", "output_flag"])("retains upkeep receipt/accounting after %s preparation", async point => {
+it.each(["harness", "ledger", "locked-ledger", "skip", "read_only", "overrun", "output_overrun", "output_flag"])("retains upkeep receipt/accounting after %s preparation", async point => {
   const { prepareLedgerCheckpoint } = await import("../lib/continuity-runner.mjs");
   const work = await scratch(); let ledgerReads = 0;
+  const { retryToolHistoryRead } = await import("@mono-agent/conversation");
+  const { DatabaseSync } = await import("node:sqlite");
+  const path = join(work, "bench-ledger.sqlite");
+  let holder, timer;
+  if (point === "locked-ledger") {
+    holder = new DatabaseSync(path);
+    holder.exec("CREATE TABLE fixture (id TEXT)");
+  }
+  const release = () => { if (holder?.isOpen && holder.isTransaction) holder.exec("ROLLBACK"); };
+
   const receipt = { type: "continuity_upkeep", reason: point === "skip" ? "input_budget" : point === "read_only" ? "read_only" : point === "overrun" ? "input_overrun" : point === "output_overrun" ? "output_overrun" : "provider_output", providerInvoked: !["skip", "read_only"].includes(point), status: ["skip", "read_only"].includes(point) ? "skipped" : "invalid", costUsd: null, inputTokens: null, outputTokens: null, estimatedInputCostUsd: 0.02, estimatedInputTokens: 15000, outputOverrun: point === "output_flag" };
   const modules = {
     config: { resolveJsonMonoAgentConfig: () => ({ runtime: { model: {}, session: {} }, artifacts: {dir:work}, tools:{} }) },
     coordinator: { acquireAgentRootOwnership: async () => ({}), releaseAgentRootOwnershipWhenIdle: async () => {} },
-    app: { createConfiguredAgentRuntime: () => ({}), createConfiguredConversationHarness: async () => ({ run: async ({ onEvent }) => { onEvent(receipt); if (point === "harness") throw new Error("fictional"); return {}; } }) },
+    app: { createConfiguredAgentRuntime: () => ({}), createConfiguredConversationHarness: async () => ({ run: async ({ onEvent }) => { onEvent(receipt);
+      if (holder) { holder.exec("BEGIN EXCLUSIVE"); timer = setTimeout(release, 400); }
+      if (point === "harness") throw new Error("fictional"); return {}; } }) },
     host: { parseMonoRuntimeModelReference: reference => ({ reference }) },
-    conversation: { ToolHistoryReader: class { ledger() { if (++ledgerReads === 2 && point === "ledger") throw new Error("fictional second ledger read"); } } },
+    conversation: { retryToolHistoryRead, ToolHistoryReader: class { ledger() {
+      if (++ledgerReads === 2 && point === "ledger") throw new Error("fictional second ledger read");
+      if (holder) {
+        const reader = new DatabaseSync(path, { readOnly: true });
+        try { reader.prepare("SELECT id FROM fixture").get(); } finally { reader.close(); }
+      }
+    } } },
   };
-  const result = await prepareLedgerCheckpoint({ modules, work, mode: "real", reader: { reference: "openai-codex:gpt-6-luna" }, alternate: { reference: "openai:gpt-4o-mini" }, scripted: { respondWith() {} }, clock: {}, plan: { upkeep: { model: "openai-codex:gpt-6-luna", maxInputTokens: 128000, incrementalMaxInputTokens: 64000, maxOutputTokens: 4096, callsPerTraceRepeat: 3, preparations: [{ binding: "openai:gpt-4o-mini", maxInputTokens: 128000 }] }, limits: { perLiveTurnTimeoutMs: 10000 } } });
-  expect(result.receipt).toEqual(receipt); expect(result.valid).toBe(["skip", "overrun", "output_overrun", "output_flag"].includes(point));
+  const result = await prepareLedgerCheckpoint({ modules, work, mode: "real", reader: { reference: "openai-codex:gpt-6-luna" }, alternate: { reference: "openai:gpt-4o-mini" }, scripted: { respondWith() {} }, clock: {}, plan: { upkeep: { model: "openai-codex:gpt-6-luna", maxInputTokens: 128000, incrementalMaxInputTokens: 64000, maxOutputTokens: 4096, callsPerTraceRepeat: 3, preparations: [{ binding: "openai:gpt-4o-mini", maxInputTokens: 128000 }] }, limits: { perLiveTurnTimeoutMs: 10000 } } }).finally(() => { clearTimeout(timer); release(); holder?.close(); });
+  if (point === "locked-ledger") expect(result.failure).toBeNull();
+  expect(result.receipt).toEqual(receipt); expect(result.valid).toBe(["locked-ledger", "skip", "overrun", "output_overrun", "output_flag"].includes(point));
   expect(result.d6InputOverrun).toBe(point === "overrun");
   expect(result.d6OutputOverrun).toBe(["output_overrun", "output_flag"].includes(point));
   if (point === "read_only") expect(result.degraded).toBe(false);
@@ -777,11 +796,12 @@ it.each(["released", "reserved"])("reconciles native journal rows after a %s pre
   const work = await scratch(), path = join(work, "journal.sqlite"), db = new DatabaseSync(path);
   db.exec("CREATE TABLE continuity_upkeep_operations(operation_id TEXT,reservation TEXT,state TEXT); CREATE TABLE continuity_upkeep_progress(logical_id TEXT,conversation_id TEXT,cursor TEXT); CREATE TABLE continuity_upkeep_offers(offer_count INTEGER,state TEXT); CREATE TABLE continuity_upkeep_retired(data BLOB)");
   let stage = 0;
+  const { retryToolHistoryRead } = await import("@mono-agent/conversation");
   const modules = {
     config: { resolveJsonMonoAgentConfig: () => ({ runtime: { model: {}, session: {} }, artifacts: {dir:work}, tools:{} }) },
     coordinator: { acquireAgentRootOwnership: async () => ({}), releaseAgentRootOwnershipWhenIdle: async () => {} },
     host: { parseMonoRuntimeModelReference: reference => ({ reference }) },
-    conversation: { ToolHistoryReader: class { databasePath = path; ledger() {} } },
+    conversation: { retryToolHistoryRead, ToolHistoryReader: class { databasePath = path; ledger() {} } },
     app: { createConfiguredAgentRuntime: () => ({}), createConfiguredConversationHarness: async () => ({ run: async ({ onEvent }) => {
       const operationId = `operation-${++stage}`;
       db.prepare("UPDATE continuity_upkeep_operations SET state='released' WHERE state='reserved'").run();

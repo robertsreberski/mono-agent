@@ -209,7 +209,7 @@ it.each(["omission", "trigger_headroom", "purge", "source_changed", "unavailable
   const options = { toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
   const request = { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal };
   const supplier = createContinuityPackSupplier(options, request, scope.currentRunId)!;
-  const first = supplier([], 8000, "cold", () => {});
+  const first = await supplier([], 8000, "cold", () => {});
   expect(supplier.lastRenderedSummary()).toBeDefined();
   expect(Object.keys(first[0]!)).toEqual(["role", "content", "timestamp"]);
   let maxTokens = 8000;
@@ -220,7 +220,7 @@ it.each(["omission", "trigger_headroom", "purge", "source_changed", "unavailable
   if (reason === "unavailable") {
     vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementation(() => { throw new Error("Fictional source unavailable"); });
   }
-  supplier([], maxTokens, "retry", () => {});
+  await supplier([], maxTokens, "retry", () => {});
   expect(supplier.lastRenderedSummary()).toBeUndefined();
 });
 
@@ -234,10 +234,10 @@ it("clears the supplier's last renderer selection after final renderer headroom 
   vi.spyOn(f.reader, "continuitySnapshotVisible").mockReturnValue(true);
   const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
     { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
-  supplier([], 8000, "cold", () => {});
+  await supplier([], 8000, "cold", () => {});
   expect(supplier.lastRenderedSummary()).toBeDefined();
   const emit = vi.fn();
-  supplier([], 700, "retry", emit);
+  await supplier([], 700, "retry", emit);
   expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "runtime_warning", error_code: "headroom" }));
   expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_skipped", degradedReason: "headroom", summaryEntries: 0 }));
   expect(supplier.lastRenderedSummary()).toBeUndefined();
@@ -267,6 +267,6 @@ it.each(["unavailable", "boundary_unavailable"] as const)("supplies no selection
   vi.spyOn(f.reader, "snapshotContinuity").mockReturnValue({ records: [], omitted: 0, gaps: 1, degradedReason });
   const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
     { conversationId: scope.currentConversationId, userMessage: "Current.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
-  expect(supplier([], 8000, "cold", () => {})[0]!.content).toContain("coverage gap");
+  expect((await supplier([], 8000, "cold", () => {}))[0]!.content).toContain("coverage gap");
   expect(supplier.lastRenderedSummary()).toBeUndefined();
 });
