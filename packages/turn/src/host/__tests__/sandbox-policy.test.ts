@@ -568,6 +568,7 @@ describe("srt integration contract", () => {
       try {
         const result = await execFileAsync(prepared.command, [...prepared.args], {
           cwd: prepared.cwd,
+          env: { ...process.env, ...prepared.env },
           timeout: 60_000,
           maxBuffer: 1_000_000,
         });
@@ -597,6 +598,7 @@ describe("srt integration contract", () => {
       try {
         const result = await execFileAsync(bashPrepared.command, [...bashPrepared.args], {
           cwd: bashPrepared.cwd,
+          env: { ...process.env, ...bashPrepared.env },
           timeout: 60_000,
           maxBuffer: 1_000_000,
         });
@@ -811,7 +813,7 @@ describe("srt integration contract", () => {
         }, policy);
         expect(prepared.sandboxed).toBe(true);
         try {
-          await execFileAsync(prepared.command, [...prepared.args], { cwd: prepared.cwd, timeout: 120_000 });
+          await execFileAsync(prepared.command, [...prepared.args], { cwd: prepared.cwd, env: { ...process.env, ...prepared.env }, timeout: 120_000 });
         } finally {
           await prepared.cleanup?.();
         }

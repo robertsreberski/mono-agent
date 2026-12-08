@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix managed SRT sandbox startup on macOS when the host `TMPDIR` is too
+  long for a Unix socket, without changing the sandboxed command’s temp
+  directory or permissions.
+
 - Show monthly workspace spend limits for Codex Enterprise and show the plan
   without an error when Codex explicitly reports no limits.
 - Add MiniMax M4 and SubQ Savant 1.4 Free to OpenCode Go routing, guided setup,

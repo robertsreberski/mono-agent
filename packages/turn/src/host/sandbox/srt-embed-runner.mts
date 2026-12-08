@@ -6,8 +6,8 @@
  * always starts domain filtering when one is present, so "filesystem
  * enforcement with open networking" is only reachable through the library
  * API: initializing with an empty network object keeps every filesystem rule
- * while SRT skips its proxy and domain filter entirely (its restriction
- * trigger is a defined `network.allowedDomains`). This runner is spawned with
+ * without enabling the proxy and domain filter for the child (SRT still
+ * starts its host-side mux during initialization). This runner is spawned with
  * the same verified Node executable as the CLI launch and imports the library
  * entry from the identity-checked SRT tree it is given.
  *

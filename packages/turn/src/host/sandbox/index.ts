@@ -1,4 +1,5 @@
 import { ManagedSrtCorruptError } from "./managed-verifier.js";
+import { prepareSrtSocketTemp } from "./srt-socket-temp.js";
 import type { SandboxMode, SandboxNetworkMode, SandboxFallback, SandboxEngineId, SandboxNetworkPolicy, SandboxPolicy, SandboxCommandSpec, PreparedSandboxCommand, SandboxEngine, SandboxEffectiveMode, SandboxEffectiveState } from "./contracts.js";
 import { SANDBOX_MODES, SANDBOX_NETWORK_MODES, SANDBOX_FALLBACKS } from "./contracts.js";
 export type { SandboxMode, SandboxNetworkMode, SandboxFallback, SandboxEngineId, SandboxNetworkPolicy, SandboxPolicy, SandboxCommandSpec, PreparedSandboxCommand, SandboxEngine, SandboxEffectiveMode, SandboxEffectiveState } from "./contracts.js";
@@ -136,9 +137,9 @@ interface SrtFilesystemSettings {
 
 interface SrtSettings {
   /**
-   * Absent under all-network mode: SRT starts its proxy and domain filter
-   * whenever `network.allowedDomains` is defined, so unrestricted networking
-   * with enforced filesystem scopes is spelled by omitting the block.
+   * Absent under all-network mode: SRT enables the proxy and domain filter
+   * for the child whenever `network.allowedDomains` is defined. Omit the
+   * block for unrestricted networking with enforced filesystem scopes.
    */
   readonly network?: SrtNetworkSettings;
   readonly filesystem: SrtFilesystemSettings;
@@ -342,14 +343,17 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
     const runnerPath = srtEmbedRunnerPath();
     await proveEmbedOnce(launch, entry, runnerPath);
     const runtimeReadRoots = await runtimeReadRootsForCommand(spec, cwd);
-    const settings = await writeSrtSettingsFile(
+    const settings = await writeSrtLaunchFiles(
+      launch,
       policy,
       runtimeReadRoots,
       spec.allowLocalBinding === true,
       trustedReadRoots,
+      spec.env,
     );
     return {
       ...spec,
+      ...(settings.env === undefined ? {} : { env: settings.env }),
       command: launch.command,
       args: [runnerPath, entry.path, "--settings", settings.path, "--", spec.command, ...(spec.args ?? [])],
       cwd,
@@ -414,14 +418,17 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
         return await prepareEmbedCommand(spec, policy, launch, cwd);
       }
       const runtimeReadRoots = await runtimeReadRootsForCommand(spec, cwd);
-      const settings = await writeSrtSettingsFile(
+      const settings = await writeSrtLaunchFiles(
+        launch,
         policy,
         runtimeReadRoots,
         spec.allowLocalBinding === true,
         trustedReadRoots,
+        spec.env,
       );
       return {
         ...spec,
+        ...(settings.env === undefined ? {} : { env: settings.env }),
         command: launch.command,
         // SRT owns -c/--command itself. End its option parsing before forwarding
         // target argv (for example Git's -c), rather than silently executing an
@@ -840,13 +847,16 @@ function symlinkAncestorsSync(path: string): readonly string[] {
   return links;
 }
 
-async function writeSrtSettingsFile(
+async function writeSrtLaunchFiles(
+  launch: SrtLaunch,
   policy: SandboxPolicy,
   runtimeReadRoots: readonly string[] = [],
   allowLocalBinding = false,
   trustedReadOnlyRoots: readonly string[] = [],
+  env?: NodeJS.ProcessEnv,
 ): Promise<{
   readonly path: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly cleanup: () => Promise<void>;
 }> {
   const directory = await createSettingsDirectoryOutsideWritableRoots(policy.writableRoots);
@@ -880,15 +890,42 @@ async function writeSrtSettingsFile(
   }
   await handle.close();
 
+  // Managed macOS SRT puts its host-side mux in os.tmpdir(), even with
+  // unrestricted networking. The sandbox profile independently sets the
+  // payload's TMPDIR from CLAUDE_CODE_TMPDIR / CLAUDE_TMPDIR or /tmp/claude.
+  // Don't assume that split for external executables we haven't pinned.
+  let socketTemp: Awaited<ReturnType<typeof prepareSrtSocketTemp>>;
+  try {
+    if (launch.source === "managed" && process.platform === "darwin") {
+      const writableRoots = policy.writableRoots.map(canonicalPolicyPath);
+      socketTemp = await prepareSrtSocketTemp(
+        process.platform,
+        { ...process.env, ...env },
+        (candidate) => writableRoots.some((root) => pathContains(root, candidate)),
+      );
+    }
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw new SandboxUnavailableError(
+      `Could not prepare SRT temporary socket directory: ${errorMessage(error)}`,
+      { engine: "srt" },
+    );
+  }
+
   let cleaned = false;
   return {
     path: settingsPath,
+    ...(socketTemp === undefined ? {} : { env: { ...env, TMPDIR: socketTemp.path } }),
     async cleanup(): Promise<void> {
       if (cleaned) {
         return;
       }
       cleaned = true;
-      await rm(directory, { recursive: true, force: true });
+      try {
+        await socketTemp?.cleanup();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
     },
   };
 }
@@ -1292,7 +1329,7 @@ async function proveSrtEmbedEnforcement(
     response.writeHead(200, { "content-type": "text/plain" });
     response.end("mono-agent-embed-ok");
   });
-  let settings: Awaited<ReturnType<typeof writeSrtSettingsFile>> | undefined;
+  let settings: Awaited<ReturnType<typeof writeSrtLaunchFiles>> | undefined;
   try {
     await mkdir(workspace, { recursive: true });
     await Promise.all([
@@ -1319,7 +1356,7 @@ async function proveSrtEmbedEnforcement(
       network: { mode: "all" },
       fallback: "fail-closed",
     });
-    settings = await writeSrtSettingsFile(policy, [await realpath(process.execPath)]);
+    settings = await writeSrtLaunchFiles(launch, policy, [await realpath(process.execPath)]);
     const proofScript = [
       "const fs=require('node:fs');",
       "const [allowedInput,siblingSecret,allowedOutput,deniedOutput,deniedEnv,settingsPath,port]=process.argv.slice(1);",
@@ -1359,7 +1396,12 @@ async function proveSrtEmbedEnforcement(
         settings.path,
         String(address.port),
       ],
-      { cwd: workspace, timeout: 30_000, maxBuffer: 1_000_000 },
+      {
+        cwd: workspace,
+        timeout: 30_000,
+        maxBuffer: 1_000_000,
+        ...(settings.env === undefined ? {} : { env: { ...process.env, ...settings.env } }),
+      },
     );
     const [output, envContent] = await Promise.all([
       readFile(allowedOutput, "utf8"),
@@ -1384,7 +1426,7 @@ async function proveSrtEnforcement(launch: SrtLaunch, signal?: AbortSignal): Pro
   const allowedOutput = resolve(workspace, "allowed-output.txt");
   const deniedOutput = resolve(base, "denied-output.txt");
   const deniedEnv = resolve(workspace, ".env");
-  let settings: Awaited<ReturnType<typeof writeSrtSettingsFile>> | undefined;
+  let settings: Awaited<ReturnType<typeof writeSrtLaunchFiles>> | undefined;
   try {
     await mkdir(workspace, { recursive: true });
     await Promise.all([
@@ -1398,7 +1440,7 @@ async function proveSrtEnforcement(launch: SrtLaunch, signal?: AbortSignal): Pro
       writableRoots: [workspace],
       network: { mode: "none" },
     });
-    settings = await writeSrtSettingsFile(policy, [await realpath(process.execPath)]);
+    settings = await writeSrtLaunchFiles(launch, policy, [await realpath(process.execPath)]);
     const proofScript = [
       "const fs=require('node:fs');",
       "const [allowedInput,siblingSecret,allowedOutput,deniedOutput,deniedEnv,settingsPath]=process.argv.slice(1);",
@@ -1425,7 +1467,13 @@ async function proveSrtEnforcement(launch: SrtLaunch, signal?: AbortSignal): Pro
         deniedEnv,
         settings.path,
       ],
-      { cwd: workspace, timeout: 15_000, maxBuffer: 1_000_000, ...(signal === undefined ? {} : { signal }) },
+      {
+        cwd: workspace,
+        timeout: 15_000,
+        maxBuffer: 1_000_000,
+        ...(signal === undefined ? {} : { signal }),
+        ...(settings.env === undefined ? {} : { env: { ...process.env, ...settings.env } }),
+      },
     );
     const [output, envContent] = await Promise.all([
       readFile(allowedOutput, "utf8"),
