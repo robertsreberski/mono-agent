@@ -14,6 +14,8 @@
   steers in the parent completion wake.
 - Fix transient database locks making `History` report that retained
   conversation text or tool history is unavailable.
+- Stop retrying permanent SQLite failures as lock contention during continuity
+  upkeep and tool-history writes.
 - Fix supervised restarts from the console timing out on agents with large
   tool-history databases. `mono-agent validate` still runs the full integrity
   check.

@@ -396,7 +396,9 @@ it("does not latch integrity failure when a frozen ledger's current read is busy
 it.each(["reader", "rpc"])("keeps a caught %s failure and skipped receipt in count diagnostics", async mode => {
   const f = await fixture(); await owner(f);
   const complete = vi.fn();
-  const failure = Object.assign(new Error("fictional diagnostic failure"), { code: "ERR_SQLITE_ERROR", errcode: 5, errstr: "database is locked" });
+  // This is a permanent storage failure, not the transient lock exercised
+  // above. The reader path must diagnose integrity rather than wait for a lock.
+  const failure = Object.assign(new Error("fictional diagnostic failure"), { code: "ERR_SQLITE_ERROR", errcode: 11, errstr: "database disk image is malformed" });
   if (mode === "reader") {
     const prepare = DatabaseSync.prototype.prepare;
     vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
@@ -412,7 +414,7 @@ it.each(["reader", "rpc"])("keeps a caught %s failure and skipped receipt in cou
     publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", () => {});
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled();
-  expect(f.trace.errors).toContainEqual(expect.objectContaining({ [mode]: mode === "reader" ? "ledger" : "mutateUpkeep", message: failure.message, errcode: "5" }));
+  expect(f.trace.errors).toContainEqual(expect.objectContaining({ [mode]: mode === "reader" ? "ledger" : "mutateUpkeep", message: failure.message, errcode: "11" }));
   expect(f.trace.preparations).toHaveLength(1);
   expect(f.trace.preparations[0]!.receipts).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: mode === "reader" ? "ledger_integrity" : "unavailable" }));
 });

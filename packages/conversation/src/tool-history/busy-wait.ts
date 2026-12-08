@@ -55,7 +55,9 @@ export function runWithinToolHistoryBusyDeadline<T>(
 
 /** True for node:sqlite `SQLITE_BUSY`/`SQLITE_LOCKED` failures. */
 export function isToolHistorySqliteBusy(error: unknown): boolean {
-  const code = (error as { code?: unknown })?.code;
-  const reason = error instanceof Error ? error.message : String(error);
-  return code === "ERR_SQLITE_ERROR" && /busy|locked/u.test(reason.toLocaleLowerCase());
+  const { code, errcode } = (error ?? {}) as { code?: unknown; errcode?: unknown };
+  if (code !== "ERR_SQLITE_ERROR" || typeof errcode !== "number" || !Number.isInteger(errcode)) return false;
+  // Extended SQLite result codes preserve the primary code in the low byte.
+  const primary = errcode & 0xff;
+  return primary === 5 /* SQLITE_BUSY */ || primary === 6 /* SQLITE_LOCKED */;
 }
