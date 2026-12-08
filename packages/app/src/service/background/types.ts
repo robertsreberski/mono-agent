@@ -152,6 +152,8 @@ export interface BackgroundDeps {
   /** Hold KeepAlive respawns until the replacement runtime and plist are committed. */
   readonly acquireRuntimePublicationBarrier?: (target: BackgroundLifecycleTarget) => Promise<OwnerPrivateLock | undefined>;
   readonly resolveApprovedSnapshot?: (binding: ApprovedBackgroundSnapshotBinding) => BackgroundSnapshot;
+  readonly parkApprovedSnapshots?: (target: BackgroundLifecycleTarget) => Promise<import("./approved-background-snapshot.js").ParkedStartupApprovals | undefined>;
+  readonly acquireStoppedWorkerLease?: (target: InstanceTarget) => Promise<{ release(): Promise<void> } | undefined>;
   readonly invalidateApprovedSnapshots?: (target: BackgroundLifecycleTarget) => Promise<void>;
   readonly captureSnapshot?: (target: InstanceTarget) => Promise<BackgroundSnapshot>;
   readonly stdout: (text: string) => void;

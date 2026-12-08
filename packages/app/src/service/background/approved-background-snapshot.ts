@@ -230,6 +230,19 @@ export async function stageApprovedBackgroundSnapshot(
 export async function invalidateApprovedBackgroundSnapshots(
   input: Pick<ApprovedBackgroundSnapshotBinding, "managedRoot" | "label">,
 ): Promise<void> {
+  await (await parkApprovedBackgroundSnapshots(input))?.discard();
+}
+
+export interface ParkedStartupApprovals {
+  restore(): Promise<void>;
+  discard(): Promise<void>;
+}
+
+/** Revoke this label before writing replacement argv, but retain valid
+ * old approvals until the migration is either committed or rolled back. */
+export async function parkApprovedBackgroundSnapshots(
+  input: Pick<ApprovedBackgroundSnapshotBinding, "managedRoot" | "label">,
+): Promise<ParkedStartupApprovals | undefined> {
   if (!isAbsolute(input.managedRoot) || !/^com\.mono-agent\.[A-Za-z0-9_-]+$/u.test(input.label)) {
     throw new Error("The startup approval invalidation binding is invalid.");
   }
@@ -255,8 +268,25 @@ export async function invalidateApprovedBackgroundSnapshots(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     syncDirectory(store);
-    // Revocation is committed already; unreadable remnants cannot block restart.
-    await rm(quarantined, { recursive: true, force: true }).catch(() => undefined);
+    return {
+      async restore() {
+        // Never restore a broken or foreign directory or replace new state.
+        try {
+          assertPrivate(await lstat(quarantined), true);
+          assertPrivate(await lstat(store), true);
+        } catch { return; }
+        try {
+          await lstat(entry);
+          throw new Error("New startup approval state prevents restoring the old approvals.");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        await rename(quarantined, entry);
+        syncDirectory(store);
+      },
+      // Revocation already committed; unreadable remnants cannot block restart.
+      async discard() { await rm(quarantined, { recursive: true, force: true }).catch(() => undefined); },
+    };
   } else {
     // Renaming a foreign entry or a link needs only the private parent's
     // ownership. The link target and foreign descendants are never touched.

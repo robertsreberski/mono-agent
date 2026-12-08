@@ -1,3 +1,4 @@
+import { acquireBackgroundWorkerLease } from "./background-worker-lease.js";
 import { execFile, spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -5,7 +6,7 @@ import process from "node:process";
 
 import { listRecordedRuns, listTraceSources } from "@mono-agent/observability";
 
-import { resolveApprovedBackgroundSnapshot, invalidateApprovedBackgroundSnapshots } from "./approved-background-snapshot.js";
+import { resolveApprovedBackgroundSnapshot, invalidateApprovedBackgroundSnapshots, parkApprovedBackgroundSnapshots } from "./approved-background-snapshot.js";
 import { clearMaintenanceDeferral, allowUnattendedMaintenanceStop } from "../launchd/launchd-maintenance-activity.js";
 import { prepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
 import { makeLaunchctlRunner } from "../launchd/launchd.js";
@@ -35,7 +36,7 @@ import type { BackgroundDeps } from "./types.js";
 
 export function defaultBackgroundDeps(): BackgroundDeps {
   const deps: BackgroundDeps = {
-    ...(process.platform !== "darwin" ? {} : { prepareLauncher: prepareLaunchdLauncher }),
+    ...(process.platform !== "darwin" ? {} : { prepareLauncher: prepareLaunchdLauncher, acquireStoppedWorkerLease: (target: import("./types.js").InstanceTarget) => acquireBackgroundWorkerLease(target.configPath) }),
     clearMaintenanceDeferral,
     // Keep the helper's own diagnostics out of the worker logs it may rotate.
     // The caller permits only fixed text without paths, identifiers or config.
@@ -92,6 +93,7 @@ export function defaultBackgroundDeps(): BackgroundDeps {
     }),
     acquireLifecycleLock: acquireFilesystemLifecycleLock,
     resolveApprovedSnapshot: resolveApprovedBackgroundSnapshot,
+    parkApprovedSnapshots: (target) => parkApprovedBackgroundSnapshots({ label: target.label, managedRoot: dirname(target.paths.logDir) }),
     invalidateApprovedSnapshots: (target) => invalidateApprovedBackgroundSnapshots({ label: target.label, managedRoot: dirname(target.paths.logDir) }),
     acquireRuntimePublicationBarrier: (target) => acquireManagedRuntimePublicationBarrier({
       label: target.label,

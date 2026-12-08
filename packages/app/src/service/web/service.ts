@@ -1,6 +1,7 @@
+import { pinInstallerRollbackReferences } from "../launchd/launcher-rollback-pin.js";
 import { inLinuxWebServiceCgroup, inspectConsoleAppearance, managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
-import { prepareLaunchdLauncher, type LauncherMigration } from "../launchd/launcher-bundle.js";
+import { prepareLaunchdLauncher, type LauncherMigration, type PreparedLauncher } from "../launchd/launcher-bundle.js";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-worker.js";
 import { publishedLauncherForm } from "../launchd/launcher-publication.js";
 import { unloadLaunchdService } from "../background/background-lifecycle-utils.js";
@@ -209,6 +210,8 @@ export async function startWebBackground(
   let previousStopped = false;
   let previousHelperStopped = false;
   let launcherMigration: LauncherMigration | undefined;
+  let retireLauncher: PreparedLauncher["retire"];
+  let releaseRuntimePin: (() => void) | undefined;
   let replacementLaunchAttempted = false;
   const replacementWriters = new LaunchdWriterHistory();
   let publicationAttempted = false;
@@ -445,9 +448,11 @@ export async function startWebBackground(
         const prepared = await prepareLauncher({ runtimeCliPath: runtime.cliPath, runtimeNodePath: runtime.nodePath,
           ...(form === "shared" || (!restart && form === "bundled-v1") ? { preserveLayout: form } : {}),
           ...(restart && (form === "legacy" || form === "bundled-v1") ? { migrateFrom: form } : {}),
-          ...(form === "absent" ? (restart ? { checkRetiredBundle: true } : { reusePerService: true }) : {}),
+          ...(restart && (form === "absent" || form === "shared") ? { checkRetiredBundle: true } : {}),
+          ...(!restart && form === "absent" ? { reusePerService: true } : {}),
           identity: { kind: "web" } });
         launcherMigration = prepared.migration;
+        retireLauncher = prepared.retire;
         launcherPath = prepared.executable;
         if (launcherMigration !== undefined && existingPlist !== undefined) {
           const secured = await readOwnerPrivateLaunchdPlist(paths.launchd.plistPath);
@@ -457,6 +462,10 @@ export async function startWebBackground(
             || before.launcherPath !== (form === "bundled-v1" ? launcherMigration.previousExecutable : undefined)) {
             throw new Error("The prior web definition does not match the launcher staged for migration.");
           }
+          const trustedHelper = existingHelperInputs === undefined ? undefined : buildWebMaintenancePlistXml({
+            label: WEB_MAINTENANCE_LAUNCHD_LABEL, ...existingHelperInputs, expectedWebPlistIdentity: secured.identity,
+          });
+          releaseRuntimePin = pinInstallerRollbackReferences(home, paths.launchd.launchAgentsDir, [secured.contents, trustedHelper]);
         }
       }
     } catch (error) {
@@ -658,7 +667,7 @@ export async function startWebBackground(
       );
     }
 
-    await launcherMigration?.retire(launchctl).catch((error: unknown) => {
+    await retireLauncher?.(launchctl).catch((error: unknown) => {
       stderr.write(ui.hint(`Retained the previous console launcher directory: ${errorMessage(error)}.`));
     });
     // After committing the new identity, later display errors cannot use the
@@ -720,6 +729,7 @@ export async function startWebBackground(
   } catch (error) {
     return await fail("mono-agent web lifecycle failed", error);
   } finally {
+    try { releaseRuntimePin?.(); } catch (error) { stderr.write(ui.hint(`Could not release the retained runtime references: ${errorMessage(error)}`)); }
     await release().catch((error: unknown) => {
       stderr.write(ui.style.yellow(`⚠ Could not release the web lifecycle lock: ${errorMessage(error)}\n`));
     });

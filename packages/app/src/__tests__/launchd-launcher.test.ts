@@ -237,6 +237,25 @@ it("keeps the C argument ABI in sync with both TypeScript producers", async () =
     label: WEB_LAUNCHD_LABEL, host: "127.0.0.1", port: 5051, theme: "ocean", name: "Fixture" })));
 });
 
+it("accepts real launchctl row shapes and checks new jobs without requiring a stable desktop label set", async () => {
+  const rows = Array.from({ length: 560 }, (_, index) => `\t\t ${index} ${index % 2 === 0 ? "(pe)" : "(jt)"} dev.example.job-${index}`);
+  const table = (extra: string[]) => `\tservices = {\n${[...rows, ...extra].join("\n")}\n\t}\n`;
+  const old = "/mock/launchers/fixture";
+  for (const reference of [false, true]) {
+    let guiPrints = 0;
+    const runner: LaunchctlRunner = async ([, target]) => {
+      if (target === "gui/501") return ok(table(guiPrints++ === 0
+        ? ["\t\t 777 - application.dev.example.leaving.1"] : ["\t\t 888 - application.dev.example.arriving.2"]));
+      if (target === "user/501") return ok("\tservices = {\n\t}\n");
+      if (target?.endsWith(".leaving.1")) return { code: 113, stdout: "", stderr: "Could not find service" };
+      if (reference && target?.endsWith(".arriving.2")) return ok(`\targuments = {\n\t\t${old}/A.app/Contents/MacOS/launcher\n\t}\n`);
+      return ok("\tprogram = /mock/example\n");
+    };
+    expect(await perServiceDirectoryIsUnused(runner, 501, old)).toBe(!reference);
+    expect(guiPrints).toBeGreaterThanOrEqual(2);
+  }
+});
+
 async function bundleFixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-")));
   const pkg = join(root, "managed");
@@ -311,14 +330,14 @@ describe("private shared bundle publication", () => {
       const runner = (program: string, snapshot = "\tservices = {\n\t\t- 0 dev.fixture\n\t}\n"): LaunchctlRunner =>
         async ([, target]) => ok(target?.split("/").length === 2 ? snapshot : `\tprogram = ${program}\n`);
       expect(await perServiceDirectoryIsUnused(runner(old.executable), 501, directory)).toBe(false);
-      await expect(shared.migration?.retire(runner(old.executable))).rejects.toThrow("keeping it");
+      await expect(shared.retire?.(runner(old.executable))).rejects.toThrow("keeping it");
       expect(await readdir(directory)).toEqual([old.bundleName]);
-      await expect(shared.migration?.retire(runner(shared.executable, "unrecognized inventory"))).rejects.toThrow("keeping it");
+      await expect(shared.retire?.(runner(shared.executable, "unrecognized inventory"))).rejects.toThrow("keeping it");
       const link = join(directory, "unsafe-link");
       await symlink(test.root, link);
-      await expect(shared.migration?.retire(runner(shared.executable))).rejects.toThrow("Unexpected files");
+      await expect(shared.retire?.(runner(shared.executable))).rejects.toThrow("Unexpected files");
       await rm(link);
-      await shared.migration?.retire(runner(shared.executable));
+      await shared.retire?.(runner(shared.executable));
       await expect(access(directory)).rejects.toThrow(/ENOENT/u);
       await access(shared.executable, constants.X_OK);
     } finally { await rm(test.root, { recursive: true, force: true }); }

@@ -38,13 +38,13 @@ export interface LauncherBundleDeps {
 
 export interface LauncherMigration {
   readonly previousExecutable?: string;
-  /** Called after the new definition is running and ready. Refuse uncertain cleanup. */
-  retire(runner: LaunchctlRunner): Promise<void>;
 }
 
 export interface PreparedLauncher {
   readonly executable: string;
   readonly migration?: LauncherMigration;
+  /** Best effort after readiness, including retries on an already-shared job. */
+  readonly retire?: (runner: LaunchctlRunner) => Promise<void>;
 }
 
 export type PrepareLaunchdLauncher = (input: PrepareLaunchdLauncherInput) => Promise<PreparedLauncher>;
@@ -69,7 +69,7 @@ export async function prepareLaunchdLauncher(input: PrepareLaunchdLauncherInput,
     }
     await ownerDirectory(home, uid, false);
     // Only consult the retired layout if it is relevant for preservation or cleanup.
-    const old = input.preserveLayout === "bundled-v1" || input.reusePerService === true || input.migrateFrom !== undefined || input.checkRetiredBundle === true
+    const old = input.preserveLayout === "bundled-v1" || input.reusePerService === true || input.migrateFrom === "bundled-v1"
       ? readPerServiceLauncher(home, label, configPath, uid) : undefined;
     if (input.preserveLayout === "bundled-v1" || (input.reusePerService === true && old !== undefined)) {
       if (old === undefined) throw new Error("The published per-service launcher is missing");
@@ -98,13 +98,15 @@ export async function prepareLaunchdLauncher(input: PrepareLaunchdLauncherInput,
     }
     return {
       executable: destination.executable,
-      ...(input.migrateFrom === undefined && old === undefined ? {} : { migration: {
-        ...(input.migrateFrom !== "bundled-v1" || old === undefined ? {} : { previousExecutable: old.executable }),
-        retire: async (runner: LaunchctlRunner) => {
-          if (old === undefined) return;
-          await retirePerServiceLauncher(old, home, label, configPath, uid, codesign, runner);
-        },
+      ...(input.migrateFrom === undefined ? {} : { migration: {
+        ...(old === undefined ? {} : { previousExecutable: old.executable }),
       } }),
+      ...(old === undefined && input.checkRetiredBundle !== true && input.migrateFrom !== "legacy" ? {} : {
+        retire: async (runner: LaunchctlRunner) => {
+          const installed = old ?? readPerServiceLauncher(home, label, configPath, uid);
+          if (installed !== undefined) await retirePerServiceLauncher(installed, home, label, configPath, uid, codesign, runner);
+        },
+      }),
     };
   } catch (error) {
     throw new Error(`Cannot prepare the macOS privacy identity: ${error instanceof Error ? error.message : String(error)}. `
@@ -236,24 +238,41 @@ export async function perServiceDirectoryIsUnused(runner: LaunchctlRunner, uid: 
     const tables = [...result.stdout.matchAll(/^\tservices = \{\n([\s\S]*?)^\t\}/gmu)];
     if (result.code !== 0 || tables.length !== 1) return undefined;
     const labels = tables[0]![1]!.trim().split("\n").filter(Boolean).map((row) =>
-      /^\s*(?:[0-9]+|-)\s+(?:-?[0-9]+|-)\s+([a-z0-9_.-]+)\s*$/iu.exec(row)?.[1]);
+      /^\s*(?:[0-9]+|-)\s+(?:-?[0-9]+|-|\([a-z]{2}\))\s+([a-z0-9_.-]+)\s*$/iu.exec(row)?.[1]);
     return labels.every((label) => label !== undefined) && new Set(labels).size === labels.length ? labels.sort() : undefined;
   };
   // A dormant loaded definition can still reference the old app. Examine every
   // job in the account's domains, not only running PIDs or recognized workers.
   try {
     for (const domain of [`gui/${uid}`, `user/${uid}`]) {
-      const labels = await domainLabels(domain);
-      if (labels === undefined || labels.length > 1024) return false;
-      for (let i = 0; i < labels.length; i += 16) {
-        const reports = await Promise.all(labels.slice(i, i + 16).map((label) => runner(["print", `${domain}/${label}`])));
-        if (reports.some((report) => {
-          if (report.code !== 0 || report.stdout.includes(`${directory}${sep}`)) return true;
-          const operands = [readLaunchdField(report.stdout, "program"), ...(readLaunchdArguments(report.stdout) ?? [])];
-          return operands.some((value) => value !== undefined && isAbsolute(value) && resolve(value).startsWith(`${directory}${sep}`));
-        })) return false;
+      const inspected = new Set<string>();
+      let complete = false;
+      for (let round = 0; round < 4; round++) {
+        const labels = await domainLabels(domain);
+        if (labels === undefined || labels.length > 1024) return false;
+        const pending = labels.filter((label) => !inspected.has(label));
+        if (pending.length === 0) {
+          complete = true;
+          break;
+        }
+        for (let i = 0; i < pending.length; i += 16) {
+          const batch = pending.slice(i, i + 16);
+          const reports = await Promise.all(batch.map((label) => runner(["print", `${domain}/${label}`])));
+          for (const [j, report] of reports.entries()) {
+            if (report.code !== 0) {
+              // A transient GUI application may exit between inventory and
+              // inspection. Accept that only once a later inventory omits it.
+              if (report.code === 113 || /Could not find service|No such process/iu.test(report.stderr)) continue;
+              return false;
+            }
+            if (report.stdout.includes(`${directory}${sep}`)) return false;
+            const operands = [readLaunchdField(report.stdout, "program"), ...(readLaunchdArguments(report.stdout) ?? [])];
+            if (operands.some((value) => value !== undefined && isAbsolute(value) && resolve(value).startsWith(`${directory}${sep}`))) return false;
+            inspected.add(batch[j]!);
+          }
+        }
       }
-      if (JSON.stringify(await domainLabels(domain)) !== JSON.stringify(labels)) return false;
+      if (!complete) return false;
     }
     return true;
   } catch { return false; }

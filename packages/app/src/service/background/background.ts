@@ -1,4 +1,6 @@
-import type { LauncherMigration, PrepareLaunchdLauncherInput } from "../launchd/launcher-bundle.js";
+import { pinInstallerRollbackReferences } from "../launchd/launcher-rollback-pin.js";
+import type { ParkedStartupApprovals } from "./approved-background-snapshot.js";
+import type { LauncherMigration, PrepareLaunchdLauncherInput, PreparedLauncher } from "../launchd/launcher-bundle.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { probeLaunchdProcessGroup } from "../launchd/launcher-process.js";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-worker.js";
@@ -312,7 +314,12 @@ export async function forceRestartBackground(
     const controlPoll = poll ?? DEFAULT_CONTROL_POLL;
     if (deps.prepareLauncher !== undefined) {
       return (await ensureBackgroundReadyUnlocked(target, deps, controlPoll, poll ?? DEFAULT_READINESS_POLL,
-        { whileStopped })).ok ? 0 : 1;
+        { whileStopped: async () => {
+          if (deps.acquireStoppedWorkerLease === undefined) return await whileStopped();
+          const lease = await deps.acquireStoppedWorkerLease(target);
+          if (lease === undefined) throw new Error("A foreground or orphaned worker still owns this config; its sessions were preserved.");
+          try { await whileStopped(); } finally { await lease.release(); }
+        } })).ok ? 0 : 1;
     }
     const stopCode = await stopBackgroundUnlocked(target, deps, controlPoll);
     if (stopCode !== 0) return stopCode;
@@ -529,6 +536,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
   }
 
   let previous: AgentLauncherMigration | undefined;
+  let retireLauncher: PreparedLauncher["retire"];
   try {
     if (deps.prepareLauncher !== undefined) {
       const automatic = options.preserveMaintenanceService === true;
@@ -542,9 +550,10 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
           identity: { kind: "agent", configPath: launchTarget.configPath },
           ...(existing === "shared" || (automatic && existing === "bundled-v1") ? { preserveLayout: existing } : {}),
           ...(!automatic && (existing === "legacy" || existing === "bundled-v1") ? { migrateFrom: existing } : {}),
-          ...(existing === "absent" ? { checkRetiredBundle: true } : {}),
+          ...(!automatic && (existing === "absent" || existing === "shared") ? { checkRetiredBundle: true } : {}),
         };
         const prepared = await deps.prepareLauncher(input);
+        retireLauncher = prepared.retire;
         if (prepared.migration !== undefined) {
           previous = await snapshotLauncherMigration(launchTarget, deps, uid, prepared.migration, observed.loaded, existing, releaseBarrier);
         }
@@ -555,7 +564,11 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
     reportLifecycleException(target, deps, "prepare the macOS privacy identity", error);
     return { ok: false, action: "start", reason: "preparation" };
   }
-  return await replaceBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous);
+  try {
+    return await replaceBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous, retireLauncher);
+  } finally {
+    try { previous?.releasePin?.(); } catch (error) { reportLifecycleException(target, deps, "release the retained runtime references", error); }
+  }
 }
 
 async function replaceBackgroundWorker(
@@ -567,6 +580,7 @@ async function replaceBackgroundWorker(
   releaseBarrier: () => Promise<void>,
   options: BackgroundReadyInternalOptions,
   previous: AgentLauncherMigration | undefined,
+  retireLauncher: PreparedLauncher["retire"],
 ): Promise<BackgroundLaunchResult> {
   // Exact-closure copying and integrity verification can take time. Recheck the
   // approved files after runtime preparation and before writing any
@@ -615,7 +629,7 @@ async function replaceBackgroundWorker(
     await unlock().catch((error: unknown) => reportLifecycleException(launchTarget, deps, "release the shared launchd-log mutation lock", error));
   };
   try {
-    return await publishBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous,
+    return await publishBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous, retireLauncher,
       releaseOnce);
   } finally {
     await releaseOnce();
@@ -631,6 +645,7 @@ async function publishBackgroundWorker(
   releaseBarrier: () => Promise<void>,
   options: BackgroundReadyInternalOptions,
   previous: AgentLauncherMigration | undefined,
+  retireLauncher: PreparedLauncher["retire"],
   releaseSharedLogLock: () => Promise<void>,
 ): Promise<BackgroundLaunchResult> {
   const migration = previous?.migration;
@@ -638,9 +653,12 @@ async function publishBackgroundWorker(
   const writers = new LaunchdWriterHistory();
   let restorePrevious: (() => Promise<void>) | undefined;
   let publicationComplete = false;
+  let parkedApprovals: ParkedStartupApprovals | undefined;
   const rollback = async () => {
     if (restorePrevious === undefined) return;
     try {
+      // Rollback touches only this label; the enclosing lifecycle lock still
+      // excludes its helper and controllers. No shared log mutations follow.
       if (publicationComplete) {
         const helper = await launchdServiceInfo(deps.runner, maintenance.label, uid);
         const worker = await readWorker(launchTarget, deps, uid);
@@ -707,7 +725,10 @@ async function publishBackgroundWorker(
         );
       }
     }, async (mainStopProven, maintenanceWasLoaded) => {
-      if (previous !== undefined) restorePrevious = async () => await previous.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
+      if (previous !== undefined) restorePrevious = async () => {
+        await parkedApprovals?.restore();
+        await previous.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
+      };
       const stoppingIntent = interruptedMaintenance;
       if (stoppingIntent?.phase === "stopping" || stoppingIntent?.phase === "restoring") {
         if (!mainStopProven) {
@@ -723,10 +744,11 @@ async function publishBackgroundWorker(
       // Once journal recovery finishes under the stopped-writer proof, cancel
       // its old restore authority before replacing either plist.
       await deps.clearLaunchdLogMaintenanceIntent(launchTarget.paths, interruptedMaintenance);
-      // Keep old startup approvals until a staged identity is known ready so
-      // rollback can actually use the old definition. A force purge still
-      // revokes its approvals before mutating session data.
-      if (migration === undefined || options.whileStopped !== undefined) await deps.invalidateApprovedSnapshots?.(launchTarget);
+      if (migration !== undefined && deps.parkApprovedSnapshots !== undefined) {
+        parkedApprovals = await deps.parkApprovedSnapshots(launchTarget);
+      } else {
+        await deps.invalidateApprovedSnapshots?.(launchTarget);
+      }
       await options.whileStopped?.();
       await writePlists(launchTarget, deps);
       sinceMs = deps.now();
@@ -738,6 +760,7 @@ async function publishBackgroundWorker(
     }, { preserveMaintenanceService: options.preserveMaintenanceService === true, checkUnattendedActivity });
   } catch (error) {
     if (error instanceof MaintenanceDeferred) return { ok: false, action: "start", reason: "deferred-busy" };
+    await releaseSharedLogLock();
     await rollback();
     reportLifecycleException(
       launchTarget,
@@ -747,7 +770,7 @@ async function publishBackgroundWorker(
     );
     return { ok: false, action: "start", reason: prepared ? "launchctl" : "preparation" };
   } finally {
-    if (migration === undefined) await releaseSharedLogLock();
+    await releaseSharedLogLock();
   }
   const action = outcome.restarted ? "restart" as const : "start" as const;
   if (!outcome.ok) {
@@ -794,13 +817,13 @@ async function publishBackgroundWorker(
   // Stop deliberately leaves it; no completion is claimed until readiness proof.
   try {
     await deps.clearMaintenanceDeferral?.(launchTarget);
-    if (migration !== undefined && options.whileStopped === undefined) await deps.invalidateApprovedSnapshots?.(launchTarget);
   } catch (error) {
     await rollback();
     reportLifecycleException(launchTarget, deps, "acknowledge completed maintenance", error);
     return { ok: false, action, reason: "preparation" };
   }
-  await migration?.retire(deps.runner).catch((error: unknown) => {
+  await parkedApprovals?.discard();
+  await retireLauncher?.(deps.runner).catch((error: unknown) => {
     deps.stderr(ui.hint(`Retained the previous launcher directory: ${error instanceof Error ? error.message : String(error)}.`));
   });
   const completedAction = outcome.restarted ? "restarted" as const : "started" as const;
@@ -810,6 +833,7 @@ async function publishBackgroundWorker(
 
 interface AgentLauncherMigration {
   readonly migration: LauncherMigration;
+  readonly releasePin: (() => void) | undefined;
   restore(mainWasLoaded: boolean, helperWasLoaded: boolean, poll: PollOptions): Promise<void>;
 }
 
@@ -846,6 +870,7 @@ async function snapshotLauncherMigration(target: InstanceTarget, deps: Backgroun
   }
   return {
     migration,
+    releasePin: pinInstallerRollbackReferences(home, target.paths.launchAgentsDir, snapshots),
     async restore(mainWasLoaded, helperWasLoaded, poll) {
       for (const [i, path] of paths.entries()) {
         const contents = snapshots[i];
