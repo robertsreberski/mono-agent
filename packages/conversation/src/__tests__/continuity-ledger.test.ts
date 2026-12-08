@@ -20,6 +20,12 @@ interface PrepareTrace {
   errors: Record<string, unknown>[];
 }
 const prepareTraces = new WeakMap<ToolHistoryReader, PrepareTrace>();
+function recordUpkeepFailures(trace: PrepareTrace, mutate: ToolHistoryWriter["mutateUpkeep"]): ToolHistoryWriter["mutateUpkeep"] {
+  return async input => {
+    try { return await mutate(input); }
+    catch (error) { trace.errors.push({ rpc: "mutateUpkeep", mutation: input.kind, prepare: trace.preparations.length - 1, ...errorEvidence(error) }); throw error; }
+  };
+}
 function errorEvidence(error: unknown): Record<string, unknown> {
   const e = error as { name?: unknown; message?: unknown; code?: unknown; errcode?: unknown; errstr?: unknown; cause?: unknown } | null;
   return { name: String(e?.name ?? "unknown"), message: String(e?.message ?? error),
@@ -60,10 +66,7 @@ async function fixture(maxBytes?: number) {
     });
   }
   const mutateUpkeep = writer.mutateUpkeep.bind(writer), publishLedger = writer.publishLedger.bind(writer);
-  vi.spyOn(writer, "mutateUpkeep").mockImplementation(async input => {
-    try { return await mutateUpkeep(input); }
-    catch (error) { trace.errors.push({ rpc: "mutateUpkeep", mutation: input.kind, prepare: trace.preparations.length - 1, ...errorEvidence(error) }); throw error; }
-  });
+  vi.spyOn(writer, "mutateUpkeep").mockImplementation(recordUpkeepFailures(trace, mutateUpkeep));
   vi.spyOn(writer, "publishLedger").mockImplementation(async (...args) => {
     try { return await publishLedger(...args); }
     catch (error) { trace.errors.push({ rpc: "publishLedger", prepare: trace.preparations.length - 1, ...errorEvidence(error) }); throw error; }
@@ -344,7 +347,7 @@ it("preserves durable paid-failure suppression beyond the old 256-scope LRU", as
   const root = canonicalHistoryRoot(f.root), db = new DatabaseSync(f.reader.databasePath);
   try {
     db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
-    const inBatch: ToolHistoryWriter["mutateUpkeep"] = async input => mutateUpkeep(db, root, input);
+    const inBatch = recordUpkeepFailures(f.trace, async input => mutateUpkeep(db, root, input));
     for (let i = 0; i < 256; i++) await prepare(i, inBatch);
     expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(256);
     expect(db.prepare("SELECT count(DISTINCT conversation_id) n FROM continuity_upkeep_operations WHERE state='terminal'").get()).toEqual({ n: 256 });
@@ -353,7 +356,8 @@ it("preserves durable paid-failure suppression beyond the old 256-scope LRU", as
   } finally { db.close(); }
   const reopened = await ToolHistoryWriter.open({ root, continuityEnabled: true });
   try {
-    const afterRestart = (i: number) => prepare(i, reopened.mutateUpkeep.bind(reopened), reopened);
+    const mutate = recordUpkeepFailures(f.trace, reopened.mutateUpkeep.bind(reopened));
+    const afterRestart = (i: number) => prepare(i, mutate, reopened);
     await afterRestart(0); await afterRestart(256); await afterRestart(0); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(257);
     await afterRestart(1); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(257);
   } finally { await reopened.close(); }
