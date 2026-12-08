@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
+import { mock } from "node:test";
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve, sep } from "node:path";
@@ -32,7 +33,7 @@ const { readProcessIncarnation, processIncarnationsEqual } = await import("@mono
 const { createAgentTool } = await import("../../../../turn/dist/tools/delegation/agent-tool.js");
 const { createRuntime } = await import("../../../../turn/dist/runtime/create-runtime.js");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
-const { keepVerificationScratch, pruneVerificationScratch, removeVerificationScratch } = await import("./verification-scratch.mjs");
+const { keepVerificationScratch, removeVerificationScratch } = await import("./verification-scratch.mjs");
 
 const ROOT = fileURLToPath(new URL("../../../../../", import.meta.url)).replace(/\/$/, "");
 assert.equal(process.cwd(), ROOT);
@@ -41,10 +42,11 @@ const mode = process.argv[2] ?? "running";
 const origin = { conversationId: "web:crash", baseConversationId: "web:crash", bucket: null,
   replyToConversationId: "web:crash", normalizedReplyTarget: "web:crash", runId: "crash", historyBoundary: "crash", channel: "web" };
 const spec = { id: "proof", name: "verifier", systemPrompt: "Verification", definition: { name: "verifier", description: "Verification", systemPrompt: "Verification" } };
-async function until(operation, timeout = 20_000) {
+const realSetTimeout = globalThis.setTimeout;
+async function until(description, operation, timeout = 20_000) {
   const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) { const value = await operation(); if (value) return value; await new Promise((done) => setTimeout(done, 25)); }
-  throw new Error("Bounded physical proof condition timed out.");
+  while (Date.now() < deadline) { const value = await operation(); if (value) return value; await new Promise((done) => realSetTimeout(done, 25)); }
+  throw new Error(`Bounded physical proof condition timed out: ${description}.`);
 }
 async function open(root, options = {}) {
   assert(root.startsWith(verification + sep));
@@ -113,6 +115,8 @@ async function sessionFile(instances) {
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 async function owner(root, scenario) {
   setInterval(() => {}, 1000); // Scoped to this deliberately SIGKILLed fixture owner.
+  const phaseProgress = (phase) => process.send({ phase });
+  phaseProgress("opening managed store and registry");
   const certificateScenario = scenario.startsWith("certificate-");
   const midOperation = scenario === "mid-operation" || scenario === "reader-failure";
   const f = await open(root, certificateScenario ? { certificateBoundary: scenario } : { allowInspection: midOperation });
@@ -129,6 +133,7 @@ async function owner(root, scenario) {
   }
   const shortCommand = scenario === "terminal" || certificateScenario;
   const timeoutMs = shortCommand ? 6000 : 300_000;
+  let providerResultHeld = false;
   // The child uses the same JSON-only loader as production hosts.
   const configPath = resolve(root, "mono-agent.config.json");
   await writeFile(configPath, JSON.stringify({
@@ -153,7 +158,12 @@ async function owner(root, scenario) {
   if (shortCommand) {
     // Hold the actual provider settlement, never its already-settled reporting race.
     const run = subagents.run;
-    subagents.run = async (request) => { const result = await run(request); await providerGate; return result; };
+    subagents.run = async (request) => {
+      const result = await run(request);
+      providerResultHeld = true;
+      await providerGate;
+      return result;
+    };
   }
   const marker = resolve(root, "executions.txt");
   const script = `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'start\\n'); ${shortCommand ? "process.stdout.write('done')" : "setInterval(() => {}, 1000)"}`;
@@ -163,8 +173,24 @@ async function owner(root, scenario) {
       fauxAssistantMessage([command(`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'second\\n'); setInterval(() => {}, 1000)`)]),
       fauxAssistantMessage([fauxText("Verification returned.")])]
     : [fauxAssistantMessage([command(script)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
+  phaseProgress("admitting managed child");
+  if (shortCommand) mock.timers.enable({ apis: ["setTimeout"] });
   const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
-  const record = await until(async () => {
+  if (shortCommand) {
+    phaseProgress("waiting for native result and physical command exit");
+    // The test needs a timeout disposition, not six seconds of real sleep or
+    // a race between process startup and the timeout. The native run (and its
+    // real Exec) must finish while settlement is held. Only then drive the
+    // production timeout and its grace; the wake, certificate and reopen still
+    // use real storage and OS ownership.
+    try {
+      await until("native result held", () => providerResultHeld);
+      mock.timers.tick(timeoutMs);
+      mock.timers.tick(5_000); // Agent's post-abort grace for a still-pending runner.
+    } finally { mock.timers.reset(); }
+  }
+  phaseProgress("waiting for durable crash boundary");
+  const record = await until("owner durable crash boundary", async () => {
     const record = await f.store.get(receipt.details.jobId);
     const started = await readFile(marker, "utf8").catch(() => "");
     if (!record?.subagentOwnership?.command) return;
@@ -221,7 +247,7 @@ async function recover(root, expectedWakes, attempt) {
     } } : { readerFailure: proof.scenario === "reader-failure", allowInspection: ["mid-operation", "reader-failure"].includes(proof.scenario) });
     if (proof.certificateScenario) {
       if (attempt === 0) {
-        const record = await until(async () => { const value = await f.store.get(proof.jobId); return value?.subagentOwnership.publication.receiptPending === false && value; });
+        const record = await until("copied certificate receipt", async () => { const value = await f.store.get(proof.jobId); return value?.subagentOwnership.publication.receiptPending === false && value; });
         assert.equal(record.subagentOwnership.owner.settlement, "settled");
         assert.equal(record.state, "timed_out"); assert.equal(record.subagentOwnership.command.state, "released");
         assert.equal(record.subagentCommandReceipts.commands[0].completion, "observed");
@@ -250,7 +276,7 @@ async function recover(root, expectedWakes, attempt) {
       console.log(JSON.stringify({ kind: "managed-certificate-reopen", attempt, retainedBeforeBind: attempt === 0, wakes: 0, result: "passed" }));
       return;
     }
-    const record = await until(async () => { const record = await f.store.get(proof.jobId); return record?.subagentOwnership?.publication.state === "confirmed" && record.subagentOwnership.publication.receiptPending === false && record.wake.state === "delivered" && record; });
+    const record = await until("confirmed recovery and wake", async () => { const record = await f.store.get(proof.jobId); return record?.subagentOwnership?.publication.state === "confirmed" && record.subagentOwnership.publication.receiptPending === false && record.wake.state === "delivered" && record; });
     assert.equal(record.subagentOwnership.owner.settlement, "dead");
     assert.equal(record.subagentOwnership.command.state, "released");
     assert.equal(record.subagentCommandReceipts.commands.length, ["mid-operation", "reader-failure"].includes(proof.scenario) ? 2 : 1);
@@ -303,20 +329,34 @@ function child(args) {
   const exited = once(process, "exit").then(([code, signal]) => ({ code, signal, output })).finally(() => clearTimeout(deadline));
   return { process, exited, output: () => output };
 }
+function waitForOwnerReady(host) {
+  let phase = "starting owner process";
+  let timer;
+  let message;
+  return new Promise((resolve, reject) => {
+    message = (value) => {
+      if (typeof value?.phase === "string") phase = value.phase;
+      if (value?.ready === true) resolve();
+    };
+    host.process.on("message", message);
+    timer = setTimeout(() => reject(new Error(`Managed owner did not reach readiness: ${phase}. ${host.output()}`)), 25_000);
+    void host.exited.then(({ code, signal, output }) => reject(new Error(`Managed owner exited (${code ?? signal}) while ${phase}. ${output}`)), reject);
+  }).finally(() => { clearTimeout(timer); host.process.off("message", message); });
+}
 if (mode === "owner") await owner(resolve(process.argv[3]), process.argv[4]);
 else if (mode === "recover") await recover(resolve(process.argv[3]), Number(process.argv[4]), Number(process.argv[5]));
 else {
   assert(["running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
   const keepScratch = keepVerificationScratch();
   await mkdir(verification, { recursive: true });
-  await pruneVerificationScratch(verification, "managed-crash-", "managed-crash", { keep: keepScratch });
+  // An overlapping proof may already own a live scratch root. Only the driver
+  // that creates a root may remove it; never sweep a shared name prefix.
   const root = await mkdtemp(resolve(verification, "managed-crash-"));
   const host = child(["owner", root, mode]);
   let helper;
   let proof;
   try {
-    let ready = false; host.process.on("message", (message) => { ready ||= message?.ready === true; });
-    await until(() => { assert.equal(host.process.exitCode, null, host.output()); return ready; }, 25_000);
+    await waitForOwnerReady(host);
     proof = JSON.parse(await readFile(resolve(root, "proof.json"), "utf8"));
     host.process.kill("SIGKILL");
     assert.equal((await host.exited).signal, "SIGKILL");
@@ -346,7 +386,7 @@ else {
     }
     // Only this driver creates the root, so only it removes it — after every
     // child it owns is dead. Cleanup failures are reported, never thrown, so
-    // they cannot mask the proof verdict; the next run prunes this prefix.
+    // they cannot mask the proof verdict.
     await removeVerificationScratch(root, { keep: keepScratch, label: "managed-crash" });
   }
 }
