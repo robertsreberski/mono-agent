@@ -13,9 +13,10 @@ import {
 } from "./console-store";
 import { createThreadPersistence } from "./thread-persistence";
 import { WebRuntimeProvider } from "./runtime";
+import { backgroundSubagentJob } from "./test/background-subagent-fixtures";
 import { agentTurn, launchCall, parentMessage } from "./test/agent-group-fixtures";
 import { agent, bootstrap, processJob, thread, uploadLimits } from "./test/fixtures";
-import type { CronOverview, RestartOperation, RestartProposalPart, ThreadDetail, ThreadSummary, WebMessage } from "./types";
+import type { CronOverview, ProcessJobProjection, RestartOperation, RestartProposalPart, ThreadDetail, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
 
 vi.mock("./api", async (importOriginal) => ({
@@ -71,6 +72,7 @@ import { api } from "./api";
 import { App } from "./App";
 
 class SyntheticEventSource {
+  static latest: SyntheticEventSource | undefined;
   readonly url: string;
   readyState = 1;
   onopen: ((event: Event) => void) | null = null;
@@ -79,11 +81,15 @@ class SyntheticEventSource {
 
   constructor(url: string) {
     this.url = url;
+    SyntheticEventSource.latest = this;
   }
 
   addEventListener(): void {}
   removeEventListener(): void {}
-  close(): void { this.readyState = 2; }
+  close(): void {
+    this.readyState = 2;
+    if (SyntheticEventSource.latest === this) SyntheticEventSource.latest = undefined;
+  }
 }
 
 const alphaThread = thread("alpha-thread", "alpha", {
@@ -269,6 +275,184 @@ afterEach(async () => {
   await persistence.clearAll();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
+});
+
+describe("live background jobs in the real chat layout", () => {
+  it.each([{ width: 1920, height: 1024 }, { width: 390, height: 844 }])("holds the dock through live shelf updates at $width", async ({ width, height }) => {
+    await page.viewport(width, height);
+    const active = { ...alphaThread, runState: { id: "live-fixture", status: "running" as const } };
+    const atNow = new Date(Date.now() - 3_000).toISOString();
+    const base = processJob();
+    const origin = { ...base.origin, conversationId: `web:${active.id}`, historyBoundary: `web:${active.id}` };
+    const tail = (lines: number) => Array.from({ length: lines }, (_, index) => `Inspected seed tray ${index + 1}`).join("\n");
+    const command = (lines: number, jobId = "seed-index") => processJob({
+      tool: "Bash", jobId, state: "running", summary: `Review planting labels (${jobId})`, origin,
+      timestamps: { ...base.timestamps, admittedAt: atNow, startedAt: atNow, completedAt: null },
+      exitCode: null, durationMs: null, output: { ...base.output, stdoutBytes: tail(lines).length, preview: tail(lines) },
+    });
+    const group = Array.from({ length: 5 }, (_, i) => agentTurn(`garden-turn-${i}`, "garden-helper", i, {
+      threadId: active.id, tool: "AgentManage", summary: `Review plot ${i + 1}`,
+      ...(i < 4 ? { durationMinutes: 1 } : {}),
+    }));
+    const runningChild = group[4]!;
+    const baseProgress = backgroundSubagentJob().subagentProgress!;
+    const progress = (count: number) => ({
+      ...runningChild,
+      subagentProgress: { ...baseProgress, revision: count, toolCalls: count, recent: baseProgress.recent.slice(0, count) },
+    });
+    const history = Array.from({ length: 50 }, (_, index) => processJob({ jobId: `history-${index}`, origin,
+      summary: `Review garden plot ${index + 1}`, state: index % 2 ? "failed" : "succeeded", exitCode: index % 2 }));
+    const prompt = "Compare the planting calendars for the synthetic garden plots.\n".repeat(16).trim();
+    const launch = (job: (typeof group)[number], i: number) => launchCall(job, { id: "garden-helper", message: `${prompt}\nStep ${i + 1}`, background: true });
+    const stock = [...history, command(4, "tray-review"), command(18), ...group.slice(0, 4), progress(15)];
+    const cards = parentMessage("live-cards", 5, stock.map((job) => ({ type: "process-job", job })), active.id);
+    const foreground = { ...parentMessage("garden-reply", 7, [{ type: "reasoning", text: "Reviewing garden fixture" }], active.id), status: "running" as const };
+    const messages = [
+      ...Array.from({ length: 16 }, (_, i) => parentMessage(`garden-note-${i}`, i - 16,
+        [{ type: "text", text: `Synthetic garden fixture note ${i + 1}. ${prompt.slice(0, 200)}` }], active.id)),
+      parentMessage("live-launch", 0, group.map(launch), active.id), cards, foreground,
+    ];
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha", { label: "Alpha" })], [active], active.id));
+    vi.mocked(api.thread).mockResolvedValue({ thread: active, messages });
+    const release = new Map<string, (job: ProcessJobProjection) => void>();
+    vi.mocked(api.threadJob).mockImplementation((_thread, jobId) => new Promise((resolve) => release.set(jobId, resolve)));
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    const frames = async () => {
+      for (let frame = 0; frame < 4; frame += 1) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    };
+    const get = <T extends HTMLElement = HTMLElement>(selector: string) => {
+      const node = root.querySelector<T>(selector);
+      if (!node) throw new Error(`Missing ${selector}`);
+      return node;
+    };
+    const click = async (target: HTMLElement) => { await userEvent.click(target); await frames(); };
+    try {
+      render(
+        <ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>,
+        { container: root },
+      );
+      await enterConversation(active.title, width < 900);
+      await waitForLiveConsole();
+      await screen.findByText(/Synthetic garden fixture note 16/u);
+      await waitFor(() => expect(release.has(runningChild.jobId) && release.has("seed-index")).toBe(true));
+      const viewport = get(".thread-viewport");
+      const shelf = get(".process-job-stack");
+      const body = get(".process-job-stack-body");
+      const footer = get(".thread-footer");
+      const composer = get(".composer-root");
+      const directory = import.meta.env.VITE_JOB_DOCK_LIVE_SHOTS as string | undefined;
+      let openedViewport: { top: number; height: number } | undefined;
+      const sample = (name: string) => {
+        const ancestors = [];
+        for (let el: HTMLElement | null = shelf; el !== null; el = el.parentElement) {
+          const css = getComputedStyle(el);
+          ancestors.push({
+            name: el.className || el.id || el.tagName, overflow: css.overflowY,
+            top: el.scrollTop, client: el.clientHeight, extent: el.scrollHeight,
+          });
+        }
+        const footerBottom = footer.getBoundingClientRect().bottom;
+        const composerBottom = composer.getBoundingClientRect().bottom;
+        if (directory) console.log(width, name, JSON.stringify({
+          footerBottom, composerBottom, ancestors, bodyTop: body.scrollTop,
+          visualViewport: [visualViewport?.height, visualViewport?.offsetTop, scrollY],
+          historyCountParent: shelf.querySelector(".process-job-stack-history-row .sr-only") instanceof HTMLElement
+            ? shelf.querySelector<HTMLElement>(".process-job-stack-history-row .sr-only")?.offsetParent?.className
+            : null,
+        }));
+        expect.soft(Math.abs(footerBottom - height), `${name}: footer bottom`).toBeLessThanOrEqual(1);
+        const padding = Number.parseFloat(getComputedStyle(footer).paddingBottom);
+        expect.soft(Math.abs(composerBottom - (height - padding)), `${name}: composer bottom`).toBeLessThanOrEqual(1);
+        expect.soft(footer.scrollHeight - footer.clientHeight, `${name}: overflow below the dock`).toBeLessThanOrEqual(1);
+        for (const { name: ancestor, overflow, top } of ancestors) {
+          if (overflow === "hidden" || overflow === "clip") expect.soft(top, `${name}: ${ancestor} scrolled`).toBe(0);
+        }
+        if (openedViewport !== undefined) {
+          expect.soft(Math.abs(viewport.scrollTop - openedViewport.top), `${name}: transcript scrolled`).toBeLessThanOrEqual(1);
+          expect.soft(Math.abs(viewport.scrollHeight - openedViewport.height), `${name}: transcript extent`).toBeLessThanOrEqual(1);
+        }
+      };
+      sample("initial");
+      await click(screen.getByRole("button", { name: /^Background jobs/u }));
+      sample("open shelf");
+      openedViewport = { top: viewport.scrollTop, height: viewport.scrollHeight };
+      const commandCard = [...root.querySelectorAll<HTMLDetailsElement>(".process-job-card[data-kind='command']")].find((node) => node.innerText.includes("seed-index"))!;
+      await click(commandCard.querySelector("summary")!);
+      sample("open Bash");
+      const elapsedText = commandCard.querySelector(".process-job-time")!.textContent;
+      await click(get(".process-job-group > summary"));
+      sample("open group");
+      const call = [...root.querySelectorAll<HTMLButtonElement>("button.process-job-call-head")].filter((node) => !node.closest("[hidden]")).at(-1)!;
+      await click(call);
+      sample("open call");
+      const newCard = get<HTMLDetailsElement>(".process-job-card[data-kind='agent'].is-running");
+      await click(newCard.querySelector("summary")!);
+      const out = commandCard.querySelector<HTMLElement>(".process-job-output")!;
+      const rail = newCard.querySelector<HTMLElement>(".process-job-subagent-progress")!;
+      const callText = call.parentElement!.querySelector<HTMLElement>(".process-job-call-full")!;
+      expect(call).toHaveAttribute("aria-expanded", "true");
+      expect(callText.scrollHeight).toBeGreaterThan(callText.clientHeight);
+      await click(callText);
+      sample("expanded card, call and child rail");
+      const tick = async (lines: number, calls: number) => {
+        const prior = [out.scrollTop, rail.scrollTop];
+        await act(async () => {
+          for (const job of [command(lines), progress(calls)]) {
+            const reply = release.get(job.jobId)!;
+            release.delete(job.jobId);
+            reply(job);
+          }
+        });
+        await frames();
+        expect(out).toHaveTextContent(`Inspected seed tray ${lines}`);
+        expect(rail).toHaveTextContent(`module-${calls - 1}.ts`);
+        if (directory) console.log(width, "inner tails", JSON.stringify({ prior, after: [out.scrollTop, rail.scrollTop] }));
+        for (const [index, panel] of [out, rail].entries()) {
+          expect(panel.scrollTop).toBeGreaterThan(prior[index]!);
+          expect(Math.abs(panel.scrollHeight - panel.clientHeight - panel.scrollTop)).toBeLessThanOrEqual(1);
+        }
+        sample(`poll tail ${lines} / child progress ${calls}`);
+      };
+      await tick(28, 26);
+      // A true elapsed-time tick and the next request from each real polling loop.
+      await waitFor(() => expect(release.has(runningChild.jobId) && release.has("seed-index")).toBe(true));
+      await tick(42, 44);
+      await waitFor(() => expect(commandCard.querySelector(".process-job-time")!.textContent).not.toBe(elapsedText));
+      expect(document.activeElement).toBe(callText);
+      const next = agentTurn("garden-next", "garden-helper", 6, { threadId: active.id, tool: "AgentManage" });
+      const nextCards: WebMessage = {
+        ...cards, seq: 2, updatedAt: new Date().toISOString(),
+        parts: [...cards.parts, { type: "process-job", job: next }],
+      };
+      vi.mocked(api.message).mockResolvedValue(nextCards);
+      await act(async () => SyntheticEventSource.latest?.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+        id: "garden-event-1", version: 1, type: "message.changed", at: new Date().toISOString(),
+        threadId: active.id, payload: { messageId: cards.id },
+      }) })));
+      await waitFor(() => expect(get(".process-job-group")).toHaveTextContent("6 turns"));
+      await frames();
+      sample("event next agent turn");
+      const historyButton = screen.getByRole("button", { name: "Background job history" });
+      expect(historyButton).toHaveAccessibleDescription(/50 finished/u);
+      await click(historyButton);
+      expect(historyButton).toHaveAttribute("aria-pressed", "true");
+      sample("expanded history");
+      await click(call);
+      await click(call);
+      sample("reopened call with history");
+      if (directory) {
+        // Frame the open running command inside the shelf for the opt-in capture.
+        body.scrollTop += commandCard.getBoundingClientRect().top - body.getBoundingClientRect().top - 40;
+        await frames();
+        await page.elementLocator(root).screenshot({ path: `${directory}/synthetic-${width}-card-open.png` });
+      }
+    } finally {
+      cleanup();
+      root.remove();
+    }
+  }, 15_000);
 });
 
 describe("background jobs in the real chat layout", () => {

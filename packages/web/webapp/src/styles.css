@@ -1497,7 +1497,10 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .process-job-chip.is-neutral, .process-job-chip.is-waiting, .process-job-chip.is-stopping { color: var(--text-soft); background: color-mix(in srgb, var(--text) 7%, transparent); }
 /* A chip's glyph takes the chip's text colour: the text-safe tone on its tint. */
 .process-job-chip .process-job-chip-mark > .process-job-glyph { color: inherit; }
-.process-job-stack-body { flex: 1 1 auto; min-height: 0; padding: 0 6px 6px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
+/* Keep the absolute screen-reader history count in this scrollport. Without
+   a local containing block, its static position can extend the outer transcript
+   past the sticky footer as disclosures push History down. */
+.process-job-stack-body { position: relative; flex: 1 1 auto; min-height: 0; padding: 0 6px 6px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
   background:
     linear-gradient(var(--process-job-stack-bg) 30%, transparent) center top / 100% 24px no-repeat local,
     linear-gradient(transparent, var(--process-job-stack-bg) 70%) center bottom / 100% 24px no-repeat local,

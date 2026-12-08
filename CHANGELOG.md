@@ -9,7 +9,8 @@
   model that does not offer zero data retention; requests may be retained and
   reviewed.
 - Keep the web console composer dock and transcript steady when opening or
-  closing details inside the background jobs shelf.
+  closing details inside the background jobs shelf, and prevent long job
+  rows from leaving a blank band below the composer.
 - Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs
