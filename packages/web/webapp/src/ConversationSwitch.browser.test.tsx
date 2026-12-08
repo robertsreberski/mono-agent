@@ -1,6 +1,6 @@
 import { useAuiState } from "@assistant-ui/react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import { page, userEvent } from "@vitest/browser/context";
+import { commands, page, userEvent } from "@vitest/browser/context";
 import { StrictMode, useLayoutEffect, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -377,10 +377,14 @@ describe("live background jobs in the real chat layout", () => {
       sample("initial");
       await click(screen.getByRole("button", { name: /^Background jobs/u }));
       sample("open shelf");
-      openedViewport = { top: viewport.scrollTop, height: viewport.scrollHeight };
       const commandCard = [...root.querySelectorAll<HTMLDetailsElement>(".process-job-card[data-kind='command']")].find((node) => node.innerText.includes("seed-index"))!;
       await click(commandCard.querySelector("summary")!);
       sample("open Bash");
+      // The shelf can take up transcript space until this disclosure fills it.
+      // Further disclosures and live updates must not move or grow the transcript.
+      const cap = Math.min(height * 0.4, width < 900 ? 300 : 360);
+      expect(Math.abs(shelf.getBoundingClientRect().height - cap)).toBeLessThanOrEqual(1);
+      openedViewport = { top: viewport.scrollTop, height: viewport.scrollHeight };
       const elapsedText = commandCard.querySelector(".process-job-time")!.textContent;
       await click(get(".process-job-group > summary"));
       sample("open group");
@@ -457,19 +461,15 @@ describe("live background jobs in the real chat layout", () => {
 
 describe("background jobs in the real chat layout", () => {
   it.each([
-    { width: 1280, height: 800, label: "desktop" },
+    { width: 1920, height: 1024, label: "desktop" },
     { width: 390, height: 844, label: "mobile" },
-    { width: 390, height: 844, label: "mobile-keyboard", visualHeight: 390 },
-  ])("keeps row disclosures inside the background jobs shelf at $label size", async ({ width, height, label, visualHeight }) => {
+    { width: 390, height: 844, label: "mobile-keyboard", visualHeight: 500 },
+  ])("fits row disclosures to the background jobs shelf cap at $label size", async ({ width, height, label, visualHeight }) => {
     await page.viewport(width, height);
-    const baseJob = processJob();
-    const command = processJob({
-      jobId: "garden-index", summary: "Index seed varieties", state: "running",
-      origin: { ...baseJob.origin, conversationId: `web:${alphaThread.id}`, historyBoundary: `web:${alphaThread.id}` },
-      timestamps: { ...baseJob.timestamps, completedAt: null },
-      output: { ...baseJob.output, preview: "" },
-    });
     const turn = agentTurn("garden-plan", "garden-helper", 1, { threadId: alphaThread.id, summary: "Draft a planting calendar" });
+    const historyJobs = Array.from({ length: 12 }, (_, i) => processJob({
+      jobId: `seed-tray-${i + 1}`, summary: `Review seed tray ${i + 1}`, state: "succeeded", origin: turn.origin,
+    }));
     const prompt = "Compare the spring sowing dates for peas, radishes and lettuce. List early and late options for each crop, and explain how to adjust the dates if the weather stays cool. Include one row per crop and finish with a list of the garden supplies needed.";
     vi.mocked(api.thread).mockResolvedValue({
       thread: alphaThread,
@@ -478,10 +478,7 @@ describe("background jobs in the real chat layout", () => {
           { type: "text", text: "Synthetic garden fixture: The planting guide is in progress." },
           launchCall(turn, { prompt, persist: true, background: true }),
         ], alphaThread.id),
-        parentMessage("garden-jobs", 1, [
-          { type: "process-job", job: turn },
-          { type: "process-job", job: command },
-        ], alphaThread.id),
+        parentMessage("garden-jobs", 1, [turn, ...historyJobs].map((job) => ({ type: "process-job", job })), alphaThread.id),
       ],
     });
     vi.mocked(api.threadJob).mockImplementation(() => new Promise(() => undefined));
@@ -489,12 +486,15 @@ describe("background jobs in the real chat layout", () => {
     const root = document.createElement("div");
     root.id = "root";
     document.body.append(root);
+    const shots = visualHeight === undefined ? import.meta.env.VITE_JOB_DOCK_SHOTS as string | undefined : undefined;
     try {
+      if (shots) await commands.emulateColorScheme("dark");
       render(
         <ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>,
         { container: root },
       );
-      await enterConversation(alphaThread.title, width < 900);
+      const mobile = width < 900;
+      await enterConversation(alphaThread.title, mobile);
       await waitForLiveConsole();
       expect(await screen.findByText(/Synthetic garden fixture/u)).toBeVisible();
       const get = <T extends HTMLElement = HTMLElement>(selector: string) => {
@@ -505,26 +505,14 @@ describe("background jobs in the real chat layout", () => {
       const shelf = get(".process-job-stack");
       const shelfBody = get(".process-job-stack-body");
       const footer = get(".thread-footer");
-      const measure = () => ({
-        composerBottom: get(".composer-root").getBoundingClientRect().bottom,
-        footerBottom: footer.getBoundingClientRect().bottom,
-        transcriptHeight: get(".message-column").getBoundingClientRect().height,
-        exposedTranscript: footer.getBoundingClientRect().top - get(".thread-viewport").getBoundingClientRect().top,
-        shelfHeight: shelf.getBoundingClientRect().height,
-        shelfBodyScroll: [shelfBody.scrollTop, shelfBody.clientHeight, shelfBody.scrollHeight],
-        ancestors: (() => {
-          const scrolls = [];
-          for (let node: HTMLElement | null = shelf; node; node = node.parentElement) {
-            scrolls.push({ name: node.className || node.id || node.tagName, overflow: getComputedStyle(node).overflowY, top: node.scrollTop });
-          }
-          return scrolls;
-        })(),
-      });
+      const viewport = get(".thread-viewport");
+      const composer = get(".composer-root");
+      const column = get(".message-column");
       const frames = async () => {
         for (let frame = 0; frame < 4; frame += 1) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       };
       const click = async (target: HTMLElement) => { await userEvent.click(target); await frames(); };
-      // Synthetic keyboard geometry: exercise the same reduced shell box the
+      // Synthetic keyboard geometry: exercise the reduced shell box the
       // visual viewport tracker applies, without pretending to open an OS keyboard.
       if (visualHeight !== undefined) {
         document.documentElement.classList.add("keyboard-viewport");
@@ -533,56 +521,84 @@ describe("background jobs in the real chat layout", () => {
         await frames();
       }
       const dockBottom = visualHeight ?? height;
-      const shots = import.meta.env.VITE_JOB_DOCK_SHOTS as string | undefined;
+      const cap = Math.min(dockBottom * 0.4, mobile ? 300 : 360);
       const inspect = (state: string) => {
-        const geometry = measure();
-        if (shots) console.log(`${label} ${state}`, JSON.stringify(geometry));
-        expect.soft(Math.abs(geometry.footerBottom - dockBottom), state).toBeLessThanOrEqual(1);
+        const footerBox = footer.getBoundingClientRect();
         const padding = Number.parseFloat(getComputedStyle(footer).paddingBottom);
-        expect.soft(Math.abs(geometry.composerBottom - (dockBottom - padding)), state).toBeLessThanOrEqual(1);
-        for (const { name, overflow, top } of geometry.ancestors) {
-          if (overflow === "hidden") expect.soft(top, `${state}: ${name}`).toBe(0);
+        const geometry = {
+          composerBottom: composer.getBoundingClientRect().bottom,
+          transcriptHeight: column.getBoundingClientRect().height,
+          exposedTranscript: footerBox.top - viewport.getBoundingClientRect().top,
+          transcriptTop: viewport.scrollTop,
+          shelfHeight: shelf.getBoundingClientRect().height,
+        };
+        expect.soft(Math.abs(footerBox.bottom - dockBottom), `${state}: footer bottom`).toBeLessThanOrEqual(1);
+        expect.soft(Math.abs(geometry.composerBottom - (dockBottom - padding)), `${state}: composer bottom`).toBeLessThanOrEqual(1);
+        expect.soft(footer.scrollHeight - footer.clientHeight, `${state}: overflow below the dock`).toBeLessThanOrEqual(1);
+        expect.soft(geometry.shelfHeight, `${state}: shelf cap`).toBeLessThanOrEqual(cap + 1);
+        for (let node: HTMLElement | null = shelf; node; node = node.parentElement) {
+          const overflow = getComputedStyle(node).overflowY;
+          if (overflow === "hidden" || overflow === "clip") {
+            expect.soft(node.scrollTop, `${state}: ${node.className || node.id || node.tagName} scrolled`).toBe(0);
+          }
         }
         return geometry;
       };
-      const unchanged = (before: ReturnType<typeof measure>, state: string) => {
+      const unchangedAtCap = (before: ReturnType<typeof inspect>, state: string) => {
         const after = inspect(state);
-        for (const key of ["composerBottom", "transcriptHeight", "exposedTranscript"] as const) {
+        for (const key of ["composerBottom", "transcriptHeight", "exposedTranscript", "transcriptTop", "shelfHeight"] as const) {
           expect.soft(Math.abs(before[key] - after[key]), `${state}: ${key}`).toBeLessThanOrEqual(1);
-        }
-        for (const [index, ancestor] of after.ancestors.entries()) {
-          expect.soft(Math.abs(ancestor.top - before.ancestors[index]!.top), `${state}: ${ancestor.name} scroll`).toBeLessThanOrEqual(1);
         }
       };
 
+      inspect("collapsed shelf");
       await click(screen.getByRole("button", { name: /^Background jobs/u }));
-      const card = get<HTMLDetailsElement>(".process-job-card[data-kind='command']");
-      const summary = card.querySelector("summary")!;
-      const beforeCard = inspect("before card");
-      expect(beforeCard.exposedTranscript).toBeGreaterThan(0);
-      await click(summary);
-      expect(card.open).toBe(true);
-      unchanged(beforeCard, "opened card");
-      if (shots && visualHeight === undefined) await page.screenshot({ path: `${shots}/synthetic-${label}-card-open.png` });
-      await click(summary);
-      expect(card.open).toBe(false);
-      unchanged(beforeCard, "closed card");
+      const group = get<HTMLDetailsElement>(".process-job-group");
+      const summary = get(".process-job-group > summary");
+      const history = screen.getByRole("button", { name: "Background job history" });
+      const sparse = inspect("one job and History");
+      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${label}-sparse.png` });
+      expect(root.querySelectorAll(".process-job-stack-item:not([hidden])")).toHaveLength(1);
+      expect(history).toBeVisible();
+      expect(history).toHaveAttribute("aria-pressed", "false");
+      expect.soft(sparse.shelfHeight, "sparse shelf stays below the cap").toBeLessThan(cap - (visualHeight === undefined ? 40 : 0));
+      const bodyPadding = Number.parseFloat(getComputedStyle(shelfBody).paddingBottom);
+      const bodyContent = get(".process-job-stack-list").getBoundingClientRect().height + bodyPadding;
+      expect.soft(Math.abs(shelfBody.clientHeight - bodyContent), "sparse body hugs its content").toBeLessThanOrEqual(1);
 
-      await click(get(".process-job-group > summary"));
+      await click(summary);
+      expect(group.open).toBe(true);
+      const expanded = inspect("open agent row");
+      expect.soft(expanded.shelfHeight, "row disclosure grows the shelf").toBeGreaterThan(sparse.shelfHeight);
+      expect.soft(expanded.exposedTranscript, "growing shelf takes space from the transcript").toBeLessThan(sparse.exposedTranscript);
+
+      await click(history);
+      expect(history).toHaveAttribute("aria-pressed", "true");
+      const capped = inspect("open History");
+      expect(Math.abs(capped.shelfHeight - cap)).toBeLessThanOrEqual(1);
+      expect(shelfBody.scrollHeight).toBeGreaterThan(shelfBody.clientHeight);
+      const beforeCall = shelfBody.scrollHeight;
       const call = get("button.process-job-call-head");
-      const beforeCall = inspect("before call");
       await click(call);
       expect(call).toHaveAttribute("aria-expanded", "true");
-      unchanged(beforeCall, "opened call");
-      expect(shelfBody.scrollHeight).toBeGreaterThan(shelfBody.clientHeight);
+      expect(shelfBody.scrollHeight).toBeGreaterThan(beforeCall);
+      unchangedAtCap(capped, "open call at cap");
+
       const previousShelfTop = shelfBody.scrollTop;
       shelfBody.scrollTop = shelfBody.scrollHeight;
       await frames();
       expect(shelfBody.scrollTop).toBeGreaterThan(previousShelfTop);
-      unchanged(beforeCall, "scrolled shelf body");
+      unchangedAtCap(capped, "scroll shelf body");
+      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${label}-capped.png` });
+
       await click(call);
       expect(call).toHaveAttribute("aria-expanded", "false");
-      unchanged(beforeCall, "closed call");
+      unchangedAtCap(capped, "close call at cap");
+      await click(history);
+      inspect("close History");
+      await click(summary);
+      expect(group.open).toBe(false);
+      expect(Math.abs(inspect("close agent row").shelfHeight - sparse.shelfHeight)).toBeLessThanOrEqual(1);
     } finally {
       if (visualHeight !== undefined) {
         document.documentElement.classList.remove("keyboard-viewport");
@@ -591,6 +607,7 @@ describe("background jobs in the real chat layout", () => {
       }
       cleanup();
       root.remove();
+      if (shots) await commands.emulateColorScheme(null);
     }
   });
 });
