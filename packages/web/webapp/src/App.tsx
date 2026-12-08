@@ -404,6 +404,7 @@ export function App() {
     retry,
     setConversationVisible,
     selectThread,
+    selectedAgent,
   } = useConsoleStore();
   const [screen, setScreen] = useState<MobileScreen>(initialMobileScreen);
   const [mobile, setMobile] = useState(isMobileViewport);
@@ -412,8 +413,8 @@ export function App() {
     const owned = ownedSettingsEntry();
     if (owned !== null) return { section: owned.section, ...(owned.sourceId === undefined ? {} : { sourceId: owned.sourceId }) };
     const requested = parseSettingsParam(window.location.href);
-    const sourceId = consoleHandoffTarget(window.location.href);
-    return requested === undefined ? null : { section: requested, ...(sourceId === null ? {} : { sourceId }) };
+    const sourceId = consoleHandoffTarget(window.location.href) ?? selectedAgent?.sourceId;
+    return requested === undefined ? null : { section: requested, ...(sourceId === undefined ? {} : { sourceId }) };
   });
   const settingsOpen = settings !== null;
   const [tagSettings, setTagSettings] = useState<TagSettingsState | null>(null);
@@ -494,14 +495,24 @@ export function App() {
     if (ownedSettingsEntry()?.directoryChild === true) window.history.back();
     else closeAgentSettings();
   }, [closeAgentSettings]);
-  const navigateSettings = useCallback((section: SettingsLeaf | null, kind: "internal" | "external", sourceId?: string) => {
+  const navigateSettings = useCallback((section: SettingsLeaf | null, kind: "internal" | "external", requestedSource?: string) => {
+    const sourceId = requestedSource ?? settings?.sourceId ?? selectedAgent?.sourceId;
     const owned = ownedSettingsEntry();
     if (isMobileViewport() || owned !== null) {
       navigateSettingsHistory(section, isMobileViewport() ? kind : "external", sourceId);
       if (section === null && owned?.depth === 2) return; // popstate owns the directory.
     }
     setSettings(current => ({ section, intent: (current?.intent ?? 0) + 1, ...(sourceId === undefined ? {} : { sourceId }) }));
+  }, [selectedAgent?.sourceId, settings?.sourceId]);
+  const selectSettingsAgent = useCallback((sourceId: string) => {
+    const owned = ownedSettingsEntry();
+    if (owned) replaceMobileHistoryEntry({ ...owned, sourceId });
+    setSettings(current => current === null ? null : { ...current, sourceId });
   }, []);
+  useEffect(() => {
+    // Bootstrap and older history entries may arrive before discovery chooses an agent.
+    if (settings !== null && settings.sourceId === undefined && selectedAgent) selectSettingsAgent(selectedAgent.sourceId);
+  }, [selectSettingsAgent, selectedAgent, settings]);
   const closeProjectSettings = useCallback(() => setProjectSettings(null), []);
   const togglePalette = useCallback(() => setPalette((current) => !current), []);
 
@@ -1023,7 +1034,7 @@ export function App() {
         <div className="settings-region">
           <AgentSettingsScreen section={settings.section} intent={settings.intent ?? 0}
             layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} onBack={backAgentSettings}
-            onNavigate={section => navigateSettings(section, "internal", section === "usage" || (section === "agent" && settings.section === "capabilities") ? settings.sourceId : undefined)}
+            onNavigate={section => navigateSettings(section, "internal")} onSelectAgent={selectSettingsAgent}
             directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
             {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
             onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />

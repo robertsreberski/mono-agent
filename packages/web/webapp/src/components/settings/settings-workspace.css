@@ -139,8 +139,8 @@
   .settings-leaf, .settings-agent-switch-trigger, .settings-scope-toggle .dashboard-section-chevron { transition: none; }
 }
 
-.settings-agent-switch-trigger[aria-label] { cursor: default; }
-.settings-agent-switch-trigger[aria-label]:hover { background: var(--surface-subtle); }
+.settings-agent-switch-trigger[role="group"] { cursor: default; }
+.settings-agent-switch-trigger[role="group"]:hover { background: var(--surface-subtle); }
 .settings-workspace .settings-title-block { flex: 1; }
 .settings-workspace .settings-directory-header.settings-header { min-height: 64px; }
 .settings-workspace .settings-content { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
@@ -184,4 +184,17 @@ h1.settings-directory-title { outline: 0; }
 @media (hover: none), (pointer: coarse) {
   .settings-page[data-leaf="console"] .appearance-field input { font-size: 16px; }
   .settings-page[data-leaf="console"] .appearance-swatches label { min-height: 44px; font-size: 12px; }
+}
+
+.settings-agent-switch-trigger:is(button) { cursor: pointer; }
+.settings-agent-switch-trigger:is(button):is(:hover, [aria-expanded="true"]) { background: var(--surface-hover); }
+.settings-agent-switch-caret { color: var(--text-muted); flex: none; }
+.settings-agent-switch-menu { width: max(210px, var(--anchor-width)); max-width: var(--available-width); max-height: var(--available-height); overflow: auto; }
+.settings-agent-switch-menu .conversation-menu-item { min-width: 0; gap: 8px; }
+.settings-agent-switch-menu .conversation-menu-item > .settings-agent-switch-tile { flex: none; }
+.settings-agent-switch-menu .settings-agent-switch-name { font-size: 11.5px; }
+.settings-agent-switch-menu [role="menuitemradio"] > svg { flex: none; color: var(--accent); }
+@media (hover: none), (pointer: coarse) {
+  .settings-agent-switch-menu .conversation-menu-item { min-height: 44px; }
+  .settings-agent-switch-trigger:is(button):not([aria-expanded="true"]):hover { background: var(--surface-subtle); }
 }

@@ -61,7 +61,7 @@ for (const width of [390, 1280]) describe(`1M selection at ${width}px`, () => {
     await userEvent.click(standard);
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     await userEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
-    await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledWith(null, null, false));
+    await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledWith(store.selectedAgent!.sourceId, null, null, false));
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
   it("keeps the inline context choices right-aligned in dark mode and respects reduced motion", async () => {

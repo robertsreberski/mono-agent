@@ -153,4 +153,29 @@ describe("settings provider density", () => {
     if (interaction === "dashboard") expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard search" }));
   });
 
+  it("keeps phone Restart focus and offset while the Providers owner resolves, without a second auth read on entry", async () => {
+    if (!touch) return;
+    await page.viewport(390, 844);
+    await commands.emulateReducedMotion("reduce");
+    let resolve!: (value: unknown) => void;
+    store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, restart: { supported: true } });
+    mocks.providerAuthStatus.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const props = { layout: "stacked" as const, onClose: () => undefined, onNotice: () => undefined };
+    const view = render(<div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" {...props} /></div>);
+    const heading = screen.getByRole("heading", { name: "Restart & status" });
+    await screen.findByRole("button", { name: "Restart Atlas" });
+    const scroller = document.querySelector<HTMLElement>(".settings-content")!;
+    scroller.style.maxHeight = "110px";
+    scroller.scrollTop = 55;
+    const position = scroller.scrollTop;
+    expect(position).toBeGreaterThan(0);
+    fireEvent.wheel(scroller);
+    await act(async () => resolve(denseStatus()));
+    expect(scroller.scrollTop).toBe(position);
+    expect(document.activeElement).toBe(heading);
+    view.rerender(<div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="providers" {...props} /></div>);
+    expect(await screen.findByText("Provider 8")).toBeVisible();
+    expect(mocks.providerAuthStatus).toHaveBeenCalledTimes(1);
+  });
+
 });

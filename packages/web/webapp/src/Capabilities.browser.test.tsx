@@ -22,11 +22,12 @@ const initialStore = { ...storyStore };
 beforeEach(async () => {
   await commands.prepareCapabilityScreenshots();
   await commands.emulateColorScheme("light");
+  await commands.emulateReducedMotion("reduce");
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
   vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
 });
-afterEach(async () => { cleanup(); Object.assign(storyStore, initialStore); vi.restoreAllMocks(); await commands.emulateColorScheme(null); });
+afterEach(async () => { cleanup(); Object.assign(storyStore, initialStore); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 function Preview({ width, older = false, degraded = false, managed = false, credentials = false }: { readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
   const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
@@ -192,7 +193,7 @@ it("refreshes on conflicts and requires another explicit preview instead of retr
   const save = vi.spyOn(api, "saveCapabilityAction").mockRejectedValue(new ApiError("conflict", 409, "capability_action_conflict"));
   render(<Preview width={390} />);
   await userEvent.click(await screen.findByRole("button", { name: "Enable cron controls…" }));
-  await userEvent.click(screen.getByRole("button", { name: "Confirm Save" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Confirm Save" }));
   await screen.findByRole("alert");
   expect(screen.getByRole("alert").textContent).toContain("review a new preview");
   expect(save).toHaveBeenCalledTimes(1); expect(screen.queryByRole("button", { name: "Confirm Save" })).toBeNull();

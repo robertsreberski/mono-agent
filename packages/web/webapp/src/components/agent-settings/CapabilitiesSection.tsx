@@ -93,7 +93,23 @@ const credentialCardsFor: Readonly<Record<string, readonly WebCredentialSaveRequ
   "channel:a2a": ["a2a"], memory: ["embeddings"], tools: ["parallel-search", "parallel-fetch", "ollama-search"],
 };
 
-export function CapabilitiesSection({ agent, restart = null, active = true }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean }) {
+type CredentialEntry = { identity: string; notice: CredentialNotice | null };
+const noSaves: Record<string, CapabilitySavedState> = {};
+const noCredentials: Record<string, CredentialEntry> = {};
+
+/** Retain outcomes by source during the visit; never retain write-only form fields. */
+export function useCapabilitySession() {
+  const [savedBySource, setSavedBySource] = useState<ReadonlyMap<string, Record<string, CapabilitySavedState>>>(() => new Map());
+  const [credentialsBySource, setCredentialsBySource] = useState<ReadonlyMap<string, Record<string, CredentialEntry>>>(() => new Map());
+  return { savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource };
+}
+
+export function CapabilitiesSection({ session, ...props }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session?: ReturnType<typeof useCapabilitySession> }) {
+  const ownSession = useCapabilitySession();
+  return <CapabilityContent {...props} session={session ?? ownSession} />;
+}
+
+function CapabilityContent({ agent, restart = null, active = true, session }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session: ReturnType<typeof useCapabilitySession> }) {
   const identity = JSON.stringify([agent.sourceId, agent.generation]);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
@@ -101,19 +117,20 @@ export function CapabilitiesSection({ agent, restart = null, active = true }: { 
   const snapshot = report?.identity === identity ? report.snapshot : null;
   const [actions, setActions] = useState<{ identity: string; snapshot: WebCapabilityActionsSnapshot } | null>(null);
   const [actionsError, setActionsError] = useState(false);
-  const [saved, setSaved] = useState<Record<string, CapabilitySavedState>>({});
-  const [credentialNotices, setCredentialNotices] = useState<Record<string, { sourceId: string; identity: string; notice: CredentialNotice | null }>>({});
-  const credentialWarning = Object.values(credentialNotices).some((value) => value.sourceId === agent.sourceId && value.notice?.outcome === "unknown") ? <p role="alert">{CREDENTIAL_SAVE_UNCERTAIN}</p> : null;
+  const saved = session.savedBySource.get(agent.sourceId) ?? noSaves;
+  const setSaved = (update: (prior: Record<string, CapabilitySavedState>) => Record<string, CapabilitySavedState>) =>
+    session.setSavedBySource(prior => new Map(prior).set(agent.sourceId, update(prior.get(agent.sourceId) ?? noSaves)));
+  const credentialNotices = session.credentialsBySource.get(agent.sourceId) ?? noCredentials;
+  const credentialWarning = Object.values(credentialNotices).some(value => value.notice?.outcome === "unknown") ? <p role="alert">{CREDENTIAL_SAVE_UNCERTAIN}</p> : null;
   const credentialNotice = (card: string) => {
-    const stored = credentialNotices[JSON.stringify([agent.sourceId, card])];
+    const stored = credentialNotices[card];
     if (stored?.identity === identity) return stored.notice;
     // Preserve ambiguity, not a previous generation’s presence observation.
     return stored?.notice?.outcome === "unknown" ? { outcome: "unknown" as const, ...(stored.notice.inFlight ? { inFlight: true as const } : {}) } : null;
   };
-  const retainCredentialNotice = (card: string, value: CredentialNotice | null) => setCredentialNotices((prior) => ({
-    ...prior, [JSON.stringify([agent.sourceId, card])]: { sourceId: agent.sourceId, identity,
-      notice: value && currentIdentity.current !== identity && !["refused", "too-long"].includes(value.outcome) ? { outcome: "unknown" } : value },
-  }));
+  const retainCredentialNotice = (card: string, value: CredentialNotice | null) => session.setCredentialsBySource(prior =>
+    new Map(prior).set(agent.sourceId, { ...prior.get(agent.sourceId), [card]: { identity,
+      notice: value && currentIdentity.current !== identity && !["refused", "too-long"].includes(value.outcome) ? { outcome: "unknown" } : value } }));
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {

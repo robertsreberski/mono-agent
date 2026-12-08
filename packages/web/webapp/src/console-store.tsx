@@ -341,14 +341,14 @@ interface ConsoleStoreValue {
   readonly conversationVisible: boolean;
   readonly setConversationVisible: (visible: boolean) => void;
   readonly selectAgent: (sourceId: string) => void;
-  readonly setAgentPinned: (sourceId: string, pinned: boolean) => Promise<void>;
+  readonly setAgentPinned: (sourceId: string, pinned: boolean, options?: { readonly localFeedback?: boolean }) => Promise<void>;
   /** Shared web-owned restart flow for the transcript and (later) settings. */
   readonly requestAgentRestart: typeof api.requestAgentRestart;
   readonly restartFromProposal: typeof api.restartFromProposal;
   readonly restartStatus: typeof api.restartStatus;
   readonly latestAgentRestart: typeof api.latestAgentRestart;
-  readonly setAgentRunDefaults: (model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
-  readonly clearAgentRunDefaults: () => Promise<void>;
+  readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
+  readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
   readonly selectThread: (threadId: string) => void;
   readonly selectCronJob: (sourceId: string, jobId: string, threadId: string) => void;
   readonly setNavigationDestination: (destination: ConsoleNavigationDestination) => void;
@@ -5824,7 +5824,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     [beginOperatorSelection, closeProject, loadProjects, publishDetail, setSelectionRequest, threads],
   );
 
-  const setAgentPinned = useCallback(async (sourceId: string, pinned: boolean) => {
+  const setAgentPinned = useCallback(async (sourceId: string, pinned: boolean, options?: { readonly localFeedback?: boolean }) => {
     try {
       const agent = await api.patchAgent(sourceId, pinned);
       setBootstrap((current) => current
@@ -5837,13 +5837,13 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
             ),
           }
         : current);
-      setActionError(null);
+      if (!options?.localFeedback) setActionError(null);
       // No refresh: the PATCH answered with the agent row it just wrote and it
       // is applied above. Re-reading every agent and every conversation to
       // learn one boolean this tab already holds is the whole cost that used to
       // follow a pin.
     } catch (pinError) {
-      setActionError(errorMessage(pinError));
+      if (!options?.localFeedback) setActionError(errorMessage(pinError));
       throw pinError;
     }
   }, []);
@@ -6307,29 +6307,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         });
   }, []);
 
-  const setAgentRunDefaults = useCallback(async (model: string | null, effort: string | null, context1M?: boolean | null) => {
-    if (!selectedAgentId) throw new Error("Select an agent before changing its defaults.");
-    try {
-      const agent = await api.setAgentRunDefaults(selectedAgentId, { model, effort, ...(context1M === undefined ? {} : { context1M }) });
-      applyAgentUpdate(agent);
-      setActionError(null);
-    } catch (settingsError) {
-      setActionError(errorMessage(settingsError));
-      throw settingsError;
-    }
-  }, [applyAgentUpdate, selectedAgentId]);
+  // Feedback belongs to the Settings source/visit, not the Dashboard's global action toast.
+  const setAgentRunDefaults = useCallback(async (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => {
+    const agent = await api.setAgentRunDefaults(sourceId, { model, effort, ...(context1M === undefined ? {} : { context1M }) });
+    applyAgentUpdate(agent);
+  }, [applyAgentUpdate]);
 
-  const clearAgentRunDefaults = useCallback(async () => {
-    if (!selectedAgentId) throw new Error("Select an agent before changing its defaults.");
-    try {
-      const agent = await api.clearAgentRunDefaults(selectedAgentId);
-      applyAgentUpdate(agent);
-      setActionError(null);
-    } catch (settingsError) {
-      setActionError(errorMessage(settingsError));
-      throw settingsError;
-    }
-  }, [applyAgentUpdate, selectedAgentId]);
+  const clearAgentRunDefaults = useCallback(async (sourceId: string) => {
+    const agent = await api.clearAgentRunDefaults(sourceId);
+    applyAgentUpdate(agent);
+  }, [applyAgentUpdate]);
 
   const fetchThreadSummary = useCallback(async (threadId: string): Promise<ThreadSummary> => {
     const known = threads.find((candidate) => candidate.id === threadId) ??

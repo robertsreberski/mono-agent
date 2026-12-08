@@ -77,15 +77,15 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
     for (const type of ["pointerdown", "wheel", "touchstart", "keydown"]) document.addEventListener(type, onInput, true);
     setError(null);
     try {
-      if (model === "" && effort === "" && context1M == null) await store.clearAgentRunDefaults();
-      else if (context1M == null) await store.setAgentRunDefaults(model || null, effort || null);
-      else await store.setAgentRunDefaults(model || null, effort || null, context1M);
+      if (model === "" && effort === "" && context1M == null) await store.clearAgentRunDefaults(sourceId);
+      else if (context1M == null) await store.setAgentRunDefaults(sourceId, model || null, effort || null);
+      else await store.setAgentRunDefaults(sourceId, model || null, effort || null, context1M);
       // Do not remove a newer draft made while this request was in flight.
       clearSettingsDraftIfEqual(sourceId, { model, effort, context1M: storedContext1M ?? null });
-      if (mounted.current && sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId) onNotice(`New conversations will start with ${startModel} · ${startEffort}.`);
+      if (mounted.current && sourceRef.current === sourceId) onNotice(`New conversations will start with ${startModel} · ${startEffort}.`);
       restoreQueued = true;
       window.setTimeout(() => {
-        if (mounted.current && !moved && sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId
+        if (mounted.current && !moved && sourceRef.current === sourceId
           && pickerFieldRef.current?.isConnected && (document.activeElement === button || !button?.isConnected && document.activeElement === document.body)) {
           pickerFieldRef.current.querySelector<HTMLElement>(".model-selector__trigger")?.focus();
         }
@@ -99,7 +99,7 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
     finally { finishSave(); if (!restoreQueued) cleanup(); }
   };
   const saveBar = <div className={`settings-savebar${error ? " is-error" : ""}`}><div className="settings-savebar-text">{error ? `Couldn't save: ${error}` : <><span className="settings-dot" /> Unsaved <b>{startModel} · {startEffort}</b></>}</div>
-      <button type="button" className="settings-button is-ghost" disabled={saving} onClick={(event) => { const button = event.currentTarget; const sourceId = agent.sourceId; discardSettingsDraft(sourceId); setError(null); window.setTimeout(() => { if (sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId && pickerFieldRef.current?.isConnected && (document.activeElement === button || document.activeElement === document.body)) pickerFieldRef.current.querySelector<HTMLElement>(".model-selector__trigger")?.focus(); }, 0); }}>Discard</button>
+      <button type="button" className="settings-button is-ghost" disabled={saving} onClick={(event) => { const button = event.currentTarget; const sourceId = agent.sourceId; discardSettingsDraft(sourceId); setError(null); window.setTimeout(() => { if (sourceRef.current === sourceId && pickerFieldRef.current?.isConnected && (document.activeElement === button || document.activeElement === document.body)) pickerFieldRef.current.querySelector<HTMLElement>(".model-selector__trigger")?.focus(); }, 0); }}>Discard</button>
       <button type="button" ref={saveButtonRef} className="settings-button is-primary" aria-label="Save for new conversations" disabled={saving || agent.status === "offline" && (model !== "" || effort !== "")} onClick={(event) => { event.currentTarget.focus(); void save(); }}>{saving ? "Saving…" : error ? "Retry" : "Save"}</button>
     </div>;
   return <>

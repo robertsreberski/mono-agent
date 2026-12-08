@@ -1435,10 +1435,10 @@ describe("ConsoleStoreProvider integration", () => {
       .toEqual(["provider/config", "medium"]);
   });
 
-  it("applies server-authoritative agent default save and revert responses", async () => {
+  it("writes settings defaults to the explicit source without retargeting the Dashboard", async () => {
     localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
-    vi.mocked(api.setAgentRunDefaults).mockResolvedValue(agent("alpha", {
-      label: "Alpha",
+    vi.mocked(api.setAgentRunDefaults).mockResolvedValue(agent("beta", {
+      label: "Beta",
       runSettings: {
         config: { model: "provider/model" },
         override: { effort: "high" },
@@ -1450,13 +1450,17 @@ describe("ConsoleStoreProvider integration", () => {
         },
       },
     }));
-    vi.mocked(api.clearAgentRunDefaults).mockResolvedValue(agent("alpha", { label: "Alpha" }));
+    vi.mocked(api.clearAgentRunDefaults).mockResolvedValue(agent("beta", { label: "Beta" }));
     const store = await renderStore();
 
-    await act(async () => { await store.current.setAgentRunDefaults(null, "high"); });
-    expect(store.current.selectedAgent?.runSettings.override).toEqual({ effort: "high" });
-    await act(async () => { await store.current.clearAgentRunDefaults(); });
-    expect(store.current.selectedAgent?.runSettings.override).toBeNull();
+    await act(async () => { await store.current.setAgentRunDefaults("beta", null, "high"); });
+    expect(api.setAgentRunDefaults).toHaveBeenCalledWith("beta", { model: null, effort: "high" });
+    expect(store.current.agents.find(item => item.sourceId === "beta")?.runSettings.override).toEqual({ effort: "high" });
+    expect(store.current.selectedAgent?.sourceId).toBe("alpha");
+    await act(async () => { await store.current.clearAgentRunDefaults("beta"); });
+    expect(api.clearAgentRunDefaults).toHaveBeenCalledWith("beta");
+    expect(store.current.agents.find(item => item.sourceId === "beta")?.runSettings.override).toBeNull();
+    expect(store.current.selectedAgent?.sourceId).toBe("alpha");
   });
 
   it("applies the returned pin state and moves the agent into the favorite group", async () => {

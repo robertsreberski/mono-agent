@@ -85,7 +85,7 @@ describe("agent settings screen", () => {
     await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     expect(toggle).toHaveAttribute("aria-busy", "true");
-    expect(store.setAgentPinned).toHaveBeenCalledWith("fictional", true);
+    expect(store.setAgentPinned).toHaveBeenCalledWith("fictional", true, { localFeedback: true });
     await act(async () => settle());
     expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
@@ -269,5 +269,5 @@ it("self-heals a hidden context draft and never revives it while changing effort
   expect(getSettingsDraft("fictional")?.context1M).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
-  await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledExactlyOnceWith("provider/other", "medium"));
+  await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledExactlyOnceWith("fictional", "provider/other", "medium"));
 });
