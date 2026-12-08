@@ -151,7 +151,8 @@ export function parseProviderUsageSnapshot(value: unknown): ProviderUsageSnapsho
       assert(Object.hasOwn(labels, w.kind));
       const kind = w.kind as ProviderUsageWindow["kind"];
       assert((["credits", "chat", "completions"].includes(kind)) === (providerId === "github-copilot"));
-      assert(w.label === labels[kind] && (kind !== "model" || providerId === "anthropic") && (kind !== "monthly" || providerId === "opencode-go"));
+      assert(w.label === labels[kind] && (kind !== "model" || providerId === "anthropic")
+        && (kind !== "monthly" || providerId === "opencode-go" || providerId === "openai-codex"));
       assert(typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100);
       assert(typeof w.periodMs === "number" && Number.isFinite(w.periodMs) && w.periodMs > 0);
       assert(w.resetsAt === undefined || date(w.resetsAt));

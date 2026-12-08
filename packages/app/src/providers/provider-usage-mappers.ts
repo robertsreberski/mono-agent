@@ -2,7 +2,7 @@ import type { ProviderUsageId, ProviderUsageWindow } from "@mono-agent/contracts
 
 const HOUR = 3_600_000;
 const MONTH = 30 * 24 * HOUR;
-const periods = { session: 5 * HOUR, weekly: 7 * 24 * HOUR, monthly: 30 * 24 * HOUR, model: 7 * 24 * HOUR, credits: MONTH, chat: MONTH, completions: MONTH };
+const periods = { session: 5 * HOUR, weekly: 7 * 24 * HOUR, monthly: MONTH, model: 7 * 24 * HOUR, credits: MONTH, chat: MONTH, completions: MONTH };
 const labels = { session: "Session", weekly: "Weekly", monthly: "Monthly", model: "Fable", credits: "Credits", chat: "Chat", completions: "Completions" } as const;
 export function usageRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -20,6 +20,20 @@ function window(kind: ProviderUsageWindow["kind"], percent: unknown, reset: unkn
   const resetsAt = iso(reset);
   return { kind, label: labels[kind], usedPercent: Math.min(100, Math.max(0, number)), periodMs: periods[kind], ...(resetsAt === undefined ? {} : { resetsAt }) };
 }
+function codexReset(w: Record<string, unknown>, now: number): number | undefined {
+  const reset = numeric(w.reset_at);
+  const relative = numeric(w.reset_after_seconds);
+  return reset !== undefined ? reset * 1000 : relative !== undefined ? now + relative * 1000 : undefined;
+}
+function codexSpendAmount(value: unknown): number | undefined {
+  return numeric(typeof value === "string" && value.trim() !== "" ? Number(value) : value);
+}
+function codexSpendPercentage(limit: Record<string, unknown>): number | undefined {
+  if (limit.used_percent !== undefined) return numeric(limit.used_percent);
+  const used = codexSpendAmount(limit.used);
+  const total = codexSpendAmount(limit.limit);
+  return used !== undefined && total !== undefined && total > 0 ? used / total * 100 : undefined;
+}
 export function mapProviderUsage(provider: ProviderUsageId, body: unknown, headers: Headers, now: number): { windows: ProviderUsageWindow[]; plan?: string } {
   const data = usageRecord(body);
   const windows: ProviderUsageWindow[] = [];
@@ -36,14 +50,17 @@ export function mapProviderUsage(provider: ProviderUsageId, body: unknown, heade
       const kind = w.limit_window_seconds === 18000 ? "session" : w.limit_window_seconds === 604800 ? "weekly" : fallback;
       const header = headers.get(`x-codex-${slot}-used-percent`);
       const percent = numeric(w.used_percent) ?? (header !== null && header.trim() !== "" ? numeric(Number(header)) : undefined);
-      const reset = numeric(w.reset_at);
-      const relative = numeric(w.reset_after_seconds);
-      add(window(kind, percent, reset !== undefined ? reset * 1000 : relative !== undefined ? now + relative * 1000 : undefined));
+      add(window(kind, percent, codexReset(w, now)));
     }
-    if (typeof data.plan_type === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(data.plan_type)) {
+    const spendLimit = usageRecord(usageRecord(data.spend_control).individual_limit);
+    add(window("monthly", codexSpendPercentage(spendLimit), codexReset(spendLimit, now)));
+    const rawPlan = data.plan_type;
+    if (typeof rawPlan === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(rawPlan)) {
       const aliases: Record<string, string> = { prolite: "Pro 5x", pro: "Pro 20x", self_serve_business_prolite: "Business Premium" };
-      plan = aliases[data.plan_type] ?? data.plan_type.replace(/[_-]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+      plan = /^(?:ent\d+|enterprise)$/i.test(rawPlan) ? "Enterprise"
+        : (Object.hasOwn(aliases, rawPlan) ? aliases[rawPlan] : undefined) ?? rawPlan.replace(/[_-]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
     }
+    if (windows.length === 0 && data.rate_limit === null && plan !== undefined) return { windows, plan };
   } else if (provider === "anthropic") {
     for (const [key, kind] of [["five_hour", "session"], ["seven_day", "weekly"]] as const) {
       const w = usageRecord(data[key]);
