@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   editToolImpl,
@@ -59,8 +59,17 @@ async function fakeProofSrtExecutable(suffix: string): Promise<{ root: string; p
 }
 
 afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  try { await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); }
+  finally { vi.unstubAllEnvs(); }
 });
+
+function useShortSrtSocketPath() {
+  // SRT appends its PID and a counter to TMPDIR for the mux socket. A deep
+  // absolute worktree TMPDIR can exceed macOS's 104-byte sun_path before SRT
+  // exercises any policy. In these proofs each SRT child has a dedicated
+  // fixture cwd, so a relative TMPDIR gives it a short, isolated socket name.
+  if (Buffer.byteLength(join(tmpdir(), "srt-mux-2147483647-zzzzz.sock")) >= 104) vi.stubEnv("TMPDIR", ".");
+}
 
 describe("sandbox policy", () => {
   it("reports an external availability proof unavailable when cancelled", async () => {
@@ -506,6 +515,7 @@ describe("srt integration contract", () => {
     "keeps protected process-job state unreadable and immutable through real SRT while siblings work",
     { timeout: 240_000 },
     async () => {
+      useShortSrtSocketPath();
       const execFileAsync = promisify(execFile);
       const base = await realpath(await tempDir());
       const workspace = join(base, "workspace");
@@ -760,6 +770,7 @@ describe("srt integration contract", () => {
     "enforces filesystem scopes while leaving the network open under all-network mode",
     { timeout: 240_000 },
     async () => {
+      useShortSrtSocketPath();
       const execFileAsync = promisify(execFile);
       const base = await realpath(await tempDir());
       const workspace = join(base, "workspace");
