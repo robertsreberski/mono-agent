@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep cold-turn continuity evidence, retained summaries, and startup accounting
+  recovery available through brief tool-history database locks. Persistent locks
+  still fall back after a bounded wait.
+
 - Fix managed SRT sandbox startup on macOS when the host `TMPDIR` is too
   long for a Unix socket, without changing the sandboxed command’s temp
   directory or permissions.

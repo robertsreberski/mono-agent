@@ -1,3 +1,4 @@
+import { retryToolHistoryRead } from "./busy-wait.js";
 import { CONTINUITY_GENERATION_MAX_BYTES, CONTINUITY_GENERATION_MAX_RECORDS } from "./continuity-contracts.js";
 import { continuityQuotation } from "./continuity-input.js";
 import type { ToolHistoryReader } from "./reader.js";
@@ -83,7 +84,8 @@ export function createContinuityParticipant(options: {
               ...(context.current.epoch === undefined ? {} : { epoch: context.current.epoch }),
               ...(context.current.revision === undefined ? {} : { revision: context.current.revision }) },
             summary: { model: evidence.model, operationId: evidence.operationId, trigger: evidence.trigger, coverage: { sourceDigest: evidence.sourceDigest } } }] });
-        const known = options.reader.getContinuity({ logicalConversationId, currentConversationId: context.conversationId, currentRunId: context.runId, recordId });
+        const known = await retryToolHistoryRead(() => options.reader.getContinuity({ logicalConversationId, currentConversationId: context.conversationId, currentRunId: context.runId, recordId }));
+        await assertOwned();
         if (known.status === "available") {
           if (known.record?.sha256 !== retained.sha256 || known.record.summary?.coverage.sourceDigest !== evidence.sourceDigest
             || known.record.summary.model !== evidence.model || known.record.summary.trigger !== evidence.trigger) {

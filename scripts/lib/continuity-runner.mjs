@@ -821,7 +821,7 @@ export async function prepareLedgerCheckpoint({ modules, work, authPath, plan, m
       configPatch: { runtime: { compaction: { enabled: false }, session: { continuity: { enabled: true, packEnabled: true, upkeep: { enabled: true, requireRequestCap: plan.upkeep.requireRequestCap, extractionModel: plan.upkeep.model } } } } } });
     const response = await opened.harness.run({ conversationId, userMessage: "Prepare continuity for the next request.", captureSpeakerKind: "human-turn", metadata: { source: "web", web: { model: binding.reference } }, abortSignal: AbortSignal.timeout(plan.limits.perLiveTurnTimeoutMs), onEvent: watch.onEvent });
     failure = response.failure?.kind ?? null;
-    generation = new modules.conversation.ToolHistoryReader(join(work, "history")).ledger({ logicalConversationId: conversationId, currentConversationId: conversationId, currentRunId: "benchmark" });
+    generation = await modules.conversation.retryToolHistoryRead(() => history.ledger(scope));
   } catch { failure = "upkeep_preparation_failed"; }
   finally {
     try { await opened?.close(); } catch { failure ??= "upkeep_close_failed"; }

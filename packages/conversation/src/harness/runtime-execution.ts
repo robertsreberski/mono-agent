@@ -1,3 +1,4 @@
+import { retryToolHistoryRead } from "../tool-history/busy-wait.js";
 import { renderToolHistoryProjection, type PreparedToolHistoryProjection } from "../tool-history/projection.js";
 import { stageContinuityInput, continuityOwnerTextCandidate, clearContinuityInput } from "../tool-history/continuity-input.js";
 import { memoryUserText } from "./memory-persistence.js";
@@ -543,12 +544,14 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
       const retainedScope = { logicalConversationId: options.toolHistory?.logicalConversationId(request.conversationId) ?? request.conversationId,
         currentConversationId: request.conversationId, currentRunId: runId,
         ...(request.continuation?.historyBoundary === undefined ? {} : { historyBoundary: request.continuation.historyBoundary }) };
+      const readRetained = <T>(owner: NonNullable<HarnessRuntimeRouting["withContinuityOwner"]>, read: () => T) =>
+        owner(() => retryToolHistoryRead(read, { signal: request.abortSignal }));
       const retainedAccess = (epoch: string | undefined, handleId: string | undefined, owner: HarnessRuntimeRouting["withContinuityOwner"]): RuntimeRunOptions["retainedSummaryAccess"] =>
         epoch && handleId && owner && options.toolHistory?.continuityEnabled === true && !sessionIsolated ? {
           destination: { logicalConversationId: retainedScope.logicalConversationId, conversationId: request.conversationId, epoch, handleId },
-          eligibleForReseed: async () => await owner(async () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope)?.binding),
+          eligibleForReseed: () => readRetained(owner, () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope)?.binding),
           assertCurrent: async () => { await owner(async () => { request.abortSignal.throwIfAborted(); }); },
-          resolve: async binding => await owner(async () => options.toolHistory!.reader.resolveRetainedSummary(retainedScope, binding)),
+          resolve: binding => readRetained(owner, () => options.toolHistory!.reader.resolveRetainedSummary(retainedScope, binding)),
         } : undefined;
       const primaryRetainedAccess = retainedAccess(routing.providerSessionEpoch, resumeSessionId ?? providerAttributionSessionId,
         routing.withContinuityOwner ?? reconciliation?.withContinuityOwner);
@@ -576,7 +579,7 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
           let proof: ReturnType<NonNullable<typeof options.toolHistory>["reader"]["eligibleRetainedSummary"]>;
           if (budget.primaryAttempt && primaryRetainedAccess && rendered.summarySelection) {
             try {
-              proof = await (routing.withContinuityOwner ?? reconciliation!.withContinuityOwner)!(async () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope));
+              proof = await readRetained((routing.withContinuityOwner ?? reconciliation!.withContinuityOwner)!, () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope));
             } catch {
               // Admission is optional; its lookup must not discard the rendered pack.
               try { emitRuntimeEvent({ type: "runtime_warning", warning_kind: "retained_summary_admission_skipped",
