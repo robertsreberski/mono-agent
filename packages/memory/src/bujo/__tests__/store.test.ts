@@ -1015,39 +1015,57 @@ describe("BujoMemoryStore strict tiers and background Journal indexing", () => {
 
   it("returns before embeddings, coalesces 65 writes into 32-sized batches, and drains observably", async () => {
     const root = tmpRoot();
+    const now = new Date("2026-02-01T10:00:00.000Z");
     const calls: number[] = [];
-    const releases: Array<() => void> = [];
+    let embeddingStarted!: () => void;
+    const firstEmbedding = new Promise<void>((resolve) => { embeddingStarted = resolve; });
+    let releaseEmbeddings!: () => void;
+    const embeddingsReleased = new Promise<void>((resolve) => { releaseEmbeddings = resolve; });
     const embeddings: EmbeddingProvider = {
       id: "deferred:64",
       async embed(texts) {
         calls.push(texts.length);
-        await new Promise<void>((resolve) => releases.push(resolve));
+        embeddingStarted();
+        await embeddingsReleased;
         return texts.map(() => Array.from({ length: 64 }, (_, index) => index === 0 ? 1 : 0));
       },
     };
-    const store = createBujoMemoryStore({ root, tier: "journal", embeddings, dim: 64 });
-    const writes = await Promise.all(Array.from({ length: 65 }, (_, index) =>
-      projectSummary(store, `c-${index}`, `Journal fact ${index} is durable.`)));
-    expect(writes.every((write) => write.bytesWritten > 0)).toBe(true);
-    expect(calls).toEqual([]);
-    expect(parseDailyFile(readFileSync(dailyFilePath(root, new Date()), "utf8")).bullets).toHaveLength(65);
+    const store = createBujoMemoryStore({ root, tier: "journal", embeddings, dim: 64, clock: () => now });
+    let flushing: Promise<void> | undefined;
+    try {
+      const writes = await Promise.all(Array.from({ length: 65 }, (_, index) => store.persistCompletedTurn({
+        runId: `journal-turn-${index}`,
+        conversationId: `c-${index}`,
+        summary: `Journal fact ${index} is durable.`,
+      })));
+      expect(writes.every((write) => write.bytesWritten > 0)).toBe(true);
+      // All 65 writes share one intake queue. Observe its projection once, not
+      // with one polling loop (and one snapshot read) per admitted summary.
+      await vi.waitFor(() => expect(store.queueSnapshot().intake).toMatchObject({ pending: 0, dead: 0 }), { timeout: 20_000 });
+      expect(calls).toEqual([]);
+      expect(parseDailyFile(readFileSync(dailyFilePath(root, now), "utf8")).bullets).toHaveLength(65);
 
-    const flushing = store.flush();
-    for (let expected = 1; expected <= 3; expected += 1) {
-      await waitUntil(() => releases.length >= expected);
-      releases[expected - 1]!();
+      flushing = store.flush();
+      // Synchronize with the provider invocation, rather than spending a fixed
+      // number of event-loop turns polling for each batch under filesystem load.
+      await Promise.race([firstEmbedding, flushing.then(() => {
+        throw new Error("Journal flush completed before calling the embedding provider");
+      })]);
+      releaseEmbeddings();
+      await flushing;
+      expect(calls).toEqual([32, 32, 1]);
+      expect(store.queueSnapshot().index).toMatchObject({
+        queued: 0,
+        inFlight: 0,
+        completed: 65,
+        remainingBacklog: 0,
+        highWaterItems: 65,
+        coalesced: 0,
+      });
+    } finally {
+      releaseEmbeddings();
+      try { await flushing; } finally { await store.close(); }
     }
-    await flushing;
-    expect(calls).toEqual([32, 32, 1]);
-    expect(store.queueSnapshot().index).toMatchObject({
-      queued: 0,
-      inFlight: 0,
-      completed: 65,
-      remainingBacklog: 0,
-      highWaterItems: 65,
-      coalesced: 0,
-    });
-    await store.close();
   });
 
   it("keeps the final Journal queue snapshot readable after close", async () => {
