@@ -693,7 +693,8 @@ it("bounds reconstruction per span across five successive retention invalidation
 });
 
 it.each(["request", "stream_abort"] as const)("settles an empty %s delta as analyzed without publishing or losing its prior", async mode => {
-  const f = await fixture(); await f.capture(); await f.prepare(); const prior = f.reader.ledger(scope)!.generation;
+  const f = await fixture(); await f.capture(); await f.prepare(); await f.settleAccounting();
+  const prior = f.reader.ledger(scope)!.generation;
   await f.capture(1, "Unrelated neutral archive text.", "fictional", true);
   const publish = vi.spyOn(f.ports, "publishLedger"), complete = f.complete.getMockImplementation()!;
   f.complete.mockImplementationOnce(async (...args) => {
@@ -704,7 +705,11 @@ it.each(["request", "stream_abort"] as const)("settles an empty %s delta as anal
   expect(result.events).toContainEqual(expect.objectContaining({ status: "valid", reason: "analyzed", inputTokens: 25, outputTokens: 5, costUsd: 0.002 }));
   // Valid "nothing new" analysis is not a degraded ledger: no warning is emitted.
   expect(result.events).not.toContainEqual(expect.objectContaining({ type: "runtime_warning" }));
-  expect(publish).not.toHaveBeenCalled(); expect(f.reader.ledger(scope)!.generation).toEqual(prior);
+  expect(publish).not.toHaveBeenCalled();
+  // The result RPC can finish before its accounting export commits. This test
+  // checks empty-delta semantics, not how the sync renderer handles a locked store.
+  await f.settleAccounting();
+  expect(f.reader.ledger(scope)!.generation).toEqual(prior);
   expect(result.pack()).toContain(prior.entries[0]!.value);
   const row = f.db(db => db.prepare("SELECT state,outcome,operation_id FROM continuity_upkeep_operations ORDER BY rowid DESC LIMIT 1").get()) as any;
   expect(row.state).toBe("terminal"); expect(JSON.parse(row.outcome)).toMatchObject({ inputTokens: 25, outputTokens: 5, costUsd: 0.002 });

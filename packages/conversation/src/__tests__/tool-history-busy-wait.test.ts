@@ -75,13 +75,26 @@ describe("tool-history wall-clock busy wait", () => {
     expect(clock.sleeps).toEqual([1, 2, 5]);
   });
 
-  it("rethrows non-busy failures immediately", () => {
+  it("does not retry a permanent SQLite error with lock-like text", () => {
     const clock = stretchedClock(1);
-    const failure = Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10 });
+    const failure = Object.assign(new Error("malformed index: busy_idx"), { code: "ERR_SQLITE_ERROR", errcode: 11 });
+    let attempts = 0;
     expect(() => runWithinToolHistoryBusyDeadline(() => {
+      attempts += 1;
       throw failure;
     }, 200, clock)).toThrow(failure);
+    expect(attempts).toBe(1);
     expect(clock.sleeps).toEqual([]);
+  });
+
+  it.each([5, 6, 261, 262, 517])("recognizes SQLite result code %i independently of the message", errcode => {
+    expect(isToolHistorySqliteBusy(Object.assign(new Error("statement failed"), { code: "ERR_SQLITE_ERROR", errcode }))).toBe(true);
+  });
+
+  it("requires a numeric result code on a node:sqlite error", () => {
+    for (const fields of [{}, { code: "ERR_SQLITE_ERROR" }, { code: "ERR_SQLITE_ERROR", errcode: "5" }, { code: "ERR_SQLITE_ERROR", errcode: 5.5 }, { code: "EIO", errcode: 5 }]) {
+      expect(isToolHistorySqliteBusy(Object.assign(new Error("database is locked"), fields))).toBe(false);
+    }
   });
 
   it("classifies a real node:sqlite write-lock conflict as busy and waits on the real clock", async () => {
