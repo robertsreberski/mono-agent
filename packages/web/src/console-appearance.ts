@@ -115,7 +115,7 @@ export function selectStartupAppearance(
 
 export const CONSOLE_APPEARANCE_KEY = "console_appearance_v1";
 
-export function readAppearanceSetting(database: DatabaseSync): StoredWebConsoleAppearance | undefined {
+export function readAppearanceSetting(database: DatabaseSync, onInvalid?: () => void): StoredWebConsoleAppearance | undefined {
   // Older console databases (before the settings table) have no appearance.
   if (database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'settings' AND type = 'table'").get() === undefined) return undefined;
   const row = database.prepare("SELECT value FROM settings WHERE key = ?").get(CONSOLE_APPEARANCE_KEY);
@@ -125,7 +125,10 @@ export function readAppearanceSetting(database: DatabaseSync): StoredWebConsoleA
     if (requestId !== null && (typeof requestId !== "string" || requestId.length !== 36)) throw new TypeError();
     return { appearance: parseConsoleAppearance(appearance), requestId };
   } catch {
-    throw new WebConsoleError("invalid_stored_appearance", "Saved console appearance is invalid.", 500);
+    // A downgraded or damaged settings row is never allowed to prevent the
+    // console from serving its UI. Startup will write a fresh, canonical row.
+    onInvalid?.();
+    return undefined;
   }
 }
 

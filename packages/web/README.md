@@ -574,10 +574,11 @@ reinstall the PWA to refresh an icon already on your home screen.
 
 Appearance lives in the existing owner-private web SQLite settings and is
 shared by every browser connected to that console. Its first upgraded managed
-launch seeds from existing service options. On Linux, use
-`mono-agent web restart` to refresh a pre-upgrade user unit. Explicit `--theme`
-and `--name` on `start`, `restart`, or `run` override only those choices; omitted flags
-preserve settings. Use `--name -` to restore the hostname. `web status` reports
+launch seeds from existing service options, including old Linux units without
+any republish step. Explicit `--theme` and `--name` on `start`, `restart`, or `run`
+override only those choices; omitted flags preserve settings. An explicit
+change remains applied if the worker saves it before a restart is rolled back.
+Use `--name -` to restore the hostname. `web status` reports
 the saved theme and name. The existing `web reset --all --yes` clears saved
 appearance with the other web settings; the next launch uses its configured
 CLI defaults or legacy service options for its initial appearance.

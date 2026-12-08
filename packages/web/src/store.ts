@@ -1148,8 +1148,8 @@ export class WebStore {
     }
   }
 
-  consoleAppearance(): StoredWebConsoleAppearance | undefined {
-    return readAppearanceSetting(this.database);
+  consoleAppearance(onInvalid: () => void): StoredWebConsoleAppearance | undefined {
+    return readAppearanceSetting(this.database, onInvalid);
   }
 
   writeConsoleAppearance(stored: StoredWebConsoleAppearance): void {

@@ -16,6 +16,7 @@
   without adding them to the runtime fallback chain.
 - Let operators change the web console’s name, theme, and home-screen icon
   from Settings without restarting the service. Add an optional icon monogram.
+  Existing managed services, including Linux units, need no reconfiguration.
 - Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs

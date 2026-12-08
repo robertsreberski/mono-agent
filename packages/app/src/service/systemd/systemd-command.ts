@@ -285,9 +285,12 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
     if (allowed !== undefined) environment.MONO_AGENT_WEB_ALLOWED_HOSTS = allowed;
     await withSystemdLock(identity, deps, async () => {
       const service = await inspectSystemd(identity, deps);
+      if (action === "start" && service.activeState === "active" && (options.theme !== undefined || options.name !== undefined)) {
+        throw new Error("mono-agent web is already managed by systemd; use `mono-agent web restart` with your appearance flags, or use Settings → Console appearance.");
+      }
       const ownedServiceMayAnswer = installedDefinition !== undefined && service.pid > 0 && installedDefinition.port === port;
       if (!ownedServiceMayAnswer && await ready()) throw new Error("A web console already answers at this address. Stop its existing supervisor before installing this service.");
-      if (action === "start" && service.activeState === "active" && options.theme === undefined && options.name === undefined) {
+      if (action === "start" && service.activeState === "active") {
         // Keep an idempotent start byte-for-byte identical, including on legacy units.
         const existingIntent = installed?.argv.find((arg) => arg.startsWith(`${WEB_APPEARANCE_STARTUP_ENV}=`));
         if (existingIntent !== undefined) environment[WEB_APPEARANCE_STARTUP_ENV] = existingIntent.slice(WEB_APPEARANCE_STARTUP_ENV.length + 1);

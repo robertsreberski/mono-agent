@@ -195,6 +195,14 @@ describe("Linux web command composition", () => {
     expect(deps.stdout.write).toHaveBeenCalledWith(expect.stringContaining("Name: — (machine hostname)"));
   });
 
+  it.each([{ theme: "plum" }, { name: "Garden" }])("rejects appearance flags on active start: %j", async (flags) => {
+    const deps = output();
+    expect(await runSystemdWebCommand({ positionals: ["start"], env: {}, ...flags }, deps)).toBe(1);
+    expect(deps.stderr.write).toHaveBeenCalledWith(expect.stringContaining("use `mono-agent web restart` with your appearance flags, or use Settings → Console appearance"));
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.health).not.toHaveBeenCalled();
+  });
+
   it("preserves installed endpoint, theme, and allowed hosts on restart", async () => {
     mocks.read.mockResolvedValue({
       argv: [

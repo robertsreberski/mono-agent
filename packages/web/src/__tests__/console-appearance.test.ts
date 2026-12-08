@@ -1,11 +1,12 @@
 import { readFile, rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { get as httpGet } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { inspectWebConsoleAppearance } from "../console-appearance.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONSOLE_APPEARANCE_KEY, inspectWebConsoleAppearance } from "../console-appearance.js";
 import { CONSOLE_GLYPHS, loadConsoleIconGlyphs } from "../console-icon-glyphs.js";
 import { ICON_TYPES } from "../console-icons.js";
 import { startWebServer, type StartWebServerOptions, type WebServerHandle } from "../server.js";
@@ -95,6 +96,35 @@ describe("console appearance", () => {
     expect(await inspectWebConsoleAppearance({ stateDir })).toBeUndefined();
   });
 
+  it("warns and repairs malformed or future appearance settings without refusing startup", async () => {
+    const original = await start({ theme: "plum", name: "Garden" });
+    const { stateDir } = original;
+    await original.stop();
+    const corrupt = (raw: string) => {
+      const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+      try { db.prepare("UPDATE settings SET value = ? WHERE key = ?").run(raw, CONSOLE_APPEARANCE_KEY); }
+      finally { db.close(); }
+    };
+    corrupt("not-json");
+    expect(await inspectWebConsoleAppearance({ stateDir })).toBeUndefined();
+    const warn = vi.fn();
+    const seeded = await start({ stateDir, theme: "plum", name: "Garden", appearanceStartupMode: "seed", logger: { warn } });
+    expect(await getAppearance(seeded)).toMatchObject({ theme: "plum", displayName: "Garden" });
+    expect(warn.mock.calls[0]?.[0]).toContain("Saved console appearance is invalid");
+    await seeded.stop();
+
+    corrupt(JSON.stringify({ appearance: { theme: "future-theme", name: "Garden", future: true }, requestId: null }));
+    // This is the predecessor that web restart reads when publishing its
+    // explicit request. An unknown theme is not a storage access failure.
+    const prior = await inspectWebConsoleAppearance({ stateDir });
+    expect(prior).toBeUndefined();
+    const repaired = await start({ stateDir, theme: "terracotta", name: "Garden", logger: { warn }, appearanceStartupMode: {
+      requestId: randomUUID(), previousRequestId: null, replaceTheme: true, replaceName: false,
+    } });
+    expect(await getAppearance(repaired)).toMatchObject({ theme: "terracotta", displayName: "Garden" });
+    expect(await inspectWebConsoleAppearance({ stateDir })).toMatchObject({ appearance: { theme: "terracotta", name: "Garden" } });
+  });
+
   it("rejects malformed, cross-origin and missing-origin changes without writing", async () => {
     const handle = await start({ name: "Garden" });
     for (const body of [null, [], {}, { theme: "mint" }, { theme: "plum", name: " " },
@@ -104,7 +134,11 @@ describe("console appearance", () => {
       expect((await save(handle, body)).status).toBe(400);
     }
     expect((await save(handle, { theme: "plum" }, "https://fictional.example")).status).toBe(403);
-    expect((await save(handle, { theme: "plum" }, null)).status).toBe(403);
+    const missingOrigin = await save(handle, { theme: "plum" }, null);
+    expect(missingOrigin.status).toBe(403);
+    expect(await missingOrigin.json()).toMatchObject({ error: {
+      code: "origin_required", message: "This request requires an exact console origin.",
+    } });
     const untrustedHost = new Promise<number | undefined>((resolve, reject) => {
       httpGet(appearanceUrl(handle), { headers: { host: "fictional.example" } }, (response) => {
         response.resume();

@@ -1,4 +1,4 @@
-import { managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
+import { inLinuxWebServiceCgroup, inspectConsoleAppearance, managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
@@ -108,9 +108,13 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   let hostUpdate: ConsoleHostUpdate | undefined;
   try {
     const startServer = deps.startServer ?? defaultStartWebServer;
-    const appearanceStartupMode = parseAppearanceStartup(options.env[WEB_APPEARANCE_STARTUP_ENV], options.env[MANAGED_WEB_WORKER_ENV] === "1");
+    const platform = deps.platform ?? process.platform;
+    const intent = options.env[WEB_APPEARANCE_STARTUP_ENV];
+    const managed = options.env[MANAGED_WEB_WORKER_ENV] === "1"
+      || (intent === undefined && platform === "linux" && await inLinuxWebServiceCgroup(deps.readLinuxSelfCgroup));
+    const appearanceStartupMode = parseAppearanceStartup(intent, managed);
     const appearanceSeed = appearanceStartupMode === undefined && (theme === undefined || consoleName === undefined)
-      ? await readForegroundAppearanceSeed(paths, deps)
+      ? await readForegroundAppearanceSeed(paths, deps).catch(() => undefined)
       : undefined;
     const build = await processBuildIdentity();
     // Only the managed macOS console reports host updates; foreground and
@@ -259,13 +263,13 @@ export async function startWebBackground(
       }
       if (options.theme !== undefined) {
         stderr.write(ui.errorLine(
-          `mono-agent web is already managed by launchd; use \`mono-agent web restart --theme ${options.theme}\` to change its theme.`,
+          `mono-agent web is already managed by launchd; use \`mono-agent web restart --theme ${options.theme}\` to change its theme, or use Settings → Console appearance.`,
         ));
         return 1;
       }
       if (options.name !== undefined) {
         stderr.write(ui.errorLine(
-          `mono-agent web is already managed by launchd; use \`mono-agent web restart --name ${shellQuote(options.name)}\` to change its name.`,
+          `mono-agent web is already managed by launchd; use \`mono-agent web restart --name ${shellQuote(options.name)}\` to change its name, or use Settings → Console appearance.`,
         ));
         return 1;
       }
@@ -872,6 +876,9 @@ async function defaultPrepareWebState(options: PrepareWebStateOptions): Promise<
 // service was stopped. Its omitted flags still let the old definition seed.
 async function readForegroundAppearanceSeed(paths: ManagedWebPaths, deps: RunWebCommandDeps) {
   const platform = deps.platform ?? process.platform;
+  if (platform !== "linux" && platform !== "darwin") return undefined;
+  // Legacy definitions are migration input only, not a prerequisite for run.
+  if (await inspectConsoleAppearance(paths.stateDir) !== undefined) return undefined;
   if (platform === "linux") {
     const { readSystemdDefinition, SYSTEMD_WEB_IDENTITY } = await import("../systemd/systemd.js");
     const definition = await readSystemdDefinition(SYSTEMD_WEB_IDENTITY, {

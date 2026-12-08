@@ -72,6 +72,8 @@ export interface ManagedRuntimeResult {
 
 export interface RunWebCommandDeps {
   readonly platform?: NodeJS.Platform;
+  /** Test seam for the Linux worker’s own legacy systemd cgroup. */
+  readonly readLinuxSelfCgroup?: () => Promise<string>;
   readonly getuid?: () => number;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;

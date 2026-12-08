@@ -1569,7 +1569,11 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   };
 
   try {
-    const previous = service.store.consoleAppearance();
+    const previous = service.store.consoleAppearance(() => {
+      const message = "Saved console appearance is invalid; restoring startup defaults.";
+      if (logger?.warn !== undefined) logger.warn(message);
+      else process.emitWarning(message, { code: "MONO_WEB_APPEARANCE_REPAIR" });
+    });
     stored = selectStartupAppearance(previous, theme, name, options.appearanceStartupMode, options.appearanceSeed);
     iconVersion = consoleIconVersion(stored.appearance);
     const address = await listen(server, port, host, {
@@ -2205,12 +2209,12 @@ function exactRequestOrigin(req: Request): string {
   }
   const rawOrigin = req.headers.origin ?? claimedOrigin;
   if (rawOrigin === undefined) {
-    throw new WebConsoleError("origin_required", "Push subscription changes require an exact same-origin request.", 403);
+    throw new WebConsoleError("origin_required", "This request requires an exact console origin.", 403);
   }
   const origin = validateExactOrigin(req, rawOrigin);
   if (req.headers.origin !== undefined && claimedOrigin !== undefined
     && validateExactOrigin(req, claimedOrigin) !== origin) {
-    throw new WebConsoleError("origin_mismatch", "Push subscription changes must come from this exact console origin.", 403);
+    throw new WebConsoleError("origin_mismatch", "The request must come from this exact console origin.", 403);
   }
   return origin;
 }
@@ -2225,7 +2229,7 @@ function validateExactOrigin(req: Request, rawOrigin: string): string {
   const host = normalizedAuthority(req.headers.host);
   if ((origin.protocol !== "http:" && origin.protocol !== "https:") || origin.host.toLowerCase() !== host.authority
     || origin.username !== "" || origin.password !== "" || origin.pathname !== "/" || origin.search !== "" || origin.hash !== "") {
-    throw new WebConsoleError("origin_mismatch", "Push subscription changes must come from this exact console origin.", 403);
+    throw new WebConsoleError("origin_mismatch", "The request must come from this exact console origin.", 403);
   }
   return origin.origin;
 }
