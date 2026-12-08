@@ -558,13 +558,31 @@ when its staged service worker is applied.
 
 Bare `mono-agent web` reports status and usable URLs; it does not implicitly
 start or mutate the service. Use `mono-agent web run` for a foreground process
-or `--loopback` to bind only `127.0.0.1`. The curated `--theme` values are
-`evergreen` (default), `ocean`, `plum`, and `terracotta`. `--name <label>` sets
-the console label used for the installed PWA name/short name, browser title, and
-the Dashboard's eyebrow, defaulting to the machine hostname. Managed starts persist both
-selections, restarts retain them unless explicitly replaced, `--name -` clears
-the stored label back to the hostname default, and `web status` reports the
-effective values.
+or `--loopback` to bind only `127.0.0.1`.
+
+### Console appearance
+
+Open **Settings → Console appearance** to change the console name, theme, or
+home-screen icon. Blank names use the machine hostname. The four themes are
+`evergreen` (default), `ocean`, `plum`, and `terracotta`. Each tints the Woven
+Thread icon. Add up to two ASCII letters or digits for an optional uppercase
+monogram. Small browser favicons omit the monogram to keep the weave legible.
+Open tabs pick up the saved title and theme without a restart; remove and
+reinstall the PWA to refresh an icon already on your home screen.
+
+Appearance lives in the existing owner-private web SQLite settings and is
+shared by every browser connected to that console. Its first upgraded managed
+launch seeds from existing service options. On Linux, use
+`mono-agent web restart` to refresh a pre-upgrade user unit. Explicit `--theme`
+and `--name` on `start`, `restart`, or `run` override only those choices; omitted flags
+preserve settings. Use `--name -` to restore the hostname. `web status` reports
+the saved theme and name. The existing `web reset --all --yes` clears saved
+appearance with the other web settings; the next launch uses its configured
+CLI defaults or legacy service options for its initial appearance.
+
+`GET /api/v1/console/appearance` returns the console identity and current
+appearance. `PUT` replaces appearance (requires the theme and exact origin;
+omit name and monogram to clear them). Bootstrap and SSE keep clients in sync.
 
 Install this package directly only when embedding the server in another host:
 
@@ -590,9 +608,9 @@ the default display name. An operator-selected `name` replaces that default in
 the desktop/mobile header, browser title, and installed PWA name while the
 hostname continues to key browser cache ownership. The selected theme changes
 shell and accent colors while keeping content, status, warning, and danger
-semantics consistent across hosts. The generated PWA manifest remains
-network-fetched rather than service-worker-cached so its console identity cannot
-be masked by a generic build-time manifest.
+semantics consistent across hosts. The server serves the manifest and versioned
+icon URLs with revalidation, not service-worker precaching, so a generic icon
+or label cannot mask the selected appearance.
 
 Private IP literals, localhost, the machine hostname, and its exact `.local`
 name are accepted as browser hosts. Set `MONO_AGENT_WEB_ALLOWED_HOSTS` to a
@@ -1554,8 +1572,10 @@ WebCapabilityActionSaveInput
 WebCapabilityActionSaved
 WebCapabilityActionsSnapshot
 WebCapabilitySetupSnapshot
+WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity
+WebConsoleStartupMode
 WebConsoleToolScope
 WebConversationMarkerPart
 WebCronReplyContextPart
@@ -1633,6 +1653,7 @@ defaultWebStateDir
 deliverWebNotification
 discoverAcpBridgeAgents
 discoverOperatorAgents
+inspectWebConsoleAppearance
 isTrustedOperatorBaseUrl
 markWebExternalConversationGone
 operatorBaseUrlFromMetadata
@@ -1830,6 +1851,14 @@ then runs focused unit checks, typecheck, production build and the full browser
 suite. It copies the canonical contract source and the existing pure web helpers,
 not a contracts package install or dist tree. Normal local browser tests still use
 `pnpm --dir packages/web/webapp run test:browser`.
+
+### Console appearance browser smoke
+
+With the web package built and Playwright Chromium installed, run
+`node packages/web/webapp/scripts/test-console-appearance.mjs` from the repository
+root. This exercises draft/save, live updates between two tabs, and versioned
+install icons with an ephemeral console and writes screenshots under the
+webapp’s `node_modules/.cache/console-appearance-settings/`.
 
 ### Tablet layout coverage
 

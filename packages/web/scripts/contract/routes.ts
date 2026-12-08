@@ -47,6 +47,8 @@ export const ROUTES: readonly ContractRoute[] = [
   route("DELETE", "/agents/:id/provider-usage/history", "ApiEmpty", "ApiEmpty", [200], "exact", { queryType: "ApiProviderQuery" }),
   route("GET", "/agents/:id/usage-analytics", "NoBody", "ApiUsageAnalytics", [200], "exact", { queryType: "ApiUsageAnalyticsQuery" }),
   route("GET", "/agents/:id/provider-usage", "NoBody", "ApiProviderUsage", [200], "exact", { queryType: "ApiProviderQuery" }),
+  route("GET", "/console/appearance", "NoBody", "ApiConsoleIdentity", [200]),
+  route("PUT", "/console/appearance", "ApiConsoleAppearance", "ApiConsoleIdentity", [200], "exact"),
   route("GET", "/host/update", "NoBody", "ApiHostUpdate", [200], "claimed"),
   route("POST", "/host/update/check", "ApiEmpty", "ApiHostUpdateCheck", [200], "exact"),
   route("POST", "/agents/:id/restart", "ApiEmpty", "ApiRestart", [200], "exact"),

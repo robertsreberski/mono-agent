@@ -61,11 +61,12 @@ const messages: readonly W.WebMessage[] = [
 const delta = { messageId: message.id, baseSeq: 1, seq: 2, status: "complete", updatedAt: at,
   ops: [{ op: "append", index: 0, delta: " Welcome." }] } satisfies W.WebMessageDelta;
 const payloads = {
-  ready: { version: 1 }, "agents.changed": undefined, "cron.changed": { sourceId: thread.sourceId },
+  ready: { version: 1, iconVersion: "0123456789abcdef" }, "agents.changed": undefined, "cron.changed": { sourceId: thread.sourceId },
   "threads.changed": { thread }, "thread.changed": { thread }, "tags.changed": { tag },
   "projects.changed": { project }, "message.changed": { messageId: message.id, updatedAt: at },
   "message.delta": delta, "turn.changed": { turn: thread.runState }, "attachment.changed": { attachment },
   "push.pending": { eventId: "push-example", threadId: thread.id, ackToken: "fictional-ack-token" },
+  "console.appearance.changed": undefined,
 } satisfies W.WebEventPayloadMap;
 
 const hostUpdateStatus = {
@@ -96,6 +97,9 @@ function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebAp
 }
 
 export const FIXTURES = [
+  fixture("console-appearance-input", "ApiConsoleAppearance", { name: "Garden", theme: "ocean", monogram: "G" }),
+  fixture("console-appearance-read", "ApiConsoleIdentity", { hostName: "fictional", displayName: "Garden", theme: "ocean",
+    iconVersion: "0123456789abcdef", appearance: { name: "Garden", theme: "ocean", monogram: "G" } }),
   fixture("credentials-extended-status", "ApiCredentials", { version: 1, process: { pid: 42, startedAt: at }, fence: "12345678-1234-1234-1234-123456789012", cards: [
     { id: "telegram", available: true, reason: "ready", fields: [{ id: "bot", state: "not-set" }], configReady: false, configPending: false },
     { id: "slack", available: true, reason: "ready", fields: [{ id: "bot", state: "set" }, { id: "app", state: "not-set" }], configReady: false, configPending: false },

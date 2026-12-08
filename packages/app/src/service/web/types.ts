@@ -1,5 +1,5 @@
 import type { BuildIdentity } from "@mono-agent/contracts";
-import type { WebHostUpdateAdapter, WebTheme } from "@mono-agent/web";
+import type { WebConsoleAppearance, WebConsoleStartupMode, WebHostUpdateAdapter, WebTheme } from "@mono-agent/web";
 
 import type { ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import type { LaunchctlRunner, LaunchdPaths, LaunchdWebMaintenanceInfo } from "../launchd/launchd.js";
@@ -38,7 +38,9 @@ export interface StartWebServerOptions {
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
-  readonly name?: string;
+  readonly name?: string | null;
+  readonly appearanceStartupMode?: WebConsoleStartupMode;
+  readonly appearanceSeed?: Pick<WebConsoleAppearance, "theme" | "name">;
   readonly registryDirs?: readonly string[];
   readonly stateDir?: string;
   readonly env?: Record<string, string | undefined>;

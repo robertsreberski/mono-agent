@@ -17,14 +17,15 @@ export default defineConfig({
       // streaming turn with it. The staged build is applied by
       // `service-worker-update.ts` at a moment that costs nothing.
       registerType: "prompt",
-      includeAssets: ["icon.svg", "apple-touch-icon.png", "favicon.ico", "notification-sw.js"],
+      includeAssets: ["notification-sw.js"],
       // The server customizes this public template per host. Keeping manifest
       // generation off also prevents Workbox from precaching a generic copy.
       manifest: false,
       workbox: {
         importScripts: ["notification-sw.js"],
         globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
-        navigateFallbackDenylist: [/^\/api\//, /^\/healthz$/],
+        globIgnores: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico"],
+        navigateFallbackDenylist: [/^\/api\//, /^\/healthz$/, /^\/(?:manifest\.webmanifest|icon(?:-192\.png|-512\.png|\.svg)|apple-touch-icon\.png|favicon\.ico|console-icon-preview\.png)(?:\?|$)/],
         cleanupOutdatedCaches: true
       }
     })

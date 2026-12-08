@@ -1,3 +1,4 @@
+import { ConsoleAppearanceScreen } from "./components/console-appearance/ConsoleAppearanceScreen";
 import { UsageAnalyticsScreen } from "./components/usage-analytics/UsageAnalyticsScreen";
 import { HostUpdatesScreen } from "./components/host-updates/HostUpdatesScreen";
 import {
@@ -209,6 +210,12 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
         icon: "settings",
         disabled: !store.selectedAgent,
         run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings")),
+      },
+      {
+        id: "console-appearance",
+        label: "Console appearance",
+        icon: "settings",
+        run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "console" } })),
       },
       {
         // Console-wide: reachable even when no agent is discovered or selected.
@@ -724,7 +731,7 @@ export function App() {
     };
     const onAgentSettings = (event: Event) => {
       const requested = (event as CustomEvent<{ section?: SettingsSection }>).detail?.section;
-      const section = requested === "usage" || requested === "updates" || requested === "capabilities" || requested === "providers" || requested === "agent" || requested === "new-conversations" ? requested : null;
+      const section = requested === "usage" || requested === "updates" || requested === "console" || requested === "capabilities" || requested === "providers" || requested === "agent" || requested === "new-conversations" ? requested : null;
       if (settings === null && document.activeElement instanceof HTMLElement) settingsInvokerRef.current = document.activeElement;
       setPalette(false);
       if (!isMobileViewport() && settings !== null && requested === undefined) {
@@ -772,10 +779,11 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [actionError, clearActionError, notice]);
 
+  const consoleIdentity = bootstrap?.console;
   useEffect(() => {
-    if (!bootstrap) return;
-    return applyConsolePresentation(bootstrap.console);
-  }, [bootstrap]);
+    if (consoleIdentity === undefined) return;
+    return applyConsolePresentation(consoleIdentity);
+  }, [consoleIdentity]);
 
   /**
    * Whether the ordinary shell is what is on screen.
@@ -1013,6 +1021,8 @@ export function App() {
           {settings.section === "usage" ? (
             <UsageAnalyticsScreen onClose={closeAgentSettings}
               onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />
+          ) : settings.section === "console" ? (
+            <ConsoleAppearanceScreen layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} />
           ) : settings.section === "updates" ? (
             <HostUpdatesScreen layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} />
           ) : (

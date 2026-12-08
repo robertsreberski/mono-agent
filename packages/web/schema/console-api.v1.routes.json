@@ -221,6 +221,28 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/console/appearance",
+      "requestType": "NoBody",
+      "responseType": "ApiConsoleIdentity",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/console/appearance",
+      "requestType": "ApiConsoleAppearance",
+      "responseType": "ApiConsoleIdentity",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/host/update",
       "requestType": "NoBody",
       "responseType": "ApiHostUpdate",

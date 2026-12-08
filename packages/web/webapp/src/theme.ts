@@ -29,6 +29,11 @@ export function applyConsolePresentation(identity: ConsoleIdentity): () => void 
   const metas = THEME_COLOR_MEDIA.map((media) =>
     document.head.querySelector<HTMLMetaElement>(`meta[name="theme-color"][media="${media}"]`));
   const previousMetaColors = metas.map((meta) => meta?.getAttribute("content"));
+  if (identity.iconVersion !== undefined) {
+    for (const [rel, file] of [["icon", "favicon.ico"], ["apple-touch-icon", "apple-touch-icon.png"]]) {
+      document.head.querySelector(`link[rel="${rel}"]`)?.setAttribute("href", `/${file}?v=${encodeURIComponent(identity.iconVersion)}`);
+    }
+  }
 
   root.dataset.consoleTheme = identity.theme;
   document.title = `${identity.displayName} · mono-agent`;

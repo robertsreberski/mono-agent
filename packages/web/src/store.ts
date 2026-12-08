@@ -1,3 +1,4 @@
+import { CONSOLE_APPEARANCE_KEY, readAppearanceSetting, type StoredWebConsoleAppearance } from "./console-appearance.js";
 import { readConversation, readableConversationAnchor } from "./conversation-read.js";
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
@@ -1145,6 +1146,14 @@ export class WebStore {
       store.close();
       throw error;
     }
+  }
+
+  consoleAppearance(): StoredWebConsoleAppearance | undefined {
+    return readAppearanceSetting(this.database);
+  }
+
+  writeConsoleAppearance(stored: StoredWebConsoleAppearance): void {
+    this.setSetting(CONSOLE_APPEARANCE_KEY, JSON.stringify(stored));
   }
 
   close(): void {

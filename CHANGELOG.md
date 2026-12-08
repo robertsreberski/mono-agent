@@ -14,6 +14,8 @@
 - Show providers that are declared and enabled in `providers`, and providers
   used by enabled subagent routes, in Agent settings and subscription usage,
   without adding them to the runtime fallback chain.
+- Let operators change the web console’s name, theme, and home-screen icon
+  from Settings without restarting the service. Add an optional icon monogram.
 - Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs

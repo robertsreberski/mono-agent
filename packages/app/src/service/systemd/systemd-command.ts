@@ -1,3 +1,5 @@
+import { inspectConsoleAppearance, managedAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "../web/appearance.js";
+import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -221,8 +223,12 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
     const url = `http://${probeHost}:${port}/`;
     const { webHealthcheck } = await import("../web/health.js");
     const ready = async () => await webHealthcheck(`${url}healthz`);
+    const { stateDir } = managedWebPaths(deps.homeDir);
     if (action === "status") {
       const service = await inspectSystemd(identity, deps);
+      const saved = await inspectConsoleAppearance(stateDir).then((value) => value?.appearance, () => null);
+      const effectiveTheme = saved === null ? null : saved?.theme ?? theme;
+      const effectiveName = saved === undefined ? consoleName : saved?.name;
       // An unreadable definition stays unknown: it is never probed as if it
       // were the fresh default.
       const healthy = !definitionUnknown && service.activeState === "active" && service.pid > 0 && await ready();
@@ -240,7 +246,9 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
                 source: installed === undefined ? "fresh default" : "installed unit",
                 provenRunning: service.activeState === "active" && service.pid > 0 && healthy,
               },
-          console: { theme, name: consoleName ?? null },
+          console: { theme: effectiveTheme, name: effectiveName ?? null,
+            ...(saved?.monogram === undefined ? {} : { monogram: saved.monogram }),
+            ...(saved === null ? { appearanceError: "Saved console appearance is unavailable." } : {}) },
           service: {
             state: service.activeState ?? "unknown",
             pid: service.pid > 0 ? service.pid : null,
@@ -261,7 +269,7 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
           "The installed systemd web unit is not a recognized managed web definition; the effective listener is unknown and was not probed.",
         ));
       } else {
-        stdout.write(`Web: ${url}\nTheme: ${theme}\nName: ${consoleName ?? "— (machine hostname)"}\nHTTPS routes: externally managed; inspect tailscale serve status.\n`);
+        stdout.write(`Web: ${url}\nTheme: ${effectiveTheme ?? "saved appearance unavailable"}\nName: ${saved === null ? "saved appearance unavailable" : effectiveName ?? "— (machine hostname)"}\nHTTPS routes: externally managed; inspect tailscale serve status.\n`);
       }
       return code;
     }
@@ -275,15 +283,22 @@ export async function runSystemdWebCommand(options: RunWebCommandOptions, deps: 
     const previousAllowed = installed?.argv.find((arg) => arg.startsWith("MONO_AGENT_WEB_ALLOWED_HOSTS="))?.slice("MONO_AGENT_WEB_ALLOWED_HOSTS=".length);
     const allowed = options.env.MONO_AGENT_WEB_ALLOWED_HOSTS ?? previousAllowed;
     if (allowed !== undefined) environment.MONO_AGENT_WEB_ALLOWED_HOSTS = allowed;
-    const definition: SystemdDefinition = { identity, cwd: deps.homeDir ?? homedir(), environment: {},
-      argv: workerArgv([
-        "web", "run", "--host", host, "--port", String(port), "--theme", theme,
-        ...(consoleName === undefined ? [] : ["--name", consoleName]),
-      ], environment) };
     await withSystemdLock(identity, deps, async () => {
       const service = await inspectSystemd(identity, deps);
       const ownedServiceMayAnswer = installedDefinition !== undefined && service.pid > 0 && installedDefinition.port === port;
       if (!ownedServiceMayAnswer && await ready()) throw new Error("A web console already answers at this address. Stop its existing supervisor before installing this service.");
+      if (action === "start" && service.activeState === "active" && options.theme === undefined && options.name === undefined) {
+        // Keep an idempotent start byte-for-byte identical, including on legacy units.
+        const existingIntent = installed?.argv.find((arg) => arg.startsWith(`${WEB_APPEARANCE_STARTUP_ENV}=`));
+        if (existingIntent !== undefined) environment[WEB_APPEARANCE_STARTUP_ENV] = existingIntent.slice(WEB_APPEARANCE_STARTUP_ENV.length + 1);
+      } else {
+        environment[WEB_APPEARANCE_STARTUP_ENV] = await managedAppearanceStartup(stateDir, options);
+      }
+      const definition: SystemdDefinition = { identity, cwd: deps.homeDir ?? homedir(), environment: {},
+        argv: workerArgv([
+          "web", "run", "--host", host, "--port", String(port), "--theme", theme,
+          ...(consoleName === undefined ? [] : ["--name", consoleName]),
+        ], environment) };
       await startSystemd(definition, action === "restart", ready, deps);
     });
     stdout.write(`Web ready: ${url}\nRuntime: dev (unmanaged); logs: mono-agent web logs\nHTTPS routes remain externally managed on Linux.\n`);

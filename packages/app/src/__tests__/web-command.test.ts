@@ -1498,11 +1498,39 @@ describe("runWebCommand", () => {
     expect(plist).toContain("<string>MONO_AGENT_WEB_PUSH_SUBJECT=mailto:owner@example.test</string>");
     expect(plist).toContain("<string>--theme</string>");
     expect(plist).toContain("<string>terracotta</string>");
+    expect(plist).toContain("MONO_AGENT_WEB_APPEARANCE_STARTUP=");
     const record = JSON.parse(await readFile(paths.recordPath, "utf8")) as Record<string, unknown>;
     expect(record).toMatchObject({ theme: "terracotta", runtimeCli: "/managed/dist/cli.js", runtimeNode: expect.stringMatching(/^\//u) });
     // The canonical controller CLI lets `mono-agent update` prove which install owns the console.
     expect(record.controllerCli).toMatch(/\/dist\/cli\.js$|\/src\/cli\.js$/u);
     expect((await readServiceRecord(paths.recordPath)).kind).toBe("valid");
+  });
+
+  it("reports saved appearance instead of stale service args while the console is live", async () => {
+    const home = await testHome();
+    const paths = managedWebPaths(home);
+    await mkdir(join(home, ".mono-agent"), { mode: 0o700 });
+    const { startWebServer } = await import("@mono-agent/web");
+    const server = await startWebServer({ host: "127.0.0.1", port: 0, staticDir: home, stateDir: paths.stateDir,
+      name: "Garden", theme: "plum", env: {}, discoverImpl: async () => [], discoveryIntervalMs: 0, purgeIntervalMs: 0 });
+    try {
+      await writeFile(paths.recordPath, JSON.stringify({ schema: "mono-agent.web-service.v1", host: "127.0.0.1",
+        port: server.port, name: "Garden", theme: "plum", updatedAt: "2030-01-02T03:04:05.000Z" }), { mode: 0o600 });
+      const save = await fetch(new URL("api/v1/console/appearance", server.url), {
+        method: "PUT", headers: { "content-type": "application/json", origin: new URL(server.url).origin },
+        body: JSON.stringify({ theme: "ocean", monogram: "A" }),
+      });
+      expect(save.status).toBe(200);
+      let stdout = "";
+      // Strict status remains nonzero without a supervisor maintenance helper.
+      expect(await runWebCommand({ positionals: ["status"], env: {}, json: true }, {
+        platform: "darwin", homeDir: home, getuid: () => 501,
+        launchctl: pairedLaunchctlFixture({ worker: true }).runner, healthcheck: async () => true,
+        stdout: { write: (text) => { stdout += text; } },
+      })).toBe(1);
+      expect(JSON.parse(stdout)).toMatchObject({ console: { theme: "ocean", name: null, monogram: "A" },
+        service: { healthy: true } });
+    } finally { await server.stop(); }
   });
 
   it("preserves the recorded theme when restart does not override it", async () => {
@@ -1558,7 +1586,9 @@ describe("runWebCommand", () => {
     expect(result, errors).toBe(0);
 
     expect(JSON.parse(await readFile(paths.recordPath, "utf8"))).toMatchObject({ theme: "plum" });
-    expect(await readFile(paths.launchd.plistPath, "utf8")).toContain("<string>plum</string>");
+    const replacement = await readFile(paths.launchd.plistPath, "utf8");
+    expect(replacement).toContain("<string>plum</string>");
+    expect(replacement).toContain("MONO_AGENT_WEB_APPEARANCE_STARTUP=seed");
   });
 
   it("preserves the recorded console name by default and clears it with --name -", async () => {

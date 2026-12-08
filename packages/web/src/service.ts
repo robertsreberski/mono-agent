@@ -1,3 +1,4 @@
+import type { StoredWebConsoleAppearance } from "./console-appearance.js";
 import type { WebUsageAnalyticsQuery } from "./contracts.js";
 import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
 import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
@@ -2817,13 +2818,18 @@ export class WebService {
     this.emit("attachment.changed", undefined, { attachmentId: id, removed: true });
   }
 
+  updateConsoleAppearance(stored: StoredWebConsoleAppearance): void {
+    this.store.writeConsoleAppearance(stored);
+    this.emit("console.appearance.changed");
+  }
+
   subscribe(callback: (event: WebEvent) => boolean | void): () => void {
     this.subscribers.add(callback);
     return () => this.subscribers.delete(callback);
   }
 
-  readyEvent(): WebEvent {
-    return this.createEvent("ready", undefined, { version: WEB_API_VERSION });
+  readyEvent(iconVersion?: string): WebEvent {
+    return this.createEvent("ready", undefined, { version: WEB_API_VERSION, ...(iconVersion === undefined ? {} : { iconVersion }) });
   }
 
   /**

@@ -110,6 +110,7 @@ export type {
   WebBootstrap,
   WebBootstrapScope,
   WebThreadListScope,
+  WebConsoleAppearance,
   WebConsoleIdentity,
   WebCronReplyReceipt,
   WebCronReplyContextPart,
@@ -193,3 +194,6 @@ export type { WebVoiceConfig } from "./voice-config.js";
 export type { WebCapabilitySetupSnapshot } from "./contracts.js";
 
 export type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabilityActionSaveInput, WebCapabilityActionPreview, WebCapabilityActionSaved } from "./contracts.js";
+
+export { inspectWebConsoleAppearance } from "./console-appearance.js";
+export type { WebConsoleStartupMode } from "./console-appearance.js";

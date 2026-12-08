@@ -385,7 +385,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5116-5148-src_api-contract.ts-5090-5149-src_api-contract.ts-5075-5149-src_api-contract.ts-5073-5151-src_api-contract.ts-5041-5152-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157%3E"
         }
       },
       "required": [
@@ -477,6 +477,12 @@
     "ApiCompaction": {
       "$ref": "#/definitions/AgentManualCompactionResult"
     },
+    "ApiConsoleAppearance": {
+      "$ref": "#/definitions/WebConsoleAppearance"
+    },
+    "ApiConsoleIdentity": {
+      "$ref": "#/definitions/WebConsoleIdentity"
+    },
     "ApiCreateProject": {
       "$ref": "#/definitions/CreateWebProjectInput"
     },
@@ -551,7 +557,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3394-3424-src_api-contract.ts-3369-3425-src_api-contract.ts-3337-3426-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -575,7 +581,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3298-3335-src_api-contract.ts-3273-3336-src_api-contract.ts-3244-3337-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -786,7 +792,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5308-5337-src_api-contract.ts-5282-5338-src_api-contract.ts-5267-5338-src_api-contract.ts-5265-5340-src_api-contract.ts-5237-5341-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157%3E"
         }
       },
       "required": [
@@ -1298,7 +1304,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4604-4648-src_api-contract.ts-4578-4649-src_api-contract.ts-4563-4649-src_api-contract.ts-4561-4651-src_api-contract.ts-4537-4652-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157%3E"
         }
       },
       "required": [
@@ -2454,7 +2460,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-4494-4538-src_api-contract.ts-4468-4539-src_api-contract.ts-4453-4539-src_api-contract.ts-4451-4541-src_api-contract.ts-4427-4542-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-4604-4648-src_api-contract.ts-4578-4649-src_api-contract.ts-4563-4649-src_api-contract.ts-4561-4651-src_api-contract.ts-4537-4652-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157>": {
       "anyOf": [
         {
           "type": "object",
@@ -2609,7 +2615,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5006-5038-src_api-contract.ts-4980-5039-src_api-contract.ts-4965-5039-src_api-contract.ts-4963-5041-src_api-contract.ts-4931-5042-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5116-5148-src_api-contract.ts-5090-5149-src_api-contract.ts-5075-5149-src_api-contract.ts-5073-5151-src_api-contract.ts-5041-5152-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157>": {
       "type": "object",
       "properties": {
         "type": {
@@ -2657,7 +2663,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5198-5227-src_api-contract.ts-5172-5228-src_api-contract.ts-5157-5228-src_api-contract.ts-5155-5230-src_api-contract.ts-5127-5231-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5308-5337-src_api-contract.ts-5282-5338-src_api-contract.ts-5267-5338-src_api-contract.ts-5265-5340-src_api-contract.ts-5237-5341-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157>": {
       "type": "object",
       "properties": {
         "type": {
@@ -5290,6 +5296,25 @@
       ],
       "additionalProperties": false
     },
+    "WebConsoleAppearance": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "theme": {
+          "$ref": "#/definitions/WebTheme"
+        },
+        "monogram": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "theme"
+      ],
+      "additionalProperties": false,
+      "description": "Complete replacement; omit the name/monogram to return to the default."
+    },
     "WebConsoleIdentity": {
       "type": "object",
       "properties": {
@@ -5303,10 +5328,16 @@
         },
         "displayName": {
           "type": "string",
-          "description": "Operator-chosen console label (`mono-agent web --name`), falling back to `hostName`."
+          "description": "Operator-chosen console label, falling back to `hostName`."
         },
         "theme": {
           "$ref": "#/definitions/WebTheme"
+        },
+        "appearance": {
+          "$ref": "#/definitions/WebConsoleAppearance"
+        },
+        "iconVersion": {
+          "type": "string"
         }
       },
       "required": [
@@ -5573,7 +5604,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3188-3225-src_api-contract.ts-3163-3226-src_api-contract.ts-3134-3227-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3298-3335-src_api-contract.ts-3273-3336-src_api-contract.ts-3244-3337-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157>": {
       "anyOf": [
         {
           "type": "object",
@@ -5624,7 +5655,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3284-3314-src_api-contract.ts-3259-3315-src_api-contract.ts-3227-3316-src_api-contract.ts-90-8046-src_api-contract.ts-0-8047>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3394-3424-src_api-contract.ts-3369-3425-src_api-contract.ts-3337-3426-src_api-contract.ts-90-8156-src_api-contract.ts-0-8157>": {
       "anyOf": [
         {
           "type": "object",
@@ -5988,12 +6019,18 @@
             "version": {
               "type": "number",
               "const": 1
+            },
+            "iconVersion": {
+              "type": "string"
             }
           },
           "required": [
             "version"
           ],
           "additionalProperties": false
+        },
+        "console.appearance.changed": {
+          "not": {}
         },
         "agents.changed": {
           "type": "object",
@@ -9324,6 +9361,9 @@
                 "version": {
                   "type": "number",
                   "const": 1
+                },
+                "iconVersion": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -9353,6 +9393,35 @@
             "at",
             "id",
             "payload",
+            "type",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "console.appearance.changed"
+            },
+            "id": {
+              "type": "string"
+            },
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "at": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "at",
+            "id",
             "type",
             "version"
           ]
