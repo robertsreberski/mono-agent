@@ -76,7 +76,7 @@ export async function allowUnattendedMaintenanceStop(
   const service = await launchdWorkerInfo(deps.runner, target.label, deps.getuid(), {
     home: dirname(dirname(target.paths.logDir)), ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
   });
-  const unknown = service.pid !== undefined && service.workerPid === undefined;
+  const unknown = service.loaded && (service.form === undefined || (service.pid !== undefined && service.workerPid === undefined));
   const probe = unknown ? { disposition: "unknown" as const }
     : await (deps.probe ?? probeWorkerActivity)(target.label, target.paths, service.workerPid, deps.isAlive);
   const now = deps.now();

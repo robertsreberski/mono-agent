@@ -2353,6 +2353,20 @@ describe("maintainLaunchdController", () => {
 });
 
 describe("runLogMaintenanceFixture", () => {
+  it("does not stop, rotate, or reload a scheduled worker with unrecognized cached argv and no PID", async () => {
+    const target = makeTarget();
+    const { runner, calls } = makeRunner({ loaded: true, initialPid: 0, mainPrintOutput: "\tprogram = /mock/historical-worker\n" });
+    const begin = vi.fn(async () => undefined);
+    const harness = makeHarness({ runner, list: listReturning(() => []),
+      inspectLaunchdLogs: async () => emptyLogInspection({ present: true, needsMaintenance: true }),
+      beginLaunchdLogMaintenanceIntent: begin });
+    expect(await runLogMaintenanceFixture(target, harness.deps, POLL)).toBe(1);
+    expect(harness.err.join(" ")).toContain("Unrecognized cached worker definition");
+    expect(begin).not.toHaveBeenCalled();
+    expect(harness.rotations).toEqual([]);
+    expect(calls.some(([command]) => command === "bootout" || command === "bootstrap")).toBe(false);
+  });
+
   it("does nothing and never resurrects a main service that was not loaded", async () => {
     const { runner, calls } = makeRunner({ loaded: false });
     const target = makeTarget();
@@ -2916,6 +2930,32 @@ describe("restartBackground", () => {
       expect(migration.harness.written[0]?.data).toContain("Mono Agent – Morgan.app/Contents/MacOS/launcher");
       expect(migration.harness.written[1]?.data).not.toContain("MonoAgent.app");
     } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it.each([stopBackground, restartBackground])("preserves both definitions when a historical job has a foreign live trace writer (%p)", async (command) => {
+    const target = makeTarget();
+    const fake = makeRunner({ loaded: true, maintenanceLoaded: true, maintenancePid: 4444,
+      mainPrintOutput: "\tprogram = /mock/historical-worker\n\tpid = 4321\n" });
+    const harness = makeHarness({ runner: fake.runner, isAlive: (pid) => pid === 5222 || fake.runner.isAlive(pid),
+      list: listReturning(() => [makeSource(target, { pid: 5222 })]) });
+    const probeProcessGroup = vi.fn(async () => false);
+    const result = await command(target, { ...harness.deps, probeProcessGroup }, POLL);
+    expect(result).toBe(1);
+    expect(probeProcessGroup).toHaveBeenCalledWith(4321, [5222], 501);
+    expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
+    expect(harness.err.join(" ")).toContain("not owned by");
+    expect(harness.removed).toEqual([]);
+  });
+
+  it("allows explicit bootout when a historical job's trace belongs to its launchd process group", async () => {
+    const target = makeTarget();
+    const fake = makeRunner({ loaded: true, mainPrintOutput: "\tprogram = /mock/historical-worker\n\tpid = 4321\n" });
+    const harness = makeHarness({ runner: fake.runner, isAlive: (pid) => (pid === 5222 && fake.runner.isLoaded(target.label)) || fake.runner.isAlive(pid),
+      list: listReturning(() => [makeSource(target, { pid: 5222 })]) });
+    const probeProcessGroup = vi.fn(async () => true);
+    expect(await stopBackground(target, { ...harness.deps, probeProcessGroup }, POLL)).toBe(0);
+    expect(probeProcessGroup).toHaveBeenCalledWith(4321, [5222], 501);
+    expect(fake.calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
   });
 
   it("explicitly restarts a worker whose previous cached definition cannot be recognized", async () => {

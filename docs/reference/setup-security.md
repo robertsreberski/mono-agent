@@ -104,7 +104,8 @@ privacy grants do not transfer: expect new prompts when a protected resource
 is first accessed, and approve only the access you intend. Each agent needs its
 own grant. Node and managed-runtime upgrades reuse the signed bundle unchanged;
 a config move or launcher replacement can require reauthorization. Renaming an
-agent does not change the existing bundle's display name. A future release that
+agent or changing the console's appearance in Settings does not change the
+existing bundle's privacy name. A future release that
 requires an incompatible launcher ABI must migrate the identity on explicit
 restart: stage the new bundle, stop the old writer, replace the bundle and its
 paired definitions, and expect a fresh macOS prompt. Scheduled recovery cannot

@@ -271,6 +271,8 @@ describe("update inventory", () => {
     });
     // Another process claims the console's build: not bound to the loaded PID.
     expect((await webOf(record(), { pid: 1, build })).runningBuild).toEqual({ state: "unknown", reason: "build_identity_unavailable" });
+    h.printed.set(WEB_LAUNCHD_LABEL, webPrint(webArgs()).replace(/^\tpid = 4242\n/mu, ""));
+    expect((await webOf(record())).runningBuild).toEqual({ state: "unknown", reason: "not_running" });
 
     const differs = { ownership: "unknown", ownershipReason: expect.stringContaining("loaded console differs") };
     const unreadable = { ownership: "unknown", ownershipReason: expect.stringContaining("could not be read") };

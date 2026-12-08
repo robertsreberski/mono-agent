@@ -476,6 +476,14 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
   if (activityOverride !== "permission-repair" && deps.unattendedLogStop !== undefined
     && !await deps.unattendedLogStop(activityRequest)) return 0;
 
+  // The no-PID process-group guarantee applies only to recognized worker
+  // forms. Web maintenance and permission repair have no activity veto here.
+  if (service.loaded && service.form === undefined) {
+    reportMaintenanceFailure(target, deps, "recognize the loaded launchd worker before log maintenance",
+      new Error("Unrecognized cached worker definition; stop or restart it explicitly before scheduled maintenance."));
+    return 1;
+  }
+
   if (maintenanceIntent === undefined) {
     maintenanceIntent = {
       version: 1,

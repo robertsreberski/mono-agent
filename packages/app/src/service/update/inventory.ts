@@ -517,8 +517,7 @@ async function inventoryWorkerPid(
 
 function agentRunningBuild(main: PrintState, configPath: string | undefined, sources: readonly RunningSource[] | undefined, pid: number | undefined): UpdateRunningBuild {
   if (main.state !== "loaded") return { state: "unknown", reason: main.state === "not-loaded" ? "not_running" : "build_identity_unavailable" };
-  if (pid === undefined) return { state: "unknown", reason: main.output !== undefined && !/^\tpid = /mu.test(main.output)
-    ? "not_running" : "build_identity_unavailable" };
+  if (pid === undefined) return { state: "unknown", reason: noLaunchdPid(main) ? "not_running" : "build_identity_unavailable" };
   if (sources === undefined || configPath === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
   // Bound to the live launchd PID and the same config: a stale manifest, a
   // reused PID from another agent or a stopped generation never matches.
@@ -530,10 +529,14 @@ function agentRunningBuild(main: PrintState, configPath: string | undefined, sou
 }
 
 function consoleRunningBuild(state: PrintState, own: UpdateInventoryDeps["consoleProcess"], workerPid: number | undefined): UpdateRunningBuild {
-  if (state.state === "not-loaded") return { state: "unknown", reason: "not_running" };
+  if (state.state === "not-loaded" || noLaunchdPid(state)) return { state: "unknown", reason: "not_running" };
   if (state.state !== "loaded" || own === undefined || state.output === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
   // Only this console process can vouch for its build, and only when it is the loaded one.
   return workerPid === own.pid ? knownBuild(own.build) : { state: "unknown", reason: "build_identity_unavailable" };
+}
+
+function noLaunchdPid(state: PrintState): boolean {
+  return state.state === "loaded" && state.output !== undefined && !/^\tpid = /mu.test(state.output);
 }
 
 function knownBuild(build: BuildIdentity | undefined): UpdateRunningBuild {

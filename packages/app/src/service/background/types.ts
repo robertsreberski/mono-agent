@@ -1,6 +1,6 @@
 import type { LaunchdWorkerServiceInfo } from "../launchd/launchd-worker.js";
 import type { PrepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
-import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
+import type { ProbeLaunchdLauncher, ProbeLaunchdProcessGroup } from "../launchd/launcher-process.js";
 import type { listRecordedRuns, listTraceSources, TraceSourceListItem } from "@mono-agent/observability";
 
 import type { ApprovedBackgroundSnapshotBinding } from "./approved-background-snapshot.js";
@@ -80,6 +80,7 @@ export interface ResolveInstanceTargetInput {
 export interface BackgroundDeps {
   readonly prepareLauncher?: PrepareLaunchdLauncher;
   readonly probeLauncher?: ProbeLaunchdLauncher;
+  readonly probeProcessGroup?: ProbeLaunchdProcessGroup;
   /** One fixed-text checkout guard diagnostic, independent of worker log descriptors. */
   readonly logCheckoutSourceSkip?: (message: string) => Promise<void>;
   readonly maintenanceNotNeeded?: () => Promise<void>;

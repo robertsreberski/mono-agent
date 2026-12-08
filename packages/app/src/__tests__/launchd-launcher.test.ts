@@ -15,6 +15,7 @@ import {
 import { prepareLaunchdLauncher, type LauncherBundleDeps } from "../service/launchd/launcher-bundle.js";
 import { launcherBundleAt, launcherConfigHash, launcherPaths, WEB_LAUNCHD_LABEL } from "../service/launchd/launcher-paths.js";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "../service/launchd/launchd-worker.js";
+import { managedAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "../service/web/appearance.js";
 import { decodeLaunchdWebWorker, MANAGED_LAUNCHD_WEB_ENV_NAMES, WEB_THEMES } from "../service/web/web-service-definition.js";
 
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
@@ -148,7 +149,7 @@ it("classifies a clean dormant web worker and can unload it", async () => {
   };
   const options = { home };
   const initial = await launchdWorkerInfo(runner, WEB_LAUNCHD_LABEL, 501, options);
-  expect(initial).toMatchObject({ loaded: true, form: "bundled", cleanDormant: true, relaunchOnFailure: true });
+  expect(initial).toMatchObject({ loaded: true, form: "bundled", relaunchOnFailure: true });
   expect(initial.workerPid).toBeUndefined();
   expect(await unloadLaunchdService(WEB_LAUNCHD_LABEL, initial, [], { runner, now: () => 0, sleep: async () => {},
     isAlive: () => false }, 501, { timeoutMs: 200, intervalMs: 20 }, undefined, options)).toEqual({ ok: true });
@@ -316,11 +317,13 @@ it.skipIf(process.platform !== "darwin")("signs and executes the real agent and 
     // Reuse also verifies both hardened codesign slices and their implied DRs.
     expect(await prepareLaunchdLauncher({ runtimeCliPath: cliPath, identity: { kind: "web" } }, { home: root })).toBe(web);
     const agentEnv = { PATH: "/usr/bin:/bin", [MANAGED_BACKGROUND_WORKER_ENV]: "1" };
-    const webEnv = { PATH: "/usr/bin:/bin", MONO_AGENT_MANAGED_WEB_WORKER: "1" };
+    const webEnv = { PATH: "/usr/bin:/bin", MONO_AGENT_MANAGED_WEB_WORKER: "1",
+      [WEB_APPEARANCE_STARTUP_ENV]: await managedAppearanceStartup(root, { theme: "ocean", name: "Fixture" }) };
     const agentArgv = buildLaunchdProgramArguments({ ...input, label: deriveLaunchdLabel(configPath), configPath, nodePath, cliPath,
       launcherPath: agent, environment: agentEnv });
     const webArgv = buildWebLaunchdProgramArguments({ ...input, label: WEB_LAUNCHD_LABEL, nodePath, cliPath, launcherPath: web,
-      environment: webEnv, host: "127.0.0.1", port: 5051, theme: "ocean" });
+      environment: webEnv, host: "127.0.0.1", port: 5051, theme: "ocean", name: "Fixture" });
+    expect(decodeLaunchdWebWorker(webArgv, root)?.definition).toMatchObject({ theme: "ocean", name: "Fixture" });
     async function run(argv: readonly string[], mode: string) {
       await writeFile(response, mode);
       return await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }>((done, fail) => {

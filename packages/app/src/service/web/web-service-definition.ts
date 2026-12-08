@@ -1,3 +1,4 @@
+import { WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import { basename } from "node:path";
 
 import { isBackgroundOperationalEnvName } from "../background/background-environment.js";
@@ -171,7 +172,7 @@ export function decodeManagedWebDefinition(argv: readonly string[]): ManagedWebD
 export const MANAGED_WEB_WORKER_ENV = "MONO_AGENT_MANAGED_WEB_WORKER";
 /** Non-operational additions frozen into the signed macOS launcher. */
 export const MANAGED_LAUNCHD_WEB_ENV_NAMES = [
-  MANAGED_WEB_WORKER_ENV, "MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR", "MONO_AGENT_WEB_ALLOWED_HOSTS", "MONO_AGENT_WEB_PUSH_SUBJECT",
+  MANAGED_WEB_WORKER_ENV, "MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR", "MONO_AGENT_WEB_ALLOWED_HOSTS", "MONO_AGENT_WEB_PUSH_SUBJECT", WEB_APPEARANCE_STARTUP_ENV,
 ] as const;
 
 /** Keep historical bare definitions readable; require the current exact producer tail for bundles. */

@@ -22,7 +22,6 @@ export interface LaunchdWorkerServiceInfo extends LaunchdServiceInfo {
   readonly processes?: LaunchdLauncherProcesses;
   /** Exact grammar of the cached job, independently of whether it is running. */
   readonly form?: "legacy" | "bundled";
-  readonly cleanDormant?: boolean;
 }
 
 /** Inspect the cached definition, and never infer the worker PID from trace data. */
@@ -44,9 +43,7 @@ export async function launchdWorkerInfo(runner: LaunchctlRunner, label: string, 
   };
   if (definition === undefined) return info;
   const form = definition.launcherPath === undefined ? "legacy" : "bundled";
-  if (pid === undefined) return { ...info, form,
-    cleanDormant: info.relaunchOnFailure === true && readLaunchdField(result.stdout, "state") === "not running"
-      && readLaunchdField(result.stdout, "last exit code") === "0" };
+  if (pid === undefined) return { ...info, form };
   if (definition.launcherPath === undefined) return { ...info, form, workerPid: pid };
   const processes = await (options.probe ?? probeLaunchdLauncher)({ pid, uid,
     launcherPath: definition.launcherPath, nodePath: definition.nodePath });

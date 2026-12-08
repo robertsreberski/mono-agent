@@ -1,3 +1,4 @@
+import { probeLaunchdProcessGroup } from "../launchd/launcher-process.js";
 import { readMonoAgentConfigJson } from "@mono-agent/config";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-worker.js";
 import { publishedLauncherForm } from "../launchd/launcher-publication.js";
@@ -610,7 +611,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
         // Runtime preparation can outlast startup. The override belongs to the
         // current launchd PID's readiness NOW, not the reconciliation-entry trace.
         const current = await readWorker(launchTarget, deps, uid);
-        if (current.pid !== undefined && current.workerPid === undefined) {
+        if (current.loaded && (current.form === undefined || (current.pid !== undefined && current.workerPid === undefined))) {
           throw new MaintenanceDeferred();
         }
         const currentSource = (await findInstances(launchTarget, deps)).find((source) => source.pid === current.workerPid);
@@ -950,20 +951,26 @@ async function findOwnershipConflict(
     readWorker(target, deps, uid),
     findInstances(target, deps),
   ]);
-  const live = sources.filter(
-    (source) => source.health !== "stopped" && source.pid !== undefined && deps.isAlive(source.pid),
-  );
-  // An explicit repair may control an unrecognized job by its raw launchd
-  // identity. The stop window still waits for every matching trace PID to die.
-  if (live.length === 0 || (explicit && service.loaded && service.form === undefined)) return undefined;
-  if (!service.loaded || service.workerPid === undefined || !deps.isAlive(service.workerPid)) {
-    return `live matching trace pid(s) ${live.map((source) => source.pid).join(", ")} are not owned by a live ${target.label} launchd job`;
-  }
-  const foreign = live.filter((source) => source.pid !== service.workerPid);
-  if (foreign.length > 0) {
-    return `live matching trace pid(s) ${foreign.map((source) => source.pid).join(", ")} differ from launchd worker pid ${service.workerPid}`;
-  }
-  return undefined;
+  const live = liveTracePids(sources, deps);
+  if (await jobOwnsLiveTracePids(service, live, deps, uid, explicit)) return undefined;
+  return `live matching trace pid(s) ${live.join(", ")} are not owned by a live ${target.label} launchd job`;
+}
+
+function liveTracePids(sources: readonly TraceSourceListItem[], deps: BackgroundDeps): number[] {
+  return uniquePids(sources.filter((source) => source.health !== "stopped" && source.pid !== undefined
+    && deps.isAlive(source.pid)).map((source) => source.pid));
+}
+
+async function jobOwnsLiveTracePids(service: Awaited<ReturnType<typeof readWorker>>, pids: readonly number[],
+  deps: BackgroundDeps, uid: number, explicit: boolean): Promise<boolean> {
+  if (pids.length === 0) return true;
+  if (!service.loaded) return false;
+  if (service.workerPid !== undefined && deps.isAlive(service.workerPid)) return pids.every((pid) => pid === service.workerPid);
+  // Only for explicit control of a historical/unrecognized job. Same-group
+  // trace writers are waited on, never promoted to readiness or trust.
+  if (!explicit || service.form !== undefined || service.pid === undefined || !deps.isAlive(service.pid)) return false;
+  const others = pids.filter((pid) => pid !== service.pid);
+  return others.length === 0 || await (deps.probeProcessGroup ?? probeLaunchdProcessGroup)(service.pid, others, uid);
 }
 
 export async function stopBackground(
@@ -1048,12 +1055,10 @@ async function stopBackgroundWithSharedLogLock(
     deps.stderr(ui.hint("Confirm the prior worker is gone, then restore or remove the owner-private maintenance marker explicitly."));
     return 1;
   }
-  const liveTracePids = uniquePids(existing
-    .filter((source) => source.health !== "stopped" && source.pid !== undefined && deps.isAlive(source.pid))
-    .map((source) => source.pid));
-  if (!(service.loaded && service.form === undefined) && liveTracePids.some((pid) => pid !== service.workerPid)) {
+  const tracePids = liveTracePids(existing, deps);
+  if (!await jobOwnsLiveTracePids(service, tracePids, deps, uid, true)) {
     deps.stderr(ui.errorLine(
-      `Refusing to stop ${target.label}: matching live trace pid(s) ${liveTracePids.join(", ")} are not owned by that launchd job.`,
+      `Refusing to stop ${target.label}: matching live trace pid(s) ${tracePids.join(", ")} are not owned by that launchd job.`,
     ));
     deps.stderr(ui.hint("The LaunchAgent plist was preserved. Stop the unmanaged process explicitly, then retry."));
     return 1;
@@ -1075,7 +1080,7 @@ async function stopBackgroundWithSharedLogLock(
     return 1;
   }
 
-  const ownedPids = uniquePids([service.pid, ...liveTracePids]);
+  const ownedPids = uniquePids([service.pid, ...tracePids]);
   const mainStopped = await unloadLaunchdService(
     target.label,
     service,

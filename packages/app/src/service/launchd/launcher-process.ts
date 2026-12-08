@@ -102,3 +102,22 @@ async function executableMatches(pid: number, path: string): Promise<boolean> {
   return matches === 1 && initial.dev === final.dev && initial.ino === final.ino
     && initial.ctimeNs === final.ctimeNs && initial.size === final.size;
 }
+
+export type ProbeLaunchdProcessGroup = (servicePid: number, members: readonly number[], uid: number) => Promise<boolean>;
+
+/** A control-only check for trace writers when the cached job grammar is unknown. */
+export const probeLaunchdProcessGroup: ProbeLaunchdProcessGroup = async (servicePid, members, uid) => {
+  const pids = [...new Set([servicePid, ...members])];
+  if (process.platform !== "darwin" || pids.length > 128 || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 0)) return false;
+  try {
+    const output = await run("/bin/ps", ["-p", pids.join(","), "-o", "pid=,pgid=,uid="]);
+    const expected = new Set(pids);
+    for (const line of output.trim().split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/u.exec(line);
+      if (match === null || !expected.delete(Number(match[1])) || Number(match[2]) !== servicePid || Number(match[3]) !== uid) return false;
+    }
+    return expected.size === 0;
+  } catch {
+    return false;
+  }
+};

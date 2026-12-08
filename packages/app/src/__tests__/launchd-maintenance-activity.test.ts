@@ -100,3 +100,10 @@ it("a forced decision retains the original episode until lifecycle completion, s
   expect(await h.allow()).toBe(true); expect(h.status().lastDecision?.outcome).toBe("forced-ceiling");
   expect(h.status().pending).toMatchObject({ firstDeferredAt, count: 3 });
 });
+
+it("defers unattended maintenance of an unrecognized job even without a PID", async () => {
+  const h = harness();
+  const deps = { ...h.deps, runner: async () => ({ code: 0, stdout: "\tprogram = /mock/historical-worker\n", stderr: "" }) };
+  expect(await allowUnattendedMaintenanceStop(target, deps, { reasons: ["log-size"], override: "worker-unready" })).toBe(false);
+  expect(h.status().lastDecision).toMatchObject({ outcome: "deferred-busy", probe: { disposition: "unknown" } });
+});

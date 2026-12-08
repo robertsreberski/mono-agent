@@ -66,7 +66,8 @@ static bool allowed_name(const char *assignment, size_t length, bool web) {
     return name_is(assignment, length, WEB_MARKER)
         || name_is(assignment, length, "MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR")
         || name_is(assignment, length, "MONO_AGENT_WEB_ALLOWED_HOSTS")
-        || name_is(assignment, length, "MONO_AGENT_WEB_PUSH_SUBJECT");
+        || name_is(assignment, length, "MONO_AGENT_WEB_PUSH_SUBJECT")
+        || name_is(assignment, length, "MONO_AGENT_WEB_APPEARANCE_STARTUP");
 }
 
 static bool proof(const char *value) {

@@ -48,7 +48,8 @@ export async function unloadLaunchdService(
     } else if (info.pid !== undefined && ![...incarnations.values()].some((identity) => identity.pid === info.pid)) {
       observedPids.add(info.pid);
     }
-    if (info.loaded && info.form === undefined && worker?.onUnrecognized !== undefined) {
+    if (worker !== undefined && info.loaded && info.form === undefined) {
+      if (worker.onUnrecognized === undefined) return false;
       if (!reportedUnrecognized) worker.onUnrecognized();
       reportedUnrecognized = true;
       return true;
