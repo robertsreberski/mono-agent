@@ -6,8 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
-import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
-import { persistContinuityPurge } from "../tool-history/continuity-purge.js";
+import { continuityGenerationId, continuityRecordId, purgeContinuityRows } from "../tool-history/continuity-storage.js";
+import { persistContinuityPurge, pendingContinuityPurges, claimContinuityPurge, acknowledgeContinuityPurge } from "../tool-history/continuity-purge.js";
 import { canonicalHistoryRoot } from "../tool-history/paths.js";
 import { mutateUpkeep } from "../continuity/admission.js";
 import { renderLedger, ledgerHash, fitLedgerSelection, LEDGER_VALUE_JSON_BYTES, LEDGER_ENTRY_JSON_BYTES, projectedLedgerPayloadBytes, LEDGER_PAYLOAD_BYTES, LEDGER_LINEAGE_BYTES, selectLedgerSources, validateLedgerOutput, type LedgerSelection } from "../continuity/ledger.js";
@@ -281,6 +281,41 @@ it.each(["observed-by-ledger", "last-slot-busy"])("does not serve pack quotation
     expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
     expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: "purge_pending" }));
   } finally { clock.mockRestore(); }
+});
+
+it("suppresses a pack whose source is deleted and acknowledged inside ledger resolution", async () => {
+  const f = await preparedLedgerFence(), ledger = f.reader.ledger.bind(f.reader);
+  vi.spyOn(f.reader, "ledger").mockImplementationOnce(scope => {
+    persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+    const hidden = ledger(scope);
+    expect(hidden).toBeUndefined(); // The real reader does not distinguish suppression from absence.
+    const claimed = claimContinuityPurge(f.root, pendingContinuityPurges(f.root)[0]!.path);
+    const db = new DatabaseSync(f.reader.databasePath);
+    try {
+      db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
+      purgeContinuityRows(db, "logical", "fictional");
+      db.exec("COMMIT");
+    } finally { db.close(); }
+    acknowledgeContinuityPurge(f.root, claimed);
+    expect(pendingContinuityPurges(f.root)).toHaveLength(0);
+    return hidden;
+  });
+  const messages = await f.supplier([], 8000, "cold_rebuild", f.emit);
+  expect(JSON.stringify(messages)).not.toContain("Never send");
+  expect(messages[0]?.content).toContain("coverage gap");
+  expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+});
+
+it("reports ledger integrity once when a matching purge lands during the failure", async () => {
+  const f = await preparedLedgerFence();
+  vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => {
+    persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+    throw new Error("Fictional invalid ledger");
+  });
+  const messages = await f.supplier([], 8000, "cold_rebuild", f.emit);
+  expect(f.emit.mock.calls.filter(([event]) => event.warning_kind === "ledger_integrity")).toHaveLength(1);
+  expect(messages[0]?.content).toContain("coverage gap");
+  expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
 });
 
 it("does not start late physical purge attribution after the ledger returns", async () => {

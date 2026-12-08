@@ -28,27 +28,26 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
   const unavailableWarning = (emit: (event: RuntimeEventLike) => void) => emitSafe(emit, { type: "runtime_warning", warning_kind: "continuity_upkeep_degraded", error_code: "unavailable", message: "Continuity ledger is temporarily unavailable. Deterministic evidence remains available." });
   const read = <T>(operation: () => T) => retryToolHistoryRead(operation, { window: "upkeep", signal: request.abortSignal });
   const readLedger = () => read(() => history?.reader.ledger(scope));
+  const clearFrozen = () => {
+    if (!frozen) return false;
+    frozen = undefined; gap = true;
+    return true;
+  };
   return {
     get gap() { return gap; },
-    current(emit: (event: RuntimeEventLike) => void, suppressed: boolean) {
+    clearFrozen,
+    current(emit: (event: RuntimeEventLike) => void) {
       if (integrityFailed) { integrityWarning(emit); return undefined; }
       if (!frozen || !history) return undefined;
-      try {
-        if (suppressed || history.reader.continuitySuppressed(scope)) {
-          frozen = undefined; gap = true;
-          return "purge_pending" as const;
-        }
-        if (history.reader.ledger(scope)?.generation.id !== frozen.generation.id) { frozen = undefined; gap = true; }
-      }
+      try { if (history.reader.ledger(scope)?.generation.id !== frozen.generation.id) clearFrozen(); }
       catch (error) {
         if (isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError) throw error;
-        frozen = undefined; gap = true; integrityFailed = true; integrityWarning(emit);
+        clearFrozen(); integrityFailed = true; integrityWarning(emit);
       }
       return frozen;
     },
     currentUnavailable(emit: (event: RuntimeEventLike) => void) {
-      if (!frozen) return; // Several renders can exhaust the same read window.
-      frozen = undefined; gap = true; unavailableWarning(emit);
+      if (clearFrozen()) unavailableWarning(emit); // Concurrent renders can exhaust the same window.
     },
     async prepare(eligibility: UpkeepEligibility, reason: string, emit: (event: RuntimeEventLike) => void) {
       if (!config?.enabled && !history?.ledgerEnabled) return;

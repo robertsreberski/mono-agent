@@ -265,35 +265,36 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
           if (terminalRead) return { pack: emptyPack("unavailable"), reported: terminalRead.reported };
           ledgerUnavailable = false;
           const { source, reported } = loaded, scopeForRender = scope!;
-          // A matching purge can complete and remove the marker after the
-          // shared snapshot read. Recheck both the intent and the actual rows.
-          if (source.degradedReason === "purge_pending" || toolHistory.reader.continuitySuppressed(scopeForRender)) {
-            upkeep.current(emit, true);
+          if (source.degradedReason === "purge_pending") {
+            upkeep.clearFrozen();
             return { pack: emptyPack("purge_pending"), reported };
           }
-          if (source.records.length && !toolHistory.reader.continuitySnapshotVisible(scopeForRender, source)) {
-            snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "source_changed" };
-            return { pack: emptyPack("source_changed"), reported };
-          }
-          if (source.degradedReason === "source_changed" || source.degradedReason === "boundary_unavailable") return { pack: emptyPack(source.degradedReason, source.omitted), reported };
           let ledger: ReturnType<typeof upkeep.current>;
-          try { ledger = upkeep.current(emit, false); }
+          try { ledger = upkeep.current(emit); }
           catch (error) {
             ledgerUnavailable = isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError;
             if (!isToolHistorySqliteBusy(error) || canRetry() || request.abortSignal.aborted || performance.now() >= loaded.deadline) throw error;
-            // No next ledger retry fits. Deterministic evidence still needs
-            // the final purge check under this same deadline.
             upkeep.currentUnavailable(emit);
           }
-          // Preserve a purge already seen by the ledger, and catch intents
-          // installed during its read (or since the failed last-slot attempt).
-          // Physical attribution cannot open SQLite past the active deadline.
-          if (ledger === "purge_pending" || toolHistory.reader.continuitySuppressed(scopeForRender)) {
-            upkeep.current(emit, true);
+          const candidate = source.degradedReason === "source_changed" || source.degradedReason === "boundary_unavailable"
+            ? emptyPack(source.degradedReason, source.omitted)
+            : renderContinuityPack(source, history, maxTokens, ledger, upkeep.gap, historyScopes);
+          // A purge can commit and lose its marker while the ledger is read.
+          // Authorize these exact snapshot rows and check intents only after
+          // assembly, on the same stack that delivers the checked result.
+          request.abortSignal.throwIfAborted();
+          const visible = !source.records.length || toolHistory.reader.continuitySnapshotVisible(scopeForRender, source);
+          if (toolHistory.reader.continuitySuppressed(scopeForRender)) {
+            upkeep.clearFrozen();
             return { pack: emptyPack("purge_pending"), reported };
           }
+          if (!visible) {
+            snapshot = { records: [], omitted: 0, gaps: 1, degradedReason: "source_changed" };
+            return { pack: emptyPack("source_changed"), reported };
+          }
+          request.abortSignal.throwIfAborted();
           if (performance.now() >= loaded.deadline) throw new ToolHistoryReadDeadlineError();
-          return { pack: renderContinuityPack(source, history, maxTokens, ledger, upkeep.gap, historyScopes), reported };
+          return { pack: candidate, reported };
         }, loaded.deadline, request.abortSignal, ({ pack, reported }) => consume(pack, reported));
       } catch {
         if (ledgerUnavailable && !request.abortSignal.aborted) upkeep.currentUnavailable(emit);
