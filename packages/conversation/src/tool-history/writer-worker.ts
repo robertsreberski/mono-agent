@@ -24,7 +24,7 @@ import {
 import { join, parse, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import type { LifecyclePayload, WorkerInput, WorkerRequest } from "./contracts.js";
 
 import {
@@ -109,264 +109,265 @@ const databasePath = join(toolDirectory, TOOL_HISTORY_DATABASE);
 const journalPath = `${databasePath}-journal`;
 const ownerPath = join(locksDirectory, TOOL_HISTORY_OWNER_DATABASE);
 
-try {
-  secureDirectoryPath(root);
-  ensureSecureDirectory(locksDirectory);
-  ensureSecureDirectory(toolDirectory);
-  ensureSecureFile(ownerPath);
-  ensureSecureFile(databasePath);
-} catch (error) {
-  respondError(
-    0,
-    (error instanceof WorkerHistoryError || error instanceof ToolHistoryWriterError || error instanceof LedgerError) ? error.code : "history_writer_start_failed",
-    reasonOf(error),
-  );
-  throw error;
-}
-
-let owner: { release(): void } | undefined;
-let database: DatabaseSync | undefined;
-try {
-  owner = await acquireOwner(ownerPath, ownerAcquireCeilingMs);
-  assertToolDirectoryEntries();
-  database = openContentDatabase(databasePath, retention, artifactRoot);
-  prepareUpkeepAccounting(database, operation => transaction(database!, operation));
-  closeDangling(database, undefined, "interrupted", "process_death", "recovered_after_writer_restart", true);
-  applyRetention(database, retention);
-  const recoveredDatabase = database;
-  if (statValue(recoveredDatabase, "recovery_failures") > 0) {
-    transaction(recoveredDatabase, () => clearStat(recoveredDatabase, "recovery_failures"));
-  }
-} catch (error) {
-  try { if (database !== undefined) incrementStat(database, "recovery_failures", 1, reasonOf(error)); } catch { /* preserve the original recovery failure */ }
-  try { database?.close(); } catch { /* ownership release remains authoritative */ }
-  try { owner?.release(); } catch { /* startup error remains authoritative */ }
-  respondError(
-    0,
-    (error instanceof WorkerHistoryError || error instanceof ToolHistoryWriterError || error instanceof LedgerError) ? error.code : "history_writer_start_failed",
-    reasonOf(error),
-  );
-  throw error;
-}
-
-if (owner === undefined || database === undefined) {
-  throw new Error("Tool history writer initialization completed without an owner or database.");
-}
-
 if (parentPort === null) throw new Error("Tool history writer requires a parent port.");
+const startup = await initializeWriter();
+if (startup !== undefined) listenForRequests(parentPort, startup);
 
-let closed = false;
-const accountingReplayRequests = new Set<number>();
-const accountingExports = createUpkeepAccountingExportQueue(database, count => {
-  if (count) respond(0, { accountingDegraded: count });
-}, { write: operation => transaction(database, operation) });
-let operationTail = Promise.resolve();
-parentPort.on("message", (request: WorkerRequest) => {
-  operationTail = continueToolHistoryOperationTail(operationTail, async () => {
-    if (closed && request.operation !== "close") {
-      respondError(request.id, "history_writer_closed", "Tool history writer is closed.");
-      return;
+interface WriterResources {
+  readonly owner: { release(): void };
+  readonly database: DatabaseSync;
+}
+
+async function initializeWriter(): Promise<WriterResources | undefined> {
+  let owner: WriterResources["owner"] | undefined;
+  let database: DatabaseSync | undefined;
+  try {
+    secureDirectoryPath(root);
+    ensureSecureDirectory(locksDirectory);
+    ensureSecureDirectory(toolDirectory);
+    ensureSecureFile(ownerPath);
+    ensureSecureFile(databasePath);
+
+    owner = await acquireOwner(ownerPath, ownerAcquireCeilingMs);
+    assertToolDirectoryEntries();
+    const content = openContentDatabase(databasePath, retention, artifactRoot);
+    database = content;
+    prepareUpkeepAccounting(content, operation => transaction(content, operation));
+    closeDangling(content, undefined, "interrupted", "process_death", "recovered_after_writer_restart", true);
+    applyRetention(content, retention);
+    if (statValue(content, "recovery_failures") > 0) {
+      transaction(content, () => clearStat(content, "recovery_failures"));
     }
-    try {
-      // Also service intents created after this writer acquired its owner.
-      if (continuityEnabled) continuityPurgeBlocked = applyPendingContinuityPurges(database);
-      switch (request.operation) {
-        case "upkeep_accounting_replay":
-          accountingReplayRequests.add(request.id);
-          accountingExports.schedule();
-          void accountingExports.flush().then(() => {
-            if (accountingReplayRequests.delete(request.id)) respond(request.id, upkeepAccountingDegradation(database));
-          }).catch(() => {
-            if (accountingReplayRequests.delete(request.id)) respondError(request.id, "history_write_failed", "Upkeep accounting replay failed.");
-          });
-          break;
-        case "ready":
-          respond(request.id, { schema: TOOL_HISTORY_SCHEMA, recovered: statValue(database, "recovered_calls"), accountingDegraded: upkeepAccountingDegradation(database), accountingDiagnostics: upkeepAccountingDiagnostics(database) });
-          accountingExports.schedule();
-          break;
-        case "enable_continuity":
-          transaction(database, () => {
-            if (pragmaNumber(database, "user_version") >= CONTINUITY_USER_VERSION) assertContinuitySchema(database);
-            else createContinuitySchema(database);
-            database.exec(`PRAGMA user_version=${String(CONTINUITY_USER_VERSION)}`);
-          });
-          continuityEnabled = true;
-          continuityPurgeBlocked = applyPendingContinuityPurges(database);
-          respond(request.id, null);
-          break;
-        case "continuity_upkeep":
-        case "continuity_ledger":
-        case "continuity_gap":
-        case "continuity_prepare":
-        case "continuity_commit":
-        case "continuity_reconcile":
-        case "continuity_pin":
-        case "continuity_unpin": {
-          if (!continuityEnabled) throw new WorkerHistoryError("continuity_disabled", "Continuity capture is not enabled.");
-          if (continuityPurgeBlocked) throw new WorkerHistoryError("continuity_purge_unavailable", "Continuity is unavailable while a purge journal is invalid or cannot be applied.");
-          let result: unknown;
-          try {
-            transaction(database, () => {
-              switch (request.operation) {
-                case "continuity_upkeep": {
-                  const input = request.payload as UpkeepMutation;
-                  result = mutateUpkeep(database, root, input);
-                  const reserve = input.kind === "dispatch" ? (input.reservation.payloadReserve ?? 0) + 16384 : 0;
-                  applyRetentionInTransaction(database, retention, reserve);
-                  if (input.kind === "reserve" || input.kind === "dispatch") {
-                    try {
-                      mutateUpkeep(database, root, input); // Revalidate after retention; replay is free.
-                      const parent = database.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_ledger'").get() ? database.prepare("SELECT id FROM continuity_ledger WHERE conversation_id=?").get(input.reservation.conversationId) as { id: string } | undefined : undefined;
-                      if ((parent?.id ?? null) !== input.reservation.parent) throw new Error("upkeep_parent_changed");
-                    } catch { throw new WorkerHistoryError(input.kind === "dispatch" ? "upkeep_dispatch_rejected" : "continuity_quota_exhausted", "Continuity evidence changed during retention."); }
-                  }
-                  if (!["outcome", "settle", "reject"].includes(input.kind) && reserve + continuityRetainedBytes(database) + toolRetainedBytes(database) > retention.maxBytes) throw new WorkerHistoryError(input.kind === "dispatch" ? "upkeep_dispatch_rejected" : "continuity_quota_exhausted", "Continuity metadata exceeds retention quota.");
-                  break;
-                }
-                case "continuity_ledger": {
-                  const { generation, reservation } = request.payload as { generation: LedgerGeneration; reservation?: UpkeepReservation };
-                  if (reservation) {
-                    assertUpkeepPublication(database, root, reservation);
-                    if (generation.conversationId !== reservation.conversationId || generation.logicalId !== reservation.logicalId || generation.parent !== reservation.parent || (generation.selectionManifest ?? generation.manifest) !== reservation.manifest) throw new Error("upkeep_publication_conflict");
-                  }
-                  publishLedger(database, generation, retention.maxBytes, continuityRetainedBytes(database) + toolRetainedBytes(database), reservation?.operationId); break;
-                }
-                case "continuity_gap": recordContinuityGap(database, request.payload as ContinuityGapInput); retainContinuity(database, retention, Date.now()); break;
-                case "continuity_prepare": result = prepareContinuity(database, request.payload as ContinuityPreparation, retention, (bytes, records) => applyRetentionInTransaction(database, retention, bytes, records)); break;
-                case "continuity_commit": commitContinuity(database, request.payload as ContinuityPublication); break;
-                case "continuity_reconcile": result = reconcileContinuity(database, request.payload as ContinuityReconciliation); break;
-                case "continuity_pin": pinContinuity(database, request.payload as ContinuityPin); break;
-                case "continuity_unpin": unpinContinuity(database, request.payload as ContinuityPin); break;
-              }
-              const generationId = (request.payload as { generationId?: string }).generationId;
-              if (generationId !== undefined) clearIncident(database, "idempotency_conflicts", `continuity:${generationId}`);
-            });
-          } catch (error) {
-            const code = (error as { code?: string }).code;
-            if (code === "continuity_conflict" || code === "continuity_publication_mismatch") {
-              const generationId = (error as { conflictingGenerationId?: string }).conflictingGenerationId ?? (request.payload as { generationId?: string }).generationId;
-              if (generationId !== undefined && database.prepare("SELECT 1 FROM continuity_generations WHERE generation_id=?").get(generationId)) {
-                transaction(database, () => recordIncident(database, "idempotency_conflicts", `continuity:${generationId}`, `${code}: contradictory continuity generation`));
-              }
-            }
-            if (code === "namespace_invalid") respond(0, { accountingDegraded: 1 }); // one-shot host configuration warning, no per-boundary rows
-            if (code === "continuity_quota_exhausted") {
-              transaction(database, () => { database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES ('continuity_degraded','quota')").run(); });
-            }
-            throw error;
-          }
-          respond(request.id, result ?? null);
-          if (request.operation === "continuity_upkeep") {
-            const input = request.payload as UpkeepMutation;
-            if (input.kind === "dispatch" || input.kind === "outcome") accountingExports.schedule({ operationId: input.reservation.operationId, phase: input.kind === "dispatch" ? "dispatch" : "result" });
-          }
-          break;
-        }
-        case "invocation":
-          respond(request.id, recordInvocation(database, lifecyclePayload(request.payload)));
-          break;
-        case "result":
-          respond(request.id, recordResult(database, lifecyclePayload(request.payload)));
-          break;
-        case "finish_run": {
-          const value = recordOf(request.payload);
-          const binding = bindingOf(value.binding);
-          const status = typeof value.status === "string" ? value.status : "interrupted";
-          const state = terminalStateForRunStatus(status);
-          const cancellationReasonCode = typeof value.cancellationReasonCode === "string"
-            ? boundedCode(value.cancellationReasonCode)
-            : undefined;
-          lifecycleTransaction(database, () => {
-            validateExistingRunBinding(database, binding);
-            closeDanglingInTransaction(
-              database,
-              binding,
-              state,
-              normalizeFailureKind(state, typeof value.failureKind === "string" ? value.failureKind : undefined) ?? "runtime_error",
-              state === "cancelled" && cancellationReasonCode !== undefined
-                ? cancellationReasonCode
-                : `run_${boundedCode(status)}`,
-              false,
-            );
-            database.prepare(`UPDATE runs SET status=?, terminal_at_ms=? WHERE conversation_id=? AND run_id=?`)
-              .run(status, Date.now(), binding.conversationId, binding.runId);
-            clearIncident(database, "write_failures", finishRunIncidentKey(binding));
-          }, () => applyRetention(database, retention));
-          respond(request.id, null);
-          break;
-        }
-        case "reset_conversation": {
-          const logicalConversationId = normalizeId(
-            recordOf(request.payload).logicalConversationId,
-            "logicalConversationId",
-          );
-          transaction(database, () => {
-            resetLogicalConversation(database, logicalConversationId);
-          });
-          respond(request.id, null);
-          break;
-        }
-        case "write_failure": {
-          recordWriteFailure(database, request.payload);
-          // A timed-out request no longer has a waiter; replying is harmless.
-          respond(request.id, null);
-          break;
-        }
-        case "stats":
-          respond(request.id, workerStats(database));
-          break;
-        case "close":
-          {
-            closed = true;
-            for (const id of accountingReplayRequests) {
-              try { respondError(id, "history_writer_closed", "Tool history writer is closing."); } catch { /* cleanup must still release ownership */ }
-            }
-            accountingReplayRequests.clear();
-            const deadline = Number((request.payload as { deadlineMs?: number } | undefined)?.deadlineMs ?? Date.now() + 1_500);
-            const exportsClosing = accountingExports.close(Math.max(0, Math.min(1_000, deadline - Date.now() - 500)));
-            const closeErrors: unknown[] = [];
-            try {
-              lifecycleTransaction(database, () => {
-                closeDanglingInTransaction(
-                  database,
-                  undefined,
-                  "interrupted",
-                  "cancelled_shutdown",
-                  "writer_shutdown",
-                  false,
-                );
-              }, () => applyRetention(database, retention));
-            } catch (error) {
-              closeErrors.push(error);
-            }
-            await exportsClosing;
-            try { database.close(); } catch (error) { closeErrors.push(error); }
-            try { owner.release(); } catch (error) { closeErrors.push(error); }
-            if (closeErrors.length === 1) throw closeErrors[0];
-            if (closeErrors.length > 1) {
-              throw new AggregateError(closeErrors, "Tool history graceful close failed.");
-            }
-          }
-          // Acknowledgement is the durability boundary: the content database is
-          // closed and the ownership row is gone before the host can terminate.
-          respond(request.id, null);
-          break;
-        default:
-          respondError(request.id, "history_operation_unsupported", `Unsupported tool history operation ${request.operation}.`);
+    return { owner, database: content };
+  } catch (error) {
+    try { if (database !== undefined) incrementStat(database, "recovery_failures", 1, reasonOf(error)); } catch { /* preserve the original recovery failure */ }
+    try { database?.close(); } catch { /* ownership release remains authoritative */ }
+    try { owner?.release(); } catch { /* startup error remains authoritative */ }
+    // Settle startup on the message channel only: an uncaught worker error can
+    // arrive before a posted response, masking its more specific failure code.
+    respondError(
+      0,
+      (error instanceof WorkerHistoryError || error instanceof ToolHistoryWriterError || error instanceof LedgerError) ? error.code : "history_writer_start_failed",
+      reasonOf(error),
+    );
+    return undefined;
+  }
+}
+
+function listenForRequests(port: MessagePort, { owner, database }: WriterResources): void {
+  let closed = false;
+  const accountingReplayRequests = new Set<number>();
+  const accountingExports = createUpkeepAccountingExportQueue(database, count => {
+    if (count) respond(0, { accountingDegraded: count });
+  }, { write: operation => transaction(database, operation) });
+  let operationTail = Promise.resolve();
+  port.on("message", (request: WorkerRequest) => {
+    operationTail = continueToolHistoryOperationTail(operationTail, async () => {
+      if (closed && request.operation !== "close") {
+        respondError(request.id, "history_writer_closed", "Tool history writer is closed.");
+        return;
       }
-    } catch (error) {
-      respondError(
-        request.id,
-        (error instanceof WorkerHistoryError || error instanceof ToolHistoryWriterError || error instanceof LedgerError) ? error.code : "history_write_failed",
-        reasonOf(error),
-      );
-    }
+      try {
+        // Also service intents created after this writer acquired its owner.
+        if (continuityEnabled) continuityPurgeBlocked = applyPendingContinuityPurges(database);
+        switch (request.operation) {
+          case "upkeep_accounting_replay":
+            accountingReplayRequests.add(request.id);
+            accountingExports.schedule();
+            void accountingExports.flush().then(() => {
+              if (accountingReplayRequests.delete(request.id)) respond(request.id, upkeepAccountingDegradation(database));
+            }).catch(() => {
+              if (accountingReplayRequests.delete(request.id)) respondError(request.id, "history_write_failed", "Upkeep accounting replay failed.");
+            });
+            break;
+          case "ready":
+            respond(request.id, { schema: TOOL_HISTORY_SCHEMA, recovered: statValue(database, "recovered_calls"), accountingDegraded: upkeepAccountingDegradation(database), accountingDiagnostics: upkeepAccountingDiagnostics(database) });
+            accountingExports.schedule();
+            break;
+          case "enable_continuity":
+            transaction(database, () => {
+              if (pragmaNumber(database, "user_version") >= CONTINUITY_USER_VERSION) assertContinuitySchema(database);
+              else createContinuitySchema(database);
+              database.exec(`PRAGMA user_version=${String(CONTINUITY_USER_VERSION)}`);
+            });
+            continuityEnabled = true;
+            continuityPurgeBlocked = applyPendingContinuityPurges(database);
+            respond(request.id, null);
+            break;
+          case "continuity_upkeep":
+          case "continuity_ledger":
+          case "continuity_gap":
+          case "continuity_prepare":
+          case "continuity_commit":
+          case "continuity_reconcile":
+          case "continuity_pin":
+          case "continuity_unpin": {
+            if (!continuityEnabled) throw new WorkerHistoryError("continuity_disabled", "Continuity capture is not enabled.");
+            if (continuityPurgeBlocked) throw new WorkerHistoryError("continuity_purge_unavailable", "Continuity is unavailable while a purge journal is invalid or cannot be applied.");
+            let result: unknown;
+            try {
+              transaction(database, () => {
+                switch (request.operation) {
+                  case "continuity_upkeep": {
+                    const input = request.payload as UpkeepMutation;
+                    result = mutateUpkeep(database, root, input);
+                    const reserve = input.kind === "dispatch" ? (input.reservation.payloadReserve ?? 0) + 16384 : 0;
+                    applyRetentionInTransaction(database, retention, reserve);
+                    if (input.kind === "reserve" || input.kind === "dispatch") {
+                      try {
+                        mutateUpkeep(database, root, input); // Revalidate after retention; replay is free.
+                        const parent = database.prepare("SELECT 1 FROM sqlite_master WHERE name='continuity_ledger'").get() ? database.prepare("SELECT id FROM continuity_ledger WHERE conversation_id=?").get(input.reservation.conversationId) as { id: string } | undefined : undefined;
+                        if ((parent?.id ?? null) !== input.reservation.parent) throw new Error("upkeep_parent_changed");
+                      } catch { throw new WorkerHistoryError(input.kind === "dispatch" ? "upkeep_dispatch_rejected" : "continuity_quota_exhausted", "Continuity evidence changed during retention."); }
+                    }
+                    if (!["outcome", "settle", "reject"].includes(input.kind) && reserve + continuityRetainedBytes(database) + toolRetainedBytes(database) > retention.maxBytes) throw new WorkerHistoryError(input.kind === "dispatch" ? "upkeep_dispatch_rejected" : "continuity_quota_exhausted", "Continuity metadata exceeds retention quota.");
+                    break;
+                  }
+                  case "continuity_ledger": {
+                    const { generation, reservation } = request.payload as { generation: LedgerGeneration; reservation?: UpkeepReservation };
+                    if (reservation) {
+                      assertUpkeepPublication(database, root, reservation);
+                      if (generation.conversationId !== reservation.conversationId || generation.logicalId !== reservation.logicalId || generation.parent !== reservation.parent || (generation.selectionManifest ?? generation.manifest) !== reservation.manifest) throw new Error("upkeep_publication_conflict");
+                    }
+                    publishLedger(database, generation, retention.maxBytes, continuityRetainedBytes(database) + toolRetainedBytes(database), reservation?.operationId); break;
+                  }
+                  case "continuity_gap": recordContinuityGap(database, request.payload as ContinuityGapInput); retainContinuity(database, retention, Date.now()); break;
+                  case "continuity_prepare": result = prepareContinuity(database, request.payload as ContinuityPreparation, retention, (bytes, records) => applyRetentionInTransaction(database, retention, bytes, records)); break;
+                  case "continuity_commit": commitContinuity(database, request.payload as ContinuityPublication); break;
+                  case "continuity_reconcile": result = reconcileContinuity(database, request.payload as ContinuityReconciliation); break;
+                  case "continuity_pin": pinContinuity(database, request.payload as ContinuityPin); break;
+                  case "continuity_unpin": unpinContinuity(database, request.payload as ContinuityPin); break;
+                }
+                const generationId = (request.payload as { generationId?: string }).generationId;
+                if (generationId !== undefined) clearIncident(database, "idempotency_conflicts", `continuity:${generationId}`);
+              });
+            } catch (error) {
+              const code = (error as { code?: string }).code;
+              if (code === "continuity_conflict" || code === "continuity_publication_mismatch") {
+                const generationId = (error as { conflictingGenerationId?: string }).conflictingGenerationId ?? (request.payload as { generationId?: string }).generationId;
+                if (generationId !== undefined && database.prepare("SELECT 1 FROM continuity_generations WHERE generation_id=?").get(generationId)) {
+                  transaction(database, () => recordIncident(database, "idempotency_conflicts", `continuity:${generationId}`, `${code}: contradictory continuity generation`));
+                }
+              }
+              if (code === "namespace_invalid") respond(0, { accountingDegraded: 1 }); // one-shot host configuration warning, no per-boundary rows
+              if (code === "continuity_quota_exhausted") {
+                transaction(database, () => { database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES ('continuity_degraded','quota')").run(); });
+              }
+              throw error;
+            }
+            respond(request.id, result ?? null);
+            if (request.operation === "continuity_upkeep") {
+              const input = request.payload as UpkeepMutation;
+              if (input.kind === "dispatch" || input.kind === "outcome") accountingExports.schedule({ operationId: input.reservation.operationId, phase: input.kind === "dispatch" ? "dispatch" : "result" });
+            }
+            break;
+          }
+          case "invocation":
+            respond(request.id, recordInvocation(database, lifecyclePayload(request.payload)));
+            break;
+          case "result":
+            respond(request.id, recordResult(database, lifecyclePayload(request.payload)));
+            break;
+          case "finish_run": {
+            const value = recordOf(request.payload);
+            const binding = bindingOf(value.binding);
+            const status = typeof value.status === "string" ? value.status : "interrupted";
+            const state = terminalStateForRunStatus(status);
+            const cancellationReasonCode = typeof value.cancellationReasonCode === "string"
+              ? boundedCode(value.cancellationReasonCode)
+              : undefined;
+            lifecycleTransaction(database, () => {
+              validateExistingRunBinding(database, binding);
+              closeDanglingInTransaction(
+                database,
+                binding,
+                state,
+                normalizeFailureKind(state, typeof value.failureKind === "string" ? value.failureKind : undefined) ?? "runtime_error",
+                state === "cancelled" && cancellationReasonCode !== undefined
+                  ? cancellationReasonCode
+                  : `run_${boundedCode(status)}`,
+                false,
+              );
+              database.prepare(`UPDATE runs SET status=?, terminal_at_ms=? WHERE conversation_id=? AND run_id=?`)
+                .run(status, Date.now(), binding.conversationId, binding.runId);
+              clearIncident(database, "write_failures", finishRunIncidentKey(binding));
+            }, () => applyRetention(database, retention));
+            respond(request.id, null);
+            break;
+          }
+          case "reset_conversation": {
+            const logicalConversationId = normalizeId(
+              recordOf(request.payload).logicalConversationId,
+              "logicalConversationId",
+            );
+            transaction(database, () => {
+              resetLogicalConversation(database, logicalConversationId);
+            });
+            respond(request.id, null);
+            break;
+          }
+          case "write_failure": {
+            recordWriteFailure(database, request.payload);
+            // A timed-out request no longer has a waiter; replying is harmless.
+            respond(request.id, null);
+            break;
+          }
+          case "stats":
+            respond(request.id, workerStats(database));
+            break;
+          case "close":
+            {
+              closed = true;
+              for (const id of accountingReplayRequests) {
+                try { respondError(id, "history_writer_closed", "Tool history writer is closing."); } catch { /* cleanup must still release ownership */ }
+              }
+              accountingReplayRequests.clear();
+              const deadline = Number((request.payload as { deadlineMs?: number } | undefined)?.deadlineMs ?? Date.now() + 1_500);
+              const exportsClosing = accountingExports.close(Math.max(0, Math.min(1_000, deadline - Date.now() - 500)));
+              const closeErrors: unknown[] = [];
+              try {
+                lifecycleTransaction(database, () => {
+                  closeDanglingInTransaction(
+                    database,
+                    undefined,
+                    "interrupted",
+                    "cancelled_shutdown",
+                    "writer_shutdown",
+                    false,
+                  );
+                }, () => applyRetention(database, retention));
+              } catch (error) {
+                closeErrors.push(error);
+              }
+              await exportsClosing;
+              try { database.close(); } catch (error) { closeErrors.push(error); }
+              try { owner.release(); } catch (error) { closeErrors.push(error); }
+              if (closeErrors.length === 1) throw closeErrors[0];
+              if (closeErrors.length > 1) {
+                throw new AggregateError(closeErrors, "Tool history graceful close failed.");
+              }
+            }
+            // Acknowledgement is the durability boundary: the content database is
+            // closed and the ownership row is gone before the host can terminate.
+            respond(request.id, null);
+            break;
+          default:
+            respondError(request.id, "history_operation_unsupported", `Unsupported tool history operation ${request.operation}.`);
+        }
+      } catch (error) {
+        respondError(
+          request.id,
+          (error instanceof WorkerHistoryError || error instanceof ToolHistoryWriterError || error instanceof LedgerError) ? error.code : "history_write_failed",
+          reasonOf(error),
+        );
+      }
+    });
+    // A failed parent-port acknowledgement is terminal for that response, not
+    // for the serialized database queue. In particular, postMessage can throw
+    // while the parent is tearing down; the helper keeps the tail fulfilled so a
+    // surviving port can still submit close/recovery work.
   });
-  // A failed parent-port acknowledgement is terminal for that response, not
-  // for the serialized database queue. In particular, postMessage can throw
-  // while the parent is tearing down; the helper keeps the tail fulfilled so a
-  // surviving port can still submit close/recovery work.
-});
+}
 
 function recordInvocation(database: DatabaseSync, payload: LifecyclePayload): RuntimeToolLifecyclePersistence {
   const binding = bindingOf(payload.binding);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix tool-history startup under load to report a damaged continuity schema as
+  an integrity failure rather than a generic startup failure.
 - Fix managed SRT sandbox startup on macOS when the host `TMPDIR` is too
   long for a Unix socket, without changing the sandboxed command’s temp
   directory or permissions.

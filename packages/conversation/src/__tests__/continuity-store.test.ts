@@ -1,13 +1,17 @@
 import { createUpkeepSchema } from "../continuity/admission.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 import { ToolHistoryWriter, acquireToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
+import { requestedArtifactRoot } from "../tool-history/paths.js";
+import type { WorkerInput } from "../tool-history/contracts.js";
 import { continuityGenerationId, continuityRecordId, retainContinuity } from "../tool-history/continuity-storage.js";
 import { retainContinuityText } from "../tool-history/continuity-payload.js";
 import { CONTINUITY_RECORD_MAX_BYTES, type ContinuityPreparation, type ContinuityRecordInput } from "../tool-history/continuity-contracts.js";
@@ -301,13 +305,33 @@ describe("scoped retrieval, durable summary references and shared retention", ()
     expect(reader.searchContinuity({ ...scope, logicalConversationId: "web:sibling" }).items).toHaveLength(1);
   });
 
-  it("refuses damaged v3 tables without reconstructing them or mutating evidence", async () => {
+  async function damagedV3Store(): Promise<string> {
     const path = await root(), writer = await open(path); await publish(writer, preparation()); await close(writer);
     const database = new DatabaseSync(dbPath(path)); database.exec("DROP TABLE continuity_pins"); database.close();
+    return path;
+  }
+
+  it("refuses damaged v3 tables without reconstructing them or mutating evidence", async () => {
+    const path = await damagedV3Store();
     const before = await readFile(dbPath(path));
     expect(() => new ToolHistoryReader(path).searchContinuity(scope)).toThrow(/damaged/u);
     await expect(open(path, false)).rejects.toMatchObject({ code: "history_integrity_failed" });
     expect(await readFile(dbPath(path))).toEqual(before);
+  });
+
+  it("reports a damaged v3 schema on the worker message channel without an uncaught error", async () => {
+    const path = await damagedV3Store();
+    const artifactRoot = requestedArtifactRoot(undefined, path);
+    const worker = new Worker(new URL("../../dist/tool-history/writer-worker.js", import.meta.url), {
+      workerData: { root: path, continuityEnabled: false, artifactRoot, artifactRootAliases: [artifactRoot] } satisfies WorkerInput,
+    });
+    const responses: unknown[] = [];
+    worker.on("message", (response: unknown) => responses.push(response));
+    // Observe the worker through exit rather than terminating on the first reply.
+    await expect(once(worker, "exit")).resolves.toEqual([0]);
+    expect(responses).toEqual([
+      { id: 0, ok: false, code: "history_integrity_failed", error: expect.stringMatching(/damaged/u) },
+    ]);
   });
 
   it("accounts continuity and tool records against the same byte budget without changing tools scope visibility", async () => {
