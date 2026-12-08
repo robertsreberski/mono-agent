@@ -450,7 +450,13 @@ export function e2AbHistoryHealth({ toolName, verifyStore = () => {} } = {}) {
 }
 const CONTINUITY_FAILURES = ["writeFailures", "recoveryFailures", "maintenanceFailures", "idempotencyConflicts"];
 function historyStats(modules, work) {
-  let stats; try { stats = new modules.conversation.ToolHistoryReader(join(work, "history")).stats(); } catch { fail("E2_HISTORY_DEGRADED"); }
+  const reader = new modules.conversation.ToolHistoryReader(join(work, "history"));
+  // The host can emit a tool result before the writer finishes its commit or
+  // accounting export. Only latch degradation after the read can actually run
+  // (or the same bounded lock window used by History has expired).
+  let stats;
+  try { stats = modules.runWithinToolHistoryBusyDeadline(() => reader.stats(), 5_000); }
+  catch { fail("E2_HISTORY_DEGRADED"); }
   const c = stats?.continuity;
   if (!c || c.degraded === true || !Number.isSafeInteger(c.records) || c.records <= 0 || CONTINUITY_FAILURES.some(k => !Number.isSafeInteger(stats[k]))) fail("E2_HISTORY_DEGRADED");
   return { records: c.records, ...Object.fromEntries(CONTINUITY_FAILURES.map(k => [k, stats[k]])) };

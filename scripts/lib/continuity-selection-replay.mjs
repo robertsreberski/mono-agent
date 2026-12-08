@@ -1,10 +1,11 @@
 // Free selection/fitting regression helper. No model, credentials, probes or gold
 // answers enter this path. The production supplier runs selectLedgerSources and
 // fitLedgerSelection, including durable offer settlement on analysis-only passes.
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { ToolHistoryWriter, ToolHistoryReader } from "@mono-agent/conversation";
 import { continuityRecordId } from "../../packages/conversation/dist/tool-history/continuity-storage.js";
 import { createContinuityPackSupplier } from "../../packages/conversation/dist/continuity/pack.js";
@@ -14,6 +15,16 @@ const hash = text => createHash("sha256").update(text).digest("hex");
 const scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "reader" };
 // Post-ack accounting exports can hold the commit lock; match upkeep.ts's 10 s read ceiling.
 const read = operation => runWithinToolHistoryBusyDeadline(operation, 10_000);
+
+async function settleReplayAccounting(writer, reader, runId) {
+  await writer.replayUpkeepAccounting();
+  const db = new DatabaseSync(reader.databasePath, { readOnly: true });
+  try {
+    const { exported, total } = db.prepare(`SELECT count(CASE WHEN exported='exported' THEN 1 END) exported, count(*) total
+      FROM continuity_upkeep_accounting WHERE json_extract(payload, '$.runId')=?`).get(runId);
+    if (total !== 2 || exported !== total) throw new Error(`replay_accounting_unsettled:${runId}`);
+  } finally { db.close(); }
+}
 
 /** Source-only development trace projection; not a replacement for harness replay.
  * Ordering is owner input, applied steer, tool result, then assistant reply.
@@ -67,10 +78,12 @@ export function fictionalTransitionRecords() {
 export async function replayLedgerSelection(records, { entriesForPass = (pass, rows) => pass === 2 ? [] : [
   { kind: "open_work", value: `Fictional replay pass ${pass}.`, status: "unknown", sources: [rows[0].id] },
 ] } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "continuity-selection-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "continuity-selection-")));
   let writer;
   try {
     writer = await ToolHistoryWriter.open({ root, continuityEnabled: true, persistenceCeilingMs: 5000 });
+    const recorderNamespace = join(root, "recorder");
+    await mkdir(recorderNamespace, { mode: 0o700 });
     const binding = { conversationId: "fictional", logicalConversationId: "fictional", runId: "fictional-history", isolated: false, continuityEnabled: true, finalizedContinuity: true };
     for (const [n, record] of records.entries()) {
       if (record.kind === "tool") {
@@ -93,6 +106,10 @@ export async function replayLedgerSelection(records, { entriesForPass = (pass, r
     const snapshot = reader.snapshotContinuity.bind(reader);
     reader.snapshotContinuity = input => { sourceSnapshot = snapshot(input); return sourceSnapshot; };
     for (let pass = 1; pass <= 3; pass++) {
+      const runId = `fictional-pass-${pass}`;
+      // A replay has no host recorder. Give each pass a terminal fictional
+      // origin so the outbox does not schedule retries across later passes.
+      await writeFile(join(recorderNamespace, `${runId}.summary.json`), JSON.stringify({ runId, conversationId: scope.currentConversationId }), { mode: 0o600 });
       const prior = read(() => reader.ledger(scope))?.generation;
       const result = { pass, offered: [], records: [], deltaEntries: null, published: false };
       const events = [];
@@ -113,13 +130,14 @@ export async function replayLedgerSelection(records, { entriesForPass = (pass, r
         } };
       };
       const supplier = createContinuityPackSupplier({ toolHistory: { writer, reader, mutateUpkeep: writer.mutateUpkeep.bind(writer), publishLedger: writer.publishLedger.bind(writer),
-        continuityEnabled: true, logicalConversationId: () => "fictional", upkeep: { enabled: true, recorderNamespace: join(root, "recorder"), model: "openai-codex:fictional", complete } } },
-      { conversationId: "fictional", userMessage: "Fictional cold boundary.", abortSignal: new AbortController().signal }, `fictional-pass-${pass}`);
+        continuityEnabled: true, logicalConversationId: () => "fictional", upkeep: { enabled: true, recorderNamespace, model: "openai-codex:fictional", complete } } },
+      { conversationId: "fictional", userMessage: "Fictional cold boundary.", abortSignal: new AbortController().signal }, runId);
       await supplier.prepare({ sessionsEnabled: true, isolated: false, ownedStore: true, primaryAttempt: true, maxTokens: 8000,
         withOwner: async fn => fn("fictional-owner") }, "cold_rebuild", event => events.push(event));
       const selection = events.find(event => event.type === "continuity_upkeep_selection");
       const receipt = events.find(event => event.type === "continuity_upkeep");
       if (receipt?.status !== "valid" || result.deltaEntries === null) throw new Error(`replay_pass_failed:${pass}:${receipt?.reason}:${receipt?.failure ?? ""}`);
+      await settleReplayAccounting(writer, reader, runId);
       if (result.records.length !== new Set(result.offered.map(row => row.recordId)).size) throw new Error("replay_record_capture_incomplete");
       result.published = read(() => reader.ledger(scope))?.generation.id !== prior?.id;
       result.selection = { candidates: selection.candidates, fitted: selection.fitted, deltaCap: selection.deltaCap,

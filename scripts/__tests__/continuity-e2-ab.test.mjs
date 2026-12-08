@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import http from "node:http";
 import { zstdDecompressSync } from "node:zlib";
 import { renameSync } from "node:fs";
@@ -123,6 +124,54 @@ it("restores the frozen snapshot at a new absolute root and sizes every arm pack
   await expect(e2AbFrozenRecord({ ...f.binding, frozen: { ...f.binding.frozen, replay: { ...f.binding.frozen.replay, sha256: "0".repeat(64) } } })).rejects.toThrow("E2_SNAPSHOT_MISMATCH");
   expect(() => e2AbFrozenCheckpoint(f.frozen, { ...f.binding, frozen: { ...f.binding.frozen, receipt: { ...f.binding.frozen.receipt, digest: "0".repeat(64) } } })).toThrow("E2_AB_BINDING_INVALID");
   expect(() => e2AbFrozenCheckpoint(f.frozen, f.binding, { protocol: { ...f.trace.protocol, probeLookupRounds: 2 } })).toThrow("E2_AB_BINDING_INVALID");
+}, TIMEOUT);
+
+it("does not latch History degradation when a health read collides with a writer commit", async () => {
+  const work = await scratch(), modules = await productionModules(ROOT);
+  const { ToolHistoryReader, ToolHistoryWriter } = modules.conversation;
+  const root = join(work, "history"), artifactRoot = join(work, "artifacts", "tool-output");
+  const writer = await ToolHistoryWriter.open({ root, artifactRoot, continuityEnabled: true, persistenceCeilingMs: 5000 });
+  try {
+    const binding = { conversationId: "fictional", logicalConversationId: "fictional", runId: "fictional-run",
+      isolated: false, continuityEnabled: true, finalizedContinuity: true };
+    await writer.persist(binding, { phase: "invocation", toolCallId: "one", toolName: "Read", arguments: {} });
+    await writer.persist(binding, { phase: "result", toolCallId: "one", toolName: "Read", state: "success", content: "Fictional evidence." });
+    await writer.finishRun(binding, "completed");
+  } finally { await writer.close(); }
+
+  const dbPath = new ToolHistoryReader(root).databasePath;
+  const release = new Int32Array(new SharedArrayBuffer(4));
+  const holder = new Worker(`
+    const { parentPort, workerData: { dbPath, release } } = require('node:worker_threads');
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec('BEGIN EXCLUSIVE');
+      parentPort.postMessage('locked');
+      Atomics.wait(release, 0, 0, 15000);
+      db.exec('ROLLBACK');
+    } finally { db.close(); }
+  `, { eval: true, workerData: { dbPath, release } });
+  try {
+    expect(await once(holder, "message")).toEqual(["locked"]);
+    const stats = ToolHistoryReader.prototype.stats;
+    const sqliteCodes = [];
+    vi.spyOn(ToolHistoryReader.prototype, "stats").mockImplementation(function () {
+      try { return stats.call(this); }
+      catch (error) {
+        sqliteCodes.push(error.errcode);
+        // Release only after a real SQLite failure, not on a wall-clock timer.
+        Atomics.store(release, 0, 1);
+        Atomics.notify(release, 0);
+        throw error;
+      }
+    });
+    const health = e2AbHistoryHealth();
+    await expect(e2AbHistoryPreflight(modules, work, health)).resolves.toMatchObject({ records: 1 });
+    expect(sqliteCodes.length).toBeGreaterThan(0);
+    expect(sqliteCodes.every(code => (code & 0xff) === 5)).toBe(true);
+    health.assert();
+  } finally { await holder.terminate(); }
 }, TIMEOUT);
 
 it("relocates the restored copy, refuses what it cannot relocate and latches History degradation before any request", async () => {
