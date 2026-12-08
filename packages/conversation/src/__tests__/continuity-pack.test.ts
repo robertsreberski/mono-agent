@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { CONTINUITY_PACK_MAX_TOKENS, PACK_HEADER, PACK_RETRIEVAL_GUIDANCE, packTokens } from "../continuity/render-fit.js";
 import { createDurableHistoryStore } from "../history/canonical/store.js";
@@ -10,8 +11,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderContinuityPack, createContinuityPackSupplier } from "../continuity/pack.js";
 import { ToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
-import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
-import { persistContinuityPurge, pendingContinuityPurges, acknowledgeContinuityPurge } from "../tool-history/continuity-purge.js";
+import { continuityGenerationId, continuityRecordId, purgeContinuityRows } from "../tool-history/continuity-storage.js";
+import { persistContinuityPurge, pendingContinuityPurges, claimContinuityPurge, acknowledgeContinuityPurge } from "../tool-history/continuity-purge.js";
 import type { ContinuitySnapshotRecord, ContinuityRecordInput } from "../tool-history/continuity-contracts.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
 
@@ -131,7 +132,7 @@ it.each(["snapshotContinuity", "continuitySnapshotVisible"] as const)("keeps pac
     const [first, second] = await Promise.all([f.supplier(history, 8000, "cold_rebuild", emit), f.supplier(history, 4000, "detached_context", emit)]);
     expect(first[0]?.content).toContain("Fictional retained lock evidence.");
     expect(second[0]?.content).toContain("Fictional retained lock evidence.");
-    expect(read.mock.results.filter(result => result.type === "return")).toHaveLength(1);
+    expect(read.mock.results.filter(result => result.type === "return")).toHaveLength(method === "snapshotContinuity" ? 1 : 2);
     expect(emit.mock.calls.map(([event]) => event.warning_kind)).not.toContain("continuity_pack_degraded");
   } finally { lock.release(); }
 });
@@ -162,16 +163,29 @@ it("stops a persistent exclusive lock at the pack window and shares the unavaila
   expect(emit.mock.calls.map(([event]) => event.type).filter(type => type === "continuity_pack_skipped")).toHaveLength(1);
 });
 
-it("suppresses a matching purge between two uncontended renders sharing a source read", async () => {
+it.each(["pending", "acknowledged"])("suppresses a matching %s purge between two uncontended renders sharing a source read", async state => {
   const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
   const first = f.supplier(history, 8000, "cold_rebuild", emit);
   persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+  if (state === "acknowledged") {
+    // Match the worker's durable delete/ack order synchronously, while the
+    // first render's successful source read is still joinable.
+    const claimed = claimContinuityPurge(f.root, pendingContinuityPurges(f.root)[0]!.path);
+    const db = new DatabaseSync(f.reader.databasePath);
+    try {
+      db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
+      purgeContinuityRows(db, "logical", "fictional");
+      db.exec("COMMIT");
+    } finally { db.close(); }
+    acknowledgeContinuityPurge(f.root, claimed);
+    expect(pendingContinuityPurges(f.root)).toHaveLength(0);
+  }
   const second = f.supplier(history, 8000, "detached_context", emit);
   const [a, b] = await Promise.all([first, second]);
   expect(b[0]?.content).not.toContain("Fictional retained lock evidence.");
   expect(a[0]?.content).not.toContain("Fictional retained lock evidence.");
   expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
-  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: "purge_pending" }));
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: state === "pending" ? "purge_pending" : "source_changed" }));
 });
 
 it("rechecks purge before releasing a pack retried under a real lock", async () => {

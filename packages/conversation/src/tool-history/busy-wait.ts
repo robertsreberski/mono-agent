@@ -68,17 +68,22 @@ export function isToolHistorySqliteBusy(error: unknown): boolean {
   return primary === 5 /* SQLITE_BUSY */ || primary === 6 /* SQLITE_LOCKED */;
 }
 
-// Reader callbacks are synchronous: keep the override on this stack only,
-// never across an await or on the public reader instance.
-let withoutNativeReadWait = false;
-export function usesToolHistoryReadBusyWindow(): boolean { return withoutNativeReadWait; }
-export function withoutNativeToolHistoryReadWait<T>(read: () => T): T {
-  const previous = withoutNativeReadWait;
-  withoutNativeReadWait = true;
-  try { return read(); } finally { withoutNativeReadWait = previous; }
+// Reader callbacks are synchronous: the active deadline is scoped to this
+// stack only, never across an await or on the public reader instance.
+let activeReadDeadline: number | undefined;
+export class ToolHistoryReadDeadlineError extends Error {
+  constructor() { super("Tool-history read window elapsed."); }
+}
+export function toolHistoryReadConnectionTimeout(): number {
+  if (activeReadDeadline === undefined) return 250;
+  if (performance.now() >= activeReadDeadline) throw new ToolHistoryReadDeadlineError();
+  return 0;
 }
 
 type ReadWindowOptions = { readonly window?: "history" | "upkeep"; readonly signal?: AbortSignal };
+export function toolHistoryReadDeadline(window: ReadWindowOptions["window"] = "history"): number {
+  return performance.now() + (window === "upkeep" ? 10_000 : 5_000);
+}
 
 /**
  * Retry a complete read (a fresh connection per attempt), never a mutation.
@@ -87,25 +92,36 @@ type ReadWindowOptions = { readonly window?: "history" | "upkeep"; readonly sign
  * synchronous SQLite call. Backoff yields to the host without sleeping it.
  */
 export function retryToolHistoryRead<T>(read: () => T, options?: ReadWindowOptions): Promise<T> {
-  return retryToolHistoryReadWithinWindow(() => read(), options);
+  return retryToolHistoryReadWithinDeadline(() => read(), toolHistoryReadDeadline(options?.window), options?.signal, value => value);
 }
 
 /** A compound read can use its current in-budget source if another retry cannot fit. */
-export async function retryToolHistoryReadWithinWindow<T>(
+export async function retryToolHistoryReadWithinDeadline<T, R>(
   read: (canRetry: () => boolean) => T,
-  { window = "history", signal }: ReadWindowOptions = {},
-): Promise<T> {
+  deadline: number,
+  signal: AbortSignal | undefined,
+  consume: (value: T) => R,
+): Promise<R> {
   signal?.throwIfAborted();
-  const deadline = performance.now() + (window === "upkeep" ? 10_000 : 5_000);
+  if (performance.now() >= deadline) throw new ToolHistoryReadDeadlineError();
   for (let attempt = 0; ; attempt += 1) {
     const delay = retryDelay(attempt);
-    try { return withoutNativeToolHistoryReadWait(() => read(() => performance.now() + delay < deadline && !signal?.aborted)); }
+    let value: T;
+    try {
+      const previous = activeReadDeadline;
+      activeReadDeadline = Math.min(previous ?? deadline, deadline);
+      try { value = read(() => performance.now() + delay < deadline && !signal?.aborted); }
+      finally { activeReadDeadline = previous; }
+    }
     catch (error) {
       const remaining = deadline - performance.now();
       if (!isToolHistorySqliteBusy(error) || remaining <= 0 || signal?.aborted) throw error;
       try { await sleep(Math.min(delay, remaining), undefined, { signal }); }
       catch (waitError) { throw signal?.aborted ? error : waitError; }
       if (signal?.aborted || performance.now() >= deadline) throw error;
+      continue;
     }
+    // Consume on the validating stack, but outside the SQLite scope and retry catch.
+    return consume(value);
   }
 }

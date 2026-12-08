@@ -227,6 +227,23 @@ it("keeps the frozen ledger when its revalidation hits a real exclusive lock", a
   } finally { lock?.release(); }
 });
 
+it("rechecks frozen ledger visibility before serving an uncontended shared snapshot", async () => {
+  const f = await fixture(); await owner(f);
+  const selection = selectLedgerSources(f.reader.snapshotContinuity(scope));
+  await f.writer.publishLedger(validateLedgerOutput(output(selection), selection, scope));
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
+  await supplier.prepare(eligible, "cold_rebuild", () => {});
+  const first = supplier([], 8000, "cold_rebuild", () => {});
+  const db = new DatabaseSync(f.reader.databasePath);
+  try { db.exec("PRAGMA foreign_keys=ON; DELETE FROM continuity_ledger"); } finally { db.close(); }
+  const second = supplier([], 8000, "detached_context", () => {});
+  for (const messages of await Promise.all([first, second])) {
+    expect(JSON.stringify(messages)).toContain("Never send");
+    expect(JSON.stringify(messages)).not.toContain("### Continuity ledger");
+  }
+});
+
 it("invalid output never publishes a generation or removes canonical owner dedup proof", async () => {
   const f = await fixture(); await owner(f); const events: any[] = [];
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete: async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => ({ text: "INVALID", receipt: { operationId: budget.operationId, model: "bound-completion", status: "valid", providerInvoked: true } }) }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
@@ -441,29 +458,34 @@ it("bounds a persistently busy preflight without misreporting ledger corruption"
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason: "unavailable" }));
   expect(events).not.toContainEqual(expect.objectContaining({ warning_kind: "ledger_integrity" }));
 });
-it.each([false, true])("does not latch integrity failure when a frozen ledger's current read is busy (expired during backoff=%s)", async expireDuringBackoff => {
+it.each(["last-slot", "expired-in-read", "expired-during-backoff"])("does not latch integrity failure when a frozen ledger's current read is busy (%s)", async timing => {
   const f = await fixture(); await owner(f);
   const source = selectLedgerSources(f.reader.snapshotContinuity(scope));
   await f.writer.publishLedger(validateLedgerOutput(output(source), source, scope));
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled: true } } as unknown as ConversationHarnessOptions;
   const events: any[] = [], supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", () => {});
-  let now = performance.now();
+  persistContinuityPurge(f.root, { scope: "physical", conversationId: "fictional-unrelated" });
+  let now = performance.now(), expired = false, lateOpens = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-  const revalidate = vi.spyOn(f.reader, "continuitySnapshotVisible");
+  const exec = DatabaseSync.prototype.exec;
+  const opens = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+    if (expired && sql.startsWith("PRAGMA busy_timeout=")) lateOpens += 1;
+    return exec.call(this, sql);
+  });
   vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => {
-    const expire = () => { now += 5_001; };
-    if (expireDuringBackoff) queueMicrotask(expire);
+    const expire = () => { now += 5_001; expired = true; };
+    if (timing === "last-slot") now += 4_999.5;
+    else if (timing === "expired-during-backoff") queueMicrotask(expire);
     else expire();
     throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
   });
   try {
     const messages = await supplier([], 1500, "model_change", event => events.push(event));
-    expect(revalidate).not.toHaveBeenCalled(); // No extra source read after the deadline.
-    if (expireDuringBackoff) expect(messages[0]?.content).toContain("coverage gap");
-    else expect(messages[0]?.content).toContain("Never send");
+    expect(lateOpens).toBe(0); // Includes purge attribution, not just snapshot visibility.
+    expect(messages[0]?.content).toContain(timing === "last-slot" ? "Never send" : "coverage gap");
     await supplier([], 1500, "model_change", event => events.push(event));
-  } finally { clock.mockRestore(); }
+  } finally { opens.mockRestore(); clock.mockRestore(); }
   expect(events).not.toContainEqual(expect.objectContaining({ warning_kind: "ledger_integrity" }));
   expect(events).toContainEqual(expect.objectContaining({ warning_kind: "continuity_upkeep_degraded", error_code: "unavailable" }));
 });

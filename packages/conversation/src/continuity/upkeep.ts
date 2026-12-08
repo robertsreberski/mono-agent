@@ -1,4 +1,4 @@
-import { isToolHistorySqliteBusy, retryToolHistoryRead } from "../tool-history/busy-wait.js";
+import { isToolHistorySqliteBusy, retryToolHistoryRead, ToolHistoryReadDeadlineError } from "../tool-history/busy-wait.js";
 import { upkeepAccounting } from "./accounting-outbox.js";
 import { fitsLedgerPrefix } from "./render-fit.js";
 import { randomUUID } from "node:crypto";
@@ -35,7 +35,7 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
       if (!frozen || !history) return undefined;
       try { if (suppressed || history.reader.continuitySuppressed(scope) || history.reader.ledger(scope)?.generation.id !== frozen.generation.id) { frozen = undefined; gap = true; } }
       catch (error) {
-        if (isToolHistorySqliteBusy(error)) throw error; // The pack retries source and ledger together.
+        if (isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError) throw error;
         frozen = undefined; gap = true; integrityFailed = true; integrityWarning(emit);
       }
       return frozen;
@@ -52,7 +52,7 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
           try { frozen = await readLedger(); }
           catch (error) {
             gap = true;
-            if (isToolHistorySqliteBusy(error) || (request.abortSignal.aborted && error === request.abortSignal.reason)) { readUnavailable = true; unavailableWarning(emit); }
+            if (isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError || (request.abortSignal.aborted && error === request.abortSignal.reason)) { readUnavailable = true; unavailableWarning(emit); }
             else { integrityFailed = true; integrityWarning(emit); }
           }
         }
