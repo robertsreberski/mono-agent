@@ -90,6 +90,41 @@ try {
       await icon.locator("img").screenshot({ path: join(artifacts, `${theme}-${monogram ?? "plain"}.png`) });
     }
   }
+  for (const [file, size] of [["apple-touch-icon.png", 180], ["icon-192.png", 192]]) {
+    await icon.goto(new URL(file, server.url).href);
+    await readyImage(icon, "img");
+    assert.equal(await icon.locator("img").evaluate((image) => image.naturalWidth), size);
+    await icon.locator("img").screenshot({ path: join(artifacts, `terracotta-K2-${size}.png`) });
+  }
+  // Check the widest pair on the untouched 512px maskable raster. No pixel
+  // altered by the plate, tinted edge or glyphs may leave the safe circle.
+  await save({ theme: "terracotta", name: "Kiln" });
+  const plain = Buffer.from(await (await get("icon-512.png")).arrayBuffer()).toString("base64");
+  await save({ theme: "terracotta", name: "Kiln", monogram: "WW" });
+  const stamped = Buffer.from(await (await get("icon-512.png")).arrayBuffer()).toString("base64");
+  const coverage = await icon.evaluate(async ([plain, monogram]) => {
+    async function pixels(base64) {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const canvas = new OffscreenCanvas(512, 512);
+      const context = canvas.getContext("2d");
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      return context.getImageData(0, 0, 512, 512).data;
+    }
+    const before = await pixels(plain);
+    const after = await pixels(monogram);
+    let outermost = 0;
+    let changed = 0;
+    for (let i = 0; i < before.length; i += 4) {
+      if (before[i] === after[i] && before[i + 1] === after[i + 1] && before[i + 2] === after[i + 2]) continue;
+      outermost = Math.max(outermost, Math.hypot((i / 4) % 512 + 0.5 - 256, Math.floor(i / (4 * 512)) + 0.5 - 256));
+      changed++;
+    }
+    return { outermost, changed };
+  }, [plain, stamped]);
+  assert.ok(coverage.changed > 1000);
+  assert.ok(coverage.outermost <= 0.4 * 512, `Badge leaves maskable circle: ${coverage.outermost}px`);
   console.log(`PASS: dashboard and mobile appearance, draft/cancel/save, live cross-tab updates, uncached manifest/icon URLs; screenshots in ${artifacts}`);
 } finally {
   await browser?.close();

@@ -566,7 +566,9 @@ Open **Settings → Console appearance** to change the console name, theme, or
 home-screen icon. Blank names use the machine hostname. The four themes are
 `evergreen` (default), `ocean`, `plum`, and `terracotta`. Each tints the Woven
 Thread icon. Add up to two ASCII letters or digits for an optional uppercase
-monogram. Small browser favicons omit the monogram to keep the weave legible.
+monogram. The install sizes and settings preview use anti-aliased Noto Sans
+Bold lettering. The small favicon and standalone scalable SVG omit the
+monogram to keep the weave legible; the install manifest uses PNGs only.
 Open tabs pick up the saved title and theme without a restart; remove and
 reinstall the PWA to refresh an icon already on your home screen.
 

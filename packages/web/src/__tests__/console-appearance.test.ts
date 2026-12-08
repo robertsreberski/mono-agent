@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { inspectWebConsoleAppearance } from "../console-appearance.js";
+import { CONSOLE_GLYPHS, loadConsoleIconGlyphs } from "../console-icon-glyphs.js";
 import { ICON_TYPES } from "../console-icons.js";
 import { startWebServer, type StartWebServerOptions, type WebServerHandle } from "../server.js";
 import { resetWebState } from "../state-paths.js";
@@ -41,6 +42,16 @@ const save = (handle: WebServerHandle, body: unknown, origin: string | null = ne
   });
 
 describe("console appearance", () => {
+  it("ships a nonempty anti-aliased mask for every accepted monogram glyph", async () => {
+    const atlas = await loadConsoleIconGlyphs();
+    expect([...atlas.keys()].join("")).toBe(CONSOLE_GLYPHS);
+    for (const { top, end, alpha } of atlas.values()) {
+      expect(end).toBeGreaterThan(top);
+      expect(alpha.includes(255)).toBe(true);
+      expect(alpha.some((value) => value > 0 && value < 255)).toBe(true);
+    }
+  });
+
   it("seeds legacy managed options once, preserves UI choices, and consumes each explicit request once", async () => {
     const legacy = { name: "Garden", theme: "plum", appearanceStartupMode: "seed" } as const;
     let handle = await start(legacy);
@@ -128,7 +139,10 @@ describe("console appearance", () => {
     const preview = await get("console-icon-preview.png?theme=ocean&monogram=D7");
     expect(preview.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await preview.arrayBuffer())).toEqual(Buffer.from(await (await get("icon-192.png")).arrayBuffer()));
-    for (const { src } of second.icons) expect((await get(src)).status).toBe(200);
+    for (const { src } of second.icons) {
+      expect(new URL(src, handle.url).pathname).toMatch(/^\/icon-(192|512)\.png$/u);
+      expect((await get(src)).status).toBe(200);
+    }
     const tagged = new Map<string, Buffer>();
     for (const [file, { bytes, etag }] of original) {
       const response = await get(file, { headers: { "if-none-match": etag } });
@@ -142,7 +156,7 @@ describe("console appearance", () => {
     expect((await save(handle, { theme: "ocean", name: "Dock" })).status).toBe(200);
     for (const [file, bytes] of tagged) {
       const next = Buffer.from(await (await get(file)).arrayBuffer());
-      expect(next.equals(bytes)).toBe(file === "favicon.ico");
+      expect(next.equals(bytes)).toBe(file === "favicon.ico" || file === "icon.svg");
     }
   });
 });
