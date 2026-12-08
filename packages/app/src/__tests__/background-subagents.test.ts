@@ -35,6 +35,7 @@ const origin = { conversationId: "slack:C1:1.1#bucket", baseConversationId: "sla
 const spec = { id: "helper", name: "helper", systemPrompt: "Review", definition: { name: "helper", description: "Review", systemPrompt: "Review" } };
 const roots: string[] = [];
 const services: ProcessJobsServiceHandle[] = [];
+const queuedStopProofs: Promise<unknown>[] = [];
 // Full-package runs overlap this file with physical crash, compiler, and app
 // fixtures. Durable publication plus wake settlement has repeatedly taken
 // 7-9s under that load, while the same path completes quickly in isolation.
@@ -43,6 +44,9 @@ const services: ProcessJobsServiceHandle[] = [];
 const DURABLE_DELIVERY_TIMEOUT_MS = 15_000;
 afterEach(async () => {
   vi.useRealTimers();
+  // Even if Vitest reaches its own timeout during cleanup, an entered registry
+  // operation must settle before the fixture service or root is torn down.
+  await Promise.allSettled(queuedStopProofs.splice(0));
   await Promise.all(services.splice(0).map((s) => s.stop()));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -91,6 +95,27 @@ async function beforeRealDeadline<T>(deadline: number, observation: string, obse
     if (realNow() >= deadline) throw expired();
     return result;
   } finally { realClearTimeout(timer); }
+}
+type ObserveRegistry = <T>(observation: string, operation: () => Promise<T>) => Promise<T>;
+function withQueuedStopRegistry<T>(deadline: number, releaseHolder: () => void,
+  run: (observe: ObserveRegistry) => Promise<T>): Promise<T> {
+  const operations: Promise<unknown>[] = [];
+  const observe: ObserveRegistry = (observation, operation) => beforeRealDeadline(deadline, observation, () => {
+    const pending = operation();
+    operations.push(pending);
+    return pending;
+  });
+  const proof = (async () => {
+    try { return await run(observe); }
+    finally {
+      releaseHolder();
+      // A deadline bounds the observation, not the underlying registry write.
+      // Release first so an in-flight admission cannot wait on our own gate.
+      await Promise.allSettled(operations);
+    }
+  })();
+  queuedStopProofs.push(proof);
+  return proof;
 }
 function withinDurableDelivery<T>(result: Promise<T>, observation: string): Promise<T> {
   return beforeRealDeadline(realNow() + DURABLE_DELIVERY_TIMEOUT_MS, observation, () => result);
@@ -199,6 +224,21 @@ describe("parent stop", () => {
     } finally { stalled.resolve(undefined); }
   });
 
+  it("parent stop drains a timed-out registry transaction after releasing the holder", async () => {
+    const holder = deferred<void>();
+    const events: string[] = [];
+    await expect(withQueuedStopRegistry(realNow() + 250, () => {
+      events.push("holder released");
+      holder.resolve();
+    }, (observe) => observe("queued registry transaction", async () => {
+      await holder.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      events.push("registry transaction settled");
+      throw new Error("late registry failure");
+    }))).rejects.toThrow("Timed out waiting for queued registry transaction");
+    expect(events).toEqual(["holder released", "registry transaction settled"]);
+  });
+
   it("parent stop cancels queued reservation without a provider call", async () => {
     // Leave time for teardown even if setup consumed part of the proof budget.
     // Never start a fresh wall-clock window while the holder is gated.
@@ -209,23 +249,22 @@ describe("parent stop", () => {
     const run = vi.fn(() => { entered.resolve(); return gate.promise; });
     const { agent, send } = tools(f, run);
     type StartReceipt = { details: { jobId: string } };
-    let holderJobId: string;
-    try {
-      const first = await beforeRealDeadline<StartReceipt>(deadline, "holder admission", () =>
+    const holderJobId = await withQueuedStopRegistry(deadline, () => gate.resolve({ text: "done" }), async (observeRegistry) => {
+      const first = await observeRegistry<StartReceipt>("holder admission", () =>
         agent.execute("hold", { id: "holder", persist: true, background: true, prompt: "hold" }));
-      holderJobId = first.details.jobId;
       await beforeRealDeadline(deadline, "holder provider entry", () => entered.promise);
       expect(run).toHaveBeenCalledOnce();
-      const queued = await beforeRealDeadline<StartReceipt>(deadline, "queued admission", () =>
+      const queued = await observeRegistry<StartReceipt>("queued admission", () =>
         agent.execute("queue", { id: "helper", persist: true, background: true, prompt: "queue" }));
       const stopped = await stopObservingDurableSettlement(f.store, queued.details.jobId,
         () => send.execute("stop", { id: "helper", stop: true }), deadline);
       expect(stopped.details.stop).toMatchObject({ status: "stopped", turns: 0, resumable: true, jobId: queued.details.jobId });
       expect(run).toHaveBeenCalledOnce();
-      const instance = await beforeRealDeadline(deadline, "closed queued instance", () => f.instances.get("helper"));
+      const instance = await observeRegistry("closed queued instance", () => f.instances.get("helper"));
       expect(instance).toMatchObject({ status: "closed", turns: 0 });
       expect(instance?.recovery).toBeUndefined();
-    } finally { gate.resolve({ text: "done" }); }
+      return first.details.jobId;
+    });
     await done(f.service, holderJobId);
   }, 30_000);
   it("cooperative stop permits ordinary resume and close", async () => {
