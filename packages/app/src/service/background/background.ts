@@ -538,7 +538,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
       const automatic = options.preserveMaintenanceService === true;
       if (automatic && existing === "absent") throw new Error("Scheduled recovery has no worker launch form to preserve.");
       if (existing === "bundled" || (!automatic && (existing === "absent" || options.migrateLauncher === true))) {
-        launchTarget = { ...launchTarget, launcherHome: await prepareAgentLauncher(target, deps, launchTarget.cliPath) };
+        launchTarget = { ...launchTarget, launcherPath: await prepareAgentLauncher(target, deps, launchTarget.cliPath) };
       }
     }
   } catch (error) {
@@ -743,7 +743,7 @@ async function writePlists(target: InstanceTarget, deps: BackgroundDeps): Promis
   const maintenance = maintenancePathsForTarget(target);
   const mainXml = buildPlistXml({
     label: target.label,
-    ...(target.launcherHome === undefined ? {} : { launcherHome: target.launcherHome }),
+    ...(target.launcherPath === undefined ? {} : { launcherPath: target.launcherPath }),
     nodePath: target.nodePath,
     cliPath: target.cliPath,
     configPath: target.configPath,

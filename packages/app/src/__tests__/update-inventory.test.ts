@@ -1,3 +1,4 @@
+import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -334,8 +335,9 @@ describe("update inventory", () => {
     const runtimeCli = join(h.home, ".mono-agent/runtimes/agent-app/test/node_modules/@mono-agent/app/dist/cli.js");
     const runtimeNode = "/mock/runtime/bin/node";
     const record = { host: "127.0.0.1", port: 5050, theme: "ocean", controllerCli: h.ownCli, runtimeCli, runtimeNode };
+    const launcher = installedLauncherFixture(h.home, WEB_LAUNCHD_LABEL, "Mono Agent Console");
     const args = buildWebLaunchdProgramArguments({
-      label: WEB_LAUNCHD_LABEL, launcherHome: h.home, nodePath: runtimeNode, cliPath: runtimeCli,
+      label: WEB_LAUNCHD_LABEL, launcherPath: launcher.executable, nodePath: runtimeNode, cliPath: runtimeCli,
       cwd: h.home, host: record.host, port: record.port, theme: record.theme, stdoutPath: "/dev/null", stderrPath: "/dev/null",
       environment: { PATH: "/usr/bin", MONO_AGENT_MANAGED_WEB_WORKER: "1" },
     });

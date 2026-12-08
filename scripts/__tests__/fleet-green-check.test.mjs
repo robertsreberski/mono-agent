@@ -1,8 +1,10 @@
+import { launcherIdentifier, launcherInfoPlist } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
 import {
   chmodSync,
   linkSync,
   lstatSync,
   mkdtempSync,
+  mkdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -544,43 +546,52 @@ describe("parseLaunchdProgramArguments", () => {
   });
 
   it("admits only the trusted agent’s launcher and proves its separate Node PID", () => {
-    const home = "/Users/example";
-    const label = deriveLaunchdLabel(config);
-    const launcherPath = `${home}/.mono-agent/launchers/${label}/MonoAgent.app/Contents/MacOS/launcher`;
-    const cliPath = `${home}/.mono-agent/runtimes/agent-app/1/abi-137/digest/node_modules/@mono-agent/app/dist/cli.js`;
-    const worker = managedArguments("MONO_AGENT_MANAGED_WORKER=1", "PATH=/usr/bin").map((arg) => arg === CLI ? cliPath : arg);
-    const argv = [launcherPath, ...worker];
-    const parsed = parseLaunchdProgramArguments(argv, { home, label });
-    expect(parsed).toMatchObject({ launcherPath, nodePath: NODE, cliPath, launchdProgramArguments: argv });
-    expect(parseLaunchdProgramArguments(argv)).toBeNull();
-    expect(parseLaunchdProgramArguments(argv, { home: "/Users/other", label })).toBeNull();
-    expect(parseLaunchdProgramArguments(argv, { home, label: `${label}-other` })).toBeNull();
-    const dir = "/mock/config root";
-    const entry = {
-      ...parsed, label, dir, plistPath: `${home}/Library/LaunchAgents/${label}.plist`,
-      stdoutPath: `${home}/.mono-agent/logs/${label}.out.log`, stderrPath: `${home}/.mono-agent/logs/${label}.err.log`,
-    };
-    let relation = [[100, 1, process.getuid()], [200, 100, process.getuid()]];
-    let launcherActual = launcherPath;
-    function run(command, args) {
-      let stdout;
-      if (command === "/bin/ps" && args[0] === "-ax") stdout = relation.map(row => row.join(" ")).join("\n");
-      if (command === "/bin/ps" && args.at(-1) === "lstart=") stdout = "Wed Sep  2 12:00:00 2026\n";
-      if (command === "/usr/sbin/lsof") {
-        const pid = args[2];
-        stdout = args[4] === "cwd" ? `p${pid}\nfcwd\nn${dir}\n`
-          : `p${pid}\nftxt\nD0x1\ni2\nn${pid === "100" ? launcherActual : NODE}\n`;
+    const home = mkdtempSync(join(tmpdir(), "mono-fleet-launcher-"));
+    try {
+      const label = deriveLaunchdLabel(config);
+      const contents = `${home}/.mono-agent/launchers/${label}/Mono Agent – Morgan.app/Contents`;
+      const launcherPath = `${contents}/MacOS/launcher`;
+      mkdirSync(`${contents}/MacOS`, { recursive: true, mode: 0o700 });
+      mkdirSync(`${contents}/Resources`, { mode: 0o700 });
+      writeFileSync(launcherPath, "fixture", { mode: 0o700 });
+      writeFileSync(`${contents}/Resources/config-path`, `${config}\n`, { mode: 0o600 });
+      writeFileSync(`${contents}/Info.plist`, launcherInfoPlist(launcherIdentifier(config), "Mono Agent – Morgan"), { mode: 0o600 });
+      const cliPath = `${home}/.mono-agent/runtimes/agent-app/1/abi-137/digest/node_modules/@mono-agent/app/dist/cli.js`;
+      const worker = managedArguments("MONO_AGENT_MANAGED_WORKER=1", "PATH=/usr/bin").map((arg) => arg === CLI ? cliPath : arg);
+      const argv = [launcherPath, ...worker];
+      const parsed = parseLaunchdProgramArguments(argv, { home, label });
+      expect(parsed).toMatchObject({ launcherPath, nodePath: NODE, cliPath, launchdProgramArguments: argv });
+      expect(parseLaunchdProgramArguments(argv)).toBeNull();
+      expect(parseLaunchdProgramArguments(argv, { home: "/Users/other", label })).toBeNull();
+      expect(parseLaunchdProgramArguments(argv, { home, label: `${label}-other` })).toBeNull();
+      const dir = "/mock/config root";
+      const entry = {
+        ...parsed, label, dir, plistPath: `${home}/Library/LaunchAgents/${label}.plist`,
+        stdoutPath: `${home}/.mono-agent/logs/${label}.out.log`, stderrPath: `${home}/.mono-agent/logs/${label}.err.log`,
+      };
+      let relation = [[100, 1, process.getuid()], [200, 100, process.getuid()]];
+      let launcherActual = launcherPath;
+      function run(command, args) {
+        let stdout;
+        if (command === "/bin/ps" && args[0] === "-ax") stdout = relation.map(row => row.join(" ")).join("\n");
+        if (command === "/bin/ps" && args.at(-1) === "lstart=") stdout = "Wed Sep  2 12:00:00 2026\n";
+        if (command === "/usr/sbin/lsof") {
+          const pid = args[2];
+          stdout = args[4] === "cwd" ? `p${pid}\nfcwd\nn${dir}\n`
+            : `p${pid}\nftxt\nD0x1\ni2\nn${pid === "100" ? launcherActual : NODE}\n`;
+        }
+        if (command === "/bin/launchctl") stdout = launchctlPrintOutput({ label, programArguments: argv, cwd: dir,
+          plistPath: entry.plistPath, stdoutPath: entry.stdoutPath, stderrPath: entry.stderrPath });
+        return { status: stdout === undefined ? 1 : 0, stdout: stdout ?? "", stderr: "" };
       }
-      if (command === "/bin/launchctl") stdout = launchctlPrintOutput({ label, programArguments: argv, cwd: dir });
-      return { status: stdout === undefined ? 1 : 0, stdout: stdout ?? "", stderr: "" };
-    }
-    const stat = () => ({ device: "1", inode: "2", fingerprint: "stable" });
-    expect(resolveLaunchdWorker(entry, 100, stat, run)).toMatchObject({ pid: 200 });
-    launcherActual = NODE;
-    expect(resolveLaunchdWorker(entry, 100, stat, run)).toBeNull();
-    launcherActual = launcherPath;
-    relation = [...relation, [201, 100, process.getuid()]];
-    expect(resolveLaunchdWorker(entry, 100, stat, run)).toBeNull();
+      const stat = () => ({ device: "1", inode: "2", fingerprint: "stable" });
+      expect(resolveLaunchdWorker(entry, 100, stat, run)).toMatchObject({ pid: 200 });
+      launcherActual = NODE;
+      expect(resolveLaunchdWorker(entry, 100, stat, run)).toBeNull();
+      launcherActual = launcherPath;
+      relation = [...relation, [201, 100, process.getuid()]];
+      expect(resolveLaunchdWorker(entry, 100, stat, run)).toBeNull();
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it("rejects an unversioned cwd-default legacy shape no producer emitted", () => {

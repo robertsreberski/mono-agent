@@ -31,7 +31,9 @@ const exec = promisify(execFile);
 
 async function run(command: string, args: readonly string[]): Promise<string> {
   return (await exec(command, args, {
-    env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, maxBuffer: 2 * 1024 * 1024, timeout: 2_000,
+    // lsof escapes non-ASCII path bytes in the C locale (including the
+    // en dash in an agent's bundle name). Use a fixed UTF-8 locale for paths.
+    env: { PATH: "/usr/bin:/bin", LC_ALL: command === "/usr/sbin/lsof" ? "en_US.UTF-8" : "C" }, maxBuffer: 2 * 1024 * 1024, timeout: 2_000,
   })).stdout;
 }
 

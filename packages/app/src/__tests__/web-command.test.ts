@@ -51,7 +51,7 @@ function runWebCommand(options: Parameters<typeof runWebCommandImpl>[0], deps: P
   return runWebCommandImpl(options, {
     ...deps,
     ...(deps.launchctl === undefined ? {} : { launchctl: withLegacyWebWorker(deps.launchctl) }),
-    prepareLauncher: deps.prepareLauncher ?? (async () => deps.homeDir!),
+    prepareLauncher: deps.prepareLauncher ?? (async () => join(deps.homeDir!, ".mono-agent/launchers/com.mono-agent-web/Mono Agent Console.app/Contents/MacOS/launcher")),
   });
 }
 

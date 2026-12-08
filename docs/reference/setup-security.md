@@ -87,8 +87,10 @@ Every worker must acquire one owner-only canonical per-config lifetime lease. Ca
 
 New launchd workers and the managed web console run through separate signed
 app bundles. macOS can attribute ordinary Node descendants (including shell
-tools and MCP servers) to `Mono Agent – <agent name>` with a short, stable
-config suffix, or to `Mono Agent Console`. These identities do not grant any
+tools and MCP servers) to `Mono Agent – <agent name>` or to
+`Mono Agent Console`. The `.app` filename matches the privacy display name,
+which is fixed at creation. If another agent already uses the name, the new
+identity gets a short, stable config suffix. These identities do not grant
 access by themselves and are not a sandbox. macOS can attribute a descendant
 that launches a separate application to that application instead. Foreground
 runs and scheduled maintenance helpers do not use the bundles.
@@ -104,8 +106,8 @@ agent does not change the existing bundle's display name.
 
 Ordinary stop retains the bundle for the next start. To discard one identity,
 first stop that service successfully, then remove **only** its app bundle at
-`~/.mono-agent/launchers/<canonical-launchd-label>/MonoAgent.app`, or for the
-console, `~/.mono-agent/launchers/com.mono-agent-web/MonoAgentConsole.app`.
+`~/.mono-agent/launchers/<canonical-launchd-label>/<privacy name>.app`, or for the
+console, `~/.mono-agent/launchers/com.mono-agent-web/Mono Agent Console.app`.
 The canonical agent label appears in the lifecycle output. Leave other
 bundles and grants alone. If rolling back to a CLI that does not read bundled
 jobs, use the new CLI to stop first, then start with the older CLI so it

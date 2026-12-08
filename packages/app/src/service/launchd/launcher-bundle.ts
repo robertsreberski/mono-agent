@@ -5,12 +5,13 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
 
+import { acquireOwnerPrivateLock } from "../../durable-state/owner-private-lock.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { packageRootForCli } from "../managed-runtime/layout.js";
-import { deriveLaunchdLabel, escapeXml, type LaunchctlResult } from "./launchd.js";
-import { launcherConfigHash, launcherPaths, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
+import { deriveLaunchdLabel, type LaunchctlResult } from "./launchd.js";
+import { LAUNCHER_ABI, isLauncherLabel, launcherBundleAt, launcherConfigHash, launcherIdentifier,
+  launcherInfoPlist, launcherPaths, readInstalledLauncher, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
 
-const ABI = "1";
 const exec = promisify(execFile);
 
 type Identity = { readonly kind: "agent"; readonly configPath: string; readonly name: string }
@@ -40,13 +41,14 @@ export async function prepareLaunchdLauncher(
   if (uid === undefined) throw new Error("App bundle provisioning requires a numeric account id.");
   const home = deps.home ?? accountHomeDirectory();
   const { identity } = input;
-  const id = identity.kind === "web" ? "dev.mono-agent.tcc.console"
-    : `dev.mono-agent.tcc.agent.${launcherConfigHash(identity.configPath)}`;
+  const configPath = identity.kind === "agent" ? identity.configPath : undefined;
+  const id = launcherIdentifier(configPath);
   if (identity.kind === "agent" && (!isAbsolute(identity.configPath)
     || resolve(identity.configPath) !== identity.configPath || /[\u0000-\u001f\u007f]/u.test(identity.configPath))) {
     throw new Error("A managed app bundle requires a canonical agent config path.");
   }
-  const paths = launcherPaths(home, identity.kind === "web" ? WEB_LAUNCHD_LABEL : deriveLaunchdLabel(identity.configPath));
+  const label = identity.kind === "web" ? WEB_LAUNCHD_LABEL : deriveLaunchdLabel(identity.configPath);
+  const paths = launcherPaths(home, label);
   const codesign = deps.codesign ?? runCodesign;
   try {
     await ownerDirectory(home, uid, false);
@@ -56,77 +58,98 @@ export async function prepareLaunchdLauncher(
       });
       await ownerDirectory(dir, uid);
     }
-    if (await exists(paths.bundle)) {
-      await verifyBundle(paths.bundle, uid, identity, id, codesign);
-      return home;
+    const installed = readInstalledLauncher(home, label, configPath, uid);
+    if (installed !== undefined) {
+      await verifyBundle(installed.bundle, uid, identity, id, codesign);
+      return installed.executable;
     }
-    const artifactDir = resolve(packageRootForCli(input.runtimeCliPath), "resources", "macos-launcher");
-    const artifact = resolve(artifactDir, "launcher");
-    const source = await lstat(artifact);
-    // npm tarballs normalize non-bin resources to 0644. The artifact is
-    // inert input regardless of its source mode; only the private copy runs.
-    if (!source.isFile() || (source.mode & 0o7022) !== 0 || source.size === 0 || source.size > 1024 * 1024) {
-      throw new Error("The prepared runtime is missing its regular launcher artifact.");
-    }
-    const digestPath = resolve(artifactDir, "SHA256");
-    const digestInfo = await lstat(digestPath);
-    if (!digestInfo.isFile() || (digestInfo.mode & 0o7022) !== 0 || digestInfo.size !== 75) {
-      throw new Error("The prepared runtime has an invalid launcher digest file.");
-    }
-    const bytes = await readFile(artifact);
-    const digest = await readFile(digestPath, "utf8");
-    if (digest !== `${createHash("sha256").update(bytes).digest("hex")}  launcher\n`) {
-      throw new Error("The prepared runtime launcher digest does not match.");
-    }
-    const staging = await mkdtemp(resolve(paths.directory, ".staging-"));
+    // Per-worker lifecycle locks do not serialize simultaneous first starts of
+    // two different agents. Reserve names under one short account-wide lock.
+    const reservation = await acquireOwnerPrivateLock({ path: resolve(paths.root, ".display-names.lock"),
+      label: "macOS privacy names", schemaTag: "mono-agent.launcher-display-names.v1",
+      ownerlessGraceMs: 2000, waitTimeoutMs: 20_000, invalidOwner: "error" });
+    if (reservation === undefined) throw new Error("Another service is publishing its macOS privacy name; retry shortly");
     try {
-      const bundle = resolve(staging, paths.bundleName);
-      const contents = resolve(bundle, "Contents");
-      const macos = resolve(contents, "MacOS");
-      for (const dir of [bundle, contents, macos]) await mkdir(dir, { mode: 0o700 });
-      await writeFile(resolve(macos, "launcher"), bytes, { mode: 0o700, flag: "wx" });
-      await writeFile(resolve(contents, "Info.plist"), infoPlist(id, displayName(identity)), { mode: 0o600, flag: "wx" });
-      if (identity.kind === "agent") {
-        const resources = resolve(contents, "Resources");
-        await mkdir(resources, { mode: 0o700 });
-        await writeFile(resolve(resources, "config-path"), `${identity.configPath}\n`, { mode: 0o600, flag: "wx" });
+      const rechecked = readInstalledLauncher(home, label, configPath, uid);
+      if (rechecked !== undefined) {
+        await verifyBundle(rechecked.bundle, uid, identity, id, codesign);
+        return rechecked.executable;
       }
-      await sign(codesign, ["--force", "--sign", "-", "--options", "runtime", "--timestamp=none", bundle]);
-      await verifyBundle(bundle, uid, identity, id, codesign);
-      await rename(bundle, paths.bundle);
-      return home;
+      const display = await availableDisplayName(home, paths.root, identity, uid);
+      const destination = launcherBundleAt(paths.directory, `${display}.app`);
+      return await createBundle(input, paths.directory, destination, display, id, uid, codesign);
     } finally {
-      await rm(staging, { recursive: true, force: true });
+      await reservation.release();
     }
   } catch (error) {
     throw new Error(
-      `Cannot prepare the macOS privacy identity at ${paths.bundle}: ${error instanceof Error ? error.message : String(error)}. `
+      `Cannot prepare the macOS privacy identity in ${paths.directory}: ${error instanceof Error ? error.message : String(error)}. `
       + "Use a complete managed runtime. If the bundle needs repair, stop the service before moving only this bundle aside; macOS may require new grants.",
       { cause: error },
     );
   }
 }
 
-function displayName(identity: Identity): string {
-  if (identity.kind === "web") return "Mono Agent Console";
-  const sanitized = identity.name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\ufffe\uffff]/gu, " ").replace(/\s+/gu, " ").trim();
-  const bounded = [...sanitized].slice(0, 64).join("").trimEnd();
-  return `Mono Agent – ${bounded || "Agent"} (${launcherConfigHash(identity.configPath).slice(0, 8)})`;
+async function createBundle(input: PrepareLaunchdLauncherInput, directory: string,
+  destination: ReturnType<typeof launcherBundleAt>, display: string, id: string, uid: number,
+  codesign: NonNullable<LauncherBundleDeps["codesign"]>): Promise<string> {
+  const { identity } = input;
+  const artifactDir = resolve(packageRootForCli(input.runtimeCliPath), "resources", "macos-launcher");
+  const artifact = resolve(artifactDir, "launcher");
+  const source = await lstat(artifact);
+  // npm tarballs normalize non-bin resources to 0644. The artifact is
+  // inert input regardless of its source mode; only the private copy runs.
+  if (!source.isFile() || (source.mode & 0o7022) !== 0 || source.size === 0 || source.size > 1024 * 1024) {
+    throw new Error("The prepared runtime is missing its regular launcher artifact.");
+  }
+  const digestPath = resolve(artifactDir, "SHA256");
+  const digestInfo = await lstat(digestPath);
+  if (!digestInfo.isFile() || (digestInfo.mode & 0o7022) !== 0 || digestInfo.size !== 75) {
+    throw new Error("The prepared runtime has an invalid launcher digest file.");
+  }
+  const bytes = await readFile(artifact);
+  const digest = await readFile(digestPath, "utf8");
+  if (digest !== `${createHash("sha256").update(bytes).digest("hex")}  launcher\n`) {
+    throw new Error("The prepared runtime launcher digest does not match.");
+  }
+  const staging = await mkdtemp(resolve(directory, ".staging-"));
+  try {
+    const bundle = resolve(staging, destination.bundleName);
+    const contents = resolve(bundle, "Contents");
+    const macos = resolve(contents, "MacOS");
+    for (const dir of [bundle, contents, macos]) await mkdir(dir, { mode: 0o700 });
+    await writeFile(resolve(macos, "launcher"), bytes, { mode: 0o700, flag: "wx" });
+    await writeFile(resolve(contents, "Info.plist"), launcherInfoPlist(id, display), { mode: 0o600, flag: "wx" });
+    if (identity.kind === "agent") {
+      const resources = resolve(contents, "Resources");
+      await mkdir(resources, { mode: 0o700 });
+      await writeFile(resolve(resources, "config-path"), `${identity.configPath}\n`, { mode: 0o600, flag: "wx" });
+    }
+    await sign(codesign, ["--force", "--sign", "-", "--options", "runtime", "--timestamp=none", bundle]);
+    await verifyBundle(bundle, uid, identity, id, codesign);
+    await rename(bundle, destination.bundle);
+    return destination.executable;
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
 }
 
-function infoPlist(id: string, name: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>${id}</string>
-<key>CFBundleName</key><string>${escapeXml(name)}</string>
-<key>CFBundleDisplayName</key><string>${escapeXml(name)}</string>
-<key>CFBundleExecutable</key><string>launcher</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>${ABI}</string>
-<key>LSUIElement</key><true/>
-</dict></plist>
-`;
+async function availableDisplayName(home: string, root: string, identity: Identity, uid: number): Promise<string> {
+  if (identity.kind === "web") return "Mono Agent Console";
+  const sanitized = identity.name.normalize("NFC").replace(/[/:\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\ufffe\uffff]/gu, " ")
+    .replace(/^[.]+/u, "").replace(/\s+/gu, " ").trim().replace(/^[.]+/u, "").trim();
+  const bounded = [...sanitized].slice(0, 48).join("").trimEnd();
+  const base = `Mono Agent – ${bounded || "Agent"}`;
+  const names = new Set<string>();
+  for (const label of await readdir(root)) {
+    if (!isLauncherLabel(label) || label === WEB_LAUNCHD_LABEL) continue;
+    const installed = readInstalledLauncher(home, label, undefined, uid);
+    if (installed !== undefined) names.add(installed.displayName.toLowerCase());
+  }
+  if (!names.has(base.toLowerCase())) return base;
+  const suffix = ` (${launcherConfigHash(identity.configPath).slice(0, 8)})`;
+  if (names.has(`${base}${suffix}`.toLowerCase())) throw new Error("The disambiguated macOS privacy name is already in use");
+  return `${base}${suffix}`;
 }
 
 async function verifyBundle(
@@ -152,7 +175,7 @@ async function verifyBundle(
       throw new Error("This launcher was bound to a different config");
     }
   }
-  await sign(codesign, ["--verify", "--strict", "--all-architectures", "-R", `=identifier "${id}" and info[CFBundleVersion] = "${ABI}"`, bundle]);
+  await sign(codesign, ["--verify", "--strict", "--all-architectures", "-R", `=identifier "${id}" and info[CFBundleVersion] = "${LAUNCHER_ABI}"`, bundle]);
   for (const arch of ["arm64", "x86_64"]) {
     const display = await sign(codesign, ["--display", "--verbose=4", "--arch", arch, "-r-", "--entitlements", "-", bundle]);
     const cdhash = /^CDHash=([a-f0-9]{40})$/mu.exec(display.stderr)?.[1];
@@ -197,12 +220,5 @@ async function verifyFile(path: string, uid: number, executable: boolean, privat
   if (!info.isFile() || info.uid !== uid || info.nlink !== 1 || info.size === 0 || info.size > 1024 * 1024
     || (info.mode & (privateMode ? 0o7077 : 0o7022)) !== 0 || ((info.mode & 0o100) !== 0) !== executable) {
     throw new Error(`Unsafe launcher file ${path}`);
-  }
-}
-
-async function exists(path: string): Promise<boolean> {
-  try { await lstat(path); return true; } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
   }
 }

@@ -17,6 +17,9 @@ cmp packages/app/resources/macos-launcher/launcher ./launcher.rebuilt
 The linker generates content-based UUIDs and omits the linker signature. CI selects
 this Xcode build, checks both slices, and compares the distributable input byte
 for byte. The installed signature instead binds each bundle's own metadata and
-resources. Do not copy new launcher bytes into an existing bundle: that changes
+resources. The `.app` filename matches the bundle display name so macOS can
+show it even on prompt surfaces that use the filename. The unique, private
+per-label directory and signed identity still anchor the executable lookup.
+Do not rename an installed bundle or copy new launcher bytes into it: that changes
 its ad-hoc code identity. Changes to the native argument or binding contract
 must account for the installed launcher ABI before rollout.

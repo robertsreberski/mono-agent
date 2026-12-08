@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
-import { isLauncherRuntimePaths, launcherConfigHash, launcherPaths, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
+import { isLauncherRuntimePaths, launcherConfigHash, matchesInstalledLauncher, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import {
   isBackgroundOperationalEnvName,
@@ -44,8 +44,8 @@ interface LaunchdMaintenancePaths {
 }
 
 export interface PlistInput {
-  /** Trusted account home when published with a provisioned privacy bundle. */
-  readonly launcherHome?: string;
+  /** Verified executable returned by private bundle provisioning. */
+  readonly launcherPath?: string;
   readonly label: string;
   readonly nodePath: string;
   readonly cliPath: string;
@@ -96,7 +96,7 @@ export interface WebMaintenancePlistInput {
 }
 
 export interface WebPlistInput {
-  readonly launcherHome?: string;
+  readonly launcherPath?: string;
   readonly label: string;
   readonly nodePath: string;
   readonly cliPath: string;
@@ -462,7 +462,7 @@ ${argsXml}
 /** Exact argv persisted by the managed LaunchAgent producer. */
 export function buildLaunchdProgramArguments(input: PlistInput): readonly string[] {
   const environmentArguments = buildEnvironmentArguments(input.environment);
-  if (input.launcherHome !== undefined && input.label !== deriveLaunchdLabel(input.configPath)) {
+  if (input.launcherPath !== undefined && input.label !== deriveLaunchdLabel(input.configPath)) {
     throw new Error("An agent launcher must match the canonical config label.");
   }
   const arguments_ = [
@@ -536,7 +536,7 @@ export function buildWebMaintenanceProgramArguments(
 
 /** Exact argv persisted for the always-on web console. */
 export function buildWebLaunchdProgramArguments(input: WebPlistInput): readonly string[] {
-  if (input.launcherHome !== undefined && input.label !== WEB_LAUNCHD_LABEL) {
+  if (input.launcherPath !== undefined && input.label !== WEB_LAUNCHD_LABEL) {
     throw new Error("A web launcher must match the canonical console label.");
   }
   const arguments_ = [
@@ -560,8 +560,12 @@ export function buildWebLaunchdProgramArguments(input: WebPlistInput): readonly 
   return arguments_;
 }
 
-function launcherPrefix(input: { readonly launcherHome?: string; readonly label: string }): readonly string[] {
-  return input.launcherHome === undefined ? [] : [launcherPaths(input.launcherHome, input.label).executable];
+function launcherPrefix(input: { readonly launcherPath?: string }): readonly string[] {
+  if (input.launcherPath === undefined) return [];
+  if (!isAbsolute(input.launcherPath) || resolve(input.launcherPath) !== input.launcherPath) {
+    throw new Error("A macOS launcher path must be canonical and absolute.");
+  }
+  return [input.launcherPath];
 }
 
 export function buildEnvironmentArguments(environment: Readonly<Record<string, string>>): string[] {
@@ -827,7 +831,7 @@ export function parseLaunchdManagedWorkerArguments(
     if (trusted === undefined || configPath !== resolve(configPath)
       || trusted.label !== deriveLaunchdLabel(configPath)
       || !isLauncherRuntimePaths(trusted.home, nodePath, cliPath)
-      || launcherPaths(trusted.home, trusted.label).executable !== launcherPath) return undefined;
+      || !matchesInstalledLauncher(launcherPath, trusted.home, trusted.label, configPath)) return undefined;
   }
   let envFile: string | undefined;
   if (args[index] === "--env-file") {

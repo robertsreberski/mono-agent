@@ -709,7 +709,7 @@ describe("startBackground", () => {
       const webStart = runWebCommand({ positionals: ["start"], env: {}, loopback: true }, {
         platform: "darwin", homeDir, getuid: () => 501, prepareState: async () => undefined,
         acquireLifecycleLock: async () => async () => undefined, launchctl: withLegacyWebWorker(webRunner), healthcheck: async () => true,
-        prepareLauncher: async () => homeDir,
+        prepareLauncher: async () => join(homeDir, ".mono-agent", "launchers", "com.mono-agent-web", "Mono Agent Console.app", "Contents/MacOS/launcher"),
         isAlive: () => true, stdout: { write: (text) => { webOutput += text; } }, stderr: { write: (text) => { webErrors += text; } },
         ensureManagedRuntime: async (input) => ensureManagedBackgroundRuntime({ ...input, currentCliPath, packageSource, homeDir, nodePath: process.execPath }, {
           ...defaults, now: () => CLOCK_START + waited,
@@ -2883,7 +2883,7 @@ describe("restartBackground", () => {
         const harness = makeHarness({ runner: fake.runner, currentPid: () => process.pid, list: listReturning(() => [makeSource(target)]) });
         const prepareLauncher = vi.fn(async () => {
           expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
-          return "/home/u";
+          return `/home/u/.mono-agent/launchers/${target.label}/Mono Agent – Morgan.app/Contents/MacOS/launcher`;
         });
         return { harness, prepareLauncher, deps: { ...harness.deps, prepareLauncher } };
       };
@@ -2899,7 +2899,7 @@ describe("restartBackground", () => {
       const migration = setup();
       expect(await restartBackground(target, migration.deps, POLL), migration.harness.err.join(" ")).toBe(0);
       expect(migration.prepareLauncher).toHaveBeenCalledOnce();
-      expect(migration.harness.written[0]?.data).toContain("MonoAgent.app/Contents/MacOS/launcher");
+      expect(migration.harness.written[0]?.data).toContain("Mono Agent – Morgan.app/Contents/MacOS/launcher");
       expect(migration.harness.written[1]?.data).not.toContain("MonoAgent.app");
     } finally { await rm(fixture, { recursive: true, force: true }); }
   });

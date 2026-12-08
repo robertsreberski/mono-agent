@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 
 import { isBackgroundOperationalEnvName } from "../background/background-environment.js";
-import { isLauncherRuntimePaths, launcherPaths, WEB_LAUNCHD_LABEL } from "../launchd/launcher-paths.js";
+import { isLauncherRuntimePaths, matchesInstalledLauncher, WEB_LAUNCHD_LABEL } from "../launchd/launcher-paths.js";
 
 import type { WebTheme } from "@mono-agent/web";
 
@@ -171,8 +171,8 @@ export const MANAGED_WEB_WORKER_ENV = "MONO_AGENT_MANAGED_WEB_WORKER";
 
 /** Keep historical bare definitions readable; require the current exact producer tail for bundles. */
 export function decodeLaunchdWebWorker(argv: readonly string[], home: string) {
-  const launcherPath = argv[0] === "/usr/bin/env" ? undefined : launcherPaths(home, WEB_LAUNCHD_LABEL).executable;
-  if (launcherPath !== undefined && argv[0] !== launcherPath) return undefined;
+  const launcherPath = argv[0] === "/usr/bin/env" ? undefined : argv[0];
+  if (launcherPath !== undefined && !matchesInstalledLauncher(launcherPath, home, WEB_LAUNCHD_LABEL)) return undefined;
   const args = launcherPath === undefined ? argv : argv.slice(1);
   const definition = decodeManagedWebDefinition(args);
   if (definition === undefined || args.some((arg) => /[\u0000-\u001f\u007f]/u.test(arg))) return undefined;

@@ -425,7 +425,7 @@ export async function startWebBackground(
     } catch (error) {
       return await fail("Could not install the durable web runtime", error);
     }
-    let launcherHome: string | undefined;
+    let launcherPath: string | undefined;
     try {
       const home = deps.homeDir ?? accountHomeDirectory();
       const form = await publishedLauncherForm(paths.launchd.plistPath, WEB_LAUNCHD_LABEL, home, existing);
@@ -433,7 +433,7 @@ export async function startWebBackground(
         const prepareLauncher = deps.prepareLauncher ?? ((input) => prepareLaunchdLauncher(input, {
           home, uid, platform: deps.platform ?? process.platform,
         }));
-        launcherHome = await prepareLauncher({ runtimeCliPath: runtime.cliPath, identity: { kind: "web" } });
+        launcherPath = await prepareLauncher({ runtimeCliPath: runtime.cliPath, identity: { kind: "web" } });
       }
     } catch (error) {
       return await fail("Could not prepare the macOS web console privacy identity", error);
@@ -539,7 +539,7 @@ export async function startWebBackground(
     };
     const plist = buildWebPlistXml({
       label: WEB_LAUNCHD_LABEL,
-      ...(launcherHome === undefined ? {} : { launcherHome }),
+      ...(launcherPath === undefined ? {} : { launcherPath }),
       nodePath: runtime.nodePath,
       cliPath: runtime.cliPath,
       cwd: paths.stateDir,

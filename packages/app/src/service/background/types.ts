@@ -37,7 +37,7 @@ export interface BackgroundCliArgs {
 }
 
 export interface InstanceTarget {
-  readonly launcherHome?: string;
+  readonly launcherPath?: string;
   readonly cwd: string;
   readonly configPath: string;
   readonly label: string;

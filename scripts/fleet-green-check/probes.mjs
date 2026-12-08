@@ -1,3 +1,4 @@
+import { matchesInstalledLauncher } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
 import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -301,8 +302,9 @@ export function parseLaunchdProgramArguments(value, trusted) {
       || resolve(parsed.cliPath) !== parsed.cliPath
       || !parsed.cliPath.startsWith(`${resolve(trusted.home, ".mono-agent", "runtimes", "agent-app")}/`)
       || !parsed.cliPath.endsWith("/node_modules/@mono-agent/app/dist/cli.js")) return null;
-    const launcherPath = resolve(trusted.home, ".mono-agent", "launchers", trusted.label, "MonoAgent.app", "Contents", "MacOS", "launcher");
-    return value[0] === launcherPath ? { ...parsed, launcherPath, launchdProgramArguments: [...value] } : null;
+    const launcherPath = value[0];
+    return matchesInstalledLauncher(launcherPath, trusted.home, trusted.label, parsed.configPath)
+      ? { ...parsed, launcherPath, launchdProgramArguments: [...value] } : null;
   }
   if (value.some((entry) => /\s/u.test(entry))) return null;
   const parsed = parseLaunchdWorkerInvocation(value, false);
@@ -760,14 +762,16 @@ export function runProcessIdentityProbe(
       timeout: COMMAND_TIMEOUT_MS.process,
       environment,
     });
+  // lsof would byte-escape Unicode in deployed bundle paths under LC_ALL=C.
+  const pathEnvironment = { ...environment, LC_ALL: "en_US.UTF-8" };
   const cwd = runCommand("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
     timeout: COMMAND_TIMEOUT_MS.process,
-    environment,
+    environment: pathEnvironment,
   });
   const expectedExecutableInitial = inspectExecutable(expectedNodePath);
   const executable = runCommand("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-FfDin"], {
     timeout: COMMAND_TIMEOUT_MS.process,
-    environment,
+    environment: pathEnvironment,
   });
   if (command?.timedOut === true || cwd.timedOut === true || executable.timedOut === true) {
     return { ran: false, timedOut: true };

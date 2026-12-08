@@ -80,17 +80,20 @@ static bool read_identity(bool *web, char *config, char *runtime_prefix) {
     char executable[PATH_MAX], path[PATH_MAX];
     uint32_t size = sizeof executable;
     if (_NSGetExecutablePath(executable, &size) || !realpath(executable, path)) return false;
-    const char *agent_suffix = "/MonoAgent.app/Contents/MacOS/launcher";
-    const char *web_suffix = "/MonoAgentConsole.app/Contents/MacOS/launcher";
-    *web = ends_with(path, web_suffix);
-    const char *suffix = *web ? web_suffix : agent_suffix;
+    const char *suffix = ".app/Contents/MacOS/launcher";
     if (!ends_with(path, suffix)) return false;
-    const char *end = path + strlen(path) - strlen(suffix);
+    const char *bundle = path + strlen(path) - strlen(suffix);
+    while (bundle > path && bundle[-1] != '/') --bundle;
+    if (bundle == path || *bundle == '.') return false;
+    const char *end = bundle - 1;
     const char *label = end;
     while (label > path && label[-1] != '/') --label;
     const char *anchor = "/.mono-agent/launchers/";
     if (label == end || label - path <= (ptrdiff_t)strlen(anchor)
         || strncmp(label - strlen(anchor), anchor, strlen(anchor))) return false;
+    const char *console_label = "com.mono-agent-web";
+    *web = (size_t)(end - label) == strlen(console_label)
+        && !strncmp(label, console_label, strlen(console_label));
     int length = snprintf(runtime_prefix, PATH_MAX, "%.*s/.mono-agent/runtimes/agent-app/",
         (int)(label - path - strlen(anchor)), path);
     if (length < 0 || length >= PATH_MAX) return false;
