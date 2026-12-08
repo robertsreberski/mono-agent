@@ -94,7 +94,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      contents: write # Create the GitHub Release after publication.
+      contents: read
+      actions: read
       # Preserve OIDC readiness; the staged promotion still needs NPM_TOKEN.
       id-token: write
 
@@ -140,11 +141,39 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
           test "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse HEAD)"
 
+      # A publish-only retry may reuse the artifact, not the earlier verdict.
+      - name: Require CI verdict for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/require-main-ci.mjs
+
       - name: Publish verified release tarballs
         env:
           FROZEN_MANIFEST_SHA256: ${{ needs.verify-frozen.outputs.manifest-sha256 }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/release/publish-release.mjs --tag "$GITHUB_REF_NAME" --from-verified "$RUNNER_TEMP/frozen-release"
+
+  verify-published:
+    name: Verify published npm packages
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check the pinned npm CLI
+        run: test "$(npm --version)" = '11.12.1'
 
       - name: Verify public npm metadata
         env:
@@ -233,6 +262,25 @@ jobs:
           run_create_info_smoke version-long version --version
           run_create_info_smoke version-short version -v
           "$TMP_ROOT/create/bin/mono-agent" --help
+
+  github-release:
+    name: Create GitHub Release
+    needs: verify-published
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
 
       - name: Create GitHub Release
         env:

@@ -109,16 +109,19 @@ The tag workflow refuses to publish unless the latest `ci.yml` push run on
 `main` for the tag SHA and its **Required verdict** are both green. If the tag
 arrived too early, rerun the tag workflow only after that exact push CI is
 successful and the tag still points at current `main`. Keep `main` on the
-release commit through verification: the separate publish job rechecks the
-exact tag against current `main` before staging. Credential-free verification
-builds once and runs the packed-consumer check at the minimum Node version.
-The publish job accepts only that verified artifact and rechecks its digests;
-it does not install workspace dependencies, rebuild, or repack.
+release commit through verification: before staging, the publish job rechecks
+the exact tag against current `main` and its latest CI verdict, even when a
+publish-only retry reuses frozen artifacts. Credential-free verification builds
+once and runs the packed-consumer check at the minimum Node version. The publish
+job accepts only that verified artifact and rechecks its digests; it does not
+install workspace dependencies, rebuild, or repack.
 
 Use one watcher. If the run fails immediately for an account or billing
 condition, inspect it once, stop polling, and report the external failure.
-After publication succeeds the workflow creates the GitHub Release for the
-tag, using the filed `## X.Y.Z` section as the body.
+After npm publication, a read-only job verifies public metadata and runs the
+published CLI smoke tests without npm credentials or OIDC permission. Only
+after those checks pass does a fresh job create the GitHub Release for the tag,
+using the filed `## X.Y.Z` section as the body.
 
 The supported publisher is the tag workflow. A local fallback is allowed only
 when the user supplied or explicitly authorized `NPM_DEV_TOKEN`, the tag points

@@ -99,6 +99,15 @@ describe("exact main CI release gate", () => {
       .toThrow(/API unavailable/u);
   });
 
+  it("rejects a failed latest attempt on a publish-only retry of a previously green SHA", () => {
+    const get = vi.fn().mockReturnValueOnce(runsPage(ciRun)).mockReturnValueOnce(jobsPage(verdict))
+      .mockReturnValueOnce(runsPage(ciRun))
+      .mockReturnValueOnce(runsPage({ ...ciRun, run_attempt: 3, conclusion: "failure" }));
+    expect(requireMainCi({ repository, sha, get })).toEqual(ciRun);
+    expect(() => requireMainCi({ repository, sha, get })).toThrow(/has not succeeded \(failure\)/u);
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
   it("fails closed if a newer attempt begins during the check", () => {
     const get = vi.fn().mockReturnValueOnce(runsPage(ciRun)).mockReturnValueOnce(jobsPage(verdict))
       .mockReturnValueOnce(runsPage({ ...ciRun, run_attempt: 3, status: "in_progress", conclusion: null }));
@@ -121,7 +130,7 @@ describe("npm release workflow contract", () => {
     expect(workflow.on).toEqual({ push: { tags: ["v*"] } });
     expect(workflow.permissions).toEqual({});
     expect(workflow).not.toHaveProperty("env");
-    expect(Object.keys(workflow.jobs)).toEqual(["verify-frozen", "publish"]);
+    expect(Object.keys(workflow.jobs)).toEqual(["verify-frozen", "publish", "verify-published", "github-release"]);
     expect(verify.permissions).toEqual({ contents: "read", actions: "read" });
     expect(verify).not.toHaveProperty("env");
     expect(JSON.stringify(verify)).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|secrets\.|id-token/u);
@@ -129,10 +138,11 @@ describe("npm release workflow contract", () => {
       "artifact-id": "${{ steps.upload.outputs.artifact-id }}",
       "manifest-sha256": "${{ steps.freeze.outputs.manifest-sha256 }}",
     });
-    expect(publish.permissions).toEqual({ contents: "write", "id-token": "write" });
+    expect(publish.permissions).toEqual({ contents: "read", actions: "read", "id-token": "write" });
     expect(publish).not.toHaveProperty("env");
     expect(publish.needs).toBe("verify-frozen");
-    for (const job of [verify, publish]) {
+    for (const job of Object.values(workflow.jobs)) {
+      expect(job["runs-on"]).toBe("ubuntu-latest");
       expect([job, ...job.steps].every((item) => item.if === undefined && item["continue-on-error"] === undefined)).toBe(true);
       expect(job.steps.find((step) => step.uses === "actions/checkout@v4").with["persist-credentials"]).toBe(false);
       expect(job.steps.find((step) => step.uses === "actions/setup-node@v4").with["node-version-file"]).toBe(".nvmrc");
@@ -157,8 +167,10 @@ describe("npm release workflow contract", () => {
     const beforePublish = publish.steps.slice(0, publish.steps.findIndex((step) => step.name === "Publish verified release tarballs"));
     expect(beforePublish.map((step) => step.name)).toEqual([
       "Checkout", "Setup Node", "Check the pinned npm CLI", "Check artifact proof",
-      "Download verified release tarballs", "Verify tag points at current main",
+      "Download verified release tarballs", "Verify tag points at current main", "Require CI verdict for the tagged commit",
     ]);
+    // The last pre-publish step is a live proof even on a publish-only retry.
+    expect(beforePublish.at(-1)).toEqual(ciProof);
     expect(namedStep(publish, "Check artifact proof").env).toEqual({
       FROZEN_ARTIFACT_ID: artifactId, FROZEN_MANIFEST_SHA256: manifestHash,
     });
@@ -171,12 +183,46 @@ describe("npm release workflow contract", () => {
       env: { FROZEN_MANIFEST_SHA256: manifestHash, NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" },
     });
     expect(publish.steps.filter((step) => step.env?.NODE_AUTH_TOKEN)).toEqual([registryMutation]);
-    for (const name of ["Verify public npm metadata", "Smoke test published CLIs"]) {
-      const step = namedStep(publish, name);
-      expect(publish.steps.indexOf(step)).toBeGreaterThan(publish.steps.indexOf(registryMutation));
+    expect(publish.steps.at(-1)).toBe(registryMutation);
+  });
+
+  it("runs published code without OIDC or secrets and gates GitHub Release creation on smoke success", () => {
+    const { "verify-published": smoke, "github-release": release } = readWorkflow("npm-release").jobs;
+    expect(smoke.needs).toBe("publish");
+    expect(smoke.permissions).toEqual({ contents: "read" });
+    expect(smoke).not.toHaveProperty("env");
+    expect(JSON.stringify(smoke)).not.toMatch(/id-token|secrets\.|github\.token|GITHUB_TOKEN/u);
+    expect(smoke.steps.map((step) => step.name)).toEqual([
+      "Checkout", "Setup Node", "Check the pinned npm CLI", "Verify public npm metadata", "Smoke test published CLIs",
+    ]);
+    expect(smoke.steps[1].with).toEqual({ "node-version-file": ".nvmrc" });
+    const [metadata, cli] = smoke.steps.slice(-2);
+    for (const step of [metadata, cli]) {
       expect(step.env).toEqual({ NPM_CONFIG_USERCONFIG: "/dev/null" });
       expect(step.run).toContain("unset NODE_AUTH_TOKEN NPM_TOKEN NPM_DEV_TOKEN");
     }
+    expect(metadata.run).toContain('node scripts/release/verify-release.mjs --tag "$GITHUB_REF_NAME"');
+    expect(cli.run).toContain("retry npm install -g");
+
+    expect(release.needs).toBe("verify-published");
+    expect(release.permissions).toEqual({ contents: "write" });
+    expect(release).not.toHaveProperty("env");
+    expect(release.steps).toEqual([
+      { name: "Checkout", uses: "actions/checkout@v4", with: { "persist-credentials": false } },
+      { name: "Setup Node", uses: "actions/setup-node@v4", with: { "node-version-file": ".nvmrc" } },
+      {
+        name: "Create GitHub Release",
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+        run: [
+          "set -euo pipefail",
+          'BODY_FILE="$(mktemp)"',
+          'trap \'rm -f -- "$BODY_FILE"\' EXIT',
+          'node scripts/release/changelog-section.mjs --version "${GITHUB_REF_NAME#v}" > "$BODY_FILE"',
+          'gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$BODY_FILE"',
+          "",
+        ].join("\n"),
+      },
+    ]);
   });
 
   it("binds to the existing main push workflow and its required verdict", () => {
