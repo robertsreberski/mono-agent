@@ -86,6 +86,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
 }) {
   const store = useConsoleStore();
   const agent = store.selectedAgent;
+  const qualified = sourceId !== undefined && (section === "usage" || section === "capabilities" || section === "agent");
+  // Resolve once for both the page identity and every operation on the leaf.
+  const pageAgent = qualified
+    ? (agent?.sourceId === sourceId ? agent : store.agents.find(item => item.sourceId === sourceId) ?? null)
+    : agent;
+  const lastResolvedSource = useRef<string | null>(null);
+  useEffect(() => { if (qualified && pageAgent) lastResolvedSource.current = pageAgent.sourceId; }, [qualified, pageAgent?.sourceId]);
+  const restartAgent = section === "capabilities" || section === "agent" ? pageAgent : agent;
   const [providerOwner, setProviderOwner] = useState<{ key: string; state: ProviderState } | null>(null);
   const [restartOwner, setRestartOwner] = useState<{ key: string; state: RestartState } | null>(null);
   const onProviderChange = useCallback((key: string, state: ProviderState) => setProviderOwner({ key, state }), []);
@@ -95,7 +103,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   useEffect(() => { if (opensAgentOwners) setVisitedAgent(true); }, [opensAgentOwners]);
   const providerKey = agent ? `${agent.sourceId}:${agent.generation ?? "unknown"}` : null;
   const provider = providerOwner?.key === providerKey ? providerOwner.state : null;
-  const restart = restartOwner?.key === agent?.sourceId ? restartOwner?.state ?? null : null;
+  const restart = restartOwner?.key === restartAgent?.sourceId ? restartOwner?.state ?? null : null;
   const registered = section === null ? null : leaves[section];
   const page = useRef<HTMLElement>(null);
   const headerTitle = useRef<HTMLHeadingElement>(null);
@@ -103,6 +111,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const directory = useRef<HTMLElement>(null);
   const directoryScroller = useRef<HTMLDivElement>(null);
   const directoryOffset = useRef(0);
+  const directoryOrigin = useRef<SettingsLeaf | null>(null);
   const previous = useRef<SettingsLeaf | null>(null);
   const lastNav = useRef<{ section: SettingsLeaf | null; intent: number } | null>(null);
   const id = useId();
@@ -112,13 +121,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     if (!pane || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(entries => {
       const width = entries[0]?.contentRect.width;
-      if (width) setNarrowPane(width < 550);
+      if (width) setNarrowPane(width < 600);
     });
     observer.observe(pane);
     return () => observer.disconnect();
   }, []);
   const [expanded, setExpanded] = useState(() => ({ Agent: true, Console: !agent || registered?.scope === "Console" }));
   const [returning, setReturning] = useState(false);
+  const [pushed, setPushed] = useState(false);
   const mobile = layout === "stacked";
   const useMobile = useRef(mobile); useMobile.current = mobile;
   const draft = useSettingsDraft(agent?.sourceId ?? "");
@@ -132,14 +142,17 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
 
   useLayoutEffect(() => {
     if (lastNav.current?.section === section && lastNav.current.intent === intent) return;
+    const first = lastNav.current === null;
     lastNav.current = { section, intent };
     const prior = previous.current;
     previous.current = section;
     setReturning(section === null && prior !== null);
+    setPushed(!first && section !== null && prior === null);
     if (registered) setExpanded(current => current[registered.scope] ? current : { ...current, [registered.scope]: true });
     if (section === null && useMobile.current) {
       if (directoryScroller.current) directoryScroller.current.scrollTop = directoryOffset.current;
-      const target = prior ? directory.current?.querySelector<HTMLElement>(`[data-settings-leaf="${prior}"]`) : null;
+      const origin = directoryOrigin.current ?? prior;
+      const target = origin ? directory.current?.querySelector<HTMLElement>(`[data-settings-leaf="${origin}"]`) : null;
       if (target?.getClientRects().length) target.focus({ preventScroll: true });
       else directoryTitle.current?.focus({ preventScroll: true });
     } else {
@@ -182,17 +195,22 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   }, [provider?.usageRefreshing, provider?.usageFeedback, provider?.check, provider?.session, restart?.progressStage, restart?.outcome, restart?.requestUnknown]);
 
   const navigate = (leaf: SettingsLeaf | null) => {
-    if (section === null && directoryScroller.current) directoryOffset.current = directoryScroller.current.scrollTop;
+    if (section === null && leaf !== null && directoryScroller.current) {
+      directoryOffset.current = directoryScroller.current.scrollTop;
+      directoryOrigin.current = leaf;
+    }
     onNavigate(leaf);
   };
   const renderLeaves = (items: readonly SettingsLeaf[]) => <ul className="settings-leaves">{items.map(item => <li key={item} className="settings-leaf-item">
     <button type="button" className="settings-leaf" data-settings-leaf={item} aria-current={section === item ? "page" : undefined} onClick={() => navigate(item)}>
       <span className="settings-leaf-label">{leaves[item].title}</span>{badges[item] && <NavBadge badge={badges[item]} />}
-      <Icon name="chevron" size={12} className="settings-leaf-chevron" />
+      <Icon name="chevron" size={14} className="settings-leaf-chevron" />
     </button>
   </li>)}</ul>;
   const handoff = sourceId ?? consoleHandoffTarget(window.location.href);
   const noAgent = handoff ? `Waiting for ${handoff} to be discovered. No other agent has been selected.` : "No agent is connected. Agent settings appear here as soon as one is discovered.";
+  const unavailable = qualified && (lastResolvedSource.current === sourceId || consoleHandoffTarget(window.location.href) !== sourceId)
+    ? `The requested agent ${sourceId} is unavailable.` : noAgent;
   const renderScope = (scope: Scope) => {
     const isAgent = scope === "Agent";
     const badge = expanded[scope] ? undefined : combinedBadge(isAgent ? [...agentItems, ...advancedItems] : consoleItems, badges);
@@ -201,7 +219,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
         <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scope}`}
           aria-describedby={badge ? `${id}-badge-${scope}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
           <span className="dashboard-section-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>{scope}
-          <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? "None connected" : "Shared by all agents"}</span>
+          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? "None connected" : "Shared by all agents"}</span>}
         </button>
         {badge && <span id={`${id}-badge-${scope}`}><NavBadge badge={badge} /></span>}
       </div>
@@ -221,15 +239,19 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   };
   const backButton = (label: string) => <button type="button" className="project-back settings-back" aria-label={label} onClick={onBack}><Icon name="chevron-left" size={18} /></button>;
   const confirmRestart = (source: string): void => {
-    if (source !== agent?.sourceId || !restart || restart.disabled || restart.readState !== "ready") return;
-    if (restart.operationId === undefined || restart.outcome !== undefined) restart.restartAgain();
+    if (source !== restartAgent?.sourceId || !restart || restart.readState !== "ready") return;
+    const inProgress = restart.requesting || (restart.operationId !== undefined && restart.outcome === undefined);
+    if (!inProgress) {
+      if (restart.disabled) return;
+      restart.restartAgain();
+    }
     navigate("agent");
   };
-  const capabilityRestart = agent && restart ? { ...restart, restartAgain: () => confirmRestart(agent.sourceId) } : null;
+  const capabilityRestart = restartAgent && restart ? { ...restart, restartAgain: () => confirmRestart(restartAgent.sourceId) } : null;
   const consoleBuild = store.bootstrap?.console?.build;
-  return <div className="settings-workspace" data-view={section === null ? "directory" : "page"} data-dir-motion={returning ? "back" : undefined} data-modal-surface="settings">
-    {agent && (visitedAgent || opensAgentOwners) && <><RestartOwnerBridge key={agent.sourceId} agent={agent} onChange={onRestartChange} />
-      <ProvidersOwnerBridge key={providerKey} agent={agent} onChange={onProviderChange} /></>}
+  return <div className="settings-workspace" data-view={section === null ? "directory" : "page"} data-dir-motion={returning ? "back" : undefined} data-leaf-motion={pushed ? "push" : undefined} data-modal-surface="settings">
+    {restartAgent && (visitedAgent || opensAgentOwners) && <RestartOwnerBridge key={restartAgent.sourceId} agent={restartAgent} onChange={onRestartChange} />}
+    {agent && (visitedAgent || opensAgentOwners) && <ProvidersOwnerBridge key={providerKey} agent={agent} onChange={onProviderChange} />}
     <nav ref={directory} className="settings-directory" aria-label="Settings">
       <header className="settings-header settings-directory-header">
         {mobile && backButton("Back from settings")}
@@ -242,10 +264,10 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
       <header className="settings-header">
         {mobile && backButton(directLeaf ? "Back from settings" : "Back to settings")}
         <div className="settings-title-block">
-          <span className="eyebrow">{registered?.scope === "Agent" ? `Agent${agent ? ` · ${agent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
+          <span className="eyebrow">{registered?.scope === "Agent" ? `Agent${pageAgent ? ` · ${pageAgent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
           <h1 ref={headerTitle} id={`${id}-title`} tabIndex={-1} className="settings-agent-name">{registered?.title ?? "Overview"}</h1>
         </div>
-        {registered?.scope === "Agent" && agent && <Status agent={agent} dot />}
+        {registered?.scope === "Agent" && pageAgent && <Status agent={pageAgent} dot />}
         {!mobile && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close settings" onClick={onClose}><Icon name="close" size={16} /></button></span>}
       </header>
       <main className="settings-content" ref={page}>
@@ -253,8 +275,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
           {mobile && directLeaf && <button type="button" className="settings-button is-ghost" onClick={() => navigate(null)}>All settings</button>}
           {registered?.summary && <p className="settings-section-summary">{registered.summary}</p>}
-          {registered?.scope === "Agent" && !agent && section !== "usage" && <p className="settings-notice">{noAgent}</p>}
-          {registered?.scope === "Agent" && agent?.status === "offline" && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
+          {registered?.scope === "Agent" && !pageAgent && <p className="settings-notice">{unavailable}</p>}
+          {registered?.scope === "Agent" && pageAgent?.status === "offline" && <div className="settings-notice">{pageAgent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
           {section === null && <div className="settings-group">
             {(["Agent", "Console"] as const).map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
               onClick={() => navigate(scope === "Agent" ? "new-conversations" : "console")}>
@@ -268,13 +290,13 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === "providers" && agent && <section className="settings-page-section">
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
-          {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
-          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} restart={capabilityRestart} />}
+          {section === "agent" && pageAgent && (restart ? <AgentSection agent={pageAgent} restart={restart} runningCount={pageAgent.status === "offline" ? undefined : runningCountFor(pageAgent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
+          {restartAgent && <CapabilitiesSection key={restartAgent.sourceId} active={section === "capabilities"} agent={restartAgent} restart={capabilityRestart} />}
           {section === "agent-about" && agent && <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />}
           {section === "console" && <ConsoleAppearanceScreen layout={layout} onClose={onClose} embedded />}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
           {section === "console-about" && <><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => navigate("updates")}>View updates</button></>}
-          {section === "usage" && <UsageAnalyticsScreen embedded {...(sourceId === undefined ? {} : { sourceId })} onClose={onClose} onOpenConversation={onOpenConversation} onOpenProject={onOpenProject} />}
+          {section === "usage" && <UsageAnalyticsScreen embedded agent={pageAgent} onClose={onClose} onOpenConversation={onOpenConversation} onOpenProject={onOpenProject} />}
         </div>
       </main>
     </section>

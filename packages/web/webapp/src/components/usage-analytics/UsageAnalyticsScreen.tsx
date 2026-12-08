@@ -4,13 +4,21 @@ import type { WebUsageAnalytics } from "../../../../src/contracts";
 import { consoleHandoffTarget } from "../../settings-navigation";
 import { api } from "../../api";
 import { useConsoleStore } from "../../console-store";
+import type { AgentSummary } from "../../types";
 import { UsageAnalyticsView, type AnalyticsRange } from "./UsageAnalyticsView";
 
 interface State { owner: string; data: WebUsageAnalytics | null; history: ProviderUsageHistory | null; dataError: string | null; historyError: string | null; loading: boolean }
 const days = { "6h": 0.25, "24h": 1, "7d": 7, "30d": 30, "90d": 90 };
-export function UsageAnalyticsScreen({ onClose, onOpenConversation, onOpenProject, embedded = false, sourceId }: { readonly onClose: () => void; readonly embedded?: boolean; readonly sourceId?: string; readonly onOpenConversation: (id: string) => void; readonly onOpenProject: (id: string) => void }) {
+type UsageAnalyticsScreenProps = {
+  readonly onClose: () => void;
+  readonly onOpenConversation: (id: string) => void;
+  readonly onOpenProject: (id: string) => void;
+} & ({ readonly embedded?: false } | { readonly embedded: true; readonly agent: AgentSummary | null });
+
+export function UsageAnalyticsScreen(props: UsageAnalyticsScreenProps) {
+  const { onClose, onOpenConversation, onOpenProject, embedded = false } = props;
   const store = useConsoleStore();
-  const agent = sourceId === undefined || store.selectedAgent?.sourceId === sourceId ? store.selectedAgent : store.agents.find(item => item.sourceId === sourceId);
+  const agent = props.embedded ? props.agent : store.selectedAgent;
   const [range, setRange] = useState<AnalyticsRange>("24h"), [revision, setRevision] = useState(0);
   const owner = `${agent?.sourceId}:${agent?.generation}:${range}`;
   const current = useRef(owner); current.current = owner;
@@ -58,7 +66,7 @@ export function UsageAnalyticsScreen({ onClose, onOpenConversation, onOpenProjec
       if (kind === "clear") throw error;
     } finally { if (current.current === owner) setBusy(false); }
   }
-  if (!agent && embedded) return <p className="settings-notice">The requested agent is not available.</p>;
+  if (!agent && embedded) return null; // The workspace owns the unavailable notice and heading.
   if (!agent) return <section className="usage-analytics" data-modal-surface="settings"><h1>Usage analytics</h1><p>{consoleHandoffTarget(window.location.href) ? "Waiting for the requested agent to be discovered. No other agent has been selected." : "Select an agent first."}</p><button type="button" onClick={onClose}>Close analytics</button></section>;
   return <div ref={root} className="usage-screen"><UsageAnalyticsView key={`${agent.sourceId}:${agent.generation}`} embedded={embedded} agentLabel={agent.label} range={range} {...visible} busy={busy} feedback={feedback}
     onRange={setRange} onRefresh={() => { if (current.current === owner) setRevision(before => before + 1); }} onClose={onClose}

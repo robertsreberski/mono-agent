@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
-import { clearSettingsDraftIfEqual, discardSettingsDraft, hasSettingsDraft, setSettingsDraft, useSettingsDraft } from "../../settings-drafts";
+import { beginSettingsSave, clearSettingsDraftIfEqual, discardSettingsDraft, hasSettingsDraft, setSettingsDraft, useSettingsDraft, useSettingsSaving } from "../../settings-drafts";
 import { ModelSelector } from "../assistant-ui/ModelSelector";
 import { buildSelectorModels, effectiveModelForAgent, effortLevelsForAgentModel, findCatalogModel, providerOfModel } from "../model-catalog";
 import { settingsEffortName, settingsModelName } from "./settings-labels";
@@ -14,7 +14,7 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
   const effort = draft?.effort ?? saved.effort;
   const storedContext1M = draft === null ? saved.context1M : draft.context1M ?? null;
   const dirty = hasSettingsDraft(draft, saved);
-  const [saving, setSaving] = useState(false);
+  const saving = useSettingsSaving(agent.sourceId);
   const [error, setError] = useState<string | null>(null);
   const pickerFieldRef = useRef<HTMLDivElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -55,6 +55,8 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
   const save = async () => {
     if (!dirty || saving || agent.status === "offline" && (model !== "" || effort !== "")) return;
     const sourceId = agent.sourceId;
+    const finishSave = beginSettingsSave(sourceId);
+    if (!finishSave) return;
     const button = saveButtonRef.current;
     const section = button?.closest('[data-settings-target="new-conversations"]');
     let moved = false;
@@ -73,7 +75,7 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
     pendingCleanupRef.current = cleanup;
     document.addEventListener("focusin", onFocus);
     for (const type of ["pointerdown", "wheel", "touchstart", "keydown"]) document.addEventListener(type, onInput, true);
-    setSaving(true); setError(null);
+    setError(null);
     try {
       if (model === "" && effort === "" && context1M == null) await store.clearAgentRunDefaults();
       else if (context1M == null) await store.setAgentRunDefaults(model || null, effort || null);
@@ -90,7 +92,7 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
         cleanup();
       }, 0);
     } catch (caught) { const detail = caught instanceof Error ? caught.message : String(caught); setError(detail); if (mounted.current) onSaveError?.(`Saving failed. ${detail}`); }
-    finally { setSaving(false); if (!restoreQueued) cleanup(); }
+    finally { finishSave(); if (!restoreQueued) cleanup(); }
   };
   const saveBar = <div className={`settings-savebar${error ? " is-error" : ""}`}><div className="settings-savebar-text">{error ? `Couldn't save: ${error}` : <><span className="settings-dot" /> Unsaved <b>{startModel} · {startEffort}</b></>}</div>
       <button type="button" className="settings-button is-ghost" disabled={saving} onClick={(event) => { const button = event.currentTarget; const sourceId = agent.sourceId; discardSettingsDraft(sourceId); setError(null); window.setTimeout(() => { if (sourceRef.current === sourceId && store.selectedAgent?.sourceId === sourceId && pickerFieldRef.current?.isConnected && (document.activeElement === button || document.activeElement === document.body)) pickerFieldRef.current.querySelector<HTMLElement>(".model-selector__trigger")?.focus(); }, 0); }}>Discard</button>

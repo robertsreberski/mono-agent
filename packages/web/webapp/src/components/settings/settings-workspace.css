@@ -21,7 +21,7 @@
    wraps to a second line and is clipped whole. It is never cut mid-word. */
 .settings-scope-toggle.dashboard-section-toggle { min-width: 0; height: var(--settings-scope-row); flex: 1; flex-wrap: wrap; align-content: flex-start; overflow: hidden; line-height: var(--settings-scope-row); text-align: left; }
 .settings-scope-toggle .dashboard-section-chevron { height: var(--settings-scope-row); align-items: center; }
-.settings-scope-toggle:focus-visible { border-radius: 6px; }
+.settings-scope-toggle:focus-visible { border-radius: 6px; outline-offset: -2px; }
 /* What the scope applies to: `.dashboard-section-count`'s measure, in words. */
 .settings-scope-note { flex: none; color: var(--text-muted); font-size: 10px; font-weight: 500; letter-spacing: 0; line-height: inherit; text-transform: none; white-space: nowrap; }
 /* An agent's name is identity, so it shortens instead of yielding. */
@@ -154,10 +154,17 @@
 @media (max-width: 900px) and (prefers-reduced-motion: no-preference) {
   @keyframes settings-return { from { transform: translateX(-100%); } to { transform: translateX(0); } }
   .settings-workspace[data-dir-motion="back"] .settings-directory { animation: settings-return 180ms ease-out; }
-  .settings-page[data-leaf]:not([data-leaf="overview"]) { animation: settings-enter 180ms ease-out; }
+  .settings-workspace[data-leaf-motion="push"] .settings-page { animation: settings-enter 180ms ease-out; }
 }
 
-.settings-page .host-update-pane { display: grid; gap: 16px; }
+.settings-page .host-update-pane, .settings-page .appearance-pane { display: grid; gap: 16px; }
+.settings-page .appearance-pane { max-width: none; }
+h1.settings-directory-title { outline: 0; }
+.settings-page .settings-pane > .settings-button { align-self: flex-start; }
+.settings-page .settings-pane > .settings-button.is-ghost { margin-inline-start: -12px; }
+.settings-page .settings-group > div.settings-row, .settings-page .appearance-pane > p:not([class]) { color: var(--text-soft); font-size: 12px; line-height: 1.45; }
+.settings-page .appearance-pane > p:not([class]) { margin: 0; }
+.settings-page .settings-group > button.settings-row > svg { flex: none; color: var(--text-muted); opacity: 0.7; }
 .settings-page .settings-title-block .eyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Appearance fields use the same compact scale as the settings directory. */

@@ -23,7 +23,7 @@ export function AgentPinRow({ agent }: { readonly agent: AgentSummary }) {
 }
 
 export function AgentSection({ agent, runningCount, restart }: { readonly agent: AgentSummary; readonly runningCount: number | undefined; readonly restart: ReturnType<typeof useRestartOwner> }) {
-  const inProgress = restart.operationId !== undefined && restart.outcome === undefined;
+  const inProgress = restart.requesting || (restart.operationId !== undefined && restart.outcome === undefined);
   // An in-flight operation is not a past outcome, even when it was restored
   // from the latest-operation endpoint after reopening the screen.
   const lastOperation = inProgress ? restart.initialOperation : restart.currentOperation ?? restart.initialOperation;
@@ -31,14 +31,14 @@ export function AgentSection({ agent, runningCount, restart }: { readonly agent:
   const lastAge = last ? relativeTime(last.requestedAt) : null;
   const lastWhen = lastAge === "now" ? "just now" : `${lastAge} ago`;
   const successfulNow = restart.restartedThisVisit && restart.outcome === "success";
-  const stage = restart.progressStage;
+  const stage = restart.requesting ? "requesting" : restart.progressStage;
   return <>
     <div className="settings-group">
       {restart.readState === "loading" && <div className="settings-row">Checking restart status…</div>}
       {restart.readState === "error" && <div className="settings-row"><span className="settings-row-copy"><b className="settings-row-title">Couldn't read restart status</b></span><button className="settings-button" type="button" onClick={restart.retry}>Retry</button></div>}
       {restart.readState === "ready" && <div className="settings-row">
-        <span className="settings-row-copy"><b className="settings-row-title">{restart.confirming ? `Restart ${agent.label} now?` : inProgress ? `Restarting ${agent.label}` : successfulNow ? `${agent.label} is back online` : `Restart ${agent.label}`}</b>
-          {restart.confirming ? <span className="settings-row-note">Restarting may interrupt active conversations, jobs and monitors.{runningCount !== undefined && runningCount > 0 && <> About {runningCount} running conversation{runningCount === 1 ? "" : "s"} will be interrupted (approximate).</>}</span> : successfulNow ? <span className="settings-row-note">Restarted just now.</span> : <span className="settings-row-note">Relaunches the agent process. Running conversations, jobs and monitors are interrupted.</span>}
+        <span className="settings-row-copy"><b className="settings-row-title">{inProgress ? `Restarting ${agent.label}` : restart.confirming ? `Restart ${agent.label} now?` : successfulNow ? `${agent.label} is back online` : `Restart ${agent.label}`}</b>
+          {restart.confirming && !inProgress ? <span className="settings-row-note">Restarting may interrupt active conversations, jobs and monitors.{runningCount !== undefined && runningCount > 0 && <> About {runningCount} running conversation{runningCount === 1 ? "" : "s"} will be interrupted (approximate).</>}</span> : successfulNow ? <span className="settings-row-note">Restarted just now.</span> : <span className="settings-row-note">Relaunches the agent process. Running conversations, jobs and monitors are interrupted.</span>}
           {inProgress && <ol className="settings-stepper" aria-label="Restart progress">{(["requesting", "restarting", "back_online"] as const).map((step) => <li key={step} aria-current={stage === step ? "step" : undefined} className={step === stage ? "" : "is-done"}><i />{step === "back_online" ? "Back online" : step === "requesting" ? "Requesting" : "Restarting"}</li>)}</ol>}
           {restart.requestUnknown && <span className="settings-row-note is-warning">{restart.requestUnknown}</span>}
           {restart.outcome === "not_confirmed" && <span className="settings-row-note is-warning">Restart not confirmed — check the agent{restart.outcomeReason ? `. ${restart.outcomeReason}` : "."}</span>}

@@ -86,6 +86,7 @@ function SummaryCards({ data }: { readonly data: WebUsageAnalytics }) {
 }
 
 function ClearQuotaHistoryDialog(props: {
+  readonly agentLabel: string;
   readonly open: boolean;
   readonly clearError: boolean;
   readonly busy: boolean | undefined;
@@ -100,9 +101,9 @@ function ClearQuotaHistoryDialog(props: {
       <Dialog.Portal>
         <Dialog.Backdrop className="usage-dialog-backdrop" />
         <Dialog.Popup className="usage-confirm">
-          <Dialog.Title>Clear quota history?</Dialog.Title>
+          <Dialog.Title>Clear quota history for {props.agentLabel}?</Dialog.Title>
           <Dialog.Description>
-            Remove this agent's activated providers' quota history for the configured sign-in
+            Remove quota history for the activated providers on {props.agentLabel} for the configured sign-in
             scope. Conversation tokens and cost stay unchanged. An in-flight real check can
             create a fresh sample.
           </Dialog.Description>
@@ -277,6 +278,7 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
           {...props}
           clearDialog={props.onClear ? (
             <ClearQuotaHistoryDialog
+              agentLabel={props.agentLabel}
               open={confirm}
               clearError={clearError}
               busy={props.busy}

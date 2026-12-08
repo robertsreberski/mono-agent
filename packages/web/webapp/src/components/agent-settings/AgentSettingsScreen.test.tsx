@@ -149,6 +149,24 @@ describe("agent settings screen", () => {
     expect(props.onClose).not.toHaveBeenCalled();
     expect(getSettingsDraft("fictional")).toBeNull();
   });
+  it("keeps a save in flight across leaf changes and only unlocks that source after the write finishes", async () => {
+    let settle!: () => void;
+    store.setAgentRunDefaults.mockReturnValueOnce(new Promise<void>(resolve => { settle = resolve; }));
+    setSettingsDraft("fictional", { model: "grove/fast", effort: "low" });
+    const view = render(<AgentSettingsScreen {...props} section="new-conversations" />);
+    fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
+    view.rerender(<AgentSettingsScreen {...props} section="providers" />);
+    view.rerender(<AgentSettingsScreen {...props} section="new-conversations" />);
+    const pending = screen.getByRole("button", { name: "Save for new conversations" });
+    expect(pending).toBeDisabled();
+    expect(pending).toHaveTextContent("Saving…");
+    fireEvent.click(pending);
+    expect(store.setAgentRunDefaults).toHaveBeenCalledTimes(1);
+    act(() => setSettingsDraft("fictional", { model: "grove/next", effort: "low" }));
+    await act(async () => settle());
+    expect(getSettingsDraft("fictional")).toEqual({ model: "grove/next", effort: "low" });
+    expect(screen.getByRole("button", { name: "Save for new conversations" })).toBeEnabled();
+  });
   it("does not steal focus from Providers after a deferred save resolves", async () => {
     let settle!: () => void;
     store.setAgentRunDefaults.mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));

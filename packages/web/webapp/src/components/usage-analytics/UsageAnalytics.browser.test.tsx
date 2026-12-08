@@ -141,7 +141,7 @@ describe("usage analytics", () => {
   it("requires confirmed clear and keeps empty/storage/older-agent states explicit", async () => {
     await page.viewport(1000, 900); const view = show();
     await userEvent.click(screen.getByRole("button", { name: "Clear quota history" }));
-    expect(screen.getByRole("dialog", { name: "Clear quota history?" })).toBeVisible(); expect(actions.onClear).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Clear quota history for Fictional sample agent · synthetic data?" })).toBeVisible(); expect(actions.onClear).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await userEvent.click(screen.getByRole("button", { name: "Clear quota history" })); await userEvent.click(screen.getByRole("button", { name: "Confirm clear" }));
     await waitFor(() => expect(actions.onClear).toHaveBeenCalledTimes(1));

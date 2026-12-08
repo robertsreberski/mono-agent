@@ -1023,7 +1023,7 @@ export function App() {
         <div className="settings-region">
           <AgentSettingsScreen section={settings.section} intent={settings.intent ?? 0}
             layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} onBack={backAgentSettings}
-            onNavigate={section => navigateSettings(section, "internal", section === "usage" ? settings.sourceId : undefined)}
+            onNavigate={section => navigateSettings(section, "internal", section === "usage" || (section === "agent" && settings.section === "capabilities") ? settings.sourceId : undefined)}
             directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
             {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
             onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />

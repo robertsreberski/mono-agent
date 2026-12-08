@@ -93,6 +93,7 @@ const position = (): number => (window as unknown as Window & { navigation: { cu
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
   storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true } }) as never;
+  storeMock.agents = [];
   storeMock.openProjectId = null;
   storeMock.actionError = null;
   storeMock.setAgentPinned.mockReset();
@@ -739,19 +740,26 @@ it("drills from the mobile directory, replaces sibling leaves and restores the i
   render(<App />);
   const start = position();
   fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+  const scroller = document.querySelector<HTMLElement>(".settings-directory-scroll")!;
+  scroller.style.maxHeight = "200px";
+  scroller.scrollTop = 90;
+  const offset = scroller.scrollTop;
+  expect(offset).toBeGreaterThan(0);
   const providers = screen.getByRole("button", { name: "Providers" });
   fireEvent.click(providers);
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Providers" }));
   expect(position()).toBe(start + 2);
   expect(window.history.state.monoAgentMobileNavigation).toMatchObject({ depth: 2, directoryChild: true });
   expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
-  window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } }));
+  window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "agent" } }));
+  expect(await screen.findByRole("heading", { name: "Restart & status" })).toBeVisible();
   expect(position()).toBe(start + 2);
   fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
   await waitFor(() => expect(document.activeElement).toBe(providers));
+  expect(scroller.scrollTop).toBe(offset);
   expect(position()).toBe(start + 1);
   window.history.forward();
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Providers" })).toBeVisible());
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Restart & status" })).toBeVisible());
 });
 
 it("replaces a direct mobile leaf with All settings, without adding a Back step", async () => {
@@ -764,4 +772,65 @@ it("replaces a direct mobile leaf with All settings, without adding a Back step"
   expect(position()).toBe(origin + 1);
   fireEvent.click(screen.getByRole("button", { name: "Back from settings" }));
   await waitFor(() => expect(position()).toBe(origin));
+});
+
+
+it("uses the same qualified agent for analytics identity, refresh and confirmed clear", async () => {
+  const { usageAnalyticsFixture } = await import("./test/usage-analytics-fixtures");
+  const fixture = usageAnalyticsFixture();
+  const atlas = agent("atlas", { label: "Atlas", supportsProviderUsageHistory: true, supportsProviderUsageHistoryClear: true, supportsProviderUsageRefresh: true });
+  const grove = agent("grove", { label: "Grove", supportsProviderUsageHistory: true, supportsProviderUsageHistoryClear: true });
+  storeMock.agents = [atlas, grove] as never;
+  storeMock.selectedAgent = atlas as never;
+  window.history.replaceState(null, "", "/?agent=atlas&settings=usage");
+  await page.viewport(1440, 900);
+  const local = vi.spyOn(api, "usageAnalytics").mockResolvedValue(fixture.data);
+  const history = vi.spyOn(api, "providerUsageHistory").mockResolvedValue(fixture.history);
+  const refresh = vi.spyOn(api, "refreshProviderUsage").mockResolvedValue({ schema: "mono-agent.provider-usage.v1", providers: [] });
+  const clear = vi.spyOn(api, "clearProviderUsageHistory").mockResolvedValue({});
+  try {
+    const view = render(<App />);
+    storeMock.selectedAgent = grove as never;
+    view.rerender(<App />);
+    expect(document.querySelector(".settings-page .eyebrow")?.textContent).toBe("Agent · Atlas");
+    await waitFor(() => expect(history).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith("atlas", expect.any(AbortSignal)));
+    const button = screen.getByRole("button", { name: "Clear quota history" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByRole("dialog", { name: "Clear quota history for Atlas?" })).toBeVisible();
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm clear" }));
+    await waitFor(() => expect(clear).toHaveBeenCalledWith("atlas", expect.any(AbortSignal)));
+    storeMock.agents = [grove] as never;
+    view.rerender(<App />);
+    expect(screen.getByText("The requested agent atlas is unavailable.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Clear quota history" })).toBeNull();
+    expect(local.mock.calls.map(([id]) => id)).not.toContain("grove");
+    expect(history.mock.calls.map(([id]) => id)).not.toContain("grove");
+  } finally { local.mockRestore(); history.mockRestore(); refresh.mockRestore(); clear.mockRestore(); }
+});
+
+it("does not retarget qualified Capabilities when discovery removes the source", async () => {
+  await page.viewport(1440, 900);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true });
+  const grove = agent("grove", { label: "Grove", supportsCapabilitySetup: true });
+  storeMock.agents = [atlas, grove] as never;
+  storeMock.selectedAgent = atlas as never;
+  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities");
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  try {
+    const view = render(<App />);
+    await screen.findByRole("heading", { name: "MCP / tools" });
+    expect(setup).toHaveBeenCalledWith("atlas", expect.any(AbortSignal));
+    storeMock.selectedAgent = grove as never;
+    storeMock.agents = [grove] as never;
+    view.rerender(<App />);
+    expect(screen.getByText("The requested agent atlas is unavailable.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
+    expect(setup.mock.calls.map(([id]) => id)).not.toContain("grove");
+    window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
+    await waitFor(() => expect(setup).toHaveBeenCalledWith("grove", expect.any(AbortSignal)));
+  } finally { setup.mockRestore(); }
 });

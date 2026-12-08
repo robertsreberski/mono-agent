@@ -25,3 +25,6 @@ export const PhoneProviders: Story = { args: { variant: "base", section: "provid
 export const Appearance: Story = { args: { variant: "base", section: "console", layout: "split" } };
 export const Updates: Story = { args: { variant: "base", section: "updates", layout: "split" } };
 export const NoAgent: Story = { args: { variant: "no-agent", section: null, layout: "split" } };
+
+export const PhoneDirectProviders: Story = { args: { variant: "base", section: "providers", layout: "stacked", directLeaf: true }, globals: { viewport: { value: "phone" } } };
+export const AboutConsole: Story = { args: { variant: "base", section: "console-about", layout: "split" } };

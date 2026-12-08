@@ -59,10 +59,16 @@ export const routeWriteState = (state: unknown, nextUrl: string | URL, mode: "pu
   // A writer must not copy a stale settings marker either: a later route could
   // happen to equal its old href and accidentally resurrect the settings screen.
   const current = mobileHistoryEntry(state);
-  if (current?.surface !== "settings") return state;
-  const href = new URL(nextUrl, window.location.href).href;
   const fields = typeof state === "object" && state !== null && !Array.isArray(state)
     ? state as Record<string, unknown> : {};
+  if (current?.surface !== "settings") {
+    const marker = fields[MOBILE_HISTORY_STATE_KEY];
+    if (typeof marker !== "object" || marker === null || !("surface" in marker) || marker.surface !== "settings") return state;
+    const remaining = { ...fields };
+    delete remaining[MOBILE_HISTORY_STATE_KEY];
+    return remaining;
+  }
+  const href = new URL(nextUrl, window.location.href).href;
   return { ...fields, [MOBILE_HISTORY_STATE_KEY]: mode === "push"
     ? { version: 1, surface: "conversation", href }
     : { ...current, href } };

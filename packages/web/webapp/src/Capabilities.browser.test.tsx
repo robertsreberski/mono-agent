@@ -137,7 +137,8 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
     return { action: preview.action, process: preview.process, version: "b".repeat(64), changed: true };
   });
   const operation = { id: "synthetic-restart", sourceId: "garden", stage: "restarting" as const, requestedAt: "2026-08-01T10:00:00Z", deadline: "2026-08-01T10:02:00Z" };
-  const request = vi.spyOn(api, "requestAgentRestart").mockResolvedValue(operation);
+  let resolveRequest!: (result: typeof operation) => void;
+  const request = vi.spyOn(api, "requestAgentRestart").mockImplementation(() => new Promise(resolve => { resolveRequest = resolve; }));
   vi.spyOn(api, "restartStatus").mockResolvedValue(operation);
   render(<Preview width={1440} managed={managed} />);
   const enable = await screen.findByRole("button", { name: "Enable cron controls…" });
@@ -150,10 +151,19 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
   expect(save).toHaveBeenCalledWith("garden", { action: "cron-controls", process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
   expect(request).not.toHaveBeenCalled();
   if (managed) {
-    await userEvent.click(screen.getByRole("button", { name: "Restart to apply…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Restart & status" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart Garden Agent · synthetic" }));
     expect(await screen.findByText(/Restarting may interrupt active conversations/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
-    await screen.findByText("Restarting Garden Agent · synthetic"); expect(request).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await screen.findByText("Restarting Garden Agent · synthetic");
+    await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
+    expect(await screen.findByText("Restarting Garden Agent · synthetic")).toBeVisible();
+    expect(screen.getByText("Requesting").getAttribute("aria-current")).toBe("step");
+    expect(screen.queryByRole("button", { name: "Confirm restart" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    resolveRequest(operation);
     vi.mocked(api.restartStatus).mockResolvedValue({ ...operation, stage: "back_online", outcome: "success" });
     await screen.findByText(/Garden Agent · synthetic is back online/, {}, { timeout: 5000 });
     await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
