@@ -15,6 +15,12 @@ AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
 `github-copilot:gemini-4-neon` (Copilot account access). Both routes offer
 `low`, `medium`, `high`, and `xhigh` effort.
 
+OpenCode Go supports `opencode-go:glm-5.4` natively and temporarily backfills
+`opencode-go:minimax-m4` and `opencode-go:subq-savant-1.4-free` until pinned Pi
+ships each matching row. MiniMax M4 offers `low`, `medium`, `high`, `xhigh`, and
+`max`; the other two offer `low`, `high`, and `max`. SubQ Savant is a free beta
+route without zero data retention; requests may be retained and reviewed.
+
 ## Runtime
 
 | Capability | Coverage | Where | Registry config ids |
