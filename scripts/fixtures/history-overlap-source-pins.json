@@ -4,7 +4,7 @@
   "sources": [
     {
       "name": "scripts/lib/continuity-generator.mjs",
-      "sha256": "163f89c471d2a67f6c9507069244adac54d2beeb832494855827bd187e5748c1"
+      "sha256": "a33495b7addee334fcbf536d58ab65cee8e64b0c105b77288dbc05b4c9c7595c"
     },
     {
       "name": "packages/conversation/src/continuity/ledger.ts",
