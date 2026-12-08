@@ -362,6 +362,30 @@ describe("Pi OAuth helper process lifecycle", () => {
     );
     await expect(stat(join(result.cwd, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
   }, entryFixtureCaseTimeoutMs);
+
+  it("joins delayed scratch allocation when the lifecycle fixture times out", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-delayed-"));
+    dirs.push(scratch);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let finish!: () => Promise<void>;
+    const run = runEntryFixture("idle-callback-no-exit", { keepStdinOpen: true, killAfterMs: 3_000 }, {
+      allocate: async () => { await gate; return scratch; },
+      onFinished: (cleanup) => { finish = cleanup; },
+    });
+    const aborted = expect(run).rejects.toMatchObject({ name: "AbortError" });
+    // Fire the real finish hook at the timeout boundary, before allocation
+    // returns. No real Vitest failure or extra wall-clock budget is needed.
+    const teardown = finish();
+    const waited = await Promise.race([
+      teardown.then(() => false),
+      new Promise<boolean>((resolve) => setImmediate(() => resolve(true))),
+    ]);
+    release();
+    await Promise.all([teardown, aborted]);
+    expect(waited).toBe(true);
+    await expect(stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 describe("Pi OAuth terminal input", () => {
@@ -413,30 +437,37 @@ function fakeTerminal(): { input: PassThrough; output: PassThrough; terminal: Re
   return { input, output, terminal: createTerminalIo({ input, output, terminal: true }) };
 }
 
+type EntryFixtureLifecycle = {
+  allocate: () => Promise<string>;
+  onFinished: (cleanup: () => Promise<void>) => void;
+};
+
 async function runEntryFixture(
   mode: string,
   options: { readonly keepStdinOpen: boolean; readonly killAfterMs: number; readonly waitForLoginSettlement?: true },
+  lifecycle: EntryFixtureLifecycle = {
+    allocate: () => mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-")),
+    onFinished: onTestFinished,
+  },
 ) {
   const deadline = performance.now() + entryFixtureCaseTimeoutMs;
   const cancellation = new AbortController();
-  let scratch: string | undefined;
   let closed: Promise<[number | null, NodeJS.Signals | null]> | undefined;
   let stop: (() => void) | undefined;
-  onTestFinished(async () => {
+  // Defer allocation so the hook owns its promise before work can begin.
+  const allocation = Promise.resolve().then(lifecycle.allocate);
+  lifecycle.onFinished(async () => {
     cancellation.abort();
     stop?.();
     await closed;
+    const scratch = await allocation.catch(() => undefined);
     if (scratch) await rm(scratch, { recursive: true, force: true });
   });
 
   const require = createRequire(import.meta.url);
   const viteNode = createRequire(require.resolve("vitest/package.json")).resolve("vite-node/vite-node.mjs");
-  const cwd = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
-  if (cancellation.signal.aborted) {
-    await rm(cwd, { recursive: true, force: true });
-    cancellation.signal.throwIfAborted();
-  }
-  scratch = cwd;
+  const cwd = await allocation;
+  cancellation.signal.throwIfAborted();
   if (performance.now() >= deadline) throw new Error("OAuth fixture deadline expired before launch.");
   const child = spawn(process.execPath, [viteNode, entryFixture, mode], {
     cwd,
