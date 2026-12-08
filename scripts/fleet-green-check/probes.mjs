@@ -1,3 +1,4 @@
+import { matchesInstalledLauncher } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
 import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -46,7 +47,7 @@ export function managedPlistTopologyFingerprint(entries) {
   return sha256(JSON.stringify(managed));
 }
 
-export function readValidatedLaunchdPlist(plistPath, filenameLabel, runCommand, inspectPath) {
+export function readValidatedLaunchdPlist(plistPath, filenameLabel, runCommand, inspectPath, home) {
   const directoryPath = dirname(plistPath);
   const directoryInitial = inspectPath(directoryPath, "directory");
   const plistInitial = inspectPath(plistPath, "plist");
@@ -72,7 +73,7 @@ export function readValidatedLaunchdPlist(plistPath, filenameLabel, runCommand, 
     && isAbsolute(plist.WorkingDirectory)
     ? plist.WorkingDirectory
     : null;
-  const program = parseLaunchdProgramArguments(plist.ProgramArguments);
+  const program = parseLaunchdProgramArguments(plist.ProgramArguments, { label: filenameLabel, home });
   const managedPathEnv = program?.pathEnv;
   const pathEnv = managedPathEnv
     ?? parseLaunchdPathEnvironment(plist.EnvironmentVariables);
@@ -218,7 +219,7 @@ export function deriveLaunchdLabel(configPath) {
 // Impure layer (thin, untested-live).
 // ---------------------------------------------------------------------------
 
-export function discoverInstances(launchAgentsDir, runCommand, readdir, inspectPath) {
+export function discoverInstances(launchAgentsDir, runCommand, readdir, inspectPath, home) {
   const byLabel = new Map();
   let invalidLabelIndex = 0;
   let entries;
@@ -252,7 +253,7 @@ export function discoverInstances(launchAgentsDir, runCommand, readdir, inspectP
       });
       continue;
     }
-    const validated = readValidatedLaunchdPlist(plistPath, filenameLabel, runCommand, inspectPath);
+    const validated = readValidatedLaunchdPlist(plistPath, filenameLabel, runCommand, inspectPath, home);
     if (validated.timedOut === true) {
       byLabel.set(filenameLabel, { label: filenameLabel, dir: null, nodePath: null, cliPath: null, discoveryError: "plist probe timed out" });
       continue;
@@ -285,12 +286,26 @@ export function discoverInstances(launchAgentsDir, runCommand, readdir, inspectP
  * and never rendered. Legacy direct-Node arguments remain whitespace-free;
  * managed arguments are compared structurally through launchctl print.
  */
-export function parseLaunchdProgramArguments(value) {
+export function parseLaunchdProgramArguments(value, trusted) {
   if (!Array.isArray(value)
     || value.some((entry) => typeof entry !== "string" || /[\u0000-\u001f\u007f]/u.test(entry))) return null;
 
   if (value[0] === ENV) {
     return parseManagedLaunchdProgramArguments(value);
+  }
+  if (value[1] === ENV) {
+    if (typeof trusted?.home !== "string" || !isAbsolute(trusted.home) || typeof trusted.label !== "string") return null;
+    const parsed = parseManagedLaunchdProgramArguments(value.slice(1));
+    if (parsed === null || resolve(parsed.configPath) !== parsed.configPath
+      || deriveLaunchdLabel(parsed.configPath) !== trusted.label
+      || parsed.nodePath.includes("=") || parsed.cliPath.includes("=")
+      || resolve(parsed.nodePath) !== parsed.nodePath || basename(parsed.nodePath) !== "node"
+      || resolve(parsed.cliPath) !== parsed.cliPath
+      || !parsed.cliPath.startsWith(`${resolve(trusted.home, ".mono-agent", "runtimes", "agent-app")}/`)
+      || !parsed.cliPath.endsWith("/node_modules/@mono-agent/app/dist/cli.js")) return null;
+    const launcherPath = value[0];
+    return matchesInstalledLauncher(launcherPath, trusted.home, trusted.label, parsed.configPath)
+      ? { ...parsed, launcherPath, launchdProgramArguments: [...value] } : null;
   }
   if (value.some((entry) => /\s/u.test(entry))) return null;
   const parsed = parseLaunchdWorkerInvocation(value, false);
@@ -481,15 +496,12 @@ export function collectInstance(
     } else {
       const checkoutInitial = readDeployCheckout(repo, runCommand);
       const launchDefinitionInitial = launchctlPrint(entry, service.pid, runCommand);
-      const processStart = runProcessStartProbe(service.pid, runCommand);
-      const processIdentity = runProcessIdentityProbe(
-        service.pid,
-        entry.programArguments,
-        entry.dir,
-        entry.nodePath,
-        entry.managed,
-        inspectExecutable,
-        runCommand,
+      const worker = launchDefinitionInitial.status === "ok"
+        ? resolveLaunchdWorker(entry, service.pid, inspectExecutable, runCommand)
+        : null;
+      const processStart = worker === null ? { ran: false } : runProcessStartProbe(worker.pid, runCommand);
+      const processIdentity = worker === null ? { ran: false } : runProcessIdentityProbe(
+        worker.pid, entry.programArguments, entry.dir, entry.nodePath, entry.managed, inspectExecutable, runCommand,
       );
       const initialExecutionBoundaryApproved = isInitialExecutionBoundaryApproved(
         entry,
@@ -524,6 +536,7 @@ export function collectInstance(
         } : {}),
         checkoutInitial,
         launchDefinitionInitial,
+        ...(entry.launcherPath === undefined ? {} : { bundledWorker: worker }),
         processStart,
         processIdentity,
       };
@@ -750,14 +763,16 @@ export function runProcessIdentityProbe(
       timeout: COMMAND_TIMEOUT_MS.process,
       environment,
     });
+  // lsof would byte-escape Unicode in deployed bundle paths under LC_ALL=C.
+  const pathEnvironment = { ...environment, LC_ALL: "en_US.UTF-8" };
   const cwd = runCommand("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
     timeout: COMMAND_TIMEOUT_MS.process,
-    environment,
+    environment: pathEnvironment,
   });
   const expectedExecutableInitial = inspectExecutable(expectedNodePath);
   const executable = runCommand("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-FfDin"], {
     timeout: COMMAND_TIMEOUT_MS.process,
-    environment,
+    environment: pathEnvironment,
   });
   if (command?.timedOut === true || cwd.timedOut === true || executable.timedOut === true) {
     return { ran: false, timedOut: true };
@@ -1009,4 +1024,39 @@ export function buildLaunchdProbeEnvironment(pathEnv, ambientEnv = process.env) 
     }
   }
   return environment;
+}
+
+/** Keep the launchctl owner separate from the verified Node process. */
+export function resolveLaunchdWorker(entry, servicePid, inspectExecutable, runCommand) {
+  if (entry.launcherPath === undefined) return { pid: servicePid };
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  const child = () => {
+    const inspected = runCommand("/bin/ps", ["-ax", "-o", "pid=,ppid=,uid="], {
+      timeout: COMMAND_TIMEOUT_MS.process,
+      environment: CLOSED_SYSTEM_ENVIRONMENT,
+    });
+    if (inspected.status !== 0 || inspected.timedOut === true) return null;
+    const rows = new Map();
+    for (const line of (inspected.stdout ?? "").trim().split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/u.exec(line);
+      if (match === null || rows.has(Number(match[1]))) return null;
+      rows.set(Number(match[1]), { ppid: Number(match[2]), uid: Number(match[3]) });
+    }
+    const children = [...rows].filter(([, row]) => row.ppid === servicePid);
+    return rows.get(servicePid)?.uid === uid && children.length === 1 && children[0][1].uid === uid ? children[0][0] : null;
+  };
+  const serviceStart = runProcessStartProbe(servicePid, runCommand);
+  const pid = child();
+  if (pid === null || serviceStart.ran !== true) return null;
+  const workerStart = runProcessStartProbe(pid, runCommand);
+  if (workerStart.ran !== true) return null;
+  const launcher = runProcessIdentityProbe(servicePid, [], entry.dir, entry.launcherPath, true, inspectExecutable, runCommand);
+  const worker = runProcessIdentityProbe(pid, [], entry.dir, entry.nodePath, true, inspectExecutable, runCommand);
+  if (!launcher.ran || !launcher.executableMatches || !launcher.cwdMatches
+    || !worker.ran || !worker.executableMatches || !worker.cwdMatches || child() !== pid
+    || runProcessStartProbe(servicePid, runCommand).startedAtMs !== serviceStart.startedAtMs
+    || runProcessStartProbe(pid, runCommand).startedAtMs !== workerStart.startedAtMs
+    || launchctlPrint(entry, servicePid, runCommand).status !== "ok") return null;
+  return { pid, startedAtMs: workerStart.startedAtMs, serviceStartedAtMs: serviceStart.startedAtMs };
 }

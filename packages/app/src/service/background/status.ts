@@ -5,7 +5,8 @@ import type { TraceSourceListItem } from "@mono-agent/observability";
 import { describeMaintenanceActivity, readLaunchdMaintenanceActivityStatus } from "../launchd/launchd-maintenance-activity.js";
 import { readLaunchdLogMonitorStatus } from "../launchd/launchd-log-monitor-status.js";
 import { hasCompletedManagedStartup } from "../managed-runtime/managed-startup.js";
-import { launchdServiceInfo } from "../launchd/launchd.js";
+import { dirname } from "node:path";
+import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
 import { readLaunchdStartupRefusal, runtimeProofRefusalMessage, SNAPSHOT_REFUSAL_MESSAGE } from "../launchd/launchd-snapshot-refusal.js";
 import { RUNS_HEALTH_MAX_RUNS } from "../../diagnostics/runs-health.js";
 import { canonicalBackgroundConfigPath } from "./target.js";
@@ -20,7 +21,7 @@ export async function statusBackground(
 ): Promise<number> {
   const [classified, service] = await Promise.all([
     classifyStatusSources(target, deps),
-    launchdServiceInfo(deps.runner, target.label, deps.getuid()),
+    launchdWorkerInfo(deps.runner, target.label, deps.getuid(), { home: dirname(dirname(target.paths.logDir)), ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }) }),
   ]);
   const matchingSources = classified.filter((entry) => entry.matches).map((entry) => entry.source);
   // Status is diagnostic: unsafe or unreadable refusal state is reported, never fatal.
@@ -30,14 +31,14 @@ export async function statusBackground(
   });
   const refusalMessage = startupRefusal === "runtime-proof-refused"
     ? runtimeProofRefusalMessage(target.configPath) : SNAPSHOT_REFUSAL_MESSAGE;
-  const recorded = service.pid === undefined
+  const recorded = service.workerPid === undefined
     ? matchingSources[0]
-    : matchingSources.find((source) => source.pid === service.pid) ?? matchingSources[0];
+    : matchingSources.find((source) => source.pid === service.workerPid) ?? matchingSources[0];
   const active = startupRefusal === undefined
     && service.loaded
-    && service.pid !== undefined
-    && deps.isAlive(service.pid)
-    && recorded?.pid === service.pid
+    && service.workerPid !== undefined
+    && deps.isAlive(service.workerPid)
+    && recorded?.pid === service.workerPid
     && recorded.health === "running";
   const current = recorded === undefined || active ? recorded : inactiveStatusSource(recorded);
   // Only surface other instances that are live or crashed — cleanly stopped
@@ -179,7 +180,7 @@ function assembleOtherInstanceStatus(source: TraceSourceListItem): Record<string
  * Status only (read-only): every source in the target's registry, classified
  * against its config, plus every entry for the same config in the global
  * mirror. Duplicates are kept; status picks the one whose pid is the launchd
- * service pid. Lifecycle commands keep using {@link findInstances}.
+ * worker pid. Lifecycle commands keep using {@link findInstances}.
  */
 async function classifyStatusSources(
   target: InstanceTarget,

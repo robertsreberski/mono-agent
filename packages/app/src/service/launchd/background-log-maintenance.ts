@@ -1,3 +1,6 @@
+import { dirname } from "node:path";
+import { launchdWorkerInfo, LaunchdWriterHistory } from "./launchd-worker.js";
+import { WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
 import type { AdditionalLaunchdLogInspection, LaunchdLogMaintenanceDeps } from "../background/log-maintenance-types.js";
 import type { ManagedLaunchdLogMonitorOutcome, ManagedLaunchdLogMonitorStatus } from "./launchd-log-monitor-status.js";
 import { logEmergencySize, logPermissionRepairNeeded, maintenanceCeilingReached, type MaintenanceActivityRequest } from "./launchd-maintenance-activity.js";
@@ -342,7 +345,13 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
 ): Promise<number> {
   await deps.recordMaintenancePhase?.("inspecting");
   const uid = deps.getuid();
-  const service = await launchdServiceInfo(deps.runner, target.label, uid);
+  const worker = {
+    home: deps.launcherHome ?? (target.label === WEB_LAUNCHD_LABEL
+      ? dirname(dirname(dirname(target.paths.logDir))) : dirname(dirname(target.paths.logDir))),
+    ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
+  };
+  const readWorker = async () => await launchdWorkerInfo(deps.runner, target.label, uid, worker);
+  const service = await readWorker();
 
   let inspection: LaunchdLogInspection;
   try {
@@ -418,8 +427,8 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
     return 1;
   }
   if (maintenanceIntent?.phase === "restoring") {
-    const replacement = await launchdServiceInfo(deps.runner, target.label, uid);
-    if (!replacement.loaded || replacement.pid === undefined || !deps.isAlive(replacement.pid)) {
+    const replacement = await readWorker();
+    if (!replacement.loaded || replacement.workerPid === undefined || !deps.isAlive(replacement.workerPid)) {
       reportMaintenanceFailure(
         target,
         deps,
@@ -467,6 +476,14 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
   if (activityOverride !== "permission-repair" && deps.unattendedLogStop !== undefined
     && !await deps.unattendedLogStop(activityRequest)) return 0;
 
+  // The no-PID process-group guarantee applies only to recognized worker
+  // forms. Web maintenance and permission repair have no activity veto here.
+  if (service.loaded && service.form === undefined) {
+    reportMaintenanceFailure(target, deps, "recognize the loaded launchd worker before log maintenance",
+      new Error("Unrecognized cached worker definition; stop or restart it explicitly before scheduled maintenance."));
+    return 1;
+  }
+
   if (maintenanceIntent === undefined) {
     maintenanceIntent = {
       version: 1,
@@ -498,6 +515,8 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
       deps,
       uid,
       poll,
+      undefined,
+      worker,
     );
     if (!stopped.ok) {
       reportMaintenanceFailure(target, deps, "prove the launchd log writer stopped", stopped.failure);
@@ -511,7 +530,7 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
       return 1;
     }
   } else {
-    const current = await launchdServiceInfo(deps.runner, target.label, uid);
+    const current = await readWorker();
     if (current.loaded || (current.pid !== undefined && deps.isAlive(current.pid))) {
       reportMaintenanceFailure(
         target,
@@ -554,22 +573,25 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
   }
 
   const booted = await bootstrap(deps.runner, target.paths.plistPath, uid);
-  const observedRestorePids = new Set<number>();
+  const observedRestore = new LaunchdWriterHistory();
   const running = await pollUntil(deps, poll, async () => {
-    const current = await launchdServiceInfo(deps.runner, target.label, uid);
-    if (current.pid !== undefined) observedRestorePids.add(current.pid);
-    return current.loaded && current.pid !== undefined && deps.isAlive(current.pid);
+    const current = await readWorker();
+    observedRestore.observe(current);
+    return current.loaded && current.workerPid !== undefined && deps.isAlive(current.workerPid);
   });
   if (!running) {
-    const current = await launchdServiceInfo(deps.runner, target.label, uid);
-    if (current.pid !== undefined) observedRestorePids.add(current.pid);
+    const current = await readWorker();
+    observedRestore.observe(current);
     const cleanedUp = await unloadLaunchdService(
       target.label,
       current,
-      [...observedRestorePids],
+      [],
       deps,
       uid,
       poll,
+      undefined,
+      worker,
+      observedRestore,
     );
     reportMaintenanceFailure(
       target,
@@ -588,14 +610,17 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
       throw new Error("The main LaunchAgent plist changed while launchd restored the worker.");
     }
   } catch (error) {
-    const restoredService = await launchdServiceInfo(deps.runner, target.label, uid);
+    const restoredService = await readWorker();
     const stoppedAgain = await unloadLaunchdService(
       target.label,
       restoredService,
-      uniquePids([restoredService.pid, ...observedRestorePids]),
+      [],
       deps,
       uid,
       poll,
+      undefined,
+      worker,
+      observedRestore,
     );
     reportMaintenanceFailure(target, deps, "prove the restored main LaunchAgent definition", error);
     if (!stoppedAgain.ok) {

@@ -26,6 +26,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos-launcher:
+    name: Rebuild macOS worker launcher
+    # GitHub-hosted arm64 Xcode 27 image (actions/runner-images #15397).
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check launcher slices, executable mode, digest and reproducibility
+        run: |
+          set -euo pipefail
+          resources=packages/app/resources/macos-launcher
+          rebuilt="$RUNNER_TEMP/mono-agent-launcher"
+          /bin/bash "$resources/build.sh" "$rebuilt"
+          test -x "$resources/launcher"
+          test "$(/usr/bin/xcrun lipo -archs "$rebuilt")" = "x86_64 arm64"
+          cmp "$resources/launcher" "$rebuilt"
+          test "$(/usr/bin/shasum -a 256 "$rebuilt" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$resources/SHA256")"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@11.18.0
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the app dependency closure
+        run: pnpm --filter @mono-agent/app... run build
+      - name: Sign and exercise the real launcher
+        run: pnpm exec vitest run packages/app/src/__tests__/launchd-launcher.test.ts
+
   verify:
     name: Verify (${{ matrix.suite }})
     # Separate the long-running script/continuity proofs and app suite from
@@ -337,6 +369,7 @@ jobs:
     needs:
       - verify
       - checks-and-packaging
+      - macos-launcher
       - website
       - marketing
       - webapp-browser
@@ -350,6 +383,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           CHECKS_AND_PACKAGING_RESULT: ${{ needs.checks-and-packaging.result }}
+          MACOS_LAUNCHER_RESULT: ${{ needs.macos-launcher.result }}
           WEBSITE_RESULT: ${{ needs.website.result }}
           MARKETING_RESULT: ${{ needs.marketing.result }}
           WEBAPP_BROWSER_RESULT: ${{ needs.webapp-browser.result }}
@@ -361,13 +395,14 @@ jobs:
             echo
             echo "- Package tests: $VERIFY_RESULT"
             echo "- Checks and packaging: $CHECKS_AND_PACKAGING_RESULT"
+            echo "- macOS launcher: $MACOS_LAUNCHER_RESULT"
             echo "- Website: $WEBSITE_RESULT"
             echo "- Marketing: $MARKETING_RESULT"
             echo "- Webapp browser: $WEBAPP_BROWSER_RESULT"
             echo "- Release dry run: $RELEASE_DRY_RUN_RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" ]]; then
+          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$MACOS_LAUNCHER_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" ]]; then
             echo "CI VERDICT: FAILED"
             exit 1
           fi

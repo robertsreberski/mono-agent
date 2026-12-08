@@ -14,7 +14,8 @@ export const CI_RELEASE_TAG_EXPRESSION = "${{ steps.release-smoke.outputs.tag }}
  *
  * scripts/__tests__/verify-all.test.mjs checks the complete ordered action,
  * environment, and gate sequence across Verify and Checks and packaging.
- * The separate site/browser jobs and Release dry run are not repo gates.
+ * The separate site/browser jobs, pinned macOS native rebuild and Release
+ * dry run are hosted lanes, not portable local repo gates.
  */
 export const VERIFY_GATE_DELTA = Object.freeze({
   ciSetup: Object.freeze([

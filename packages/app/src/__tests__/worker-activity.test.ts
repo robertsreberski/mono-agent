@@ -6,6 +6,7 @@ import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, w
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkerActivityTracker, trackResponderActivity } from "../durable-state/worker-activity.js";
+import { buildLaunchdProgramArguments } from "../service/launchd/launchd.js";
 import { allowUnattendedMaintenanceStop } from "../service/launchd/launchd-maintenance-activity.js";
 import { probeWorkerActivity, publishWorkerActivity } from "../durable-state/activity-snapshot.js";
 import { writePrivateLaunchdState } from "../service/launchd/private-launchd-state.js";
@@ -200,10 +201,23 @@ it.skipIf(process.platform !== "darwin")("protects a busy worker behind an immut
     expect(await privateState.readPrivateLaunchdState(t.label, t.paths, "worker-activity")).toMatchObject({ busy: false, counts: { jobs: 0 } });
     expect(tracker.snapshot().jobs).toBe(1);
     expect(await probeWorkerActivity(t.label, t.paths, process.pid, () => true)).toEqual({ disposition: "unknown" });
+    const cwd = t.paths.launchAgentsDir;
+    const args = buildLaunchdProgramArguments({
+      label: t.label, cwd, configPath: join(cwd, "mono-agent.config.json"), nodePath: process.execPath,
+      cliPath: join(cwd, "dist/cli.js"), stdoutPath: t.paths.stdoutPath, stderrPath: t.paths.stderrPath,
+      expectedBackgroundSnapshot: "fixture_snapshot", expectedManagedRuntimeLaunch: "fixture_runtime",
+      environment: { PATH: "/usr/bin:/bin", MONO_AGENT_MANAGED_WORKER: "1" },
+    });
+    const cachedJob = ["\tstate = running", `\tpid = ${process.pid}`, "\tprogram = /usr/bin/env",
+      `\tpath = ${t.paths.plistPath}`, `\tworking directory = ${cwd}`,
+      `\tstdout path = ${t.paths.stdoutPath}`, `\tstderr path = ${t.paths.stderrPath}`,
+      "\targuments = {", ...args.map((arg) => `\t\t${arg}`), "\t}", ""].join("\n");
+    const probe = vi.fn(probeWorkerActivity);
     const allowed = await allowUnattendedMaintenanceStop(t, {
-      runner: async () => ({ code: 0, stdout: `state = running\npid = ${process.pid}\n`, stderr: "" }),
+      runner: async () => ({ code: 0, stdout: cachedJob, stderr: "" }), probe,
       getuid: () => process.getuid?.() ?? 0, now: Date.now, isAlive: () => true,
     }, { reasons: ["log-size"] });
+    expect(probe).toHaveBeenCalledWith(t.label, t.paths, process.pid, expect.any(Function));
     expect(allowed).toBe(false);
   } finally {
     // The file is exclusively this test's scratch artifact. Always remove the

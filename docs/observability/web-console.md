@@ -22,6 +22,11 @@ older server marked their cron metadata silent.
 For non-TypeScript clients, see [Building a native console client](./native-console-client.md)
 for the versioned JSON Schema, route manifest, SSE and golden fixtures.
 
+On macOS, the managed console uses its own `Mono Agent Console` privacy
+identity, separate from managed agents and foreground Node. For an existing
+managed console, use `mono-agent web restart` to migrate. Prior `node` privacy
+grants do not transfer. See [macOS privacy identities](/reference/setup-security/#macos-privacy-identity-for-managed-services).
+
 ## Start it once
 
 On Linux, use the [systemd user-service backend](./linux-services.md) for

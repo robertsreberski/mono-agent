@@ -7,6 +7,7 @@ import { listRecordedRuns, listTraceSources } from "@mono-agent/observability";
 
 import { resolveApprovedBackgroundSnapshot, invalidateApprovedBackgroundSnapshots } from "./approved-background-snapshot.js";
 import { clearMaintenanceDeferral, allowUnattendedMaintenanceStop } from "../launchd/launchd-maintenance-activity.js";
+import { prepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
 import { makeLaunchctlRunner } from "../launchd/launchd.js";
 import {
   beginLaunchdLogMaintenanceIntent,
@@ -34,6 +35,7 @@ import type { BackgroundDeps } from "./types.js";
 
 export function defaultBackgroundDeps(): BackgroundDeps {
   const deps: BackgroundDeps = {
+    ...(process.platform !== "darwin" ? {} : { prepareLauncher: prepareLaunchdLauncher }),
     clearMaintenanceDeferral,
     // Keep the helper's own diagnostics out of the worker logs it may rotate.
     // The caller permits only fixed text without paths, identifiers or config.

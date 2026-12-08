@@ -1,5 +1,8 @@
+import { dirname } from "node:path";
+import { launchdWorkerInfo } from "./launchd-worker.js";
+import type { ProbeLaunchdLauncher } from "./launcher-process.js";
 import type { BackgroundLifecycleTarget } from "./launchd-lifecycle-lock.js";
-import { launchdServiceInfo, type LaunchctlRunner, type LaunchdPaths } from "./launchd.js";
+import { type LaunchctlRunner, type LaunchdPaths } from "./launchd.js";
 import { LAUNCHD_LOG_MAX_BYTES, type LaunchdLogInspection } from "./launchd-logs.js";
 import { readPrivateLaunchdState, writePrivateLaunchdState } from "./private-launchd-state.js";
 import { probeWorkerActivity, type WorkerActivityProbe } from "../../durable-state/activity-snapshot.js";
@@ -39,6 +42,7 @@ interface MaintenanceActivityDependencies {
   readonly now: () => number;
   readonly isAlive: (pid: number) => boolean;
   readonly probe?: typeof probeWorkerActivity;
+  readonly probeLauncher?: ProbeLaunchdLauncher;
   readonly readStatus?: typeof readLaunchdMaintenanceActivityStatus;
   readonly writeStatus?: (target: BackgroundLifecycleTarget, status: LaunchdMaintenanceActivityStatus) => Promise<void>;
 }
@@ -69,14 +73,19 @@ export async function allowUnattendedMaintenanceStop(
   const status = await (deps.readStatus ?? readLaunchdMaintenanceActivityStatus)(target.label, target.paths)
     ?? { version: 1 };
   // Read launchd again, not a PID captured before runtime installation/inspection.
-  const service = await launchdServiceInfo(deps.runner, target.label, deps.getuid());
-  const probe = await (deps.probe ?? probeWorkerActivity)(target.label, target.paths, service.pid, deps.isAlive);
+  const service = await launchdWorkerInfo(deps.runner, target.label, deps.getuid(), {
+    home: dirname(dirname(target.paths.logDir)), ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
+  });
+  const unknown = service.loaded && (service.form === undefined || (service.pid !== undefined && service.workerPid === undefined));
+  const probe = unknown ? { disposition: "unknown" as const }
+    : await (deps.probe ?? probeWorkerActivity)(target.label, target.paths, service.workerPid, deps.isAlive);
   const now = deps.now();
   const reasons = [...new Set([...(status.pending?.reasons ?? []), ...request.reasons])];
   const firstDeferredAt = status.pending?.firstDeferredAt ?? new Date(now).toISOString();
   const count = (status.pending?.count ?? 0) + 1;
   let outcome: MaintenanceDecision;
-  if (request.override !== undefined) outcome = `override-${request.override}`;
+  if (unknown) outcome = "deferred-busy";
+  else if (request.override !== undefined) outcome = `override-${request.override}`;
   else if (probe.disposition === "idle" || probe.disposition === "not-running") outcome = "proceeded-idle";
   else if (request.inspection !== undefined && logEmergencySize(request.inspection)) outcome = "forced-size";
   else if (maintenanceCeilingReached(Date.parse(firstDeferredAt), count, now)) outcome = "forced-ceiling";

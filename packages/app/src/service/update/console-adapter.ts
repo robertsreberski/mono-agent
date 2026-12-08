@@ -110,6 +110,8 @@ export async function consoleHostUpdateEnvironment(
   const serving = await servingConsoleMatchesRecord({
     launchctl: base.launchctl,
     uid: base.uid,
+    homeDir: home,
+
     record,
     self: { pid: consoleProcess.pid, node: process.execPath, cli: process.argv[1] },
   });

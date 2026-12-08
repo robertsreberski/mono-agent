@@ -5,6 +5,12 @@
 - Fix managed SRT sandbox startup on macOS when the host `TMPDIR` is too
   long for a Unix socket, without changing the sandboxed command’s temp
   directory or permissions.
+- Give managed macOS services distinct privacy identities: `Mono Agent – <name>`
+  for agents and `Mono Agent Console` for the console. Keep the app filename
+  and privacy name fixed at creation, adding a short suffix only for a duplicate
+  agent name. Migrate with `mono-agent restart` or `mono-agent web restart`.
+  Old `node` grants do not transfer; new grants survive Node and managed-runtime
+  upgrades.
 
 - Show monthly workspace spend limits for Codex Enterprise and show the plan
   without an error when Codex explicitly reports no limits.
