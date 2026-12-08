@@ -1442,8 +1442,14 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
   --process-job-warning-text: color-mix(in srgb, var(--warning) 72%, var(--text));
   --process-job-success-text: color-mix(in srgb, var(--success) 85%, var(--text));
 }
-.process-job-stack { --process-job-stack-bg: color-mix(in srgb, var(--panel) 55%, var(--surface)); width: min(100%, 820px); min-width: 0; max-height: min(40dvh, 360px); margin: 0 auto 6px; display: flex; flex-direction: column; overflow: hidden; background: var(--process-job-stack-bg); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.process-job-stack {
+  --process-job-stack-cap: 360px;
+  --process-job-stack-height: min(calc(var(--app-viewport-height, 100dvh) * .4), var(--process-job-stack-cap));
+  --process-job-stack-bg: color-mix(in srgb, var(--panel) 55%, var(--surface)); width: min(100%, 820px); min-width: 0; max-height: var(--process-job-stack-height); margin: 0 auto 6px; display: flex; flex-direction: column; overflow: hidden; background: var(--process-job-stack-bg); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-sm); }
 .process-job-stack.is-open { border-radius: 16px; }
+/* Size the open chat shelf once, not from its expanded rows. Their height
+   belongs to the scrolling body, not to the sticky dock in the transcript. */
+.thread-footer > .process-job-stack.is-open { height: var(--process-job-stack-height); }
 /* Nothing current and nothing wrong: the bar stays as the History entry point
    but steps back — no lift, lighter rule, shorter. */
 .process-job-stack.is-quiet:not(.is-open) { background: color-mix(in srgb, var(--panel) 70%, transparent); border-color: var(--line); box-shadow: none; }
@@ -1491,7 +1497,10 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .process-job-chip.is-neutral, .process-job-chip.is-waiting, .process-job-chip.is-stopping { color: var(--text-soft); background: color-mix(in srgb, var(--text) 7%, transparent); }
 /* A chip's glyph takes the chip's text colour: the text-safe tone on its tint. */
 .process-job-chip .process-job-chip-mark > .process-job-glyph { color: inherit; }
-.process-job-stack-body { flex: 1 1 auto; min-height: 0; padding: 0 6px 6px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
+/* Keep the absolute screen-reader history count in this scrollport. Without
+   a local containing block, its static position can extend the outer transcript
+   past the sticky footer as disclosures push History down. */
+.process-job-stack-body { position: relative; flex: 1 1 auto; min-height: 0; padding: 0 6px 6px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
   background:
     linear-gradient(var(--process-job-stack-bg) 30%, transparent) center top / 100% 24px no-repeat local,
     linear-gradient(transparent, var(--process-job-stack-bg) 70%) center bottom / 100% 24px no-repeat local,
@@ -1907,7 +1916,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .message-column { --column-padding: 12px; padding-block: 24px 8px; }
   .message { margin-bottom: 23px; }
   /* The shelf keeps one line on a phone: the title yields, never the counts. */
-  .process-job-stack { max-height: min(40dvh, 300px); border-radius: 13px; }
+  .process-job-stack { --process-job-stack-cap: 300px; border-radius: 13px; }
   .process-job-stack-toggle { gap: 8px; padding: 0 9px 0 10px; }
   .process-job-card > summary { padding: 9px 8px; column-gap: 9px; }
   .process-job-title { display: -webkit-box; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
