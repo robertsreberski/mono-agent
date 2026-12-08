@@ -11,11 +11,13 @@ import { canonicalHistoryRoot } from "../tool-history/paths.js";
 import { mutateUpkeep } from "../continuity/admission.js";
 import { renderLedger, ledgerHash, fitLedgerSelection, LEDGER_VALUE_JSON_BYTES, LEDGER_ENTRY_JSON_BYTES, projectedLedgerPayloadBytes, LEDGER_PAYLOAD_BYTES, LEDGER_LINEAGE_BYTES, selectLedgerSources, validateLedgerOutput, type LedgerSelection } from "../continuity/ledger.js";
 import { createContinuityPackSupplier as createPackSupplier, renderContinuityPack } from "../continuity/pack.js";
+import { seedContinuityAccountingOrigin, settleContinuityAccounting } from "./fixtures/continuity-accounting.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
 const scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "current" };
 const resources: { root: string; writer: ToolHistoryWriter }[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const f of resources.splice(0)) { await f.writer.close(); await rm(f.root, { recursive: true, force: true }); } });
 interface PrepareTrace {
+  recorderRoot: string;
   preparations: { conversationId: string; trigger: string; receipts: Record<string, unknown>[] }[];
   errors: Record<string, unknown>[];
 }
@@ -34,14 +36,22 @@ function errorEvidence(error: unknown): Record<string, unknown> {
 }
 // Test-side only: even a caught reader/RPC failure must appear beside a count
 // assertion, rather than turning a missed purchase into an opaque 256/257.
-function createContinuityPackSupplier(...args: Parameters<typeof createPackSupplier>) {
-  const supplier = createPackSupplier(...args), reader = args[0].toolHistory?.reader;
+function createContinuityPackSupplier(options: ConversationHarnessOptions, request: Parameters<typeof createPackSupplier>[1], runId: string) {
+  const history = options.toolHistory, reader = history?.reader, writer = history?.writer;
   const trace = reader && prepareTraces.get(reader);
+  const upkeep = history?.upkeep;
+  // Use one terminal recorder origin per physical conversation/run. The
+  // batched direct-SQL history fixture opts out: it has no running exporter.
+  const recorderNamespace = trace && upkeep?.enabled && upkeep.recorderNamespace === trace.recorderRoot
+    ? join(trace.recorderRoot, ledgerHash(request.conversationId)) : undefined;
+  const supplier = createPackSupplier(recorderNamespace && history && upkeep?.enabled
+    ? { ...options, toolHistory: { ...history, upkeep: { ...upkeep, recorderNamespace } } } : options, request, runId);
   if (!supplier || !trace) return supplier;
   const prepare = supplier.prepare.bind(supplier);
   supplier.prepare = async (eligibility, trigger, emit) => {
-    const entry: PrepareTrace["preparations"][number] = { conversationId: args[1].conversationId, trigger, receipts: [] };
+    const entry: PrepareTrace["preparations"][number] = { conversationId: request.conversationId, trigger, receipts: [] };
     trace.preparations.push(entry);
+    if (recorderNamespace) await seedContinuityAccountingOrigin(recorderNamespace, runId, request.conversationId);
     await prepare(eligibility, trigger, event => {
       if (String(event.type).startsWith("continuity_upkeep") || event.type === "runtime_warning") entry.receipts.push({
         type: event.type, status: event.status ?? null, reason: event.reason ?? null,
@@ -49,14 +59,17 @@ function createContinuityPackSupplier(...args: Parameters<typeof createPackSuppl
       });
       emit(event);
     });
+    if (recorderNamespace && reader && writer instanceof ToolHistoryWriter) await settleContinuityAccounting(writer, reader);
   };
   return supplier;
 }
+
 async function fixture(maxBytes?: number) {
   const root = await mkdtemp(join(tmpdir(), "ledger-"));
   const writer = await ToolHistoryWriter.open({ root, continuityEnabled: true, persistenceCeilingMs: 5000, ...(maxBytes ? { retention: { maxBytes } } : {}) });
   resources.push({ root, writer });
-  const reader = new ToolHistoryReader(root), trace: PrepareTrace = { preparations: [], errors: [] };
+  const recorderRoot = join(root, "recorder");
+  const reader = new ToolHistoryReader(root), trace: PrepareTrace = { recorderRoot, preparations: [], errors: [] };
   prepareTraces.set(reader, trace);
   for (const key of ["ledger", "stats", "continuitySuppressed", "snapshotContinuity", "continuitySnapshotVisible"] as const) {
     const original = reader[key].bind(reader);
@@ -71,7 +84,7 @@ async function fixture(maxBytes?: number) {
     try { return await publishLedger(...args); }
     catch (error) { trace.errors.push({ rpc: "publishLedger", prepare: trace.preparations.length - 1, ...errorEvidence(error) }); throw error; }
   });
-  return { root, writer, reader, trace, mutateUpkeep: writer.mutateUpkeep.bind(writer) };
+  return { root, writer, reader, trace, recorderRoot, mutateUpkeep: writer.mutateUpkeep.bind(writer) };
 }
 async function owner(f: Awaited<ReturnType<typeof fixture>>, text = "Never send without confirmation.", count = 1) {
   const generationId = continuityGenerationId(), digest = ledgerHash(generationId);
@@ -158,7 +171,7 @@ it.each([
   ["detached_attempt", { primaryAttempt: false }], ["trigger_headroom", { maxTokens: 0 }],
 ] as const)("explicitly records %s ineligibility without a model request", async (reason, patch) => {
   const f = await fixture(); await owner(f); const complete = vi.fn(); const events: unknown[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare({ ...eligible, ...patch }, "cold_rebuild", e => events.push(e));
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled(); expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "skipped", reason }));
@@ -167,7 +180,7 @@ it.each([
 it("freezes one generation across retry, preserves the host receipt and suppresses purge intents", async () => {
   const f = await fixture(); await owner(f); const selection = selectLedgerSources(f.reader.snapshotContinuity(scope));
   const complete = vi.fn(async (_prompt, _signal, budget) => ({ text: output(selection), receipt: { operationId: budget.operationId, model: "bound-completion", status: "valid", reason: "completed", providerInvoked: true } }));
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const request = { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal };
   const supplier = createContinuityPackSupplier(options, request, "current")!, events: unknown[] = [];
   await supplier.prepare(eligible, "cold_rebuild", e => events.push(e));
@@ -195,7 +208,7 @@ it("read-only ledger reuse makes no completion and explicit disabled controls re
 });
 it("invalid output never publishes a generation or removes canonical owner dedup proof", async () => {
   const f = await fixture(); await owner(f); const events: any[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete: async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => ({ text: "INVALID", receipt: { operationId: budget.operationId, model: "bound-completion", status: "valid", providerInvoked: true } }) }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete: async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => ({ text: "INVALID", receipt: { operationId: budget.operationId, model: "bound-completion", status: "valid", providerInvoked: true } }) }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", event => events.push(event));
   expect(f.reader.ledger(scope)).toBeUndefined();
@@ -211,7 +224,7 @@ it("rejects a corrupted ledger payload before any paid extraction while preservi
   const db = new DatabaseSync(f.reader.databasePath); db.exec("PRAGMA busy_timeout=5000"); db.exec("UPDATE continuity_ledger SET payload=replace(payload,'Derived fictional state.','Altered fictional state.')"); db.close();
   expect(() => f.reader.ledger(scope)).toThrow("ledger_payload_digest");
   const complete = vi.fn(), events: any[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", event => events.push(event));
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled();
@@ -256,14 +269,14 @@ it("preflights worst-case inherited payload before buying upkeep", async () => {
   expect(projectedLedgerPayloadBytes(selection, scope)).toBeLessThanOrEqual(LEDGER_PAYLOAD_BYTES); expect(projectedLedgerPayloadBytes(selection, scope, prior)).toBeGreaterThan(LEDGER_PAYLOAD_BYTES);
   vi.spyOn(f.reader, "ledger").mockReturnValue({ generation: prior, retainedBytes: source.records.reduce((n, r) => n + Buffer.byteLength(r.text), 0), payloadBytes: Buffer.byteLength(JSON.stringify(prior)), records: [...source.records] });
   const complete = vi.fn(), events: any[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", e => events.push(e)); expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled(); expect(events).toContainEqual(expect.objectContaining({ reason: "ledger_payload_budget", providerInvoked: false }));
 });
 it("negative-caches identical failed selections across boundaries until sources change", async () => {
   const f = await fixture(); await owner(f); const events: any[] = [];
   const complete = vi.fn(async (_prompt, _signal, budget) => ({ text: "INVALID", receipt: { operationId: budget.operationId, model: upkeep.model, status: "valid", providerInvoked: true } }));
-  const upkeep = { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "fictional:base", complete };
+  const upkeep = { enabled: true, recorderNamespace: f.recorderRoot, model: "fictional:base", complete };
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const prepare = async () => { const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!; await supplier.prepare(eligible, "cold_rebuild", e => events.push(e)); };
   await prepare(); await prepare(); expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(1); expect(events).toContainEqual(expect.objectContaining({ reason: "upkeep_repeat_suppressed", providerInvoked: false }));
@@ -275,7 +288,7 @@ it("never buys upkeep with unavailable canonical history or fully covered select
   const covered = validateLedgerOutput(output(selection), selection, scope); await f.writer.publishLedger(covered);
   vi.spyOn(f.reader, "snapshotContinuity").mockReturnValue({ ...source, records: [source.records.find(r => r.recordId === covered.spans[0]!.recordId)!] });
   const complete = vi.fn(), events: any[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   for (const historyAvailable of [false, true]) {
     const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
     await supplier.prepare({ ...eligible, historyAvailable }, "cold_rebuild", e => events.push(e));
@@ -296,7 +309,7 @@ it.each(["lineage", "quota"])("preflights inherited %s capacity with zero comple
     vi.spyOn(f.reader, "ledger").mockReturnValue({ generation: prior, records, retainedBytes: records.length * Buffer.byteLength(text), payloadBytes: Buffer.byteLength(JSON.stringify(prior)) });
   }
   const complete = vi.fn(), events: any[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", e => events.push(e));
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled(); expect(events).toContainEqual(expect.objectContaining({ reason: `ledger_${mode}_budget`, providerInvoked: false }));
@@ -324,7 +337,7 @@ it("counts only represented spans as preserved Codex coverage, without weakening
 it.each(["invalid", "skipped"])("releases only proved pre-dispatch skips, not an ambiguous %s result", async status => {
   const f = await fixture(); await owner(f);
   const complete = vi.fn(async (_prompt, _signal, budget) => ({ receipt: { operationId: budget.operationId, model: "bound-completion", status, providerInvoked: false, reason: "input_budget" } }));
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   for (let i = 0; i < 2; i++) await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", () => {});
   expect(complete, JSON.stringify(f.trace)).toHaveBeenCalledTimes(status === "skipped" ? 2 : 1);
 });
@@ -336,7 +349,7 @@ it("preserves durable paid-failure suppression beyond the old 256-scope LRU", as
   const prepare = async (i: number, mutate: ToolHistoryWriter["mutateUpkeep"], writer = f.writer) => {
     const options = { toolHistory: { writer, reader: f.reader, mutateUpkeep: mutate,
       logicalConversationId: (id: string) => id, continuityEnabled: true,
-      upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete },
+      upkeep: { enabled: true, recorderNamespace: writer === f.writer ? resolve("/fictional-recorder") : f.recorderRoot, model: "bound-completion", complete },
       publishLedger: writer.publishLedger.bind(writer) } } as unknown as ConversationHarnessOptions;
     await createContinuityPackSupplier(options, { conversationId: `fictional-${i}`, userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", () => {});
   };
@@ -383,7 +396,7 @@ it.each(["ledger", "stats", "snapshotContinuity", "continuitySnapshotVisible"] a
   const complete = vi.fn(async (_prompt, _signal, input) => ({ receipt: { operationId: input.operationId, model: "fictional:bounded", providerInvoked: true, status: "invalid", inputTokens: null, outputTokens: null, costUsd: null } }));
   const events: any[] = [];
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true,
-    upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete },
+    upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete },
     publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", event => events.push(event));
   expect(caught).toMatchObject({ code: "ERR_SQLITE_ERROR", errcode: 5 });
@@ -399,7 +412,7 @@ it("bounds a persistently busy preflight without misreporting ledger corruption"
   vi.spyOn(f.reader, "ledger").mockImplementation(() => { now += 10_001; throw busy; });
   const complete = vi.fn(), events: any[] = [];
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true,
-    upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete },
+    upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete },
     publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", event => events.push(event));
   clock.mockRestore();
@@ -438,7 +451,7 @@ it.each(["reader", "rpc"])("keeps a caught %s failure and skipped receipt in cou
     vi.spyOn(worker, "postMessage").mockImplementationOnce(() => { throw failure; });
   }
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true,
-    upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete },
+    upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete },
     publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", () => {});
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled();
@@ -477,7 +490,7 @@ it("refuses inherited lineage alone over its bound before completion", async () 
   const prior = { ...validateLedgerOutput(output(selection), selection, scope), manifest: "previous", entries: [], spans: [], coveredSpans: [] };
   vi.spyOn(f.reader, "ledger").mockReturnValue({ generation: prior, records: [...source.records], retainedBytes: LEDGER_LINEAGE_BYTES + 1, payloadBytes: Buffer.byteLength(JSON.stringify(prior)) });
   const complete = vi.fn(), events: any[] = [];
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!.prepare(eligible, "cold_rebuild", e => events.push(e));
   expect(complete, JSON.stringify(f.trace)).not.toHaveBeenCalled(); expect(events).toContainEqual(expect.objectContaining({ reason: "ledger_lineage_budget", providerInvoked: false }));
 });
@@ -510,7 +523,7 @@ it("carries publisher source and bounds failures across the worker with stable c
 it.each([false, true])("emits only stable failure codes in host receipts/warnings (cancelled=%s)", async cancelled => {
   const f = await fixture(); await owner(f); const selection = selectLedgerSources(f.reader.snapshotContinuity(scope)), signal = new AbortController(), events: any[] = [];
   const complete = async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => { if (cancelled) signal.abort(); return { text: cancelled ? output(selection) : "fictional raw rejected text", receipt: { operationId: budget.operationId, model: "bound-completion", status: "valid", providerInvoked: true } }; };
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "bound-completion", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   await createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: signal.signal }, "current")!.prepare(eligible, "cold_rebuild", e => events.push(e));
   const code = cancelled ? "publish_cancelled" : "output_json";
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", failure: code }));
@@ -578,7 +591,7 @@ it.each(["commitment", "artifact"])("downgrades both outcome statuses for an unb
 it("persists a content-free downgrade counter in the paid receipt without rejecting the generation", async () => {
   const f = await fixture(); await owner(f, "I plan to collect the spare cables."); const events: unknown[] = [];
   const complete = async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => ({ text: JSON.stringify({ entries: [{ kind: "commitment", value: "Collect the spare cables.", status: "confirmed", sources: ["s0"] }], covered: ["s0"] }), receipt: { operationId: budget.operationId, model: "fictional:base", status: "valid", reason: "completed", providerInvoked: true, capEnforcement: "request" } });
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "fictional:base", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "fictional:base", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", e => events.push(e));
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "valid", outcomeDowngrades: 1 }));
@@ -658,7 +671,7 @@ it("relabels a quote-only decision, preserves an owner-cited choice and rejects 
 it("persists only a content-free decision relabel counter in upkeep receipts", async () => {
   const f = await fixture(); await tool(f, "Received quote: $120."); const events: unknown[] = [];
   const complete = async (_prompt: string, _signal: AbortSignal, budget: { operationId: string }) => ({ text: JSON.stringify({ entries: [{ kind: "decision", value: "Received quote: $120.", status: "confirmed", sources: ["s0"] }], covered: ["s0"] }), receipt: { operationId: budget.operationId, model: "fictional:base", status: "valid", reason: "completed", providerInvoked: true, capEnforcement: "request" } });
-  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: resolve("/fictional-recorder"), model: "fictional:base", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
+  const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, upkeep: { enabled: true, recorderNamespace: f.recorderRoot, model: "fictional:base", complete }, publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const supplier = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   await supplier.prepare(eligible, "cold_rebuild", e => events.push(e));
   expect(events).toContainEqual(expect.objectContaining({ type: "continuity_upkeep", status: "valid", decisionRelabels: 1 }));
