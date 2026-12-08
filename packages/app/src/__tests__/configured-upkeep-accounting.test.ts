@@ -14,7 +14,7 @@ it("does no work for an absent journal, including when upkeep is disabled", asyn
   await recoverConfiguredUpkeepAccounting(root, join(root, "tool-output"), warning);
   expect(open).not.toHaveBeenCalled(); expect(warning).not.toHaveBeenCalled(); expect(await readdir(root)).toEqual([]);
 });
-it("startup recovers pending origin-run exports without enabling continuity or extracting anything", async () => {
+async function assertPendingStartupRecovery(locked = false) {
   const root = await fixture(), artifactDir = join(root, "runs"), artifactRoot = join(artifactDir, "tool-output");
   const recorder = createJsonlRunRecorder({ artifactDir, runId: "origin", conversationId: "fictional" }); await recorder.start!();
   const writer = await ToolHistoryWriter.open({ root, artifactRoot, continuityEnabled: true });
@@ -29,12 +29,19 @@ it("startup recovers pending origin-run exports without enabling continuity or e
   const reader = new ToolHistoryReader(root), db = new DatabaseSync(reader.databasePath);
   db.exec("UPDATE continuity_upkeep_accounting SET exported=NULL,next_attempt_ms=0"); db.close();
   for (const name of await readdir(artifactDir)) if (name.includes(".upkeep.")) await rm(join(artifactDir, name));
-  const warning = vi.fn(); await recoverConfiguredUpkeepAccounting(root, artifactRoot, warning);
+  const warning = vi.fn(), holder = locked ? new DatabaseSync(reader.databasePath) : undefined;
+  holder?.exec("BEGIN EXCLUSIVE");
+  const release = () => { if (holder?.isOpen) { holder.exec("ROLLBACK"); holder.close(); } };
+  const timer = locked ? setTimeout(release, 400) : undefined;
+  try { await recoverConfiguredUpkeepAccounting(root, artifactRoot, warning); }
+  finally { clearTimeout(timer); release(); }
   expect(warning).not.toHaveBeenCalled(); expect(reader.hasPendingUpkeepAccounting()).toBe(false);
   expect((await readRecordedRun({ artifactDir }, "origin"))?.upkeepAccounting?.[0]).toMatchObject({ model: "fictional:extractor-override", invocation: "uncertain", costUsd: null, usageIncluded: false });
   const files = await readdir(artifactDir); await recoverConfiguredUpkeepAccounting(root, artifactRoot, warning);
   expect(await readdir(artifactDir)).toEqual(files);
-});
+}
+it("startup recovers pending origin-run exports without enabling continuity or extracting anything", async () => await assertPendingStartupRecovery());
+it("startup recovers pending exports after a real exclusive lock", async () => await assertPendingStartupRecovery(true));
 
 it("treats zero-length and upgrade-pending stores as no startup accounting work", async () => {
   const root = await fixture(), reader = new ToolHistoryReader(root), warning = vi.fn();

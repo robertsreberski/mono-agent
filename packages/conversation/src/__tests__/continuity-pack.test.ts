@@ -1,3 +1,6 @@
+import { isToolHistorySqliteBusy } from "../tool-history/busy-wait.js";
+import { DatabaseSync } from "node:sqlite";
+import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { CONTINUITY_PACK_MAX_TOKENS, PACK_HEADER, PACK_RETRIEVAL_GUIDANCE, packTokens } from "../continuity/render-fit.js";
 import { createDurableHistoryStore } from "../history/canonical/store.js";
 import { bindContinuityQuotation, continuityQuotation } from "../tool-history/continuity-input.js";
@@ -12,8 +15,8 @@ import { ToolHistoryReader } from "../tool-history/reader.js";
 import { captureFinalizedToolText } from "../tool-history/continuity-lifecycle.js";
 import { toolHistoryRecordId } from "../tool-history/contracts.js";
 import { boundedToolHistoryPayload, TOOL_HISTORY_ARGUMENT_MAX_BYTES, TOOL_HISTORY_RESULT_MAX_BYTES } from "../tool-history/payload.js";
-import { continuityGenerationId, continuityRecordId } from "../tool-history/continuity-storage.js";
-import { persistContinuityPurge, pendingContinuityPurges, acknowledgeContinuityPurge } from "../tool-history/continuity-purge.js";
+import { continuityGenerationId, continuityRecordId, purgeContinuityRows } from "../tool-history/continuity-storage.js";
+import { persistContinuityPurge, pendingContinuityPurges, claimContinuityPurge, acknowledgeContinuityPurge } from "../tool-history/continuity-purge.js";
 import type { ContinuitySnapshotRecord, ContinuityRecordInput } from "../tool-history/continuity-contracts.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
 
@@ -116,22 +119,138 @@ it("does not cut a long result-head identifier or negation, and deduplicates onl
   expect(renderContinuityPack({ records: [record(2, "Same exact text.")], omitted: 0, gaps: 0 }, [{ role: "user", content: "Same exact text." }]).counts.owner).toBe(1);
 });
 
+async function busyPackFixture() {
+  const f = await fixture();
+  await publish(f.writer, "Fictional retained lock evidence.", "early");
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
+  return { ...f, supplier };
+}
+
+it.each(["snapshotContinuity", "continuitySnapshotVisible"] as const)("keeps pack under real busy %s reads", async method => {
+  const f = await busyPackFixture();
+  const history = [] as const, emit = vi.fn();
+  if (method === "continuitySnapshotVisible") await f.supplier(history, 8000, "cold_rebuild", emit);
+  const read = vi.spyOn(f.reader, method), lock = holdSqliteReadLock(f.reader.databasePath);
+  try {
+    const [first, second] = await Promise.all([f.supplier(history, 8000, "cold_rebuild", emit), f.supplier(history, 4000, "detached_context", emit)]);
+    expect(first[0]?.content).toContain("Fictional retained lock evidence.");
+    expect(second[0]?.content).toContain("Fictional retained lock evidence.");
+    expect(read.mock.results.filter(result => result.type === "return")).toHaveLength(method === "snapshotContinuity" ? 1 : 2);
+    expect(emit.mock.calls.map(([event]) => event.warning_kind)).not.toContain("continuity_pack_degraded");
+  } finally { lock.release(); }
+});
+
+it.each(["released", "exhausted"])("keeps physical-purge attribution fail-closed under a real lock (%s)", async outcome => {
+  const f = await busyPackFixture(), emit = vi.fn();
+  await f.supplier([], 8000, "cold_rebuild", () => {});
+  persistContinuityPurge(f.root, { scope: "physical", conversationId: "fictional-unrelated" });
+  const lock = holdSqliteReadLock(f.reader.databasePath, outcome === "released" ? 400 : 8000);
+  const start = performance.now();
+  try {
+    const messages = await f.supplier([], 8000, "cold_rebuild", emit);
+    if (outcome === "released") {
+      expect(lock.held).toBe(false);
+      expect(messages[0]?.content).toContain("Fictional retained lock evidence.");
+    } else {
+      expect(lock.held).toBe(true);
+      expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+      expect(messages[0]?.content).toContain("coverage gap");
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+    }
+  } finally { lock.release(); }
+});
+
+it("stops a persistent exclusive lock at the pack window and shares the unavailable result", async () => {
+  const f = await busyPackFixture(), lock = holdSqliteReadLock(f.reader.databasePath, 8000), emit = vi.fn();
+  const start = performance.now(), history = [] as const;
+  let beats = 0;
+  const heartbeat = setInterval(() => { beats += 1; }, 25);
+  try {
+    const first = f.supplier(history, 8000, "cold_rebuild", emit);
+    const second = f.supplier(history, 8000, "cold_rebuild", emit);
+    const [a, b] = await Promise.all([first, second]);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+    expect(lock.held).toBe(true);
+    expect(a).toEqual(b);
+    expect(a[0]?.content).toContain("coverage gap");
+    expect(emit.mock.calls.map(([event]) => event.warning_kind).filter(kind => kind === "continuity_pack_degraded")).toHaveLength(1);
+    expect(emit.mock.calls.map(([event]) => event.type).filter(type => type === "continuity_pack_skipped")).toHaveLength(1);
+  } finally { clearInterval(heartbeat); lock.release(); }
+  // Five seconds of 250 ms native waits starves a 25 ms timer; yielding
+  // backoff lets it run many more times, even under substantial scheduler lag.
+  expect.soft(beats).toBeGreaterThan(60);
+  const revalidate = vi.spyOn(f.reader, "continuitySnapshotVisible");
+  expect(JSON.stringify(await f.supplier(history, 8000, "cold_rebuild", emit))).not.toContain("Fictional retained lock evidence.");
+  expect.soft(revalidate).not.toHaveBeenCalled();
+  expect.soft(emit.mock.calls.map(([event]) => event.warning_kind).filter(kind => kind === "continuity_pack_degraded")).toHaveLength(1);
+  expect(emit.mock.calls.map(([event]) => event.type).filter(type => type === "continuity_pack_skipped")).toHaveLength(1);
+});
+
+it.each(["pending", "acknowledged"])("suppresses a matching %s purge between two uncontended renders sharing a source read", async state => {
+  const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
+  await f.supplier(history, 8000, "cold_rebuild", () => {}); // Establish the snapshot the consuming calls would reuse.
+  const first = f.supplier(history, 8000, "cold_rebuild", emit);
+  persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+  if (state === "acknowledged") {
+    // Match the worker's durable delete/ack order synchronously, while the
+    // first render's successful source read is still joinable.
+    const claimed = claimContinuityPurge(f.root, pendingContinuityPurges(f.root)[0]!.path);
+    const db = new DatabaseSync(f.reader.databasePath);
+    try {
+      db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
+      purgeContinuityRows(db, "logical", "fictional");
+      db.exec("COMMIT");
+    } finally { db.close(); }
+    acknowledgeContinuityPurge(f.root, claimed);
+    expect(pendingContinuityPurges(f.root)).toHaveLength(0);
+  }
+  const second = f.supplier(history, 8000, "detached_context", emit);
+  const [a, b] = await Promise.all([first, second]);
+  expect(b[0]?.content).not.toContain("Fictional retained lock evidence.");
+  expect(a[0]?.content).not.toContain("Fictional retained lock evidence.");
+  expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: state === "pending" ? "purge_pending" : "source_changed" }));
+});
+
+it("rechecks purge before releasing a pack retried under a real lock", async () => {
+  const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
+  await f.supplier(history, 8000, "cold_rebuild", emit);
+  const visible = f.reader.continuitySnapshotVisible.bind(f.reader);
+  let observeConflict!: (error: unknown) => void;
+  const conflict = new Promise<unknown>(resolve => { observeConflict = resolve; });
+  vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementation((...args) => {
+    try { return visible(...args); }
+    catch (error) { observeConflict(error); throw error; }
+  });
+  const lock = holdSqliteReadLock(f.reader.databasePath, 2000);
+  try {
+    const read = f.supplier(history, 8000, "cold_rebuild", emit);
+    expect(isToolHistorySqliteBusy(await Promise.race([conflict, read]))).toBe(true);
+    persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+    expect(JSON.stringify(await read)).not.toContain("Fictional retained lock evidence.");
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: "purge_pending" }));
+    expect(emit.mock.calls.filter(([event]) => event.type === "continuity_pack_injected")).toHaveLength(1); // Only the pre-lock render.
+    expect(lock.held).toBe(true);
+  } finally { lock.release(); }
+});
+
 it("purge wins over frozen snapshot reuse, and outages fail open without private errors", async () => {
   const f = await fixture(); await publish(f.writer, "Never repeat the fictional effect.", "early");
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
   const request = { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal };
   const supplier = createContinuityPackSupplier(options, request, "current")!, events: unknown[] = [];
-  expect(supplier([], 8000, "model_change", e => events.push(e))[0]!.content).toContain("Never repeat");
+  expect((await supplier([], 8000, "model_change", e => events.push(e)))[0]!.content).toContain("Never repeat");
   persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
   expect(f.reader.snapshotContinuity(scope)).toMatchObject({ records: [], degradedReason: "purge_pending" });
-  const suppressed = supplier([], 8000, "detached_context", e => events.push(e));
+  const suppressed = await supplier([], 8000, "detached_context", e => events.push(e));
   expect(JSON.stringify(suppressed)).not.toContain("Never repeat"); expect(JSON.stringify(suppressed)).not.toContain("Conversation continuity pack");
   expect(events).toContainEqual(expect.objectContaining({ warning_kind: "continuity_pack_degraded", error_code: "purge_pending" }));
   acknowledgeContinuityPurge(f.root, pendingContinuityPurges(f.root)[0]!.path);
   vi.spyOn(f.reader, "snapshotContinuity").mockImplementation(() => { throw new Error("Fictional private error."); });
-  const failed = createContinuityPackSupplier(options, request, "current")!([], 8000, "model_change", e => events.push(e));
+  const failed = await createContinuityPackSupplier(options, request, "current")!([], 8000, "model_change", e => events.push(e));
   expect(JSON.stringify(failed)).toContain("coverage gap"); expect(JSON.stringify(events)).not.toContain("private error");
-  expect(() => supplier([], 8000, "model_change", () => { throw new Error("sink"); })).not.toThrow();
+  await expect(supplier([], 8000, "model_change", () => { throw new Error("sink"); })).resolves.toBeDefined();
   expect(createContinuityPackSupplier({ ...options, toolHistory: { ...options.toolHistory!, packEnabled: false } }, request, "current")).toBeUndefined();
   expect(createContinuityPackSupplier({ ...options, toolHistory: { ...options.toolHistory!, continuityEnabled: undefined } } as unknown as ConversationHarnessOptions, request, "current")).toBeUndefined();
 });
@@ -319,7 +438,7 @@ it.each([false, true])("does not route to an unavailable source even with a live
   vi.spyOn(f.reader, "snapshotContinuity").mockImplementation(() => { throw new Error("Fictional outage"); });
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
   const supply = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Inspect", abortSignal: new AbortController().signal }, "current")!;
-  const text = String(supply([], 8000, "detached_context", () => {}, undefined, { said: available, tools: false, runs: false })[0]!.content);
+  const text = String((await supply([], 8000, "detached_context", () => {}, undefined, { said: available, tools: false, runs: false }))[0]!.content);
   expect(text).not.toContain("ConversationHistory");
   expect(text).toContain("No historical evidence supplied");
 });
@@ -328,9 +447,9 @@ it("never directs retrieval while a purge is pending, even with History said sco
   const f = await fixture(); await publish(f.writer, "Fictional retained evidence.", "old");
   const options = { toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
   const supply = createContinuityPackSupplier(options, { conversationId: "fictional", userMessage: "Inspect", abortSignal: new AbortController().signal }, "current")!;
-  expect(String(supply([], 8000, "model_change", () => {}, undefined, { said: true, tools: false, runs: false })[0]!.content)).toContain("Fictional retained evidence.");
+  expect(String((await supply([], 8000, "model_change", () => {}, undefined, { said: true, tools: false, runs: false }))[0]!.content)).toContain("Fictional retained evidence.");
   persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
-  const text = String(supply([], 8000, "detached_context", () => {}, undefined, { said: true, tools: false, runs: false })[0]!.content);
+  const text = String((await supply([], 8000, "detached_context", () => {}, undefined, { said: true, tools: false, runs: false }))[0]!.content);
   expect(text).toContain("coverage gap"); expect(text).not.toContain("ConversationHistory");
   expect(text).not.toContain("Fictional retained evidence.");
 });

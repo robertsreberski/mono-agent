@@ -204,12 +204,55 @@ it("exposes only the final successful renderer entry with exact UTF-8 location a
   expect(rejected.degradedReason).toBe("headroom"); expect(rejected.summarySelection).toBeUndefined();
 });
 
+it("does not open SQLite when the owned summary proof wait exhausts the original render deadline", async () => {
+  const f = await fixture(); await publish(f);
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
+  let now = performance.now(), expired = false, lateOpens = 0;
+  const originalDeadline = now + 5_000;
+  const snapshot = f.reader.snapshotContinuity.bind(f.reader);
+  vi.spyOn(f.reader, "snapshotContinuity").mockImplementationOnce(scope => {
+    const source = snapshot(scope); now += 750; return source;
+  });
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const exec = DatabaseSync.prototype.exec;
+  const opens = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+    if (expired && sql.startsWith("PRAGMA busy_timeout=")) lateOpens += 1;
+    return exec.call(this, sql);
+  });
+  const emit = vi.fn(), commit = vi.fn(({ messages }) => messages);
+  const proof = vi.fn(async (deadline: number) => { now = deadline + 1; expired = true; });
+  try {
+    const messages = await supplier.render([], 8000, "cold_rebuild", emit, commit, undefined, proof);
+    expect(proof).toHaveBeenCalledExactlyOnceWith(originalDeadline);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(lateOpens).toBe(0);
+    expect(messages[0]?.content).toContain("coverage gap");
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+    const healthy = await supplier([], 8000, "detached_context", emit);
+    expect(healthy[0]?.content).toContain("Generated summary evidence");
+    expect(lateOpens).toBeGreaterThan(0); // A later proof-free render uses its own fresh window.
+  } finally { opens.mockRestore(); clock.mockRestore(); }
+});
+
+it("hands off the checked pack synchronously before its committing notification", async () => {
+  const f = await fixture(); await publish(f);
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
+  const order: string[] = [];
+  const messages = await supplier.render([], 8000, "cold_rebuild", event => {
+    if (event.type === "continuity_pack_injected") order.push("injection");
+  }, ({ messages }) => { order.push("consumer"); return messages; });
+  expect(order).toEqual(["consumer", "injection"]);
+  expect(messages[0]?.content).toContain("Generated summary evidence");
+});
+
 it.each(["omission", "trigger_headroom", "purge", "source_changed", "unavailable"])("clears supplier selection after %s, outside all projected messages", async reason => {
   const f = await fixture(); await publish(f, preparation("supplier", "Whole fictional summary. ".repeat(120)));
   const options = { toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions;
   const request = { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal };
   const supplier = createContinuityPackSupplier(options, request, scope.currentRunId)!;
-  const first = supplier([], 8000, "cold", () => {});
+  const first = await supplier([], 8000, "cold", () => {});
   expect(supplier.lastRenderedSummary()).toBeDefined();
   expect(Object.keys(first[0]!)).toEqual(["role", "content", "timestamp"]);
   let maxTokens = 8000;
@@ -220,7 +263,7 @@ it.each(["omission", "trigger_headroom", "purge", "source_changed", "unavailable
   if (reason === "unavailable") {
     vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementation(() => { throw new Error("Fictional source unavailable"); });
   }
-  supplier([], maxTokens, "retry", () => {});
+  await supplier([], maxTokens, "retry", () => {});
   expect(supplier.lastRenderedSummary()).toBeUndefined();
 });
 
@@ -234,10 +277,10 @@ it("clears the supplier's last renderer selection after final renderer headroom 
   vi.spyOn(f.reader, "continuitySnapshotVisible").mockReturnValue(true);
   const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
     { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
-  supplier([], 8000, "cold", () => {});
+  await supplier([], 8000, "cold", () => {});
   expect(supplier.lastRenderedSummary()).toBeDefined();
   const emit = vi.fn();
-  supplier([], 700, "retry", emit);
+  await supplier([], 700, "retry", emit);
   expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "runtime_warning", error_code: "headroom" }));
   expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_skipped", degradedReason: "headroom", summaryEntries: 0 }));
   expect(supplier.lastRenderedSummary()).toBeUndefined();
@@ -267,6 +310,6 @@ it.each(["unavailable", "boundary_unavailable"] as const)("supplies no selection
   vi.spyOn(f.reader, "snapshotContinuity").mockReturnValue({ records: [], omitted: 0, gaps: 1, degradedReason });
   const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
     { conversationId: scope.currentConversationId, userMessage: "Current.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
-  expect(supplier([], 8000, "cold", () => {})[0]!.content).toContain("coverage gap");
+  expect((await supplier([], 8000, "cold", () => {}))[0]!.content).toContain("coverage gap");
   expect(supplier.lastRenderedSummary()).toBeUndefined();
 });

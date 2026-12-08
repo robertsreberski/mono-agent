@@ -1,3 +1,4 @@
+import { hasToolHistoryReadWindow, isToolHistorySqliteBusy, ToolHistoryReadDeadlineError, toolHistoryReadConnectionTimeout } from "./busy-wait.js";
 import { scanLedgerHistory } from "./ranked-scan.js";
 import { readLedger } from "../continuity/ledger-storage.js";
 import { inspectContinuityPurges, pendingContinuityPurges } from "./continuity-purge.js";
@@ -163,7 +164,12 @@ export class ToolHistoryReader {
           "SELECT 1 FROM continuity_generations WHERE conversation_id=? AND logical_id=? LIMIT 1"
         ).get(purge.conversationId, scope.logicalConversationId) !== undefined);
       } finally { database.close(); }
-    } catch { return true; } // An unreadable purge intent cannot authorize disclosure.
+    } catch (error) {
+      // A windowed reader retries the entire attempt, including attribution;
+      // it must not turn a zero-wait lock into a definitive purge decision.
+      if (error instanceof ToolHistoryReadDeadlineError || (hasToolHistoryReadWindow() && isToolHistorySqliteBusy(error))) throw error;
+      return true; // An unreadable purge intent cannot authorize disclosure.
+    }
   }
 
   async exists(): Promise<boolean> {
@@ -425,8 +431,9 @@ export class ToolHistoryReader {
       assertSecureReadableDirectory(join(this.root, TOOL_HISTORY_DIRECTORY));
       const fileSize = assertSecureReadableFile(this.databasePath);
       if (options.zeroLengthAsAbsent === true && fileSize === 0) return undefined;
+      const timeout = toolHistoryReadConnectionTimeout();
       database = new DatabaseSync(this.databasePath, { readOnly: true });
-      database.exec("PRAGMA busy_timeout=250");
+      database.exec(`PRAGMA busy_timeout=${timeout}`);
       validateDatabase(database);
       return database;
     } catch (error) {

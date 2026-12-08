@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   isToolHistorySqliteBusy,
   runWithinToolHistoryBusyDeadline,
+  retryToolHistoryRead,
   TOOL_HISTORY_BUSY_RETRY_DELAYS_MS,
   type ToolHistoryBusyWaitClock,
 } from "../tool-history/busy-wait.js";
@@ -126,5 +127,26 @@ describe("tool-history wall-clock busy wait", () => {
       contender.close();
       await rm(base, { recursive: true, force: true });
     }
+  });
+});
+
+
+describe("async tool-history read window", () => {
+  it("does not run an already-aborted read or reattempt after a busy read is aborted", async () => {
+    const controller = new AbortController();
+    const busy = busyError();
+    let attempts = 0;
+    const reading = retryToolHistoryRead(() => { attempts += 1; throw busy; }, { signal: controller.signal });
+    controller.abort();
+    await expect(reading).rejects.toBe(busy);
+    await expect(retryToolHistoryRead(() => { attempts += 1; }, { signal: controller.signal })).rejects.toBe(controller.signal.reason);
+    expect(attempts).toBe(1);
+  });
+
+  it("does not retry a non-busy SQLite error with lock-like text", async () => {
+    const failure = Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 11 });
+    let attempts = 0;
+    await expect(retryToolHistoryRead(() => { attempts += 1; throw failure; })).rejects.toBe(failure);
+    expect(attempts).toBe(1);
   });
 });

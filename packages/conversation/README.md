@@ -1181,6 +1181,7 @@ logicalConversationIdForFence
 processIncarnationFromJson
 readProcessIncarnation
 renderSkillIndexSection
+retryToolHistoryRead
 toolHistoryDiskUsage
 toolHistoryLogicalConversationId
 toolPolicyToRuntimeOptions

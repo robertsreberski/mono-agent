@@ -1,5 +1,5 @@
 import { historyToolAvailabilityForRuntime } from "../request-tools/history-policy.js";
-import { createContinuityParticipant, acquireToolHistoryWriter, ToolHistoryReader, toolHistoryLogicalConversationId } from "@mono-agent/conversation";
+import { createContinuityParticipant, acquireToolHistoryWriter, ToolHistoryReader, retryToolHistoryRead, toolHistoryLogicalConversationId } from "@mono-agent/conversation";
 import type { ContinuityPublicationWriter, ConversationHistoryContinuityParticipant, ConversationHarnessToolHistoryOptions, ToolHistoryWriterHandle } from "@mono-agent/conversation";
 
 interface LazyConfiguredToolHistoryOptions {
@@ -364,7 +364,8 @@ function toolHistoryAcquisitionErrorCode(error: unknown): string {
 
 /** Replay historical billing evidence at startup, regardless of feature flags. */
 export async function recoverConfiguredUpkeepAccounting(root: string, artifactRoot: string, onWarning: (message: string) => void): Promise<void> {
-  if (!new ToolHistoryReader(root).hasPendingUpkeepAccounting()) return;
+  const reader = new ToolHistoryReader(root);
+  if (!await retryToolHistoryRead(() => reader.hasPendingUpkeepAccounting())) return;
   const handle = await acquireToolHistoryWriter({ root, artifactRoot, onWarning });
   try { await handle.writer.replayUpkeepAccounting(); } finally { await handle.release(); }
 }

@@ -16,6 +16,7 @@ export { isProcessAlive } from "./history/canonical/process-liveness.js";
 export { createToolHistoryArtifactSink } from "./tool-history/artifacts.js";
 export { acquireToolHistoryWriter, ToolHistoryWriter } from "./tool-history/writer.js";
 export { ToolHistoryReader, toolHistoryDiskUsage } from "./tool-history/reader.js";
+export { retryToolHistoryRead } from "./tool-history/busy-wait.js";
 export { toolHistoryLogicalConversationId, TOOL_HISTORY_APPLICATION_ID, TOOL_HISTORY_DATABASE, TOOL_HISTORY_DIRECTORY, TOOL_HISTORY_OWNER_DATABASE, TOOL_HISTORY_USER_VERSION } from "./tool-history/contracts.js";
 export type { ToolHistoryRunBinding, ToolHistorySearchInput, ToolHistorySearchCursor, ToolHistorySearchItem, ToolHistoryWriterOptions } from "./tool-history/contracts.js";
 export type { ToolHistoryWriterHandle } from "./tool-history/writer.js";
