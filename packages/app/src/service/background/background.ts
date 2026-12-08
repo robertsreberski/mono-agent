@@ -1,5 +1,6 @@
+import { deferLifecycleSignals } from "../launchd/lifecycle-signal-deferral.js";
 import { pinInstallerRollbackReferences } from "../launchd/launcher-rollback-pin.js";
-import type { ParkedStartupApprovals } from "./approved-background-snapshot.js";
+import { startupApprovalDefinitionHash, type ParkedStartupApprovals } from "./approved-background-snapshot.js";
 import type { LauncherMigration, PrepareLaunchdLauncherInput, PreparedLauncher } from "../launchd/launcher-bundle.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { probeLaunchdProcessGroup } from "../launchd/launcher-process.js";
@@ -140,6 +141,7 @@ async function maintainLaunchdControllerWithLifecycleLease(
   deps: BackgroundDeps,
   options: LaunchdControllerOptions,
 ): Promise<number> {
+  await recoverLifecycleArtifacts(target, deps);
   const uid = deps.getuid();
   let maintainLogsOnly = false;
   let resultCode = 1;
@@ -310,16 +312,12 @@ export async function forceRestartBackground(
     deps.stderr(ui.hint("No LaunchAgent or session changes were made. Wait for that command to finish, then retry."));
     return 1;
   }
+  const finishSignals = deferLifecycleSignals();
   try {
     const controlPoll = poll ?? DEFAULT_CONTROL_POLL;
     if (deps.prepareLauncher !== undefined) {
       return (await ensureBackgroundReadyUnlocked(target, deps, controlPoll, poll ?? DEFAULT_READINESS_POLL,
-        { whileStopped: async () => {
-          if (deps.acquireStoppedWorkerLease === undefined) return await whileStopped();
-          const lease = await deps.acquireStoppedWorkerLease(target);
-          if (lease === undefined) throw new Error("A foreground or orphaned worker still owns this config; its sessions were preserved.");
-          try { await whileStopped(); } finally { await lease.release(); }
-        } })).ok ? 0 : 1;
+        { whileStopped })).ok ? 0 : 1;
     }
     const stopCode = await stopBackgroundUnlocked(target, deps, controlPoll);
     if (stopCode !== 0) return stopCode;
@@ -337,6 +335,7 @@ export async function forceRestartBackground(
         `Could not release lifecycle lock for ${target.label}: ${error instanceof Error ? error.message : String(error)}`,
       ));
     });
+    finishSignals();
   }
 }
 
@@ -358,6 +357,7 @@ export async function ensureBackgroundReady(
     deps.stderr(ui.hint("No LaunchAgent changes were made. Wait for that command to finish, then retry."));
     return { ok: false, action: "start", reason: "ownership" };
   }
+  const finishSignals = deferLifecycleSignals();
   try {
     return await ensureBackgroundReadyUnlocked(
       target,
@@ -372,6 +372,7 @@ export async function ensureBackgroundReady(
         `Could not release lifecycle lock for ${target.label}: ${error instanceof Error ? error.message : String(error)}`,
       ));
     });
+    finishSignals();
   }
 }
 
@@ -382,6 +383,7 @@ async function ensureBackgroundReadyUnlocked(
   readinessPoll: PollOptions,
   options: BackgroundReadyInternalOptions = {},
 ): Promise<BackgroundLaunchResult> {
+  if (options.preserveMaintenanceService !== true) await recoverLifecycleArtifacts(target, deps);
   if (target.expectedSnapshot === undefined) {
     deps.stderr(ui.errorLine("Refusing to launch a managed worker without an approved background snapshot."));
     deps.stderr(ui.hint("No LaunchAgent changes were made. Retry from the wizard or `mono-agent start`."));
@@ -716,6 +718,7 @@ async function publishBackgroundWorker(
           ...(override === undefined ? {} : { override }) })) throw new MaintenanceDeferred();
       }
     };
+    const mainXml = mainPlistForTarget(launchTarget);
     outcome = await bootstrapOrRestart(launchTarget, deps, uid, controlPoll, async () => {
       const stoppedIntent = interruptedMaintenance;
       if (stoppedIntent?.phase === "stopped") {
@@ -725,32 +728,52 @@ async function publishBackgroundWorker(
         );
       }
     }, async (mainStopProven, maintenanceWasLoaded) => {
+      let lease: Awaited<ReturnType<NonNullable<BackgroundDeps["acquireStoppedWorkerLease"]>>>;
+      if (options.whileStopped !== undefined && deps.acquireStoppedWorkerLease !== undefined) {
+        try {
+          lease = await deps.acquireStoppedWorkerLease(launchTarget);
+          if (lease === undefined) throw new Error("A foreground or orphaned worker still owns this config; its sessions were preserved.");
+        } catch (error) {
+          await releaseSharedLogLock();
+          await releaseBarrier();
+          await reloadPriorLaunchJobs(launchTarget, deps, uid, mainStopProven, maintenanceWasLoaded, controlPoll)
+            .catch((restoreError: unknown) => reportLifecycleException(launchTarget, deps, "reload the unchanged LaunchAgents after refusing a session purge", restoreError));
+          throw error;
+        }
+      }
       if (previous !== undefined) restorePrevious = async () => {
-        await parkedApprovals?.restore();
+        await parkedApprovals?.restore().catch((error: unknown) => {
+          reportLifecycleException(launchTarget, deps, "restore the parked startup approvals; proceeding with definition rollback", error);
+        });
         await previous.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
       };
-      const stoppingIntent = interruptedMaintenance;
-      if (stoppingIntent?.phase === "stopping" || stoppingIntent?.phase === "restoring") {
-        if (!mainStopProven) {
-          throw new Error("The controller could not renew stopped-writer proof for interrupted log maintenance.");
+      try {
+        const stoppingIntent = interruptedMaintenance;
+        if (stoppingIntent?.phase === "stopping" || stoppingIntent?.phase === "restoring") {
+          if (!mainStopProven) {
+            throw new Error("The controller could not renew stopped-writer proof for interrupted log maintenance.");
+          }
+          interruptedMaintenance = await deps.markLaunchdLogMaintenanceStopped(
+            launchTarget.paths,
+            stoppingIntent,
+          );
         }
-        interruptedMaintenance = await deps.markLaunchdLogMaintenanceStopped(
-          launchTarget.paths,
-          stoppingIntent,
-        );
-      }
-      await deps.rotateStoppedLaunchdLogs(launchTarget.paths);
-      // A controller may be completing a maintainer that died after bootout.
-      // Once journal recovery finishes under the stopped-writer proof, cancel
-      // its old restore authority before replacing either plist.
-      await deps.clearLaunchdLogMaintenanceIntent(launchTarget.paths, interruptedMaintenance);
-      if (migration !== undefined && deps.parkApprovedSnapshots !== undefined) {
-        parkedApprovals = await deps.parkApprovedSnapshots(launchTarget);
-      } else {
-        await deps.invalidateApprovedSnapshots?.(launchTarget);
-      }
-      await options.whileStopped?.();
-      await writePlists(launchTarget, deps);
+        await deps.rotateStoppedLaunchdLogs(launchTarget.paths);
+        // A controller may be completing a maintainer that died after bootout.
+        // Once journal recovery finishes under the stopped-writer proof, cancel
+        // its old restore authority before replacing either plist.
+        await deps.clearLaunchdLogMaintenanceIntent(launchTarget.paths, interruptedMaintenance);
+        if (previous !== undefined && deps.parkApprovedSnapshots !== undefined) {
+          const argv = readLaunchdPlistArguments(mainXml);
+          if (argv === undefined) throw new Error("The replacement worker plist has no valid launch arguments.");
+          parkedApprovals = await deps.parkApprovedSnapshots(launchTarget, { previous: previous.previousIdentity,
+            replacement: startupApprovalDefinitionHash(argv) });
+        } else {
+          await deps.invalidateApprovedSnapshots?.(launchTarget);
+        }
+        await options.whileStopped?.();
+      } finally { await lease?.release(); }
+      await writePlists(launchTarget, deps, mainXml);
       sinceMs = deps.now();
       prepared = true;
       // The replacement plist now contains the finalized-runtime proof. Let
@@ -834,6 +857,7 @@ async function publishBackgroundWorker(
 interface AgentLauncherMigration {
   readonly migration: LauncherMigration;
   readonly releasePin: (() => void) | undefined;
+  readonly previousIdentity: string | null;
   restore(mainWasLoaded: boolean, helperWasLoaded: boolean, poll: PollOptions): Promise<void>;
 }
 
@@ -870,7 +894,8 @@ async function snapshotLauncherMigration(target: InstanceTarget, deps: Backgroun
   }
   return {
     migration,
-    releasePin: pinInstallerRollbackReferences(home, target.paths.launchAgentsDir, snapshots),
+    previousIdentity: priorArgs === undefined ? null : startupApprovalDefinitionHash(priorArgs),
+    releasePin: await pinInstallerRollbackReferences(home, target.paths.launchAgentsDir, snapshots),
     async restore(mainWasLoaded, helperWasLoaded, poll) {
       for (const [i, path] of paths.entries()) {
         const contents = snapshots[i];
@@ -879,17 +904,27 @@ async function snapshotLauncherMigration(target: InstanceTarget, deps: Backgroun
         else await deps.writeFile(path, contents);
       }
       await releaseBarrier();
-      for (const [wasLoaded, label, plistPath] of [
-        [helperWasLoaded, maintenance.label, maintenance.plistPath], [mainWasLoaded, target.label, target.paths.plistPath],
-      ] as const) {
-        if (!wasLoaded) continue;
-        const booted = await bootstrap(deps.runner, plistPath, uid);
-        if (!await pollUntil(deps, poll, async () => await isLoaded(deps.runner, label, uid))) {
-          throw new Error(`Could not reload ${label}: ${maintenanceErrorMessage(booted)}`);
-        }
-      }
+      await reloadPriorLaunchJobs(target, deps, uid, mainWasLoaded, helperWasLoaded, poll);
     },
   };
+}
+
+async function reloadPriorLaunchJobs(target: InstanceTarget, deps: BackgroundDeps, uid: number,
+  mainWasLoaded: boolean, helperWasLoaded: boolean, poll: PollOptions): Promise<void> {
+  const maintenance = maintenancePathsForTarget(target);
+  const failures: string[] = [];
+  for (const [wasLoaded, label, plistPath] of [
+    [helperWasLoaded, maintenance.label, maintenance.plistPath], [mainWasLoaded, target.label, target.paths.plistPath],
+  ] as const) {
+    if (!wasLoaded) continue;
+    try {
+      const booted = await bootstrap(deps.runner, plistPath, uid);
+      if (!await pollUntil(deps, poll, async () => await isLoaded(deps.runner, label, uid))) {
+        failures.push(`Could not reload ${label}: ${maintenanceErrorMessage(booted)}`);
+      }
+    } catch (error) { failures.push(`Could not reload ${label}: ${maintenanceErrorMessage(error)}`); }
+  }
+  if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
 async function prepareLaunchdDirectories(target: InstanceTarget, deps: BackgroundDeps): Promise<void> {
@@ -900,19 +935,14 @@ async function prepareLaunchdDirectories(target: InstanceTarget, deps: Backgroun
   await deps.mkdir(target.paths.launchAgentsDir);
 }
 
-async function writePlists(target: InstanceTarget, deps: BackgroundDeps): Promise<void> {
+function mainPlistForTarget(target: InstanceTarget): string {
   if (target.expectedSnapshot === undefined) {
     throw new Error("A managed LaunchAgent requires an approved background snapshot.");
   }
   if (target.managedRuntimeLaunchProof === undefined) {
     throw new Error("A managed LaunchAgent requires a finalized runtime launch proof.");
   }
-  const agentPath = target.environment.PATH;
-  if (agentPath === undefined || agentPath.length === 0) {
-    throw new Error("A managed LaunchAgent recovery controller requires the durable worker PATH.");
-  }
-  const maintenance = maintenancePathsForTarget(target);
-  const mainXml = buildPlistXml({
+  return buildPlistXml({
     label: target.label,
     ...(target.launcherPath === undefined ? {} : { launcherPath: target.launcherPath }),
     nodePath: target.nodePath,
@@ -926,6 +956,15 @@ async function writePlists(target: InstanceTarget, deps: BackgroundDeps): Promis
     stderrPath: target.paths.stderrPath,
     environment: target.environment,
   });
+}
+
+async function writePlists(target: InstanceTarget, deps: BackgroundDeps, mainXml: string): Promise<void> {
+  if (target.managedRuntimeLaunchProof === undefined) throw new Error("A managed LaunchAgent requires a finalized runtime launch proof.");
+  const agentPath = target.environment.PATH;
+  if (agentPath === undefined || agentPath.length === 0) {
+    throw new Error("A managed LaunchAgent recovery controller requires the durable worker PATH.");
+  }
+  const maintenance = maintenancePathsForTarget(target);
   const maintenanceXml = buildLaunchdMaintenancePlistXml({
     label: maintenance.label,
     nodePath: target.nodePath,
@@ -1154,7 +1193,9 @@ export async function stopBackground(
     deps.stderr(ui.hint("The LaunchAgent plist was preserved. Wait for that command to finish, then retry."));
     return 1;
   }
+  const finishSignals = deferLifecycleSignals();
   try {
+    await recoverLifecycleArtifacts(target, deps);
     const code = await stopBackgroundUnlocked(target, deps, poll);
     if (code === 0) await deps.invalidateApprovedSnapshots?.(target);
     return code;
@@ -1164,7 +1205,14 @@ export async function stopBackground(
         `Could not release lifecycle lock for ${target.label}: ${error instanceof Error ? error.message : String(error)}`,
       ));
     });
+    finishSignals();
   }
+}
+
+async function recoverLifecycleArtifacts(target: InstanceTarget, deps: BackgroundDeps): Promise<void> {
+  await deps.sweepLifecycleArtifacts?.(target).catch((error: unknown) => {
+    reportLifecycleException(target, deps, "sweep abandoned launcher recovery state", error);
+  });
 }
 
 async function stopBackgroundUnlocked(

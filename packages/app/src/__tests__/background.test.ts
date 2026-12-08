@@ -2939,7 +2939,7 @@ describe("restartBackground", () => {
     } finally { await rm(fixture, { recursive: true, force: true }); }
   });
 
-  it.each(["restart", "start", "force", "stop", "parallel-stop", "retry-retire", "scheduled", "signing-failure", "main-plist-failure", "plist-failure", "readiness-failure"] as const)(
+  it.each(["restart", "start", "force", "stop", "parallel-stop", "retry-retire", "force-lease-refusal", "approval-restore-failure", "scheduled", "signing-failure", "main-plist-failure", "plist-failure", "readiness-failure"] as const)(
     "handles v1 launcher publication during %s without mixing bundle and plist layouts", async (scenario) => {
       const home = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-v1-agent-")));
       try {
@@ -2960,7 +2960,8 @@ describe("restartBackground", () => {
         addLauncherFixtureSignature(old.bundle);
         await mkdir(paths.launchAgentsDir, { recursive: true, mode: 0o700 });
         await writeFile(configPath, '{"agent":{"name":"Changed display name"}}');
-        const previousPath = scenario === "retry-retire"
+        const sharedAlready = scenario === "retry-retire" || scenario === "force-lease-refusal";
+        const previousPath = sharedAlready
           ? (await prepareLaunchdLauncher({ runtimeCliPath: cliPath, identity: { kind: "agent", configPath } },
             { home, platform: "darwin", codesign: fakeLauncherCodesign })).executable
           : old.executable;
@@ -2983,7 +2984,7 @@ describe("restartBackground", () => {
           if (args[0] === "bootstrap" && args[2] === paths.plistPath) {
             cachedLauncher = readLaunchdPlistArguments(await readFile(paths.plistPath, "utf8"))![0]!;
             expect([old.executable, readSharedLauncher(home)?.executable]).toContain(cachedLauncher);
-            if (scenario !== "scheduled" && (scenario !== "retry-retire" || cachedLauncher !== previousPath)) {
+            if (scenario !== "scheduled" && (!sharedAlready || cachedLauncher !== previousPath)) {
               const pins = (await readdir(paths.launchAgentsDir)).filter((name) => name.startsWith(".mono-agent-rollback-"));
               expect(pins).toHaveLength(1);
               expect(await readFile(join(paths.launchAgentsDir, pins[0]!, "definition-0"), "utf8")).toBe(oldPlist);
@@ -3001,7 +3002,7 @@ describe("restartBackground", () => {
         };
         const harness = makeHarness({ runner, currentPid: () => process.pid, acquireLifecycleLock,
           isAlive: (pid) => pid === workerPid ? fake.runner.isLoaded(label) : fake.runner.isAlive(pid),
-          list: listReturning(() => scenario === "readiness-failure" ? [] : [makeSource(target, { pid: workerPid })]),
+          list: listReturning(() => (scenario === "readiness-failure" || scenario === "approval-restore-failure") ? [] : [makeSource(target, { pid: workerPid })]),
         });
         const prepareLauncher = vi.fn<NonNullable<BackgroundDeps["prepareLauncher"]>>(async (input) => await prepareLaunchdLauncher(input, {
           home, platform: "darwin", codesign: async (args) => {
@@ -3018,7 +3019,13 @@ describe("restartBackground", () => {
         const other = makeHarness({ runner: otherRunner.runner, acquireLifecycleLock, list: listReturning(() => [makeSource(otherTarget)]) });
         let otherStopped = false;
         const deps: BackgroundDeps = { ...harness.deps, prepareLauncher,
-          parkApprovedSnapshots: async () => await parkApprovedBackgroundSnapshots({ label, managedRoot }),
+          parkApprovedSnapshots: async (_target, rollback) => {
+            const parked = await parkApprovedBackgroundSnapshots({ label, managedRoot }, rollback);
+            return scenario !== "approval-restore-failure" || parked === undefined ? parked : { ...parked,
+              restore: async () => { throw new Error("fixture approval restore refused"); },
+            };
+          },
+          ...(scenario === "force-lease-refusal" ? { acquireStoppedWorkerLease: async () => undefined } : {}),
           invalidateApprovedSnapshots: async () => await invalidateApprovedBackgroundSnapshots({ label, managedRoot }),
           listTraceSources: (async (options: Parameters<BackgroundDeps["listTraceSources"]>[0]) => {
             if (scenario === "parallel-stop" && cachedLauncher !== previousPath && !otherStopped) {
@@ -3061,19 +3068,20 @@ describe("restartBackground", () => {
         const result = scenario === "scheduled" ? await maintainLaunchdController(target, deps, {
           sourceAvailable: false, controlPoll: POLL, readinessPoll: POLL,
         }) : scenario === "start" ? await startBackground(target, deps, POLL)
-          : scenario === "force" ? await forceRestartBackground(target, deps, whileStopped, POLL)
+          : (scenario === "force" || scenario === "force-lease-refusal") ? await forceRestartBackground(target, deps, whileStopped, POLL)
           : await restartBackground(target, deps, POLL);
-        const failed = scenario.endsWith("-failure");
+        const failed = scenario.endsWith("-failure") || scenario === "force-lease-refusal";
         expect(result, harness.err.join(" ")).toBe(failed ? 1 : 0);
         expect(whileStopped).toHaveBeenCalledTimes(scenario === "force" ? 1 : 0);
         expect(prepareLauncher).toHaveBeenCalledWith(expect.objectContaining(scenario === "scheduled"
-          ? { preserveLayout: "bundled-v1" } : scenario === "retry-retire" ? { preserveLayout: "shared", checkRetiredBundle: true } : { migrateFrom: "bundled-v1" }));
+          ? { preserveLayout: "bundled-v1" } : sharedAlready ? { preserveLayout: "shared", checkRetiredBundle: true } : { migrateFrom: "bundled-v1" }));
         expect(otherStopped).toBe(scenario === "parallel-stop");
         expect((await readdir(paths.launchAgentsDir)).filter((name) => name.startsWith(".mono-agent-rollback-"))).toEqual([]);
-        if (failed) expect(await readFile(approvalFile, "utf8")).toBe("original");
+        if (failed && scenario !== "approval-restore-failure") expect(await readFile(approvalFile, "utf8")).toBe("original");
         else await expect(readFile(approvalFile)).rejects.toThrow(/ENOENT/u);
-        const installed = failed || scenario === "scheduled" ? readPerServiceLauncher(home, label, configPath) : readSharedLauncher(home);
-        expect(installed?.bundle).toBe(failed || scenario === "scheduled" ? old.bundle : sharedLauncherPaths(home).bundle);
+        const previousPerService = failed && !sharedAlready || scenario === "scheduled";
+        const installed = previousPerService ? readPerServiceLauncher(home, label, configPath) : readSharedLauncher(home);
+        expect(installed?.bundle).toBe(previousPerService ? old.bundle : sharedLauncherPaths(home).bundle);
         if (failed || scenario === "scheduled") expect(await readdir(launcherPaths(home, label).directory)).toEqual([old.bundleName]);
         else expect(readPerServiceLauncher(home, label, configPath)).toBeUndefined();
         expect(readLaunchdPlistArguments(await readFile(paths.plistPath, "utf8"))?.[0]).toBe(installed?.executable);
@@ -3084,12 +3092,18 @@ describe("restartBackground", () => {
           expect(await readFile(helperPath, "utf8")).toBe(oldHelper);
         }
         if (scenario === "signing-failure") expect(fake.calls.every(([verb]) => verb !== "bootout")).toBe(true);
-        if (failed && scenario !== "signing-failure") expect(harness.err.join(" ")).toContain("was rolled back");
+        if (failed && scenario !== "signing-failure" && scenario !== "force-lease-refusal") expect(harness.err.join(" ")).toContain("was rolled back");
+        if (scenario === "approval-restore-failure") expect(harness.err.join(" ")).toContain("fixture approval restore refused");
+        if (scenario === "force-lease-refusal") {
+          expect(harness.err.join(" ")).toContain("foreground or orphaned worker");
+          expect(fake.calls).toContainEqual(["bootstrap", "gui/501", paths.plistPath]);
+          expect(fake.calls).toContainEqual(["bootstrap", "gui/501", helperPath]);
+        }
       } finally { await rm(home, { recursive: true, force: true }); }
     });
 
   it("refuses a force purge under a lease owner even if the foreground worker has not published a trace", async () => {
-    const target = makeTarget();
+    const target = makeTarget({ label: deriveLaunchdLabel(makeTarget().configPath) });
     const fake = makeRunner({ loaded: false });
     const harness = makeHarness({ runner: fake.runner, list: listReturning(() => []) });
     const purge = vi.fn(async () => {});

@@ -1,4 +1,5 @@
-import { pinInstallerRollbackReferences } from "../launchd/launcher-rollback-pin.js";
+import { deferLifecycleSignals } from "../launchd/lifecycle-signal-deferral.js";
+import { pinInstallerRollbackReferences, sweepLauncherRollbackPins } from "../launchd/launcher-rollback-pin.js";
 import { inLinuxWebServiceCgroup, inspectConsoleAppearance, managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { prepareLaunchdLauncher, type LauncherMigration, type PreparedLauncher } from "../launchd/launcher-bundle.js";
@@ -206,6 +207,7 @@ export async function startWebBackground(
     stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
     return 1;
   }
+  const finishSignals = deferLifecycleSignals();
   let previous: PreviousWebServiceSnapshot | undefined;
   let previousStopped = false;
   let previousHelperStopped = false;
@@ -269,6 +271,8 @@ export async function startWebBackground(
     return 1;
   };
   try {
+    await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
+      .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const uid = getuid();
     const existing = await readWebWorker(launchctl, uid, deps);
     let helper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
@@ -465,7 +469,7 @@ export async function startWebBackground(
           const trustedHelper = existingHelperInputs === undefined ? undefined : buildWebMaintenancePlistXml({
             label: WEB_MAINTENANCE_LAUNCHD_LABEL, ...existingHelperInputs, expectedWebPlistIdentity: secured.identity,
           });
-          releaseRuntimePin = pinInstallerRollbackReferences(home, paths.launchd.launchAgentsDir, [secured.contents, trustedHelper]);
+          releaseRuntimePin = await pinInstallerRollbackReferences(home, paths.launchd.launchAgentsDir, [secured.contents, trustedHelper]);
         }
       }
     } catch (error) {
@@ -733,6 +737,7 @@ export async function startWebBackground(
     await release().catch((error: unknown) => {
       stderr.write(ui.style.yellow(`⚠ Could not release the web lifecycle lock: ${errorMessage(error)}\n`));
     });
+    finishSignals();
   }
 }
 
@@ -763,7 +768,10 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
     stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
     return 1;
   }
+  const finishSignals = deferLifecycleSignals();
   try {
+    await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
+      .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const helper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
     const helperWasLoaded = helper.loaded;
     if (helper.loaded && !await stopLaunchdOnly(
@@ -827,6 +835,7 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
     return 0;
   } finally {
     await release().catch(() => undefined);
+    finishSignals();
   }
 }
 

@@ -105,7 +105,11 @@ against software already running as that user.
 Explicit agent start, restart, or install and `mono-agent web restart` move old
 jobs to the shared app. The controller verifies the shared identity before
 stopping the old writer and restores the previous definition if the replacement
-fails. It removes an old per-service bundle only after successful replacement
+fails. An interrupt waits until the active lifecycle change and its cleanup
+settle. If a controller is killed outright, the next lifecycle operation
+checks the owner of abandoned rollback state before reclaiming it; unknown
+ownership or a changed definition does not authorize restoring old approvals.
+The controller removes an old per-service bundle only after successful replacement
 and when no loaded account job can be found referencing it. Recovery,
 supervised self-restart, and launchd KeepAlive preserve the published launch
 form. If an old bundle was retained, try another explicit restart. To remove

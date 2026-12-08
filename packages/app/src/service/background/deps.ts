@@ -6,10 +6,11 @@ import process from "node:process";
 
 import { listRecordedRuns, listTraceSources } from "@mono-agent/observability";
 
-import { resolveApprovedBackgroundSnapshot, invalidateApprovedBackgroundSnapshots, parkApprovedBackgroundSnapshots } from "./approved-background-snapshot.js";
+import { resolveApprovedBackgroundSnapshot, invalidateApprovedBackgroundSnapshots, parkApprovedBackgroundSnapshots, startupApprovalDefinitionHash, sweepOrphanedStartupApprovals } from "./approved-background-snapshot.js";
 import { clearMaintenanceDeferral, allowUnattendedMaintenanceStop } from "../launchd/launchd-maintenance-activity.js";
+import { sweepLauncherRollbackPins } from "../launchd/launcher-rollback-pin.js";
 import { prepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
-import { makeLaunchctlRunner } from "../launchd/launchd.js";
+import { makeLaunchctlRunner, readLaunchdArguments, readLaunchdField, readLaunchdPlistArguments, serviceTarget } from "../launchd/launchd.js";
 import {
   beginLaunchdLogMaintenanceIntent,
   clearLaunchdLogMaintenanceIntent,
@@ -31,7 +32,7 @@ import { acquireManagedRuntimePublicationBarrier } from "../managed-runtime/mana
 import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
 import { isErrno } from "./background-lifecycle-utils.js";
-import { inspectOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
+import { inspectOwnerPrivateLaunchdPlist, readOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
 import type { BackgroundDeps } from "./types.js";
 
 export function defaultBackgroundDeps(): BackgroundDeps {
@@ -93,7 +94,26 @@ export function defaultBackgroundDeps(): BackgroundDeps {
     }),
     acquireLifecycleLock: acquireFilesystemLifecycleLock,
     resolveApprovedSnapshot: resolveApprovedBackgroundSnapshot,
-    parkApprovedSnapshots: (target) => parkApprovedBackgroundSnapshots({ label: target.label, managedRoot: dirname(target.paths.logDir) }),
+    ...(process.platform !== "darwin" ? {} : {
+      sweepLifecycleArtifacts: async (target: import("../launchd/launchd-lifecycle-lock.js").BackgroundLifecycleTarget) => {
+        const managedRoot = dirname(target.paths.logDir);
+        await sweepLauncherRollbackPins(dirname(managedRoot), target.paths.launchAgentsDir);
+        await sweepOrphanedStartupApprovals({ label: target.label, managedRoot }, async () => {
+          const cached = await deps.runner(["print", serviceTarget(target.label, deps.getuid())]);
+          if (cached.code === 0) {
+            const argv = readLaunchdArguments(cached.stdout);
+            return argv !== undefined && readLaunchdField(cached.stdout, "program") === argv[0]
+              ? startupApprovalDefinitionHash(argv) : undefined;
+          }
+          if (cached.code !== 113 && (cached.code !== 1 || !/^(?:not loaded|could not find service[^\n]*)?$/iu.test(cached.stderr.trim()))) return undefined;
+          try {
+            const argv = readLaunchdPlistArguments((await readOwnerPrivateLaunchdPlist(target.paths.plistPath)).contents);
+            return argv === undefined ? undefined : startupApprovalDefinitionHash(argv);
+          } catch (error) { return isErrno(error, "ENOENT") ? null : undefined; }
+        });
+      },
+    }),
+    parkApprovedSnapshots: (target, rollback) => parkApprovedBackgroundSnapshots({ label: target.label, managedRoot: dirname(target.paths.logDir) }, rollback),
     invalidateApprovedSnapshots: (target) => invalidateApprovedBackgroundSnapshots({ label: target.label, managedRoot: dirname(target.paths.logDir) }),
     acquireRuntimePublicationBarrier: (target) => acquireManagedRuntimePublicationBarrier({
       label: target.label,
