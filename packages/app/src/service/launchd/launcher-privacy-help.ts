@@ -2,6 +2,7 @@ import { accountHomeDirectory } from "../../host/account-home.js";
 import { MANAGED_BACKGROUND_WORKER_ENV } from "../background/background-environment.js";
 import { shellQuote } from "../web/presentation.js";
 import { MANAGED_WEB_WORKER_ENV } from "../web/web-service-definition.js";
+import { probeLaunchdLauncher } from "./launcher-process.js";
 import { launchdWorkerInfo } from "./launchd-worker.js";
 import { deriveLaunchdLabel, makeLaunchctlRunner, type LaunchctlRunner } from "./launchd.js";
 import { sharedLauncherPaths, SHARED_LAUNCHER_NAME, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
@@ -16,7 +17,7 @@ export function shouldInspectLauncherPrivacy(platform = process.platform, env = 
 }
 
 /** Share an in-flight attempt, retry on a subsequent turn, and keep a
- * successfully attested prompt fact stable across native and normal turns. */
+ * successful fact or definitive null stable across native and normal turns. */
 export function launcherPrivacyDiscovery<T>(inspect: () => Promise<T | undefined>): () => Promise<T | undefined> {
   let value: T | undefined;
   let pending: Promise<T | undefined> | undefined;
@@ -25,6 +26,19 @@ export function launcherPrivacyDiscovery<T>(inspect: () => Promise<T | undefined
     return await (pending ??= inspect().then((result) => { value = result; return result; }, () => undefined)
       .finally(() => { pending = undefined; }));
   };
+}
+
+const processDiscoveries = new Map<string, () => Promise<ManagedPrivacyHelp | null | undefined>>();
+
+export function launcherPrivacyDiscoveryForProcess(configPath: string): () => Promise<ManagedPrivacyHelp | null | undefined> {
+  // A managed console can build many model runtimes for different configs;
+  // the responsible launchd job is always the same console process.
+  const key = process.env[MANAGED_WEB_WORKER_ENV] === "1" ? WEB_LAUNCHD_LABEL : configPath;
+  const existing = processDiscoveries.get(key);
+  if (existing !== undefined) return existing;
+  const discover = launcherPrivacyDiscovery(() => resolveLauncherPrivacyHelp(configPath));
+  processDiscoveries.set(key, discover);
+  return discover;
 }
 
 /** Environment markers only avoid probing ordinary foreground workers. The
@@ -38,9 +52,9 @@ export async function resolveLauncherPrivacyHelp(configPath: string, deps: {
   readonly runner?: LaunchctlRunner;
   readonly timeoutMs?: number;
   readonly probe?: NonNullable<Parameters<typeof launchdWorkerInfo>[3]>["probe"];
-} = {}): Promise<ManagedPrivacyHelp | undefined> {
+} = {}): Promise<ManagedPrivacyHelp | null | undefined> {
   const env = deps.env ?? process.env;
-  if (!shouldInspectLauncherPrivacy(deps.platform ?? process.platform, env)) return undefined;
+  if (!shouldInspectLauncherPrivacy(deps.platform ?? process.platform, env)) return null;
   const uid = deps.uid ?? process.getuid?.();
   if (uid === undefined) return undefined;
   try {
@@ -48,15 +62,20 @@ export async function resolveLauncherPrivacyHelp(configPath: string, deps: {
     const console = env[MANAGED_WEB_WORKER_ENV] === "1";
     const label = console ? WEB_LAUNCHD_LABEL : deriveLaunchdLabel(configPath);
     const timeoutMs = deps.timeoutMs ?? 1600;
-    const request = launchdWorkerInfo(deps.runner ?? makeLaunchctlRunner(500), label, uid,
-      { home, ...(deps.probe === undefined ? {} : { probe: deps.probe }) });
+    const paths = sharedLauncherPaths(home);
+    const request = launchdWorkerInfo(deps.runner ?? makeLaunchctlRunner(500), label, uid, {
+      home,
+      probe: async (input) => input.launcherPath === paths.executable ? await (deps.probe ?? probeLaunchdLauncher)(input) : undefined,
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const service = await Promise.race([request, new Promise<undefined>((done) => {
       timer = setTimeout(() => done(undefined), timeoutMs);
     })]).finally(() => clearTimeout(timer));
-    if (service?.form !== "shared" || service.workerPid !== (deps.pid ?? process.pid)) return undefined;
-    if (!console && service.definition?.configPath !== configPath) return undefined;
-    return privacyHelp(sharedLauncherPaths(home).bundle, console ? "mono-agent web restart" : `mono-agent restart --config ${shellQuote(configPath)}`);
+    if (service?.loaded !== true) return undefined;
+    if (service.form !== "shared" || (!console && service.definition !== undefined && service.definition.configPath !== configPath)) return null;
+    if (service.workerPid === undefined || (!console && service.definition === undefined)) return undefined;
+    if (service.workerPid !== (deps.pid ?? process.pid)) return null;
+    return privacyHelp(paths.bundle, console ? "mono-agent web restart" : `mono-agent restart --config ${shellQuote(configPath)}`);
   } catch { return undefined; }
 }
 
@@ -67,9 +86,14 @@ function privacyHelp(bundle: string, restart: string): ManagedPrivacyHelp {
   return {
     explain: `macOS privacy identity: ${name} (${bundle}). ${fda} For other permissions, check the matching Privacy & Security pane for ${name}. If there is no entry, macOS has not shown the prompt; report it as a bug if access keeps failing.`,
     forFailure: (failure) => {
-      if (NON_TCC_OPERATION.test(failure)) return undefined;
-      if (FDA_PATH.test(failure)) return fda;
-      const pane = permissionPane(failure);
+      const denials = failure.split(/\r?\n/u).filter((line) => /operation not permitted|\bEPERM\b/iu.test(line));
+      // A protected filesystem denial is relevant even if another command on
+      // the same stderr stream reported an unrelated errno. Metadata changes can
+      // themselves be blocked by privacy enforcement on these paths.
+      if (denials.some((line) => FDA_PATH.test(line) && (!NON_TCC_OPERATION.test(line) || FILE_METADATA_OPERATION.test(line)))) return fda;
+      const candidates = denials.filter((line) => !NON_TCC_OPERATION.test(line));
+      if (candidates.length === 0) return undefined;
+      const pane = candidates.map(permissionPane).find((value) => value !== undefined);
       if (pane === undefined) return `This may be a macOS privacy restriction. Check the relevant System Settings → Privacy & Security pane for ${name} (${bundle}). Do not grant broader access without identifying what was denied.`;
       return `Check System Settings → Privacy & Security → ${pane} for ${name} (${bundle}). A missing entry means the prompt did not appear; report it as a bug if access keeps failing. ${shared}`;
     },
@@ -77,6 +101,7 @@ function privacyHelp(bundle: string, restart: string): ManagedPrivacyHelp {
 }
 
 const NON_TCC_OPERATION = /(?:^|\n)\s*(?:(?:\S+\/)?(?:kill|killall|pkill|chmod|chflags|chown|setuid|setgid)(?=:|\s|$))|\b(?:kill(?:pg)?|chmod|chflags|chown|setuid|setgid|bind|listen)\s+EPERM\b|\bEPERM\b[^\n]*[,;:]\s*(?:kill|chmod|chflags|chown|setuid|setgid|bind|listen)\b|\b(?:EPERM\s+(?:kill|chmod|chflags|chown|setuid|setgid|bind|listen)|immutable(?: file| flag)|blocked by sandbox|sandbox (?:policy|denial|denied))\b|\b(?:bind(?:ing)?|listen(?:ing)?)\??(?::| on\b)[^\n]*(?:EPERM|operation not permitted)/iu;
+const FILE_METADATA_OPERATION = /(?:^\s*(?:\S+\/)?(?:chmod|chown|chflags)(?=:|\s))|(?:\bEPERM\b[^\n]*[,;:]\s*(?:chmod|chown|chflags)\b)|\b(?:chmod|chown|chflags)\s+EPERM\b/iu;
 const FDA_PATH = /(?:^|[/:\s"'\x60])Library\/(?:Mail|Messages|Safari|Containers|Group Containers|Accounts|Calendars|IdentityServices|Metadata\/CoreSpotlight)(?=$|[/\s:"'\x60])|(?:^|[/\s"'\x60])Backups\.backupdb(?:[/\s:"'\x60]|$)|\bTime Machine backup\b/iu;
 
 function permissionPane(text: string): string | undefined {

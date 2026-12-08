@@ -145,10 +145,11 @@ export async function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy
     try { await preparedStdio?.cleanup?.(); } catch { /* best-effort */ }
     if (captureStderr && transport instanceof StdioClientTransport) transport.stderr?.removeListener("data", captureStderr);
     if (privateCapabilityUrl) throw new Error("Private request-scoped MCP server connection failed.");
-    const failure = `${startupStderr}\n${error instanceof Error ? error.message : ""} ${(error as NodeJS.ErrnoException | undefined)?.code ?? ""}`;
+    const transportFailure = `${error instanceof Error ? error.message : ""} ${(error as NodeJS.ErrnoException | undefined)?.code ?? ""}`;
+    const failure = `${startupStderr}\n${transportFailure}`;
     const diagnostic = sandboxFailureDiagnostic(preparedStdio?.sandboxed, failure);
-    const errno = preparedStdio !== undefined && toolContext.localPermissionHelp !== undefined && isPermissionErrno(failure) ? "EPERM" : undefined;
-    const hint = errno === undefined ? "" : permissionFailureHint(toolContext, failure, preparedStdio?.sandboxed);
+    const hint = preparedStdio === undefined ? "" : permissionFailureHint(toolContext, failure, preparedStdio.sandboxed);
+    const errno = preparedStdio !== undefined && (hint !== "" || isPermissionErrno(transportFailure)) ? "EPERM" : undefined;
     if (diagnostic || errno !== undefined) {
       // The runtime warning must not carry raw stderr or transport details.
       const message = `${diagnostic?.prefix ?? ""}Stdio MCP startup failed${errno === undefined ? "" : ` (${errno})`}.${hint}`;

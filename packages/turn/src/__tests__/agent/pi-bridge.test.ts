@@ -660,6 +660,18 @@ describe("pi MCP tool helpers", () => {
     } finally { operatorWrite.mockRestore(); }
   });
 
+  it("keeps independent startup failures when incidental stderr does not warrant a privacy hint", async () => {
+    const root = tempWorkspace();
+    const operatorWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const broken = { command: process.execPath, args: ["-e", "process.stderr.write('listen EPERM: fixture');process.exit(13)"] };
+      const ordinary = await initPiMcpTools({ broken }, new Set(), { cwd: root, ctx });
+      const hinted = await initPiMcpTools({ broken }, new Set(), { cwd: root, ctx: { ...ctx, localPermissionHelp: () => undefined } });
+      expect(hinted.warnings).toEqual(ordinary.warnings);
+      expect(JSON.stringify(hinted.warnings)).not.toContain("EPERM");
+    } finally { operatorWrite.mockRestore(); }
+  });
+
   it.each(["local late errno", "local late sandbox evidence", "remote error"])("classifies %s before capping MCP previews", async (scenario) => {
     const root = tempWorkspace();
     const localPermissionHelp = vi.fn(() => "Check the shared privacy app.");

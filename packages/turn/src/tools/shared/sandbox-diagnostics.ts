@@ -25,7 +25,8 @@ export function permissionFailureHint(ctx: import("./tool-context.js").ToolConte
   if (!isPermissionErrno(text)
     || sandboxFailureDiagnostic(sandboxed, text)?.code === "sandbox_denied") return "";
   try {
-    const hint = ctx.localPermissionHelp(path === undefined ? text : `${text} ${path}`);
+    const hint = ctx.localPermissionHelp(path === undefined ? text : text.split(/\r?\n/u)
+      .map((line) => isPermissionErrno(line) ? `${line} ${path}` : line).join("\n"));
     return hint === undefined ? "" : `\n\n${sandboxed ? "If this was not a sandbox denial: " : ""}${hint.slice(0, 2048)}`;
   } catch { return ""; }
 }

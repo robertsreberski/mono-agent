@@ -40,10 +40,15 @@ it.each(["agent", "console"] as const)("derives %s privacy help from the verifie
       "~/Library/Safari/Contacts", "/mock/Library/Messages/Photos"]) {
       expect(help?.forFailure(`ls: ${path}: Operation not permitted`)).toContain("Full Disk Access");
     }
-    for (const denial of ["kill: (123) - Operation not permitted", "chmod: Library/Mail: Operation not permitted",
-      "chflags: immutable file: EPERM", "EPERM: operation not permitted, chmod 'Library/Mail'", "listen EPERM: operation not permitted 127.0.0.1:42", "setuid: EPERM", "blocked by sandbox: EPERM"]) {
+    for (const denial of ["kill: (123) - Operation not permitted", "chmod: /mock/ordinary: Operation not permitted",
+      "chflags: immutable file: EPERM", "EPERM: operation not permitted, chmod '/mock/ordinary'", "listen EPERM: operation not permitted 127.0.0.1:42", "setuid: EPERM", "blocked by sandbox: EPERM"]) {
       expect(help?.forFailure(denial)).toBeUndefined();
     }
+    for (const operation of ["chmod", "chown", "chflags"]) {
+      expect(help?.forFailure(`${operation}: Library/Mail: EPERM`)).toContain("Full Disk Access");
+    }
+    expect(help?.forFailure("chmod: /mock/ordinary: EPERM\nls: ~/Library/Mail: Operation not permitted")).toContain("Full Disk Access");
+    expect(help?.forFailure("kill: (123) - EPERM\nEPERM: Contacts API request")).toContain("Privacy & Security → Contacts");
     const ambiguous = help?.forFailure("EPERM reading Photos.sqlite");
     expect(ambiguous).toContain("may be a macOS privacy restriction");
     expect(ambiguous).not.toMatch(/Full Disk Access|→ Photos/u);
@@ -51,14 +56,14 @@ it.each(["agent", "console"] as const)("derives %s privacy help from the verifie
     expect(help?.forFailure("EPERM: Reminders request private detail")).not.toContain("private detail");
     expect(help?.forFailure("EPERM: /mock/agent/Documents/report.md")).toContain("Files & Folders");
     expect(help?.forFailure("EPERM from EventKit")).toContain("missing entry");
-    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, pid: 999 })).toBeUndefined();
+    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, pid: 999 })).toBeNull();
     for (const program of [old.executable, undefined, "/mock/launcher"]) {
-      expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, runner: async () => print(program) })).toBeUndefined();
+      expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, runner: async () => print(program) })).toBeNull();
     }
     expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, timeoutMs: 5, runner: async () => await new Promise(() => {}) })).toBeUndefined();
     runner.mockClear();
-    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, env: {} })).toBeUndefined();
-    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, platform: "linux" })).toBeUndefined();
+    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, env: {} })).toBeNull();
+    expect(await resolveLauncherPrivacyHelp(configPath, { ...deps, platform: "linux" })).toBeNull();
     expect(runner).not.toHaveBeenCalled();
   } finally { await rm(home, { recursive: true, force: true }); }
 });
@@ -72,4 +77,12 @@ it("retries failed discovery but keeps one stable prompt fact after success", as
   expect(await Promise.all([discover(), discover()])).toEqual(["verified prompt fact", "verified prompt fact"]);
   expect(await discover()).toBe("verified prompt fact");
   expect(inspect).toHaveBeenCalledTimes(3);
+});
+
+it("caches definitive negative discovery instead of probing again on every turn", async () => {
+  const inspect = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue(null);
+  const discover = launcherPrivacyDiscovery(inspect);
+  expect(await discover()).toBeNull();
+  expect(await discover()).toBeNull();
+  expect(inspect).toHaveBeenCalledOnce();
 });
