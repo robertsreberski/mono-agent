@@ -4,19 +4,35 @@ import { registerHooks } from "node:module";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { resolve, sep } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ownerTimers } from "./managed-crash-owner-timers.mjs";
 
 // Keep transitive public/private self imports on the same built graph too.
 const turnSourceRoot = new URL("../../../../turn/src/", import.meta.url).href;
 const turnDistRoot = new URL("../../../../turn/dist/", import.meta.url).href;
-registerHooks({ resolve(specifier, context, nextResolve) {
-  const resolved = nextResolve(specifier, context);
-  return resolved.url.startsWith(turnSourceRoot)
-    ? { ...resolved, url: turnDistRoot + resolved.url.slice(turnSourceRoot.length) } : resolved;
-} });
+const agentToolUrl = new URL("tools/delegation/agent-tool.js", turnDistRoot).href;
+const ownerTimerModule = new URL("./managed-crash-owner-timers.mjs", import.meta.url).href;
+const mode = process.argv[2] ?? "running";
+const simulatedOwnerDeadline = mode === "owner" && (process.argv[4] === "terminal" || process.argv[4]?.startsWith("certificate-"));
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    return resolved.url.startsWith(turnSourceRoot)
+      ? { ...resolved, url: turnDistRoot + resolved.url.slice(turnSourceRoot.length) } : resolved;
+  },
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (!simulatedOwnerDeadline || url !== agentToolUrl) return loaded;
+    assert.equal(loaded.format, "module");
+    const source = typeof loaded.source === "string" ? loaded.source : Buffer.from(loaded.source).toString("utf8");
+    // Only the Agent module's owner deadline/grace use the test clock. Its
+    // imports (including Exec, process jobs and their cleanup) keep real time.
+    return { ...loaded, source: `import { ownerTimers as proofOwnerTimers } from ${JSON.stringify(ownerTimerModule)};\nconst { setTimeout, clearTimeout } = proofOwnerTimers;\n${source}` };
+  },
+});
 const { JournalReader } = await import("../../../../turn/dist/engine/journal-reader.js");
 const { salvageDurableNativeSession } = await import("../../../../turn/dist/engine/sessions.js");
 const { loadMonoAgentConfig } = await import("@mono-agent/config");
@@ -29,25 +45,26 @@ const { createSubagentInstanceRegistry, subagentConversationRoot } = await impor
 const { buildSubagentsOptions } = await import("../../../dist/composition/configured-subagents.js");
 const { openProcessJobStore } = await import("../../../dist/process-jobs/process-jobs-store.js");
 const { readProcessIncarnation, processIncarnationsEqual } = await import("@mono-agent/conversation/process-incarnation");
-const { createAgentTool } = await import("../../../../turn/dist/tools/delegation/agent-tool.js");
+const { createAgentTool } = await import(agentToolUrl);
 const { createRuntime } = await import("../../../../turn/dist/runtime/create-runtime.js");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
-const { keepVerificationScratch, pruneVerificationScratch, removeVerificationScratch } = await import("./verification-scratch.mjs");
 
 const ROOT = fileURLToPath(new URL("../../../../../", import.meta.url)).replace(/\/$/, "");
 assert.equal(process.cwd(), ROOT);
-const verification = resolve(ROOT, ".mono-agent/verification");
-const mode = process.argv[2] ?? "running";
+const assignedScratch = process.env.MONO_AGENT_MANAGED_CRASH_SCRATCH;
+assert(assignedScratch && isAbsolute(assignedScratch), "Managed crash driver needs a private scratch parent from its test.");
+const verification = await realpath(assignedScratch);
 const origin = { conversationId: "web:crash", baseConversationId: "web:crash", bucket: null,
   replyToConversationId: "web:crash", normalizedReplyTarget: "web:crash", runId: "crash", historyBoundary: "crash", channel: "web" };
 const spec = { id: "proof", name: "verifier", systemPrompt: "Verification", definition: { name: "verifier", description: "Verification", systemPrompt: "Verification" } };
-async function until(operation, timeout = 20_000) {
+const realSetTimeout = globalThis.setTimeout;
+async function until(description, operation, timeout = 20_000) {
   const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) { const value = await operation(); if (value) return value; await new Promise((done) => setTimeout(done, 25)); }
-  throw new Error("Bounded physical proof condition timed out.");
+  while (Date.now() < deadline) { const value = await operation(); if (value) return value; await new Promise((done) => realSetTimeout(done, 25)); }
+  throw new Error(`Bounded physical proof condition timed out: ${description}.`);
 }
 async function open(root, options = {}) {
-  assert(root.startsWith(verification + sep));
+  assert.equal(dirname(root), verification);
   await mkdir(resolve(root, "lease-home"), { recursive: true, mode: 0o700 });
   const ownership = await acquireAgentRootOwnership(root, { homeDir: resolve(root, "lease-home") });
   const stateDir = resolve(root, "jobs");
@@ -113,6 +130,8 @@ async function sessionFile(instances) {
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 async function owner(root, scenario) {
   setInterval(() => {}, 1000); // Scoped to this deliberately SIGKILLed fixture owner.
+  const phaseProgress = (phase) => process.send({ phase });
+  phaseProgress("opening managed store and registry");
   const certificateScenario = scenario.startsWith("certificate-");
   const midOperation = scenario === "mid-operation" || scenario === "reader-failure";
   const f = await open(root, certificateScenario ? { certificateBoundary: scenario } : { allowInspection: midOperation });
@@ -129,6 +148,7 @@ async function owner(root, scenario) {
   }
   const shortCommand = scenario === "terminal" || certificateScenario;
   const timeoutMs = shortCommand ? 6000 : 300_000;
+  let providerResultHeld = false;
   // The child uses the same JSON-only loader as production hosts.
   const configPath = resolve(root, "mono-agent.config.json");
   await writeFile(configPath, JSON.stringify({
@@ -153,18 +173,45 @@ async function owner(root, scenario) {
   if (shortCommand) {
     // Hold the actual provider settlement, never its already-settled reporting race.
     const run = subagents.run;
-    subagents.run = async (request) => { const result = await run(request); await providerGate; return result; };
+    subagents.run = async (request) => {
+      const result = await run(request);
+      providerResultHeld = true;
+      await providerGate;
+      return result;
+    };
   }
   const marker = resolve(root, "executions.txt");
-  const script = `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'start\\n'); ${shortCommand ? "process.stdout.write('done')" : "setInterval(() => {}, 1000)"}`;
-  const command = (body) => fauxToolCall("Exec", { executable: process.execPath, args: ["-e", body], workdir: root, timeout_ms: shortCommand ? 4000 : 290_000 });
+  const commandTimeoutMs = shortCommand ? 4_000 : 290_000;
+  const command = (line, output) => fauxToolCall("Exec", {
+    executable: process.execPath, workdir: root, timeout_ms: commandTimeoutMs,
+    args: ["-e", [
+      `require('node:fs').appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(line + "\n")});`,
+      // Recovery must stop the command after the intended owner kill. Keep an
+      // independent ceiling only for an unexpectedly lost proof driver.
+      output === undefined ? `setTimeout(() => {}, ${commandTimeoutMs});`
+        : `process.stdout.write(${JSON.stringify(output)});`,
+    ].join("\n")],
+  });
   faux.setResponses(midOperation
-    ? [fauxAssistantMessage([command(`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'first\\n'); process.stdout.write('placed')`)]),
-      fauxAssistantMessage([command(`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'second\\n'); setInterval(() => {}, 1000)`)]),
+    ? [fauxAssistantMessage([command("first", "placed")]),
+      fauxAssistantMessage([command("second")]),
       fauxAssistantMessage([fauxText("Verification returned.")])]
-    : [fauxAssistantMessage([command(script)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
+    : [fauxAssistantMessage([command("start", shortCommand ? "done" : undefined)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
+  phaseProgress("admitting managed child");
   const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
-  const record = await until(async () => {
+  if (shortCommand) {
+    phaseProgress("waiting for native result and physical command exit");
+    // The test needs a timeout disposition, not six seconds of real sleep or
+    // a race between process startup and the timeout. The native run (and its
+    // real Exec) must finish while settlement is held. Only then drive the
+    // production timeout and its grace; the wake, certificate and reopen still
+    // use real storage and OS ownership.
+    await until("native result held", () => providerResultHeld);
+    ownerTimers.fire(timeoutMs);
+    ownerTimers.fire(5_000); // Agent's post-abort grace for a still-pending runner.
+  }
+  phaseProgress("waiting for durable crash boundary");
+  const record = await until("owner durable crash boundary", async () => {
     const record = await f.store.get(receipt.details.jobId);
     const started = await readFile(marker, "utf8").catch(() => "");
     if (!record?.subagentOwnership?.command) return;
@@ -185,7 +232,11 @@ async function owner(root, scenario) {
     if (scenario === "terminal" ? record.state === "timed_out" && record.wake.state === "delivered" : record.subagentOwnership.command.state === "running") return record;
   });
   assert.equal(record.subagentOwnership.owner.settlement, certificateScenario ? "settled" : "running");
-  if (shortCommand) assert.equal(record.subagentOwnership.command.state, "released");
+  if (shortCommand) {
+    assert.equal(record.subagentOwnership.command.state, "released");
+    // The gate leader can exit zero even when its command watchdog fired.
+    assert.equal(record.subagentCommandReceipts.commands[0].timedOut, false);
+  }
   if (certificateScenario) {
     const records = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
     assert.deepEqual(records[0].recovery && {
@@ -221,7 +272,7 @@ async function recover(root, expectedWakes, attempt) {
     } } : { readerFailure: proof.scenario === "reader-failure", allowInspection: ["mid-operation", "reader-failure"].includes(proof.scenario) });
     if (proof.certificateScenario) {
       if (attempt === 0) {
-        const record = await until(async () => { const value = await f.store.get(proof.jobId); return value?.subagentOwnership.publication.receiptPending === false && value; });
+        const record = await until("copied certificate receipt", async () => { const value = await f.store.get(proof.jobId); return value?.subagentOwnership.publication.receiptPending === false && value; });
         assert.equal(record.subagentOwnership.owner.settlement, "settled");
         assert.equal(record.state, "timed_out"); assert.equal(record.subagentOwnership.command.state, "released");
         assert.equal(record.subagentCommandReceipts.commands[0].completion, "observed");
@@ -250,7 +301,7 @@ async function recover(root, expectedWakes, attempt) {
       console.log(JSON.stringify({ kind: "managed-certificate-reopen", attempt, retainedBeforeBind: attempt === 0, wakes: 0, result: "passed" }));
       return;
     }
-    const record = await until(async () => { const record = await f.store.get(proof.jobId); return record?.subagentOwnership?.publication.state === "confirmed" && record.subagentOwnership.publication.receiptPending === false && record.wake.state === "delivered" && record; });
+    const record = await until("confirmed recovery and wake", async () => { const record = await f.store.get(proof.jobId); return record?.subagentOwnership?.publication.state === "confirmed" && record.subagentOwnership.publication.receiptPending === false && record.wake.state === "delivered" && record; });
     assert.equal(record.subagentOwnership.owner.settlement, "dead");
     assert.equal(record.subagentOwnership.command.state, "released");
     assert.equal(record.subagentCommandReceipts.commands.length, ["mid-operation", "reader-failure"].includes(proof.scenario) ? 2 : 1);
@@ -303,20 +354,39 @@ function child(args) {
   const exited = once(process, "exit").then(([code, signal]) => ({ code, signal, output })).finally(() => clearTimeout(deadline));
   return { process, exited, output: () => output };
 }
-if (mode === "owner") await owner(resolve(process.argv[3]), process.argv[4]);
-else if (mode === "recover") await recover(resolve(process.argv[3]), Number(process.argv[4]), Number(process.argv[5]));
-else {
+function waitForOwnerReady(host) {
+  let phase = "starting owner process";
+  let timer;
+  let message;
+  return new Promise((resolve, reject) => {
+    message = (value) => {
+      if (typeof value?.phase === "string") phase = value.phase;
+      if (value?.ready === true) resolve();
+    };
+    host.process.on("message", message);
+    timer = setTimeout(() => reject(new Error(`Managed owner did not reach readiness: ${phase}. ${host.output()}`)), 25_000);
+    void host.exited.then(({ code, signal, output }) => reject(new Error(`Managed owner exited (${code ?? signal}) while ${phase}. ${output}`)), reject);
+  }).finally(() => { clearTimeout(timer); host.process.off("message", message); });
+}
+if (mode === "owner" || mode === "recover") {
+  const root = resolve(process.argv[3]);
+  assert.equal(dirname(root), verification);
+  assert(process.connected, "Managed proof worker requires its driver IPC channel.");
+  const driverLost = () => process.exit(1);
+  process.once("disconnect", driverLost);
+  try {
+    if (mode === "owner") await owner(root, process.argv[4]);
+    else await recover(root, Number(process.argv[4]), Number(process.argv[5]));
+  } finally { process.off("disconnect", driverLost); }
+} else {
   assert(["running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
-  const keepScratch = keepVerificationScratch();
-  await mkdir(verification, { recursive: true });
-  await pruneVerificationScratch(verification, "managed-crash-", "managed-crash", { keep: keepScratch });
+  // Scratch belongs to the caller. A peer driver never scans or removes it.
   const root = await mkdtemp(resolve(verification, "managed-crash-"));
   const host = child(["owner", root, mode]);
   let helper;
   let proof;
   try {
-    let ready = false; host.process.on("message", (message) => { ready ||= message?.ready === true; });
-    await until(() => { assert.equal(host.process.exitCode, null, host.output()); return ready; }, 25_000);
+    await waitForOwnerReady(host);
     proof = JSON.parse(await readFile(resolve(root, "proof.json"), "utf8"));
     host.process.kill("SIGKILL");
     assert.equal((await host.exited).signal, "SIGKILL");
@@ -344,9 +414,7 @@ else {
     if (actual && processIncarnationsEqual(actual, proof.command.incarnation)) {
       try { process.kill(-proof.command.pgid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
     }
-    // Only this driver creates the root, so only it removes it — after every
-    // child it owns is dead. Cleanup failures are reported, never thrown, so
-    // they cannot mask the proof verdict; the next run prunes this prefix.
-    await removeVerificationScratch(root, { keep: keepScratch, label: "managed-crash" });
+    // On an incomplete proof, the caller retains this private scratch: there
+    // is no proof that a command released just before failure has exited.
   }
 }

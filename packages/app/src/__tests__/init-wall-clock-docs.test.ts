@@ -28,17 +28,23 @@ const ROOT_README = readFileSync(
   "utf8",
 );
 
+const SETUP_GUIDE = readFileSync(
+  fileURLToPath(new URL("../../../../docs/getting-started/quickstart.md", import.meta.url)),
+  "utf8",
+);
+
 const HELP_DISCLOSURE_FIRST_LINE =
   "Fast scaffold-only path: flags or non-TTY input; without explicit --auth,";
 const PACKAGE_DISCLOSURE_PREFIX = "Setup has two deliberate wall-clock paths:";
 const ROOT_QUICKSTART_HEADING = "## Quickstart: An Agent Folder From One Config File";
-const ROOT_SETUP_DETAILS_HEADING = "## Setup details";
+const SETUP_DETAILS_HEADING = "## Setup details: guided init, flags, and files";
+const SETUP_DETAILS_LINK = "./docs/getting-started/quickstart.md#setup-details-guided-init-flags-and-files";
 /**
  * The root README deliberately uses plain language instead of the legacy
  * wall-clock taxonomy. This guard protects the semantic signal — authenticating,
  * real billable model requests, the scaffold-only automated path — and its
  * location as the second pre-step paragraph of the Quickstart. The exact
- * deadlines stay in the linked `## Setup details` section.
+ * deadlines stay in the linked canonical setup guide.
  */
 const ROOT_DISCLOSURE_MARKERS: readonly RegExp[] = [
   /guided setup/i,
@@ -108,9 +114,12 @@ function rootQuickstartOpeningParagraphs(source: string): string[] {
   return paragraphs(source.slice(bodyStart, firstSubheading));
 }
 
-function rootSetupDetailsSection(source: string): string {
-  const start = source.indexOf(ROOT_SETUP_DETAILS_HEADING);
-  return start === -1 ? "" : source.slice(start);
+function setupDetailsSection(source: string): string {
+  const start = source.indexOf(SETUP_DETAILS_HEADING);
+  if (start === -1) return "";
+  const body = source.slice(start + SETUP_DETAILS_HEADING.length);
+  const next = body.indexOf("\n## ");
+  return next === -1 ? body : body.slice(0, next);
 }
 
 /**
@@ -188,10 +197,11 @@ describe("init wall-clock disclosure", () => {
     // The root README keeps the semantic disclosure in the Quickstart and the
     // exact deadlines in the linked setup-details section.
     expect(missingRootDisclosureMarkers(ROOT_README)).toEqual([]);
-    expect(rootSetupDetailsSection(ROOT_README)).toContain(readinessProbeTimeoutDescription());
+    expect(rootQuickstartOpeningParagraphs(ROOT_README)[1]).toContain(`](${SETUP_DETAILS_LINK})`);
+    expect(setupDetailsSection(SETUP_GUIDE)).toContain(readinessProbeTimeoutDescription());
 
     expect(occurrences(PACKAGE_README, readinessProbeTimeoutDescription())).toBe(2);
-    expect(occurrences(ROOT_README, readinessProbeTimeoutDescription())).toBe(1);
+    expect(occurrences(SETUP_GUIDE, readinessProbeTimeoutDescription())).toBe(1);
   });
 
   it("fails the reviewer mutation that buries each disclosure behind 20 entries", () => {
@@ -212,9 +222,11 @@ describe("init wall-clock disclosure", () => {
       PACKAGE_DISCLOSURE_PREFIX,
       `${paragraphFiller}\n\n${PACKAGE_DISCLOSURE_PREFIX}`,
     );
+    const rootDisclosure = rootQuickstartOpeningParagraphs(ROOT_README)[1] ?? "";
+    expect(rootDisclosure).not.toBe("");
     const mutatedRootReadme = ROOT_README.replace(
-      "Guided setup is authentic and not instant:",
-      `${paragraphFiller}\n\nGuided setup is authentic and not instant:`,
+      rootDisclosure,
+      `${paragraphFiller}\n\n${rootDisclosure}`,
     );
 
     expect(mutatedHelp).not.toBe(help);
@@ -230,12 +242,8 @@ describe("init wall-clock disclosure", () => {
       "root README disclosure is not the plain-language second pre-section Quickstart paragraph",
     ]);
 
-    // Moving the plain-language disclosure out of the second paragraph and
-    // removing its semantic signals must fail even without reordering.
-    const rewrittenRoot = ROOT_README.replace(
-      "Guided setup is authentic and not instant: it signs you in to the provider you choose and makes one real model request for every selected route to prove the route answers.",
-      "Setup writes a config file.",
-    );
+    // Removing the semantic signals must also fail without reordering.
+    const rewrittenRoot = ROOT_README.replace(rootDisclosure, "Setup writes a config file.");
     expect(rewrittenRoot).not.toBe(ROOT_README);
     expect(missingRootDisclosureMarkers(rewrittenRoot).length)
       .toBeGreaterThan(0);

@@ -77,6 +77,8 @@ const responder = await createConfiguredAgentResponder({
 });
 ```
 
+Use matching versions of the Mono Agent packages. This excerpt does not start a web console or a server: your application owns the transport and lifecycle.
+
 `ConfiguredAgentResponderOptions` (a superset of `ConfiguredConversationHarnessOptions`) lets you override the dependencies the config would otherwise build:
 
 | Option | Type | Purpose |

@@ -21,10 +21,17 @@ function readRepoFile(path: string): string {
   return readFileSync(join(repoRoot(), path), "utf8");
 }
 
-it("documents the current JSON-only configuration loader in the root README", () => {
+it("documents the current JSON-only loader in the composition guide linked from the root README", () => {
   const readme = readRepoFile("README.md");
-  expect(readme).toContain('import { loadMonoAgentConfig } from "@mono-agent/config"');
-  expect(readme).not.toMatch(/loadMonoAgentConfigWithSources|resolveProjectedMonoAgentConfig|CONFIG_ENV_KEYS/u);
+  const guidePath = "docs/programmatic/composition.md";
+  const guide = readRepoFile(guidePath);
+  expect(readme).toContain(`](./${guidePath})`);
+  expect(section(guide, "The bare responder: `createConfiguredAgentResponder`")).toContain(
+    'import { loadMonoAgentConfig } from "@mono-agent/config"',
+  );
+  for (const page of [readme, guide]) {
+    expect(page).not.toMatch(/loadMonoAgentConfigWithSources|resolveProjectedMonoAgentConfig|CONFIG_ENV_KEYS/u);
+  }
 });
 
 function section(page: string, heading: string): string {
