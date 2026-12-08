@@ -151,6 +151,7 @@ export type PreparedSandboxCommand = {
   allowLocalBinding?: boolean;
   sandboxed: boolean;
   sandboxSettingsPath?: string;
+  sandboxSocketTempPath?: string;
   cleanup?: () => Promise<void>;
 };
 

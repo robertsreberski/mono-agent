@@ -1,3 +1,4 @@
+import { isPersistedSrtSocketTempPath } from "../service/sandbox/sandbox-settings-cleanup.js";
 import { validWakeFence, validWakeCertificates, type WakeAttemptFence } from "./process-jobs-wake-fence.js";
 import { isSubagentVerificationTarget, isSubagentVerificationObservation, type SubagentVerificationTarget, type SubagentVerificationObservation } from "../subagents/subagent-verification-observer.js";
 import { isSubagentCommandReceipts } from "../subagents/subagent-command-receipts.js";
@@ -121,6 +122,7 @@ export interface DurableProcessJobRecord {
   pid: number | null;
   pgid: number | null;
   readonly sandboxSettingsPath: string | null;
+  readonly sandboxSocketTempPath?: string;
   readonly argvSummary: string;
   readonly cwd: string;
   readonly envKeys: readonly string[];
@@ -1292,7 +1294,7 @@ function assertDurableRecord(value: unknown): asserts value is DurableProcessJob
   if (!isRecord(value)
     || !hasExactKeys(value, [
       "schemaVersion", "generation", "jobId", "tool", "state", "summary", "agentIncarnation",
-      ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "peerQuestion", "subagentProgress", "subagentOwnership", "subagentSteers", "rejectedAdmission", "subagentCommandReceipts", "subagentVerification", "subagentObservation"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)),
+      ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "peerQuestion", "subagentProgress", "subagentOwnership", "subagentSteers", "rejectedAdmission", "subagentCommandReceipts", "subagentVerification", "subagentObservation", "sandboxSocketTempPath"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)),
       ...(Object.prototype.hasOwnProperty.call(value, "processIncarnation") ? ["processIncarnation"] : []),
       "pid", "pgid", "sandboxSettingsPath", "argvSummary", "cwd", "envKeys", "origin", "chainDepth",
       ...(Object.prototype.hasOwnProperty.call(value, "wakeOnCompletion") ? ["wakeOnCompletion"] : []),
@@ -1318,7 +1320,7 @@ function assertDurableRecord(value: unknown): asserts value is DurableProcessJob
       || typeof value.childStillBusy !== "boolean" || (value.subagentQuestion !== undefined && !validSubagentJobQuestion(value.subagentQuestion))
       || (value.peerQuestion !== undefined && (value.tool !== "PeerAgent" || !isPeerProcessJobQuestion(value.peerQuestion)))
       || value.pid !== null || value.pgid !== null
-      || value.processIncarnation !== undefined || value.sandboxSettingsPath !== null
+      || value.processIncarnation !== undefined || value.sandboxSettingsPath !== null || Object.hasOwn(value, "sandboxSocketTempPath")
       : value.subagentOwnership !== undefined || value.kind !== undefined || value.instanceId !== undefined || value.childStillBusy !== undefined || value.subagentQuestion !== undefined || value.subagentProgress !== undefined || value.peerQuestion !== undefined || value.subagentSteers !== undefined
         || (value.tool !== "Exec" && value.tool !== "Bash"))
     || !isProcessJobState(value.state)
@@ -1331,6 +1333,8 @@ function assertDurableRecord(value: unknown): asserts value is DurableProcessJob
     || (value.kind !== "internal" && value.state === "running"
       && (value.pid === null || value.pgid !== value.pid || value.processIncarnation === undefined))
     || !nullableSandboxSettingsPath(value.sandboxSettingsPath)
+    || (Object.hasOwn(value, "sandboxSocketTempPath")
+      && (value.sandboxSettingsPath === null || !isPersistedSrtSocketTempPath(value.sandboxSocketTempPath)))
     || !boundedString(value.argvSummary, 8_000)
     || !boundedString(value.cwd, 16_384)
     || !stringArray(

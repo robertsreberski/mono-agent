@@ -359,6 +359,7 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
       cwd,
       sandboxed: true,
       sandboxSettingsPath: settings.path,
+      ...(settings.socketTempPath === undefined ? {} : { sandboxSocketTempPath: settings.socketTempPath }),
       cleanup: settings.cleanup,
     };
   }
@@ -437,6 +438,7 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
         cwd,
         sandboxed: true,
         sandboxSettingsPath: settings.path,
+        ...(settings.socketTempPath === undefined ? {} : { sandboxSocketTempPath: settings.socketTempPath }),
         cleanup: settings.cleanup,
       };
     },
@@ -857,6 +859,7 @@ async function writeSrtLaunchFiles(
 ): Promise<{
   readonly path: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly socketTempPath?: string;
   readonly cleanup: () => Promise<void>;
 }> {
   const directory = await createSettingsDirectoryOutsideWritableRoots(policy.writableRoots);
@@ -927,7 +930,7 @@ async function writeSrtLaunchFiles(
   let cleaned = false;
   return {
     path: settingsPath,
-    ...(socketTemp === undefined ? {} : { env: { ...env, TMPDIR: socketTemp.path } }),
+    ...(socketTemp === undefined ? {} : { env: { ...env, TMPDIR: socketTemp.path }, socketTempPath: socketTemp.path }),
     async cleanup(): Promise<void> {
       if (cleaned) {
         return;

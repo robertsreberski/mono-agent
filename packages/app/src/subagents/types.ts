@@ -168,6 +168,7 @@ export interface SubagentOwnedCommand {
   state: "preparing" | "attested" | "running" | "terminating" | "cleanup_unknown" | "released";
   cwd: string;
   sandboxSettingsPath: string | null;
+  sandboxSocketTempPath?: string;
   pid: number | null;
   pgid: number | null;
   incarnation: ProcessIncarnation | null;

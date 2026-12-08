@@ -56,6 +56,7 @@ export interface PreparedSandboxCommand extends SandboxCommandSpec {
   readonly cwd: string;
   readonly sandboxed: boolean;
   readonly sandboxSettingsPath?: string;
+  readonly sandboxSocketTempPath?: string;
   readonly cleanup?: () => Promise<void>;
 }
 

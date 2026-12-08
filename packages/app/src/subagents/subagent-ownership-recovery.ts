@@ -11,7 +11,7 @@ export interface SubagentOwnershipRecoveryCapabilities {
   signalGroup(pgid: number, signal: "SIGTERM" | "SIGKILL"): boolean;
   grace(): Promise<void>;
   waitForGroupExit(pgid: number): Promise<boolean>;
-  cleanup(settingsPath: string | null): Promise<boolean>;
+  cleanup(settingsPath: string | null, socketTempPath?: string): Promise<boolean>;
 }
 
 /** One bounded observation/termination pass. Reporting state is intentionally not an input. */
@@ -55,7 +55,7 @@ export async function reconcileSubagentExecutionOwnership(
           absent = killAccepted && await capabilities.waitForGroupExit(command.pgid);
         }
       }
-      command.state = absent && await capabilities.cleanup(command.sandboxSettingsPath) ? "released" : "cleanup_unknown";
+      command.state = absent && await capabilities.cleanup(command.sandboxSettingsPath, command.sandboxSocketTempPath) ? "released" : "cleanup_unknown";
     } catch { command.state = "cleanup_unknown"; }
   }
   if (!isDeepStrictEqual(value, input)) {
