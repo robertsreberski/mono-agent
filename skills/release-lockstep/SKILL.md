@@ -75,8 +75,10 @@ sources. That is how `@mono-agent/telegram-adapter@0.15.3` shipped
 `dist/ask.js` two releases after `src/ask.ts` was removed. `release:pack`
 fails closed and names the offending files.
 
-Never merge the version PR or tag the release before the PR's required CI is
-green at its exact head.
+Never merge the version PR before its required CI is green for its current
+head. That run tests GitHub's merge of the head into `main`, not the branch
+commit on its own. The release commit is proven only by step 4's exact `main`
+push CI, which the tag workflow also enforces.
 
 ## 4. Merge, tag, and watch once
 
