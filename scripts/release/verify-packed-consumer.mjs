@@ -158,20 +158,41 @@ export function assertIsolatedInstallLayout(consumerDir, targetName, reachableNa
   }
 }
 
+function requireCompleteTarballSet(publishablePackages, packedPackages) {
+  const byName = new Map(packedPackages.map((pkg) => [pkg.name, pkg]));
+  const paths = new Set(packedPackages.map((pkg) => pkg.tarballPath));
+  if (packedPackages.length !== publishablePackages.length || byName.size !== packedPackages.length
+    || paths.size !== packedPackages.length) {
+    throw new Error("Packed consumer requires one distinct frozen tarball per release package.");
+  }
+  return publishablePackages.map((pkg) => {
+    const packed = byName.get(pkg.name);
+    if (!packed || packed.version !== pkg.version || typeof packed.tarballPath !== "string"
+      || !path.isAbsolute(packed.tarballPath)) {
+      throw new Error(`Missing or invalid frozen tarball for ${pkg.name}@${pkg.version}.`);
+    }
+    return packed;
+  });
+}
+
 export function runPackedConsumerVerification(options = {}) {
   const parsed = options.parsed ?? parsePackedConsumerArgs(process.argv.slice(2));
   if (parsed.requireMinimum) assertMinimumNodeRuntime();
 
   const { publishablePackages, version } = validateRelease({ tag: parsed.tag, silent: true });
+  const frozen = options.packedPackages === undefined ? undefined
+    : requireCompleteTarballSet(publishablePackages, options.packedPackages);
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-packed-consumer-"));
-  const tarballDir = path.join(temporaryRoot, "tarballs");
   const consumerDir = path.join(temporaryRoot, "consumer");
-  fs.mkdirSync(tarballDir);
-  fs.cpSync(CONSUMER_FIXTURE, consumerDir, { recursive: true });
 
   try {
-    const packedPackages = publishablePackages.map((pkg) =>
-      packReleasePackage(pkg, tarballDir, options.packOptions));
+    fs.cpSync(CONSUMER_FIXTURE, consumerDir, { recursive: true });
+    let packedPackages = frozen;
+    if (packedPackages === undefined) {
+      const tarballDir = path.join(temporaryRoot, "tarballs");
+      fs.mkdirSync(tarballDir);
+      packedPackages = publishablePackages.map((pkg) => packReleasePackage(pkg, tarballDir, options.packOptions));
+    }
     const templatePath = path.join(consumerDir, "package.json");
     const template = JSON.parse(fs.readFileSync(templatePath, "utf8"));
     const consumerManifest = buildPackedConsumerManifest(template, packedPackages);

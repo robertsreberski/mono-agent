@@ -14,6 +14,7 @@ import {
 import { packReleasePackage } from "./pack-release.mjs";
 import { REPO_ROOT } from "./package-graph.mjs";
 import { validateRelease } from "./validate-release.mjs";
+import { runPackedConsumerVerification } from "./verify-packed-consumer.mjs";
 
 export const PUBLIC_NPM_REGISTRY = "https://registry.npmjs.org/";
 const NULL_CONFIG = "/dev/null";
@@ -294,11 +295,14 @@ function assertMatchingIntegrity(pkg, publishedIntegrity) {
   }
 }
 
-function publishFrozenTarball(pkg, { distTag, dryRun, npmEnvSource = process.env }) {
-  const currentIntegrity = computeTarballIntegrity(pkg.tarballPath);
-  if (currentIntegrity !== pkg.integrity) {
+function assertFrozenTarballIntegrity(pkg) {
+  if (computeTarballIntegrity(pkg.tarballPath) !== pkg.integrity) {
     throw new Error(`refusing to publish: frozen tarball changed for ${pkg.name}@${pkg.version}`);
   }
+}
+
+function publishFrozenTarball(pkg, { distTag, dryRun, npmEnvSource = process.env }) {
+  assertFrozenTarballIntegrity(pkg);
   const args = [
     "publish",
     pkg.tarballPath,
@@ -385,6 +389,7 @@ export async function executeFrozenPublish({
   dryRun,
   stagingTag,
   finalDistTag,
+  verifyTarballs,
   readIntegrity = registryIntegrityOf,
   publishTarball = publishFrozenTarball,
   waitForIntegrity = waitForPublishedIntegrity,
@@ -392,6 +397,11 @@ export async function executeFrozenPublish({
   log = console.log,
   npmEnvSource,
 }) {
+  if (verifyTarballs) {
+    await verifyTarballs(frozenPackages);
+    // Fail before even staging the first package if any checked tarball changed.
+    for (const pkg of frozenPackages) assertFrozenTarballIntegrity(pkg);
+  }
   if (dryRun) {
     for (const pkg of frozenPackages) {
       await publishTarball(pkg, {
@@ -442,6 +452,7 @@ export async function executeFrozenPublish({
 async function main() {
   const argv = process.argv.slice(2);
   const dryRun = hasArg("--dry-run", argv);
+  const verifyPackedMinimum = hasArg("--verify-packed-minimum", argv);
   const explicitTag = argValue("--tag", argv);
   if (!dryRun && explicitTag === null) {
     throw new Error("--tag is required for a real publish");
@@ -479,16 +490,21 @@ async function main() {
   const packDestination = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-release-publish-"));
   try {
     const frozenPackages = freezeReleaseTarballs(publishablePackages, packDestination);
-    if (!dryRun) {
-      head = assertReleaseGitState(tag);
-      assertCurrentBuildProvenance(head);
-    }
     await executeFrozenPublish({
       frozenPackages,
       dryRun,
       stagingTag,
       finalDistTag,
       npmEnvSource,
+      verifyTarballs: (packedPackages) => {
+        if (verifyPackedMinimum) {
+          runPackedConsumerVerification({ parsed: { tag, requireMinimum: true }, packedPackages });
+        }
+        if (!dryRun) {
+          head = assertReleaseGitState(tag);
+          assertCurrentBuildProvenance(head);
+        }
+      },
     });
   } finally {
     fs.rmSync(packDestination, { recursive: true, force: true });

@@ -890,6 +890,43 @@ describe("hardened local release publish", () => {
     }
   });
 
+  test.each(["consumer failure", "changed tarball", "green"])("gates registry work on the exact frozen set: %s", async (scenario) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-frozen-consumer-"));
+    const tarballPath = path.join(directory, "example.tgz");
+    try {
+      fs.writeFileSync(tarballPath, "verified tarball");
+      const pkg = { name: "@mono-agent/example", version: "1.2.3", tarballPath, integrity: computeTarballIntegrity(tarballPath) };
+      const frozenPackages = [pkg];
+      const operations = [];
+      const release = executeFrozenPublish({
+        frozenPackages,
+        dryRun: false,
+        stagingTag: "mono-agent-stage-1-2-3",
+        finalDistTag: "latest",
+        verifyTarballs: (input) => {
+          operations.push("consumer");
+          expect(input).toBe(frozenPackages);
+          if (scenario === "consumer failure") throw new Error("consumer failed");
+          if (scenario === "changed tarball") fs.writeFileSync(tarballPath, "new bytes");
+        },
+        readIntegrity: () => { operations.push("inspect"); return null; },
+        publishTarball: (input) => { expect(input).toBe(pkg); operations.push("stage"); },
+        waitForIntegrity: () => { operations.push("verify"); return pkg.integrity; },
+        promote: () => operations.push("promote"),
+        log: () => {},
+      });
+      if (scenario === "green") {
+        await release;
+        expect(operations).toEqual(["consumer", "inspect", "stage", "verify", "promote"]);
+      } else {
+        await expect(release).rejects.toThrow(scenario === "consumer failure" ? "consumer failed" : "frozen tarball changed");
+        expect(operations).toEqual(["consumer"]);
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("fails a partial retry on integrity mismatch before any registry mutation", async () => {
     const frozenPackages = [
       { name: "@mono-agent/a", version: "1.2.3", integrity: "sha512-a" },

@@ -90,8 +90,13 @@ Never tag a failed preflight.
 
 ## 4. Merge, tag, and watch once
 
-Merge the version PR, confirm `main` is clean and at the intended release
-commit, then:
+Merge the version PR and confirm the clean current `main` is at the intended
+release commit. Before tagging, wait for the **Required verdict** job and its
+`ci.yml` run to succeed on the exact `main` push SHA. A green release PR is
+not a substitute (it can have tested a different commit). Identify the run
+with `gh run list --workflow ci.yml --branch main --event push --commit "$(git rev-parse HEAD)"`
+and check that run's jobs. Reconfirm `main` is still at the release commit,
+then:
 
 ```bash
 git tag vX.Y.Z
@@ -99,6 +104,13 @@ git push origin vX.Y.Z
 gh run list --workflow "npm release" --limit 1
 gh run watch <run-id>
 ```
+
+The tag workflow refuses to publish unless the latest `ci.yml` push run on
+`main` for the tag SHA and its **Required verdict** are both green. If the tag
+arrived too early, rerun the tag workflow only after that exact push CI is
+successful and the tag still points at current `main`. The publisher builds
+once and uses the same frozen tarballs for the packed-consumer check at the
+minimum Node version and for npm staging.
 
 Use one watcher. If the run fails immediately for an account or billing
 condition, inspect it once, stop polling, and report the external failure.
@@ -113,7 +125,7 @@ at the clean current `main` commit, and the release build marker is valid:
 test -n "${NPM_DEV_TOKEN:-}"
 NPM_CONFIG_USERCONFIG=/dev/null \
   NODE_AUTH_TOKEN="$NPM_DEV_TOKEN" \
-  pnpm run release:publish -- --tag vX.Y.Z
+  pnpm run release:publish -- --tag vX.Y.Z --verify-packed-minimum
 ```
 
 Never print the token, persist it in the repository, or retry publishing with a
