@@ -7,6 +7,26 @@ import { createProviderAuthCheckManager, type ProviderAuthCheckExecution } from 
 import { createProviderAuthObservationTracker } from "../providers/provider-auth-observations.js";
 
 describe("provider auth checks", () => {
+  it("uses subagent routes to break catalog ties without needing v1 usage entries", async () => {
+    const base = options(["fixture-primary"], createProviderAuthObservationTracker());
+    const pricing = { input_per_million: 1, output_per_million: 1 };
+    const subagentProvider = { id: "fixture-child", type: "openai_compat" as const, baseUrl: "http://127.0.0.1:9999",
+      models: [{ name: "alpha", pricing }, { name: "zulu", pricing }] };
+    const execute = vi.fn(async () => passed());
+    const manager = createProviderAuthCheckManager({
+      ...base, config: { ...base.config,
+        providers: { ...base.config.providers, local: [...base.config.providers!.local!, subagentProvider] },
+        subagents: { enabled: true, models: [{ model: parseMonoRuntimeModelReference("fixture-child:zulu") }] },
+      }, isLoginActive: () => false, execute,
+    });
+    try {
+      expect(execute).not.toHaveBeenCalled();
+      const started = await manager.start({ idempotencyKey: "child-route" });
+      expect(started.results.find(({ providerId }) => providerId === "fixture-child")).toMatchObject({ model: "fixture-child:zulu" });
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ provider: "fixture-child", model: "zulu" }), expect.any(AbortSignal));
+    } finally { await manager.stop(); }
+  });
+
   it("reserves preparation synchronously, replays the same key, and rejects a different key", async () => {
     let releaseStatus: ((status: ProviderAuthStatusSnapshot) => void) | undefined;
     const statusSnapshot = vi.fn(async () => await new Promise<ProviderAuthStatusSnapshot>((resolve) => {

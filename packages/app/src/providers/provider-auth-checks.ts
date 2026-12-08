@@ -17,7 +17,7 @@ import { type LocalProviderDefinition, type RuntimeModelReference } from "@mono-
 
 import { selectProviderAuthCheckModel } from "./provider-model-catalog.js";
 import type { ProviderAuthObservationTracker } from "./provider-auth-observations.js";
-import { providerAuthStatusSnapshot, type ProviderAuthStatusOptions } from "./provider-auth-status.js";
+import { collectProviderActivation, providerAuthStatusSnapshot, type ProviderAuthStatusOptions } from "./provider-auth-status.js";
 
 const CHECK_RETENTION_MS = 10 * 60 * 1_000;
 const CHECK_COOLDOWN_MS = 60 * 1_000;
@@ -207,7 +207,12 @@ export function createProviderAuthCheckManager(
 
   const prepare = async (admission: PendingCheckAdmission) => {
     try {
-      const status = await (options.statusSnapshot?.() ?? providerAuthStatusSnapshot(options));
+      const statusOverride = options.statusSnapshot?.();
+      const activation = collectProviderActivation(options);
+      const [status, { configured, configuredRoutes }] = await Promise.all([
+        statusOverride ?? activation.then((active) => providerAuthStatusSnapshot(options, active)),
+        activation,
+      ]);
       if (admission.cancelled || stopping || pendingAdmission !== admission) {
         throw conflict("Provider authentication is stopping.");
       }
@@ -215,13 +220,9 @@ export function createProviderAuthCheckManager(
         throw conflict("Provider authentication is active. Finish or cancel it before running live checks.");
       }
       if (current() !== undefined) throw conflict();
-      const resolvedProviders = resolveConfiguredProviders(options.config);
-      const configuredRoutes = status.providers.flatMap((provider) => provider.usages.flatMap((usage) => {
-        try { return [parseMonoRuntimeModelReference(usage.model)]; } catch { return []; }
-      }));
       const results: ProviderAuthCheckResult[] = status.providers.map((provider) => {
         const selection = selectProviderAuthCheckModel(provider.providerId, {
-          providers: resolvedProviders.entries,
+          providers: configured.entries,
           configuredRoutes,
         });
         return selection.kind === "selected"

@@ -8,8 +8,10 @@ import { startWebServer, OperatorClient } from "@mono-agent/web";
 import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
 import { describe, expect, it, vi } from "vitest";
 import { formatProviderUsageLead } from "@mono-agent/contracts";
-import type { MonoAgentConfig } from "@mono-agent/config";
+import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
+import { createProviderAuthOperator } from "../providers/provider-auth-operator.js";
+import { createProviderAuthObservationTracker } from "../providers/provider-auth-observations.js";
 import { createAgentProviderUsage } from "../providers/provider-usage-scope.js";
 import { createProviderUsageService } from "../providers/provider-usage.js";
 import { createProviderUsageRuntimeExtension, isProviderUsageToolAllowed, PROVIDER_USAGE_INPUT } from "../providers/provider-usage-tool.js";
@@ -182,7 +184,7 @@ describe("ProviderUsage tool", () => {
       expect(vendor).toHaveBeenCalledTimes(2);
     } finally { await client.close(); await bound.cleanup?.(); service.stop(); await rm(root, { recursive: true, force: true }); }
   });
-  it.each(["opencode-go", "github-copilot"] as const)("shares %s across MCP and operator -> web HTTP (synthetic vendor smoke)", async (id) => {
+  it.each(["opencode-go", "github-copilot"] as const)("shares declaration-only or subagent-only %s auth and usage across MCP and operator -> web HTTP", async (id) => {
     const output = fileURLToPath(new URL("../../../../output/", import.meta.url));
     await mkdir(output, { recursive: true });
     const root = await mkdtemp(join(output, "usage-smoke-"));
@@ -191,11 +193,20 @@ describe("ProviderUsage tool", () => {
       ? { type: "oauth", access: "synthetic-inference", refresh: "synthetic-github", expires: 0 }
       : { type: "api_key", key: "synthetic-key" }) });
     const service = createProviderUsageService({ copilotCredential: async () => undefined, resolver: resolver as never, fetch: vendor });
-    const usage = createAgentProviderUsage({
-      config: { runtime: { model: parseMonoRuntimeModelReference(`${id}:model`) } } as MonoAgentConfig,
-      drivers: [], input: { cwd: root, configPath: join(root, "config.json"), env: {} }, service,
-    });
-    const operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, apiKey: "synthetic-owner", providerUsage: usage, responder: { respond: async () => ({ text: "unused" }) } });
+    const authPath = join(root, "auth.json");
+    await writeFile(authPath, JSON.stringify({ [id]: id === "github-copilot"
+      ? { type: "oauth", access: "synthetic-inference", refresh: "synthetic-github", expires: 0 }
+      : { type: "api_key", key: "synthetic-key" } }), { mode: 0o600 });
+    const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
+      context: { identityPath: "IDENTITY.md" },
+      runtime: { model: "openai:gpt-5.5" },
+      providers: { piAuthPath: authPath, ...(id === "opencode-go" ? { [id]: {} } : {}) },
+      ...(id === "github-copilot" ? { subagents: { enabled: true, models: ["github-copilot:gpt-5"] } } : {}),
+    } });
+    const options = { config, env: {}, drivers: [], input: { cwd: root, configPath: join(root, "config.json"), env: {} } };
+    const usage = createAgentProviderUsage({ ...options, service });
+    const providerAuth = createProviderAuthOperator({ ...options, observations: createProviderAuthObservationTracker() });
+    const operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, apiKey: "synthetic-owner", providerAuth, providerUsage: usage, responder: { respond: async () => ({ text: "unused" }) } });
     let web: Awaited<ReturnType<typeof startWebServer>> | undefined;
     const bound = await createProviderUsageRuntimeExtension(usage, { allowedTools: ["ProviderUsage"] })(request());
     const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-provider-usage"]!;
@@ -222,6 +233,12 @@ describe("ProviderUsage tool", () => {
         } }],
       });
       const base = `http://127.0.0.1:${web.port}`;
+      const status = await fetch(`${base}/api/v1/agents/fixture-agent/provider-auth`, { headers: { "X-Mono-Agent-Web-Origin": base } });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({ providers: [
+        { providerId: "openai", usages: [{ kind: "primary" }] },
+        { providerId: id, usages: [], state: "present", source: "stored" },
+      ] });
       const response = await fetch(`${base}/api/v1/agents/fixture-agent/provider-usage?provider=${id}`, { headers: { "X-Mono-Agent-Web-Origin": base } });
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toContain("no-store");
