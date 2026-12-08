@@ -25,6 +25,29 @@ try { new WebSocket("fictional-invalid-url"); } catch {}
 checking = false; record();
 const fault = process.env.LOOKUP_FIXTURE_FAULT ? JSON.parse(fs.readFileSync(process.env.LOOKUP_FIXTURE_FAULT, "utf8")) : null;
 const driver = process.argv[1]?.endsWith("lookup-pilot-driver.mjs"), probe = process.argv[1]?.endsWith("continuity-lookup-pilot-child.mjs");
+
+// The positive request-limit proof measures durable IPC ordering, not elapsed
+// slot time. Keep that one slot's aggregate watchdog on a paused test clock.
+// Preparation, the following slot, child ACK timers and fixture reply timers
+// stay on the real clock, as do the dedicated watchdog/containment tests.
+if (driver && fault?.action === "request-limit-clock") {
+  const clock = "lookup.fixture.request-limit-clock";
+  globalThis[Symbol.for(clock)] = (_expire, ms) => {
+    (evidence.pausedRequestLimitWatchdogs ??= []).push(ms);
+    record();
+  };
+  registerHooks({ load(url, context, next) {
+    const loaded = next(url, context);
+    if (!url.endsWith("/continuity-guarded-controller.mjs")) return loaded;
+    const marker = "const timer = setTimeout(() => { failure ??=";
+    const source = String(loaded.source);
+    if (source.split(marker).length !== 2) throw Error("fixture_slot_watchdog_injection_missing");
+    const clockForSlot = `(!preparation && state.schema === LOOKUP_FAUX_CONTROLLER && authorization.scenarios?.[index] === "request_limit"
+      ? globalThis[Symbol.for(${JSON.stringify(clock)})] : setTimeout)`;
+    return { ...loaded, source: source.replace(marker, `const timer = ${clockForSlot}(() => { failure ??=`) };
+  } });
+}
+
 // Alter only caller inputs in the real child; the guard itself is loaded unchanged.
 if (probe && ["guard-model-switch", "guard-cache-key", "guard-after-hold"].includes(fault?.action)) registerHooks({ load(url, context, nextLoad) {
   const loaded = nextLoad(url, context);
