@@ -13,18 +13,22 @@ import "./host-updates.css";
  * install offers and which services run a build that differs from it. Commit
  * subjects and release notes are untrusted plain text and render as text.
  */
-export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split" | "stacked"; readonly onClose: () => void }) {
+// The console embeds this page; focused tests also render the standalone shell.
+export function HostUpdatesScreen({ layout, onClose, embedded = false }: { readonly layout: "split" | "stacked"; readonly onClose: () => void; readonly embedded?: boolean }) {
   const host = useHostUpdate();
   const titleRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    titleRef.current?.focus({ preventScroll: true });
     void loadHostUpdate({ force: true });
+  }, []);
+  useEffect(() => {
+    if (embedded) return;
+    titleRef.current?.focus({ preventScroll: true });
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"][aria-modal="true"]')) { event.preventDefault(); onClose(); }
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [onClose]);
+  }, [embedded, onClose]);
   const update = host.view?.update;
   const serverChecking = host.view?.checking === true && !host.requesting;
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -67,14 +71,7 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [serverChecking]);
-  return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
-    <header className="settings-header">
-      {layout === "stacked" && <button type="button" className="project-back settings-back" aria-label="Back from updates" onClick={onClose}><Icon name="chevron-left" size={18} /></button>}
-      <div className="settings-identity"><div className="settings-title-block"><span className="eyebrow">Console</span><h1 className="settings-agent-name" ref={titleRef} tabIndex={-1}>Updates</h1></div></div>
-      {layout === "split" && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close updates" onClick={onClose}><Icon name="close" size={16} /></button></span>}
-    </header>
-    <main className="settings-content">
-      <div className="settings-pane host-update-pane">
+  const content = <>
         <div className="sr-only" role="status" aria-atomic="true">{checking ? "Checking for updates." : host.checkFeedback?.message ?? ""}</div>
         {update === undefined
           ? host.unavailable
@@ -94,6 +91,17 @@ export function HostUpdatesScreen({ layout, onClose }: { readonly layout: "split
             : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
         {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
         <p className="host-update-note">Read-only. Applying updates is done from the CLI in a later version. Change the channel, console apply and background checks with <code>mono-agent update …</code> on the host.</p>
+  </>;
+  if (embedded) return <div className="host-update-pane">{content}</div>;
+  return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
+    <header className="settings-header">
+      {layout === "stacked" && <button type="button" className="project-back settings-back" aria-label="Back from updates" onClick={onClose}><Icon name="chevron-left" size={18} /></button>}
+      <div className="settings-identity"><div className="settings-title-block"><span className="eyebrow">Console</span><h1 className="settings-agent-name" ref={titleRef} tabIndex={-1}>Updates</h1></div></div>
+      {layout === "split" && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close updates" onClick={onClose}><Icon name="close" size={16} /></button></span>}
+    </header>
+    <main className="settings-content">
+      <div className="settings-pane host-update-pane">
+        {content}
       </div>
     </main>
   </div>;

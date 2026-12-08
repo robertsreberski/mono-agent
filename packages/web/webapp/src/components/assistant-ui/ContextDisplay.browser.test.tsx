@@ -187,7 +187,7 @@ it("navigates View history without adding a usage fetch and closes the popover",
     expect(link).toHaveAttribute("href", "?agent=alpha&settings=usage");
     fireEvent.click(link);
     expect(opened).toHaveBeenCalledTimes(1);
-    expect((opened.mock.calls[0]?.[0] as CustomEvent).detail).toEqual({ section: "usage" });
+    expect((opened.mock.calls[0]?.[0] as CustomEvent).detail).toEqual({ section: "usage", sourceId: "alpha" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Context usage" })).not.toBeInTheDocument());
     expect(apiMock.providerUsage).toHaveBeenCalledTimes(1); expect(apiMock.refreshProviderUsage).not.toHaveBeenCalled();
   } finally { window.removeEventListener("mono-agent:agent-settings", opened); }

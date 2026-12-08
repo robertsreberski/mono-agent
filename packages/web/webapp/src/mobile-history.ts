@@ -1,10 +1,18 @@
-export type SettingsSection = "usage" | "updates" | "console" | "new-conversations" | "providers" | "capabilities" | "agent";
+export const SETTINGS_SECTIONS = ["usage", "updates", "console", "new-conversations", "providers", "capabilities", "agent"] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+export type SettingsLeaf = SettingsSection | "agent-about" | "console-about";
+export function isSettingsSection(value: unknown): value is SettingsSection {
+  return SETTINGS_SECTIONS.some(section => section === value);
+}
+function isSettingsLeaf(value: unknown): value is SettingsLeaf {
+  return isSettingsSection(value) || value === "agent-about" || value === "console-about";
+}
 
 export type MobileScreen = "dashboard" | "conversation";
 export type MobileHistorySurface =
   | { readonly version: 1; readonly surface: MobileScreen }
   | { readonly version: 1; readonly surface: "project"; readonly projectId: string }
-  | { readonly version: 1; readonly surface: "settings"; readonly section: SettingsSection | null; readonly depth: 1 | 2 };
+  | { readonly version: 1; readonly surface: "settings"; readonly section: SettingsLeaf | null; readonly depth: 1 | 2; readonly directoryChild?: true; readonly sourceId?: string };
 export type MobileHistoryEntry = MobileHistorySurface & { readonly href?: string };
 const MOBILE_HISTORY_STATE_KEY = "monoAgentMobileNavigation";
 
@@ -31,10 +39,12 @@ export const mobileHistoryEntry = (state: unknown): MobileHistoryEntry | null =>
   if (entry.surface === "project" && typeof entry.projectId === "string" && entry.projectId.length > 0) {
     return { version: 1, surface: "project", projectId: entry.projectId, ...(href === undefined ? {} : { href }) };
   }
-  if (entry.surface === "settings" && (entry.section === null || entry.section === "usage" || entry.section === "updates" || entry.section === "console" || entry.section === "new-conversations" || entry.section === "providers" || entry.section === "capabilities" || entry.section === "agent")
+  if (entry.surface === "settings" && (entry.section === null || isSettingsLeaf(entry.section))
     && (entry.depth === 1 || entry.depth === 2) && href === window.location.href
     && (entry.depth === 1 || entry.section !== null)) {
-    return { version: 1, surface: "settings", section: entry.section, depth: entry.depth, href };
+    return { version: 1, surface: "settings", section: entry.section, depth: entry.depth, href,
+      ...(entry.depth === 2 && entry.directoryChild === true ? { directoryChild: true } : {}),
+      ...(typeof entry.sourceId === "string" && entry.sourceId.length > 0 ? { sourceId: entry.sourceId } : {}) };
   }
   return null;
 };
@@ -48,23 +58,20 @@ export const ownedSettingsEntry = (state: unknown = window.history.state): Extra
 export const routeWriteState = (state: unknown, nextUrl: string | URL, mode: "push" | "replace"): unknown => {
   // A writer must not copy a stale settings marker either: a later route could
   // happen to equal its old href and accidentally resurrect the settings screen.
-  const raw = typeof state === "object" && state !== null && !Array.isArray(state)
-    ? (state as Record<string, unknown>)[MOBILE_HISTORY_STATE_KEY] : null;
-  const marker = typeof raw === "object" && raw !== null ? raw as Record<string, unknown> : null;
-  const current = marker?.version === 1 && marker.surface === "settings"
-    && (marker.depth === 1 || marker.depth === 2)
-    && (marker.section === null || marker.section === "usage" || marker.section === "updates" || marker.section === "console" || marker.section === "new-conversations" || marker.section === "providers" || marker.section === "capabilities" || marker.section === "agent")
-    && (marker.depth === 1 || marker.section !== null)
-    ? marker : null;
-  // Only the entry at the current URL is ours to rewrite. In particular, a
-  // replace must not re-own a stale marker copied from an earlier route.
-  if (current === null || current.href !== window.location.href) return state;
-  const href = new URL(nextUrl, window.location.href).href;
+  const current = mobileHistoryEntry(state);
   const fields = typeof state === "object" && state !== null && !Array.isArray(state)
     ? state as Record<string, unknown> : {};
+  if (current?.surface !== "settings") {
+    const marker = fields[MOBILE_HISTORY_STATE_KEY];
+    if (typeof marker !== "object" || marker === null || !("surface" in marker) || marker.surface !== "settings") return state;
+    const remaining = { ...fields };
+    delete remaining[MOBILE_HISTORY_STATE_KEY];
+    return remaining;
+  }
+  const href = new URL(nextUrl, window.location.href).href;
   return { ...fields, [MOBILE_HISTORY_STATE_KEY]: mode === "push"
     ? { version: 1, surface: "conversation", href }
-    : { version: 1, surface: "settings", section: current.section, depth: current.depth, href } };
+    : { ...current, href } };
 };
 
 const stateWithMobileHistoryEntry = (entry: MobileHistorySurface, href: string): Record<string, unknown> => ({

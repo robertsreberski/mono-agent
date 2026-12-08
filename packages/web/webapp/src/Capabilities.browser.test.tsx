@@ -1,3 +1,5 @@
+import { useState } from "react";
+import type { SettingsLeaf } from "./mobile-history";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +29,7 @@ beforeEach(async () => {
 afterEach(async () => { cleanup(); Object.assign(storyStore, initialStore); vi.restoreAllMocks(); await commands.emulateColorScheme(null); });
 function Preview({ width, older = false, degraded = false, managed = false, credentials = false }: { readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
+  const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
   const selected = agent("garden", { label: "Garden Agent · synthetic", status: degraded ? "degraded" : "online", restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
   Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected], visibleAgents: [selected], selectedThread: null, selectedThreadId: null });
   // Same shell, actual Dashboard navigation, header, scrollport and settings
@@ -34,7 +37,7 @@ function Preview({ width, older = false, degraded = false, managed = false, cred
   return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
     <div className="dashboard-panel" aria-hidden={width <= 900 || undefined} inert={width <= 900}><Dashboard /></div>
     <div className="chat-region" aria-hidden="true" inert />
-    <div className="settings-region"><AgentSettingsScreen section="capabilities" layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
+    <div className="settings-region"><AgentSettingsScreen section={leaf} onNavigate={setLeaf} onBack={() => setLeaf("capabilities")} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
   </div></NotificationsProvider></AssistantRuntimeProvider>;
 }
 async function settleAndReveal(width: number) {
@@ -45,17 +48,26 @@ async function settleAndReveal(width: number) {
       expect(surface.getBoundingClientRect().width).toBe(width);
     }
   });
-  const target = document.querySelector<HTMLElement>('[data-settings-target="capabilities"]')!;
-  target.scrollIntoView({ block: "start" });
-  await waitFor(() => expect(target.getBoundingClientRect().top).toBeLessThan(window.innerHeight - 160));
+  const scroller = surface.querySelector<HTMLElement>(".settings-content")!;
+  scroller.scrollTop = 0;
+  await waitFor(() => {
+    const content = within(scroller);
+    const target = content.queryByRole("heading", { name: "Memory" })
+      ?? content.getByText(/connection is degraded|doesn't report capabilities/);
+    const viewport = scroller.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(viewport.top);
+    expect(rect.bottom).toBeLessThanOrEqual(viewport.bottom);
+  });
 }
 for (const width of [390, 1440]) describe(`Capabilities in console settings at ${width}px`, () => {
   it("shows a compact mixed-status overview and real catalog setup, without horizontal overflow", async () => {
     await page.viewport(width, width === 390 ? 1900 : 1100);
     render(<Preview width={width} />);
     await screen.findByRole("heading", { name: "MCP / tools" });
-    for (const heading of screen.getAllByRole("heading", { name: "Garden Agent · synthetic", level: 1 })) expect(heading).toBeVisible();
-    expect(screen.getByRole("button", { name: width === 390 ? "Back from agent settings" : "Close agent settings" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Capabilities", level: 1 })).toBeVisible();
+    expect(screen.getByText("Agent · Garden Agent · synthetic")).toBeVisible();
+    expect(screen.getByRole("button", { name: width === 390 ? "Back to settings" : "Close settings" })).toBeVisible();
     for (const status of ["Ready", "Waiting", "Disabled", "Needs attention"]) expect(screen.getAllByText(status, { exact: false }).length).toBeGreaterThan(0);
     await settleAndReveal(width);
     // The catalog grid plus the standalone Subagents delegation card (the
@@ -116,7 +128,8 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     expect(screen.getByText(/doesn't report capabilities/)).toBeVisible();
     expect(screen.queryByRole("article")).toBeNull();
     expect(api.capabilitySetup).not.toHaveBeenCalled();
-    for (const heading of screen.getAllByRole("heading", { name: "Garden Agent · synthetic", level: 1 })) expect(heading).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Capabilities", level: 1 })).toBeVisible();
+    expect(screen.getByText("Agent · Garden Agent · synthetic")).toBeVisible();
     if (shots) await page.screenshot({ path: `${shots}/capabilities-synthetic-${width}-older-agent.png` });
   });
 });
@@ -132,7 +145,8 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
     return { action: preview.action, process: preview.process, version: "b".repeat(64), changed: true };
   });
   const operation = { id: "synthetic-restart", sourceId: "garden", stage: "restarting" as const, requestedAt: "2026-08-01T10:00:00Z", deadline: "2026-08-01T10:02:00Z" };
-  const request = vi.spyOn(api, "requestAgentRestart").mockResolvedValue(operation);
+  let resolveRequest!: (result: typeof operation) => void;
+  const request = vi.spyOn(api, "requestAgentRestart").mockImplementation(() => new Promise(resolve => { resolveRequest = resolve; }));
   vi.spyOn(api, "restartStatus").mockResolvedValue(operation);
   render(<Preview width={1440} managed={managed} />);
   const enable = await screen.findByRole("button", { name: "Enable cron controls…" });
@@ -145,12 +159,23 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
   expect(save).toHaveBeenCalledWith("garden", { action: "cron-controls", process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
   expect(request).not.toHaveBeenCalled();
   if (managed) {
-    await userEvent.click(screen.getByRole("button", { name: "Restart to apply…" }));
-    expect(screen.getByText(/Restarting may interrupt active conversations/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Restart & status" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart Garden Agent · synthetic" }));
+    expect(await screen.findByText(/Restarting may interrupt active conversations/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
-    await screen.findByText("Saved; restarting…"); expect(request).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await screen.findByText("Restarting Garden Agent · synthetic");
+    await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
+    expect(await screen.findByText("Restarting Garden Agent · synthetic")).toBeVisible();
+    expect(screen.getByText("Requesting").getAttribute("aria-current")).toBe("step");
+    expect(screen.queryByRole("button", { name: "Confirm restart" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    resolveRequest(operation);
     vi.mocked(api.restartStatus).mockResolvedValue({ ...operation, stage: "back_online", outcome: "success" });
-    await screen.findByText(/Back online\. Refresh capability status/, {}, { timeout: 5000 });
+    await screen.findByText(/Garden Agent · synthetic is back online/, {}, { timeout: 5000 });
+    await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    await screen.findByText(/Back online\. Refresh capability status/);
     // A fresh generation plus agent-owned loaded-state evidence, not a saved DTO, proves activation.
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...capabilityActions, process: { ...preview.process, startedAt: "2026-08-01T10:01:00Z" }, actions: eligibleCronActions.actions.map((action) => action.id === "cron-controls" ? { ...action, active: true, reason: "already-configured" as const } : action) });
     await userEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
@@ -189,6 +214,8 @@ it("leaves confirmed settings pending after a managed restart refusal, with no a
   await userEvent.click(screen.getByRole("button", { name: "Confirm Save" }));
   await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
+  await screen.findByText(/Restart failed:.*Synthetic refusal/);
+  await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
   await screen.findByText("Restart failed or was not confirmed. Saved settings remain; no automatic rollback.");
   expect(save).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Saved; applies on next start")).toBeVisible();
@@ -295,7 +322,7 @@ for (const width of [390, 1440]) for (const state of ["empty", "set-status", "co
   }
   if (state === "saved-restart") {
     await userEvent.click(within(telegram).getByRole("button", { name: "Restart to apply…" }));
-    expect(screen.getByText(/Restarting may interrupt active conversations/)).toBeVisible();
+    expect(await screen.findByText(/Restarting may interrupt active conversations/)).toBeVisible();
   }
   cleanup();
   render(<Preview width={width} credentials />);

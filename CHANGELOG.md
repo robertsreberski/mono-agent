@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Organize web settings into Agent and Console groups with direct pages,
+  a desktop directory, and mobile drill-down. Existing settings links still work.
+- Return to the original settings row and scroll position when going Back on a phone.
+- Open Restart & status from **Restart to apply…** without asking for confirmation
+  again while a restart is in progress.
+- Include changes to the 1M context option in the unsaved defaults indicator.
+- Keep linked Usage analytics and Capabilities on the requested agent, even if
+  the Dashboard selection changes. Show an unavailable message if the agent goes away.
+
 - Raise the default `runtime.compaction.maxInputTokens` ceiling to 400,000
   tokens. Explicit overrides and `0` (off) are unchanged.
 - Let the web console's open background jobs shelf fit its rows up to the

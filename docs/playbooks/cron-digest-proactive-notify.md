@@ -11,7 +11,7 @@ This playbook wires a timezone-aware cron job to Telegram, Slack, or a new web-c
 Opt in with `notify: true` per cron job (the same model is available to webhook endpoints). On a notify turn the harness injects guidance: the agent's final reply is delivered to the destination as-is (no second LLM turn) and recorded to that conversation's history, so a user's reply resumes with it in context. To say nothing, the agent calls `FinishSilently({})` alone, or replies with exactly `NOTHING_TO_REPORT` if that tool is unavailable — then no notification is sent. Defaults stay off: a job without `notify` delivers nothing.
 :::
 
-On agents that support console Enable, **Agent settings → Capabilities → Enable
+On agents that support console Enable, **Settings → Agent → Advanced → Capabilities → Enable
 cron controls…** can preview and save `cron.operatorActions.enabled: true` after
 you have prepared valid jobs. Any non-empty `MONO_AGENT_CRON_*` environment
 override makes the action unavailable; resolve the override in the owner terminal

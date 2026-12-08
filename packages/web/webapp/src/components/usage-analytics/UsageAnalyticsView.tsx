@@ -20,6 +20,7 @@ export interface UsageAnalyticsViewProps {
   readonly busy?: boolean;
   readonly onRange: (range: AnalyticsRange) => void;
   readonly onRefresh: () => void;
+  readonly embedded?: boolean;
   readonly onClose: () => void;
   readonly onOpenConversation?: (id: string) => void;
   readonly onOpenProject?: (id: string) => void;
@@ -85,6 +86,7 @@ function SummaryCards({ data }: { readonly data: WebUsageAnalytics }) {
 }
 
 function ClearQuotaHistoryDialog(props: {
+  readonly agentLabel: string;
   readonly open: boolean;
   readonly clearError: boolean;
   readonly busy: boolean | undefined;
@@ -99,9 +101,9 @@ function ClearQuotaHistoryDialog(props: {
       <Dialog.Portal>
         <Dialog.Backdrop className="usage-dialog-backdrop" />
         <Dialog.Popup className="usage-confirm">
-          <Dialog.Title>Clear quota history?</Dialog.Title>
+          <Dialog.Title>Clear quota history for {props.agentLabel}?</Dialog.Title>
           <Dialog.Description>
-            Remove this agent's activated providers' quota history for the configured sign-in
+            Remove quota history for the activated providers on {props.agentLabel} for the configured sign-in
             scope. Conversation tokens and cost stay unchanged. An in-flight real check can
             create a fresh sample.
           </Dialog.Description>
@@ -245,9 +247,10 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
     : props.loading ? "Loading usage analytics…"
       : props.feedback ?? (data ? "Usage analytics loaded." : "");
 
+  const Body = props.embedded ? "div" : "main";
   return (
     <section className="usage-analytics" data-modal-surface="settings" aria-label="Usage analytics">
-      <header className="usage-header">
+      {!props.embedded && <header className="usage-header">
         <div>
           <p className="eyebrow">{props.agentLabel} · Agent settings</p>
           <h1 tabIndex={-1}>Usage analytics</h1>
@@ -255,8 +258,8 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
         <button type="button" className="settings-button" onClick={props.onClose}>
           Close analytics
         </button>
-      </header>
-      <main className="usage-content">
+      </header>}
+      <Body className="usage-content">
         <RangeToolbar {...props} />
         <p className="usage-muted">
           Retained conversations for this agent, across sign-ins. Day buckets use the viewer
@@ -275,6 +278,7 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
           {...props}
           clearDialog={props.onClear ? (
             <ClearQuotaHistoryDialog
+              agentLabel={props.agentLabel}
               open={confirm}
               clearError={clearError}
               busy={props.busy}
@@ -312,7 +316,7 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
             </p>
           </>
         )}
-      </main>
+      </Body>
     </section>
   );
 }

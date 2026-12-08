@@ -14,7 +14,7 @@ their configured capture behavior; see [capture and recall](/memory/capture-and-
 
 ## Enable operator controls from the console
 
-On supporting agents, **Agent settings → Capabilities → Enable cron controls…**
+On supporting agents, **Settings → Agent → Advanced → Capabilities → Enable cron controls…**
 previews and saves only `cron.operatorActions.enabled: true`. Valid existing
 inline or Markdown jobs are required, even if every job is disabled. It does not
 create jobs, enable schedules, edit prompts or change runtime enable overrides.

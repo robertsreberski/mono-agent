@@ -4,12 +4,21 @@ import type { WebUsageAnalytics } from "../../../../src/contracts";
 import { consoleHandoffTarget } from "../../settings-navigation";
 import { api } from "../../api";
 import { useConsoleStore } from "../../console-store";
+import type { AgentSummary } from "../../types";
 import { UsageAnalyticsView, type AnalyticsRange } from "./UsageAnalyticsView";
 
 interface State { owner: string; data: WebUsageAnalytics | null; history: ProviderUsageHistory | null; dataError: string | null; historyError: string | null; loading: boolean }
 const days = { "6h": 0.25, "24h": 1, "7d": 7, "30d": 30, "90d": 90 };
-export function UsageAnalyticsScreen({ onClose, onOpenConversation, onOpenProject }: { readonly onClose: () => void; readonly onOpenConversation: (id: string) => void; readonly onOpenProject: (id: string) => void }) {
-  const store = useConsoleStore(), agent = store.selectedAgent;
+type UsageAnalyticsScreenProps = {
+  readonly onClose: () => void;
+  readonly onOpenConversation: (id: string) => void;
+  readonly onOpenProject: (id: string) => void;
+} & ({ readonly embedded?: false } | { readonly embedded: true; readonly agent: AgentSummary | null });
+
+export function UsageAnalyticsScreen(props: UsageAnalyticsScreenProps) {
+  const { onClose, onOpenConversation, onOpenProject, embedded = false } = props;
+  const store = useConsoleStore();
+  const agent = props.embedded ? props.agent : store.selectedAgent;
   const [range, setRange] = useState<AnalyticsRange>("24h"), [revision, setRevision] = useState(0);
   const owner = `${agent?.sourceId}:${agent?.generation}:${range}`;
   const current = useRef(owner); current.current = owner;
@@ -18,10 +27,11 @@ export function UsageAnalyticsScreen({ onClose, onOpenConversation, onOpenProjec
   const [state, setState] = useState<State>({ owner, data: null, history: null, dataError: null, historyError: null, loading: true });
   const [busy, setBusy] = useState(false), [feedback, setFeedback] = useState<string | null>(null);
   useEffect(() => {
+    if (embedded) return;
     root.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"][aria-modal="true"]')) { event.preventDefault(); onClose(); } };
     window.addEventListener("keydown", escape); return () => window.removeEventListener("keydown", escape);
-  }, [agent?.sourceId, onClose]);
+  }, [agent?.sourceId, embedded, onClose]);
   useEffect(() => { setFeedback(null); }, [owner]);
   useEffect(() => {
     const controller = new AbortController(); action.current?.abort(); setBusy(false);
@@ -56,8 +66,9 @@ export function UsageAnalyticsScreen({ onClose, onOpenConversation, onOpenProjec
       if (kind === "clear") throw error;
     } finally { if (current.current === owner) setBusy(false); }
   }
+  if (!agent && embedded) return null; // The workspace owns the unavailable notice and heading.
   if (!agent) return <section className="usage-analytics" data-modal-surface="settings"><h1>Usage analytics</h1><p>{consoleHandoffTarget(window.location.href) ? "Waiting for the requested agent to be discovered. No other agent has been selected." : "Select an agent first."}</p><button type="button" onClick={onClose}>Close analytics</button></section>;
-  return <div ref={root} className="usage-screen"><UsageAnalyticsView key={`${agent.sourceId}:${agent.generation}`} agentLabel={agent.label} range={range} {...visible} busy={busy} feedback={feedback}
+  return <div ref={root} className="usage-screen"><UsageAnalyticsView key={`${agent.sourceId}:${agent.generation}`} embedded={embedded} agentLabel={agent.label} range={range} {...visible} busy={busy} feedback={feedback}
     onRange={setRange} onRefresh={() => { if (current.current === owner) setRevision(before => before + 1); }} onClose={onClose}
     onOpenConversation={onOpenConversation} onOpenProject={onOpenProject}
     {...(agent.status !== "offline" && agent.supportsProviderUsageRefresh ? { onVendorRefresh: () => { void mutate("refresh").catch(() => undefined); } } : {})}

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { page } from "@vitest/browser/context";
-import { beforeEach, describe, expect, inject, it, vi } from "vitest";
+import { commands, page } from "@vitest/browser/context";
+import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { agent } from "../../test/fixtures";
 import { discardSettingsDraft, setSettingsDraft } from "../../settings-drafts";
 import type { AgentSummary } from "../../types";
@@ -12,6 +12,7 @@ vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mocks }));
 import { AgentSettingsScreen } from "./AgentSettingsScreen";
 
+afterEach(async () => { await commands.emulateReducedMotion(null); });
 beforeEach(() => {
   vi.clearAllMocks();
   store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, supportsProviderUsage: true, supportsProviderUsageRefresh: true, supportsProviderAuthChecks: true });
@@ -42,6 +43,7 @@ describe("settings provider density", () => {
     expect(document.getElementById("settings-provider-disclosure")!.textContent).toContain("one small model request");
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     if (touch) {
+      await commands.emulateReducedMotion("reduce");
       for (const button of buttons) {
         button.scrollIntoView({ block: "center" });
         const rect = button.closest(".settings-hit")!.getBoundingClientRect();
@@ -51,7 +53,7 @@ describe("settings provider density", () => {
           expect(button.closest(".settings-hit")!.contains(document.elementFromPoint(cx + dx, cy + dy))).toBe(true);
         }
       }
-      const close = screen.getByRole("button", { name: "Back from agent settings" });
+      const close = screen.getByRole("button", { name: "Back to settings" });
       expect(close.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       await page.viewport(320, 720);
       document.documentElement.style.fontSize = "125%";
@@ -60,11 +62,12 @@ describe("settings provider density", () => {
     }
   });  it("keeps save, discard and back controls in 44px coarse-pointer hitboxes", async () => {
     if (!touch) return;
+    await commands.emulateReducedMotion("reduce");
     await page.viewport(360, 780);
     setSettingsDraft("atlas", { model: "grove/fast", effort: "low" });
     try {
       render(<AgentSettingsScreen section="new-conversations" layout="stacked" onClose={() => undefined} onNotice={() => undefined} />);
-      for (const button of [screen.getByRole("button", { name: "Discard" }), screen.getByRole("button", { name: "Save for new conversations" }), screen.getByRole("button", { name: "Back from agent settings" })]) {
+      for (const button of [screen.getByRole("button", { name: "Discard" }), screen.getByRole("button", { name: "Save for new conversations" }), screen.getByRole("button", { name: "Back to settings" })]) {
         const bounds = button.getBoundingClientRect();
         expect(bounds.height).toBeGreaterThanOrEqual(44);
         expect(bounds.width).toBeGreaterThanOrEqual(44);
@@ -78,11 +81,11 @@ describe("settings provider density", () => {
     await page.viewport(touch ? 360 : 1200, 780);
     store.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true },
       build: { version: "1.2.3", commit: "b".repeat(40) } });
-    render(<AgentSettingsScreen section="agent" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
+    const props = { layout: touch ? "stacked" as const : "split" as const, onClose: () => undefined, onNotice: () => undefined };
+    const view = render(<AgentSettingsScreen section="agent" {...props} />);
     await screen.findByText("No recent restart");
     const rows = [...document.querySelectorAll(".settings-agent-fact-row")];
-    expect(rows.map((row) => row.querySelector(".settings-row-title")?.textContent))
-      .toEqual(["Running now", "Last restart", "Agent build", "Console build", "Source"]);
+    expect(rows.map(row => row.querySelector(".settings-row-title")?.textContent)).toEqual(["Running now", "Last restart"]);
     for (const row of rows) {
       const label = row.querySelector(".settings-row-title")!.getBoundingClientRect();
       const value = row.querySelector(".settings-row-value")!.getBoundingClientRect();
@@ -91,9 +94,10 @@ describe("settings provider density", () => {
         expect(Math.abs(label.left - value.left)).toBeLessThanOrEqual(1);
       } else expect(Math.abs((label.top + label.bottom) / 2 - (value.top + value.bottom) / 2)).toBeLessThanOrEqual(2);
     }
+    view.rerender(<AgentSettingsScreen section="agent-about" {...props} />);
     const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
     const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
-    const buildValue = rows[2]!.querySelector(".settings-row-value")!.getBoundingClientRect();
+    const buildValue = document.querySelector(".settings-build-value")!.getBoundingClientRect();
     expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
     expect(Math.abs(agentBuild.left - buildValue.left)).toBeLessThanOrEqual(1);
     expect(Math.abs(mismatch.left - buildValue.left)).toBeLessThanOrEqual(1);
@@ -101,52 +105,51 @@ describe("settings provider density", () => {
 
   const denseStatus = () => ({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: Array.from({ length: 9 }, (_, index) => ({ providerId: `fixture-${index}`, label: `Provider ${index}`, state: "missing", verification: "not_verified", methods: [] })) });
   const denseUsage = () => ({ schema: "mono-agent.provider-usage.v1", providers: Array.from({ length: 9 }, (_, index) => ({ providerId: `fixture-${index}`, label: `Provider ${index}`, fetchedAt: new Date().toISOString(), stale: false, windows: [{ kind: "weekly", label: "Weekly", usedPercent: 25, periodMs: 604800000, resetsAt: new Date(Date.now() + 300000000).toISOString() }] })) });
-  it("holds a clamped Restart target while delayed auth and usage expand above it with native anchoring off", async () => {
-    await page.viewport(390, 720);
+  it("keeps Restart geometry and focus while delayed provider results arrive in a different leaf", async () => {
+    await page.viewport(1200, 720);
     let resolveAuth!: (value: unknown) => void;
     let resolveUsage!: (value: unknown) => void;
     store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, supportsProviderUsage: true, restart: { supported: true } });
     mocks.providerAuthStatus.mockReturnValueOnce(new Promise((done) => { resolveAuth = done; })).mockResolvedValue(denseStatus());
     mocks.providerUsage.mockReturnValueOnce(new Promise((done) => { resolveUsage = done; }));
-    render(<div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="stacked" onClose={() => undefined} onNotice={() => undefined} /></div>);
+    render(<div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="split" onClose={() => undefined} onNotice={() => undefined} /></div>);
     const scroller = document.querySelector<HTMLElement>(".settings-content")!;
     scroller.style.overflowAnchor = "none";
-    const restart = screen.getByRole("region", { name: "Restart" });
-    const viewport = scroller.getBoundingClientRect();
+    const restart = screen.getByRole("heading", { name: "Restart & status" });
     expect(document.activeElement).toBe(restart);
     await waitFor(() => expect(mocks.providerAuthStatus).toHaveBeenCalled());
     await waitFor(() => expect(mocks.providerUsage).toHaveBeenCalled());
-    expect(screen.getByText("Loading provider status…")).toBeTruthy();
-    expect(scroller.scrollTop).toBeGreaterThan(0);
+    await screen.findByRole("button", { name: "Restart Atlas" });
     const initialTop = restart.getBoundingClientRect().top;
-    expect(initialTop).toBeGreaterThan(viewport.top);
-    await act(async () => resolveAuth(denseStatus()));
-    await screen.findByText("Provider 8");
-    expect(restart.getBoundingClientRect().top).toBeLessThan(viewport.bottom - 48);
-    await act(async () => resolveUsage(denseUsage()));
-    await screen.findAllByText("Weekly");
-    await waitFor(() => expect(restart.getBoundingClientRect().top).toBeLessThan(viewport.bottom - 48));
-    expect(restart.getBoundingClientRect().top).toBeGreaterThanOrEqual(viewport.top - 16);
-    const action = screen.getByRole("button", { name: "Restart Atlas" }).getBoundingClientRect();
-    expect(action.top).toBeLessThan(viewport.bottom);
-    expect(action.bottom).toBeGreaterThan(viewport.top);
+    const readsBeforeUsage = mocks.providerAuthStatus.mock.calls.length;
+    await act(async () => { resolveAuth(denseStatus()); resolveUsage(denseUsage()); });
+    await screen.findByRole("button", { name: "Providers Sign-in required" });
+    // Completing usage causes a fresh passive auth read even while Restart shows.
+    await waitFor(() => expect(mocks.providerAuthStatus.mock.calls.length).toBeGreaterThan(readsBeforeUsage));
+    expect(restart.getBoundingClientRect().top).toBe(initialTop);
+    expect(scroller.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(restart);
   });
   it.each(["wheel", "scrollbar", "dashboard"])('does not re-scroll after %s interaction while providers are pending', async (interaction) => {
-    await page.viewport(390, 720);
+    await page.viewport(1200, 720);
     let resolve!: (value: unknown) => void;
     store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, restart: { supported: true } });
     mocks.providerAuthStatus.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-    render(<><button type="button">Dashboard search</button><div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="stacked" onClose={() => undefined} onNotice={() => undefined} /></div></>);
+    render(<><button type="button">Dashboard search</button><div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="split" onClose={() => undefined} onNotice={() => undefined} /></div></>);
     const scroller = document.querySelector<HTMLElement>(".settings-content")!;
     scroller.style.overflowAnchor = "none";
     await waitFor(() => expect(mocks.providerAuthStatus).toHaveBeenCalled());
-    scroller.scrollTop = 0;
+    await screen.findByRole("button", { name: "Restart Atlas" });
+    scroller.style.maxHeight = "105px";
+    scroller.scrollTop = 50;
+    const position = scroller.scrollTop;
+    expect(position).toBeGreaterThan(0);
     if (interaction === "wheel") fireEvent.wheel(scroller);
     if (interaction === "scrollbar") fireEvent.pointerDown(scroller, { clientX: scroller.getBoundingClientRect().right - 2 });
     if (interaction === "dashboard") screen.getByRole("button", { name: "Dashboard search" }).focus();
     await act(async () => resolve(denseStatus()));
-    await screen.findByText("Provider 8");
-    expect(scroller.scrollTop).toBe(0);
+    await screen.findByRole("button", { name: "Providers Sign-in required" });
+    expect(scroller.scrollTop).toBe(position);
     if (interaction === "dashboard") expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard search" }));
   });
 

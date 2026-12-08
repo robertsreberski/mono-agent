@@ -1,6 +1,3 @@
-import { ConsoleAppearanceScreen } from "./components/console-appearance/ConsoleAppearanceScreen";
-import { UsageAnalyticsScreen } from "./components/usage-analytics/UsageAnalyticsScreen";
-import { HostUpdatesScreen } from "./components/host-updates/HostUpdatesScreen";
 import {
   type RefObject,
   type TouchEvent as ReactTouchEvent,
@@ -11,8 +8,8 @@ import {
   useState,
 } from "react";
 import { AgentSettingsScreen } from "./components/agent-settings/AgentSettingsScreen";
-import { mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry, replaceMobileHistoryEntry, routeWriteState, type MobileScreen, type SettingsSection } from "./mobile-history";
-import { closeSettingsHistory, parseSettingsParam, pushSettingsEntries, stripSettingsParam } from "./settings-navigation";
+import { isSettingsSection, mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry, replaceMobileHistoryEntry, routeWriteState, type MobileScreen, type SettingsLeaf } from "./mobile-history";
+import { closeSettingsHistory, consoleHandoffTarget, navigateSettingsHistory, parseSettingsParam, pushSettingsEntries, stripSettingsParam } from "./settings-navigation";
 import { BrandMark } from "./components/BrandMark";
 import { Chat } from "./components/Chat";
 import { Dashboard } from "./components/dashboard/Dashboard";
@@ -411,11 +408,12 @@ export function App() {
   const [screen, setScreen] = useState<MobileScreen>(initialMobileScreen);
   const [mobile, setMobile] = useState(isMobileViewport);
   const [palette, setPalette] = useState(false);
-  const [settings, setSettings] = useState<{ readonly section: SettingsSection | null; readonly intent?: number } | null>(() => {
+  const [settings, setSettings] = useState<{ readonly section: SettingsLeaf | null; readonly intent?: number; readonly sourceId?: string } | null>(() => {
     const owned = ownedSettingsEntry();
-    if (owned !== null) return { section: owned.section };
+    if (owned !== null) return { section: owned.section, ...(owned.sourceId === undefined ? {} : { sourceId: owned.sourceId }) };
     const requested = parseSettingsParam(window.location.href);
-    return requested === undefined ? null : { section: requested };
+    const sourceId = consoleHandoffTarget(window.location.href);
+    return requested === undefined ? null : { section: requested, ...(sourceId === null ? {} : { sourceId }) };
   });
   const settingsOpen = settings !== null;
   const [tagSettings, setTagSettings] = useState<TagSettingsState | null>(null);
@@ -475,16 +473,34 @@ export function App() {
     setScreen("dashboard");
   }, []);
   const closePalette = useCallback(() => setPalette(false), []);
-  const closeAgentSettings = useCallback(() => {
-    setSettings(null);
-    closeSettingsHistory();
+  const restoreSettingsFocus = useCallback(() => {
     const invoker = settingsInvokerRef.current;
     window.setTimeout(() => {
       // Palette commands run on the next frame, after their option has unmounted;
       // the active element is then body, which is connected but not focusable.
       if (invoker?.isConnected && invoker !== document.body && invoker !== document.documentElement) invoker.focus();
-      if (document.activeElement !== invoker || invoker === document.body) dashboardRef.current?.focus();
+      if (document.activeElement !== invoker || invoker === document.body) {
+        const fallback = chatRef.current && !chatRef.current.inert && screen === "conversation" ? chatRef.current : dashboardRef.current;
+        fallback?.focus();
+      }
     }, 0);
+  }, [screen]);
+  const closeAgentSettings = useCallback(() => {
+    setSettings(null);
+    closeSettingsHistory();
+    restoreSettingsFocus();
+  }, [restoreSettingsFocus]);
+  const backAgentSettings = useCallback(() => {
+    if (ownedSettingsEntry()?.directoryChild === true) window.history.back();
+    else closeAgentSettings();
+  }, [closeAgentSettings]);
+  const navigateSettings = useCallback((section: SettingsLeaf | null, kind: "internal" | "external", sourceId?: string) => {
+    const owned = ownedSettingsEntry();
+    if (isMobileViewport() || owned !== null) {
+      navigateSettingsHistory(section, isMobileViewport() ? kind : "external", sourceId);
+      if (section === null && owned?.depth === 2) return; // popstate owns the directory.
+    }
+    setSettings(current => ({ section, intent: (current?.intent ?? 0) + 1, ...(sourceId === undefined ? {} : { sourceId }) }));
   }, []);
   const closeProjectSettings = useCallback(() => setProjectSettings(null), []);
   const togglePalette = useCallback(() => setPalette((current) => !current), []);
@@ -495,20 +511,11 @@ export function App() {
     window.history.replaceState(routeWriteState(window.history.state, stripped, "replace"), "", stripped);
   }, [mobile]);
 
-  // In-place section intents own the CURRENT settings entry, including Usage analytics.
-  useEffect(() => {
-    if (!mobile || settings === null) return;
-    const entry = ownedSettingsEntry();
-    if (entry && entry.section !== settings.section) {
-      replaceMobileHistoryEntry({ version: 1, surface: "settings", section: settings.section, depth: entry.depth });
-    }
-  }, [mobile, settings?.section]);
-
   const prepareUsageDestination = useCallback(() => {
     const href = stripSettingsParam(window.location.href);
     if (isMobileViewport()) {
       const entry = ownedSettingsEntry();
-      replaceMobileHistoryEntry({ version: 1, surface: "settings", section: "usage", depth: entry?.depth ?? 1 }, href);
+      replaceMobileHistoryEntry({ ...entry, version: 1, surface: "settings", section: "usage", depth: entry?.depth ?? 1 }, href);
     } else {
       window.history.replaceState(routeWriteState(window.history.state, href, "replace"), "", href);
     }
@@ -580,7 +587,7 @@ export function App() {
     }
     const initialEntry = mobileHistoryEntry(window.history.state);
     if (initialEntry?.surface === "settings") {
-      setSettings({ section: initialEntry.section });
+      setSettings(current => ({ section: initialEntry.section, ...(initialEntry.sourceId === undefined ? {} : { sourceId: initialEntry.sourceId }), ...(current?.intent === undefined ? {} : { intent: current.intent }) }));
       return;
     }
     if (initialEntry === null) {
@@ -594,7 +601,7 @@ export function App() {
       } else if (openProjectId !== null) {
         pushMobileHistoryEntry({ version: 1, surface: "project", projectId: openProjectId });
       }
-      if (settings !== null || requested !== undefined) pushSettingsEntries(requested === undefined ? settings!.section : requested);
+      if (settings !== null || requested !== undefined) pushSettingsEntries(requested === undefined ? settings!.section : requested, settings?.sourceId);
       return;
     }
     // History entries created by the first release of this owner did not yet
@@ -604,22 +611,23 @@ export function App() {
     if (initialEntry.surface === "project") {
       setScreen("dashboard");
       if (openProjectId !== initialEntry.projectId) openProjectById(initialEntry.projectId);
-      if (settings !== null || requested !== undefined) pushSettingsEntries(requested === undefined ? settings!.section : requested);
+      if (settings !== null || requested !== undefined) pushSettingsEntries(requested === undefined ? settings!.section : requested, settings?.sourceId);
       return;
     }
     if (openProjectId !== null) closeProject();
     setScreen(initialEntry.surface);
-    if (settings !== null || requested !== undefined) pushSettingsEntries(requested === undefined ? settings!.section : requested);
+    if (settings !== null || requested !== undefined) pushSettingsEntries(requested === undefined ? settings!.section : requested, settings?.sourceId);
   }, [closeProject, mobile, openProjectById, openProjectId, screen, settings]);
 
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       const entry = mobileHistoryEntry(event.state);
       if (entry?.surface === "settings") {
-        setSettings({ section: entry.section });
+        setSettings(current => ({ section: entry.section, intent: (current?.intent ?? 0) + 1, ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }) }));
         return;
       }
       setSettings(null);
+      if (settingsOpen) restoreSettingsFocus();
       if (!mobile || entry === null) return;
       if (entry.surface === "project") {
         setScreen("dashboard");
@@ -634,7 +642,7 @@ export function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [closeProject, mobile, openProjectById, openProjectId]);
+  }, [closeProject, mobile, openProjectById, openProjectId, restoreSettingsFocus, settingsOpen]);
 
   // A notification names a conversation, not a screen: selecting its thread
   // without pushing it leaves the chat behind the mobile dashboard. The
@@ -689,10 +697,10 @@ export function App() {
     if (!isMobileDrawerSwipe(start, end, "right")) return;
 
     event.preventDefault();
-    if (start.intent === "settings-back") closeAgentSettings();
+    if (start.intent === "settings-back") backAgentSettings();
     else if (start.intent === "close-project") closeMobileProject();
     else showDashboard();
-  }, [closeMobileProject, closeAgentSettings, showDashboard]);
+  }, [closeMobileProject, backAgentSettings, showDashboard]);
 
   const cancelDrawerGesture = useCallback(() => {
     drawerGestureRef.current = null;
@@ -730,21 +738,16 @@ export function App() {
       if (detail?.message) setNotice(detail.message);
     };
     const onAgentSettings = (event: Event) => {
-      const requested = (event as CustomEvent<{ section?: SettingsSection }>).detail?.section;
-      const section = requested === "usage" || requested === "updates" || requested === "console" || requested === "capabilities" || requested === "providers" || requested === "agent" || requested === "new-conversations" ? requested : null;
+      const detail = (event as CustomEvent<{ section?: unknown; sourceId?: unknown }>).detail;
+      const requested = detail?.section;
+      const section = isSettingsSection(requested) ? requested : null;
       if (settings === null && document.activeElement instanceof HTMLElement) settingsInvokerRef.current = document.activeElement;
       setPalette(false);
       if (!isMobileViewport() && settings !== null && requested === undefined) {
         closeAgentSettings();
         return;
       }
-      if (settings !== null) {
-        // A second intent for the same section is still an explicit navigation.
-        setSettings((current) => ({ section, intent: (current?.intent ?? 0) + 1 }));
-        return;
-      }
-      if (isMobileViewport()) pushSettingsEntries(section);
-      setSettings({ section });
+      navigateSettings(section, "external", section === "usage" && typeof detail?.sourceId === "string" ? detail.sourceId : undefined);
     };
     const onTagSettings = (event: Event) => {
       const detail = (event as CustomEvent<TagSettingsState | undefined>).detail;
@@ -768,7 +771,7 @@ export function App() {
       window.removeEventListener("mono-agent:tag-settings", onTagSettings);
       window.removeEventListener("mono-agent:project-settings", onProjectSettings);
     };
-  }, [closeAgentSettings, settings, togglePalette]);
+  }, [closeAgentSettings, navigateSettings, settings, togglePalette]);
 
   useEffect(() => {
     if (!notice && !actionError) return;
@@ -1018,17 +1021,12 @@ export function App() {
       <CommandPalette open={palette} onClose={closePalette} />
       {settings !== null && (
         <div className="settings-region">
-          {settings.section === "usage" ? (
-            <UsageAnalyticsScreen onClose={closeAgentSettings}
-              onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />
-          ) : settings.section === "console" ? (
-            <ConsoleAppearanceScreen layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} />
-          ) : settings.section === "updates" ? (
-            <HostUpdatesScreen layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} />
-          ) : (
-            <AgentSettingsScreen section={settings.section} intent={settings.intent ?? 0}
-              layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} onNotice={setNotice} />
-          )}
+          <AgentSettingsScreen section={settings.section} intent={settings.intent ?? 0}
+            layout={mobile ? "stacked" : "split"} onClose={closeAgentSettings} onBack={backAgentSettings}
+            onNavigate={section => navigateSettings(section, "internal", section === "usage" || (section === "agent" && settings.section === "capabilities") ? settings.sourceId : undefined)}
+            directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
+            {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
+            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />
         </div>
       )}
       <TagSettingsSheet sheet={tagSettings} onClose={closeTagSettings} dialogRef={tagSettingsRef} />

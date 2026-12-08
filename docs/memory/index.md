@@ -15,7 +15,7 @@ For a compact capability and dependency comparison, see
 
 ## Enable Lite from the console
 
-Supporting agents offer **Agent settings → Capabilities → Enable Memory Lite…**
+Supporting agents offer **Settings → Agent → Advanced → Capabilities → Enable Memory Lite…**
 with an owned-field preview and confirmed Save. Memory must be unconfigured and
 `./.mono-agent/memory` absent, empty, or verified as an existing Lite root.
 Already-configured Lite is a no-op. Unknown or semantic roots are refused: no

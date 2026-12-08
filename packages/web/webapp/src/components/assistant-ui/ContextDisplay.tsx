@@ -285,7 +285,7 @@ export function ContextDisplay({ threadId, detail, compactThreadId, compactBlock
           </>}
           {open && availableProviderUsage && <ProviderUsageSection
             key={`${availableProviderUsage.agent.sourceId}:${availableProviderUsage.agent.generation ?? "unknown"}:${availableProviderUsage.providerId}`}
-            agent={availableProviderUsage.agent} providerId={availableProviderUsage.providerId} id={`${id}-plan`} onViewHistory={() => { setOpen(false); window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "usage" } })); }} />}
+            agent={availableProviderUsage.agent} providerId={availableProviderUsage.providerId} id={`${id}-plan`} onViewHistory={() => { setOpen(false); window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "usage", sourceId: availableProviderUsage.agent.sourceId } })); }} />}
           {compactThreadId !== undefined && <CompactFooter id={`${id}-compact`} compact={() => { void compact(); }}
             compacting={busy} blocked={compactBlocked} percent={percent} result={compactResult} error={compactError} measuredModel={context.measuredModel ?? context.usage?.model} />}
         </Popover.Popup>

@@ -26,20 +26,23 @@ beforeEach(() => {
 afterEach(() => { discardSettingsDraft("fictional"); discardSettingsDraft("grove-fictional"); });
 
 describe("agent settings screen", () => {
-  it("shows every section and the independent Pin row in one main", async () => {
+  it("shows the disclosed agent links and independent favorite next to the overview", async () => {
     mockApi.latestAgentRestart.mockReturnValue(new Promise(() => undefined));
     render(<AgentSettingsScreen {...props} section={null} />);
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(screen.getAllByRole("status")).toHaveLength(1);
-    expect(screen.queryByRole("navigation", { name: "Agent settings sections" })).toBeNull();
-    expect([...document.querySelectorAll(".settings-page-section h2")].map((node) => node.textContent)).toEqual(["New conversations", "Providers", "Restart", "Capabilities", "About"]);
-    expect(screen.getByRole("switch", { name: "Pin Atlas first" })).toBeVisible();
+    const directory = screen.getByRole("navigation", { name: "Settings" });
+    expect([...directory.querySelectorAll(".settings-leaf")].slice(0, 6).map(node => node.textContent)).toEqual([
+      "New conversations", "Providers", "Usage analytics", "Capabilities", "Restart & status", "About this agent",
+    ]);
+    expect(screen.getByRole("heading", { name: "Overview" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Pin Atlas first" })).toBeVisible();
     await waitFor(() => expect(mockApi.providerAuthStatus).toHaveBeenCalledTimes(1));
   });
   it("lets Escape close the missing-agent screen on desktop and go Back on phone (R3)", () => {
     store.selectedAgent = null;
     const view = render(<AgentSettingsScreen {...props} section="agent" />);
-    expect(screen.getByText("This agent is no longer available.")).toBeTruthy();
+    expect(screen.getAllByText(/No agent is connected/).length).toBeGreaterThan(0);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(props.onClose).toHaveBeenCalledOnce();
     view.rerender(<AgentSettingsScreen {...props} section="agent" layout="stacked" />);
@@ -48,8 +51,10 @@ describe("agent settings screen", () => {
   });
   it("retains an agent-scoped draft across section switches and close, then discards only on demand", () => {
     setSettingsDraft("fictional", { model: "atlas/example", effort: "low" });
-    const view = render(<AgentSettingsScreen {...props} section="agent" />);
+    const view = render(<AgentSettingsScreen {...props} section="new-conversations" />);
     expect(screen.getByRole("button", { name: "Save for new conversations" })).toBeTruthy();
+    view.rerender(<AgentSettingsScreen {...props} section="agent" />);
+    expect(screen.getByRole("button", { name: /New conversations.*Unsaved/ })).toBeVisible();
     view.unmount();
     expect(getSettingsDraft("fictional")).toEqual({ model: "atlas/example", effort: "low" });
     discardSettingsDraft("fictional");
@@ -74,19 +79,19 @@ describe("agent settings screen", () => {
     let settle!: () => void;
     store.setAgentPinned.mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));
     render(<AgentSettingsScreen {...props} section="agent" />);
-    const toggle = screen.getByRole("switch", { name: "Pin Atlas first" });
-    expect(toggle).toHaveAttribute("aria-checked", "false");
+    const toggle = screen.getByRole("button", { name: "Pin Atlas first" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     expect(toggle).toHaveAttribute("aria-busy", "true");
     expect(store.setAgentPinned).toHaveBeenCalledWith("fictional", true);
     await act(async () => settle());
-    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
   it("activates the pin exactly once when its row is clicked", async () => {
     render(<AgentSettingsScreen {...props} section="agent" />);
-    fireEvent.click(screen.getByText("Pinned agents sort first on the agent strip."));
+    fireEvent.click(screen.getByRole("button", { name: "Pin Atlas first" }));
     await waitFor(() => expect(store.setAgentPinned).toHaveBeenCalledTimes(1));
   });
   it("saves an offline use-config draft without closing the screen", async () => {
@@ -144,13 +149,32 @@ describe("agent settings screen", () => {
     expect(props.onClose).not.toHaveBeenCalled();
     expect(getSettingsDraft("fictional")).toBeNull();
   });
+  it("keeps a save in flight across leaf changes and only unlocks that source after the write finishes", async () => {
+    let settle!: () => void;
+    store.setAgentRunDefaults.mockReturnValueOnce(new Promise<void>(resolve => { settle = resolve; }));
+    setSettingsDraft("fictional", { model: "grove/fast", effort: "low" });
+    const view = render(<AgentSettingsScreen {...props} section="new-conversations" />);
+    fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
+    view.rerender(<AgentSettingsScreen {...props} section="providers" />);
+    view.rerender(<AgentSettingsScreen {...props} section="new-conversations" />);
+    const pending = screen.getByRole("button", { name: "Save for new conversations" });
+    expect(pending).toBeDisabled();
+    expect(pending).toHaveTextContent("Saving…");
+    fireEvent.click(pending);
+    expect(store.setAgentRunDefaults).toHaveBeenCalledTimes(1);
+    act(() => setSettingsDraft("fictional", { model: "grove/next", effort: "low" }));
+    await act(async () => settle());
+    expect(getSettingsDraft("fictional")).toEqual({ model: "grove/next", effort: "low" });
+    expect(screen.getByRole("button", { name: "Save for new conversations" })).toBeEnabled();
+  });
   it("does not steal focus from Providers after a deferred save resolves", async () => {
     let settle!: () => void;
     store.setAgentRunDefaults.mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));
     setSettingsDraft("fictional", { model: "grove/fast", effort: "low" });
-    render(<AgentSettingsScreen {...props} section="new-conversations" />);
+    const view = render(<AgentSettingsScreen {...props} section="new-conversations" />);
     fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
-    const providers = screen.getByRole("region", { name: "Providers" });
+    view.rerender(<AgentSettingsScreen {...props} section="providers" />);
+    const providers = screen.getByRole("heading", { name: "Providers" });
     providers.focus();
     await act(async () => settle());
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -165,7 +189,7 @@ describe("agent settings screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
     store.selectedAgent = agent("grove-fictional", { label: "Grove" });
     view.rerender(<AgentSettingsScreen {...props} section="new-conversations" />);
-    const providers = screen.getByRole("region", { name: "Providers" });
+    const providers = screen.getByRole("button", { name: "Providers" });
     providers.focus();
     await act(async () => settle());
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -180,22 +204,56 @@ describe("agent settings screen", () => {
     await waitFor(() => expect(getSettingsDraft("fictional")).toBeNull());
     expect(screen.queryByRole("button", { name: "Save for new conversations" })).toBeNull();
   });
+  it("reconciles an equal draft from another leaf, including its 1M context choice", async () => {
+    const defaults = { model: "grove/fast", effort: "low" };
+    function saved(context1M: boolean) {
+      return { config: {}, override: { ...defaults, context1M },
+        effective: { ...defaults, context1M, modelSource: "override" as const, effortSource: "override" as const } };
+    }
+    store.selectedAgent = agent("fictional", { label: "Atlas", runSettings: saved(false) });
+    setSettingsDraft("fictional", { ...defaults, context1M: true });
+    const view = render(<AgentSettingsScreen {...props} section="providers" />);
+    expect(screen.getByRole("button", { name: /New conversations.*Unsaved/ })).toBeVisible();
+    expect(getSettingsDraft("fictional")).toEqual({ ...defaults, context1M: true });
+    store.selectedAgent = agent("fictional", { label: "Atlas", runSettings: saved(true) });
+    view.rerender(<AgentSettingsScreen {...props} section="providers" />);
+    await waitFor(() => expect(getSettingsDraft("fictional")).toBeNull());
+    store.selectedAgent = agent("fictional", { label: "Atlas", runSettings: saved(false) });
+    view.rerender(<AgentSettingsScreen {...props} section="providers" />);
+    expect(screen.queryByRole("button", { name: /New conversations.*Unsaved/ })).toBeNull();
+  });
+  it.each([false, true])("fences an off-leaf save failure to the original source (switched: %s)", async switched => {
+    let fail!: (reason: Error) => void;
+    store.setAgentRunDefaults.mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject; }));
+    setSettingsDraft("fictional", { model: "grove/fast", effort: "low" });
+    const view = render(<AgentSettingsScreen {...props} section="new-conversations" />);
+    fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
+    if (switched) store.selectedAgent = agent("grove-fictional", { label: "Grove" });
+    view.rerender(<AgentSettingsScreen {...props} section={null} layout="stacked" />);
+    const notice = screen.getByRole("status");
+    expect(notice.closest(".settings-page")).toBeNull();
+    await act(async () => fail(new Error("example save failed")));
+    if (switched) expect(notice).not.toHaveTextContent("example save failed");
+    else expect(notice).toHaveTextContent("Saving failed. example save failed");
+    expect(getSettingsDraft("fictional")).toEqual({ model: "grove/fast", effort: "low" });
+  });
   it("shows provider read errors and keeps the restart error retry inline", async () => {
     mockApi.providerAuthStatus.mockRejectedValue(new Error("Example provider read failed"));
     mockApi.latestAgentRestart.mockRejectedValue(new Error("Example restart read failed"));
-    render(<AgentSettingsScreen {...props} section="providers" />);
+    const view = render(<AgentSettingsScreen {...props} section="providers" />);
     expect(await screen.findByText("Example provider read failed")).toBeTruthy();
+    view.rerender(<AgentSettingsScreen {...props} section="agent" />);
     expect(await screen.findByText("Couldn't read restart status")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
   it("reverts the pin on failure and never shows a pin control in the header", async () => {
     store.setAgentPinned.mockRejectedValueOnce(new Error("offline"));
     render(<AgentSettingsScreen {...props} section="agent" />);
-    const toggle = screen.getByRole("switch", { name: "Pin Atlas first" });
+    const toggle = screen.getByRole("button", { name: "Pin Atlas first" });
     fireEvent.click(toggle);
     await waitFor(() => expect(store.setAgentPinned).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
-    expect(document.querySelector(".settings-header [role=switch]")).toBeNull();
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+    expect(document.querySelector('.settings-header button[aria-label^="Pin "]')).toBeNull();
   });
 
 });

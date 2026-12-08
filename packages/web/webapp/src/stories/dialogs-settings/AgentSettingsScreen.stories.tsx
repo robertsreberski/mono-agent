@@ -9,7 +9,7 @@ export const Desktop: Story = desktop;
 export const DesktopProvidersDense: Story = { args: { ...desktop.args, variant: "dense", section: "providers" } };
 export const DesktopRestart: Story = { args: { ...desktop.args, section: "agent" } };
 export const DesktopRestartConfirm: Story = { args: { ...desktop.args, variant: "confirm", section: "agent" }, play: async ({ canvasElement }) => { (await waitForButton(canvasElement, "Restart Atlas")).click(); } };
-export const DesktopUnsaved: Story = { args: { ...desktop.args, variant: "unsaved" } };
+export const DesktopUnsaved: Story = { args: { ...desktop.args, variant: "unsaved", section: "new-conversations" } };
 export const DesktopOffline: Story = { args: { ...desktop.args, variant: "offline" } };
 export const Tablet901: Story = { ...desktop, globals: { viewport: { value: "tablet901" } } };
 export const Tablet1060: Story = { ...desktop, globals: { viewport: { value: "tablet1060" } } };
@@ -24,7 +24,7 @@ export const PhoneRestartInProgress: Story = { args: { ...phone.args, variant: "
 export const PhoneRestartBackOnline: Story = { args: { ...phone.args, variant: "success", section: "agent" }, play: async ({ canvasElement }) => { (await waitForButton(canvasElement, "Restart Atlas")).click(); (await waitForButton(canvasElement, "Confirm restart")).click(); } };
 export const PhoneOffline: Story = { args: { ...phone.args, variant: "offline" } };
 
-export const DesktopSaveError: Story = { args: { ...desktop.args, variant: "save-error" }, play: async ({ canvasElement }) => { (await waitForButton(canvasElement, "Save for new conversations")).click(); await waitForButton(canvasElement, "Retry"); } };
-export const PhoneSaveError: Story = { args: { ...phone.args, variant: "save-error" }, play: async ({ canvasElement }) => { (await waitForButton(canvasElement, "Save for new conversations")).click(); await waitForButton(canvasElement, "Retry"); } };
+export const DesktopSaveError: Story = { args: { ...desktop.args, variant: "save-error", section: "new-conversations" }, play: async ({ canvasElement }) => { (await waitForButton(canvasElement, "Save for new conversations")).click(); await waitForButton(canvasElement, "Retry"); } };
+export const PhoneSaveError: Story = { args: { ...phone.args, variant: "save-error", section: "new-conversations" }, play: async ({ canvasElement }) => { (await waitForButton(canvasElement, "Save for new conversations")).click(); await waitForButton(canvasElement, "Retry"); } };
 export const DesktopRestartFailure: Story = { args: { ...desktop.args, variant: "failure", section: "agent" } };
 export const PhoneRestartFailure: Story = { args: { ...phone.args, variant: "failure", section: "agent" } };

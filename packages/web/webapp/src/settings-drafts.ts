@@ -6,7 +6,13 @@ export interface SettingsDraft {
   readonly context1M?: boolean | null;
 }
 
+export function hasSettingsDraft(draft: SettingsDraft | null, saved: { readonly model?: string | null; readonly effort?: string | null; readonly context1M?: boolean | null } | null | undefined): boolean {
+  return draft !== null && (draft.model !== (saved?.model ?? "") || draft.effort !== (saved?.effort ?? "")
+    || (draft.context1M ?? null) !== (saved?.context1M ?? null));
+}
+
 const drafts = new Map<string, SettingsDraft>();
+const pendingSaves = new Set<string>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void): (() => void) => {
   listeners.add(listener);
@@ -30,3 +36,14 @@ export const clearSettingsDraftIfEqual = (sourceId: string, saved: SettingsDraft
   const draft = getSettingsDraft(sourceId);
   if (draft?.model === saved.model && draft.effort === saved.effort && (draft.context1M ?? null) === (saved.context1M ?? null)) discardSettingsDraft(sourceId);
 };
+
+// Like the draft, a pending write belongs to the source, not a mounted leaf.
+export const useSettingsSaving = (sourceId: string): boolean =>
+  useSyncExternalStore(subscribe, () => pendingSaves.has(sourceId), () => false);
+
+export function beginSettingsSave(sourceId: string): (() => void) | null {
+  if (pendingSaves.has(sourceId)) return null;
+  pendingSaves.add(sourceId);
+  notify();
+  return () => { if (pendingSaves.delete(sourceId)) notify(); };
+}

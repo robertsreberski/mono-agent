@@ -26,9 +26,10 @@ describe("settings history ownership", () => {
     const stale = window.history.state;
     const stalePush = routeWriteState(stale, "/", "push");
     const staleReplace = routeWriteState(stale, "/", "replace");
-    expect(stalePush).toBe(stale);
-    expect(staleReplace).toBe(stale);
-    expect((staleReplace as { monoAgentMobileNavigation: { href: string } }).monoAgentMobileNavigation.href).not.toBe(window.location.href);
+    expect(stalePush).toEqual({ other: { value: 1 } });
+    expect(staleReplace).toEqual({ other: { value: 1 } });
+    window.history.replaceState(staleReplace, "", "/");
+    expect(ownedSettingsEntry()).toBeNull();
   });
   it("closes only owned entries, and parses the legacy restart link", () => {
     expect(parseSettingsParam("http://localhost/?settings=restart")).toBe("agent");
@@ -56,4 +57,12 @@ it("keeps usage settings owned when a route writer replaces the URL", () => {
   expect(mobileHistoryEntry(state)?.surface).toBe("settings");
   const next = routeWriteState(state, "?thread=fictional", "replace");
   expect((next as { monoAgentMobileNavigation: { href: string } }).monoAgentMobileNavigation.href).toContain("thread=fictional");
+});
+
+it.each([
+  ["index", null], ["new-conversations", "new-conversations"], ["providers", "providers"], ["usage", "usage"],
+  ["agent", "agent"], ["restart", "agent"], ["capabilities", "capabilities"], ["console", "console"], ["updates", "updates"],
+  ["unknown", undefined], ["agent-about", undefined], ["console-about", undefined],
+])("decodes the external %s link to %s", (parameter, section) => {
+  expect(parseSettingsParam(`http://localhost/?settings=${parameter}`)).toBe(section);
 });
