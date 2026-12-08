@@ -128,6 +128,14 @@ input.once("end", () => {
 });
 `;
 
+type SpawnSpec = {
+  command: string;
+  args?: readonly string[];
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  bindSandboxSocketLifetime?: (closed: Promise<void>) => void;
+};
+
 /**
  * Run one already-prepared executable without adding a shell.
  *
@@ -136,7 +144,7 @@ input.once("end", () => {
  * or exceeds that cap.
  */
 export function runPreparedProcess(
-  commandSpec: { command: string; args?: readonly string[]; cwd?: string; env?: Record<string, string | undefined> },
+  commandSpec: SpawnSpec,
   {
     timeoutMs,
     signal,
@@ -175,7 +183,7 @@ export function runPreparedProcess(
  * Foreground handles expose a harmless no-op release for one structural shape.
  */
 export function startPreparedProcess(
-  commandSpec: { command: string; args?: readonly string[]; cwd?: string; env?: Record<string, string | undefined> },
+  commandSpec: SpawnSpec,
   {
     timeoutMs,
     signal,
@@ -250,6 +258,10 @@ export function startPreparedProcess(
 
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    if (!gated && commandSpec.bindSandboxSocketLifetime !== undefined) {
+      commandSpec.bindSandboxSocketLifetime(new Promise((resolve) => child!.once("close", () => resolve())));
+    }
+
     const state = {
       aborted: false,
       bufferExceeded: false,

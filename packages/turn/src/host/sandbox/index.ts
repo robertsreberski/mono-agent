@@ -359,7 +359,10 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
       cwd,
       sandboxed: true,
       sandboxSettingsPath: settings.path,
-      ...(settings.socketTempPath === undefined ? {} : { sandboxSocketTempPath: settings.socketTempPath }),
+      ...(settings.socketTemp === undefined ? {} : {
+        sandboxSocketTempPath: settings.socketTemp.path,
+        bindSandboxSocketLifetime: settings.socketTemp.bind,
+      }),
       cleanup: settings.cleanup,
     };
   }
@@ -438,7 +441,10 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
         cwd,
         sandboxed: true,
         sandboxSettingsPath: settings.path,
-        ...(settings.socketTempPath === undefined ? {} : { sandboxSocketTempPath: settings.socketTempPath }),
+        ...(settings.socketTemp === undefined ? {} : {
+          sandboxSocketTempPath: settings.socketTemp.path,
+          bindSandboxSocketLifetime: settings.socketTemp.bind,
+        }),
         cleanup: settings.cleanup,
       };
     },
@@ -859,7 +865,7 @@ async function writeSrtLaunchFiles(
 ): Promise<{
   readonly path: string;
   readonly env?: NodeJS.ProcessEnv;
-  readonly socketTempPath?: string;
+  readonly socketTemp?: { readonly path: string; readonly bind: (closed: Promise<void>) => void };
   readonly cleanup: () => Promise<void>;
 }> {
   const directory = await createSettingsDirectoryOutsideWritableRoots(policy.writableRoots);
@@ -928,16 +934,30 @@ async function writeSrtLaunchFiles(
   }
 
   let cleaned = false;
+  let socketBoundToChild = false;
+  const temp = socketTemp;
   return {
     path: settingsPath,
-    ...(socketTemp === undefined ? {} : { env: { ...env, TMPDIR: socketTemp.path }, socketTempPath: socketTemp.path }),
+    ...(temp === undefined ? {} : {
+      env: { ...env, TMPDIR: temp.path },
+      socketTemp: {
+        path: temp.path,
+        bind(closed: Promise<void>) {
+          socketBoundToChild = true;
+          // This listener does not extend any caller wait or keep the host
+          // alive. Host exit before child close can leave this private temp
+          // directory for the system temp lifecycle.
+          void closed.then(temp.cleanup).catch(() => undefined);
+        },
+      },
+    }),
     async cleanup(): Promise<void> {
       if (cleaned) {
         return;
       }
       cleaned = true;
       try {
-        await socketTemp?.cleanup();
+        if (!socketBoundToChild) await temp?.cleanup();
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
@@ -1392,7 +1412,7 @@ async function proveSrtEmbedEnforcement(
       "}else{run()}",
       "function run(){fetch('http://127.0.0.1:'+port+'/').then((r)=>r.text()).then((t)=>{process.exit(t==='mono-agent-embed-ok'?0:46)},()=>process.exit(47));}",
     ].join("");
-    await execFileAsync(
+    const proof = execFileAsync(
       launch.command,
       [
         runnerPath,
@@ -1418,6 +1438,8 @@ async function proveSrtEmbedEnforcement(
         ...(settings.env === undefined ? {} : { env: { ...process.env, ...settings.env } }),
       },
     );
+    settings.socketTemp?.bind(new Promise((resolve) => proof.child.once("close", () => resolve())));
+    await proof;
     const [output, envContent] = await Promise.all([
       readFile(allowedOutput, "utf8"),
       readFile(deniedEnv, "utf8"),
@@ -1466,7 +1488,7 @@ async function proveSrtEnforcement(launch: SrtLaunch, signal?: AbortSignal): Pro
       "try{fs.writeFileSync(deniedEnv,'bad');process.exit(44)}catch{}",
       "try{fs.writeFileSync(settingsPath,'{}');process.exit(45)}catch{}",
     ].join("");
-    await execFileAsync(
+    const proof = execFileAsync(
       launch.command,
       [
         ...launch.prefixArgs,
@@ -1490,6 +1512,8 @@ async function proveSrtEnforcement(launch: SrtLaunch, signal?: AbortSignal): Pro
         ...(settings.env === undefined ? {} : { env: { ...process.env, ...settings.env } }),
       },
     );
+    settings.socketTemp?.bind(new Promise((resolve) => proof.child.once("close", () => resolve())));
+    await proof;
     const [output, envContent] = await Promise.all([
       readFile(allowedOutput, "utf8"),
       readFile(deniedEnv, "utf8"),

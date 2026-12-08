@@ -1476,13 +1476,15 @@ async function runPrepared(
   let prepared: PreparedSandboxCommand | undefined;
   try {
     prepared = await engine.prepareCommand(spec, policy);
-    const result = await execFileAsync(prepared.command, [...prepared.args], {
+    const execution = execFileAsync(prepared.command, [...prepared.args], {
       cwd: prepared.cwd,
       env: prepared.env === undefined ? process.env : { ...process.env, ...prepared.env },
       timeout: 15_000,
       signal,
       maxBuffer: 1_000_000,
     });
+    prepared.bindSandboxSocketLifetime?.(new Promise((resolve) => execution.child.once("close", () => resolve())));
+    const result = await execution;
     return { stdout: result.stdout, stderr: result.stderr };
   } finally {
     await prepared?.cleanup?.().catch(() => undefined);

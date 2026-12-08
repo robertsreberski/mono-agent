@@ -57,6 +57,8 @@ export interface PreparedSandboxCommand extends SandboxCommandSpec {
   readonly sandboxed: boolean;
   readonly sandboxSettingsPath?: string;
   readonly sandboxSocketTempPath?: string;
+  /** Keep host socket storage until an already-spawned transient child closes. */
+  readonly bindSandboxSocketLifetime?: (closed: Promise<void>) => void;
   readonly cleanup?: () => Promise<void>;
 }
 
