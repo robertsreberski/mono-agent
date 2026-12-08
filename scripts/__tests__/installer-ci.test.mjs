@@ -26,6 +26,7 @@ describe("installer runner selection", () => {
     expect(linux).not.toHaveProperty("needs");
     expect(linux.outputs).toEqual({ "run-macos": "${{ steps.inputs.outputs.run-macos }}" });
     expect(linux.steps[0]).toEqual({ uses: "actions/checkout@v4", with: { "fetch-depth": 0 } });
+    expect(linux.steps.indexOf(detect)).toBeGreaterThan(linux.steps.findIndex((step) => step.uses === "actions/setup-node@v4"));
     expect(detect.env).toEqual({ DIFF_BASE: "${{ github.event.pull_request.base.sha || github.event.before }}" });
     expect(macos["runs-on"]).toBe("macos-latest");
     expect(macos.needs).toBe("installer-linux");
@@ -45,12 +46,13 @@ describe("installer runner selection", () => {
     const git = (...args) => execFileSync("git", [
       "-c", "user.name=CI Fixture", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false", ...args,
     ], { cwd, encoding: "utf8" }).trim();
-    const commit = (file) => {
+    const commit = (file, contents = "fixture\n") => {
       const target = join(cwd, file);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, "fixture\n");
+      writeFileSync(target, contents);
       git("add", "--", file);
       git("commit", "-qm", "Test input");
+      return git("rev-parse", "HEAD");
     };
     const check = (base) => {
       const output = join(cwd, "github-output");
@@ -62,12 +64,24 @@ describe("installer runner selection", () => {
     };
     try {
       git("init", "-q");
-      commit("README.md");
-      const base = git("rev-parse", "HEAD");
+      const missingManifest = commit("README.md");
+      const base = commit("package.json", '{"engines":{"node":">=24.15.0"}}\n');
       commit("docs/example.md");
       expect(check(base)).toBe("run-macos=false\n");
+      expect(check(missingManifest)).toBe("run-macos=true\n");
+
+      const unrelatedManifest = commit("package.json", '{"engines":{"node":">=24.15.0","pnpm":">=11"}}\n');
+      expect(check(base)).toBe("run-macos=false\n");
+      const bumpedEngine = commit("package.json", '{"engines":{"node":">=24.18.0","pnpm":">=11"}}\n');
+      expect(check(unrelatedManifest)).toBe("run-macos=true\n");
+      const invalidManifest = commit("package.json", '{');
+      expect(check(bumpedEngine)).toBe("run-macos=true\n");
+      commit("package.json", '{"engines":{"node":">=24.18.0"}}\n');
+      expect(check(invalidManifest)).toBe("run-macos=true\n");
+
       for (const path of [
         "scripts/installer/test/example.test.mjs",
+        "scripts/node-version.mjs",
         "marketing/public/install.sh",
         "marketing/public/install.sh.sha256",
         "packages/app/src/cli/cli-args.ts",

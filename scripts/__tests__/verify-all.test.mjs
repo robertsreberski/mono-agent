@@ -231,17 +231,21 @@ describe("verify-all", () => {
     ].join("\n"));
   });
 
-  it("runs packed-consumer smoke coverage on newer Node without claiming the minimum-version proof", () => {
-    const releaseConsumer = createRepoGate({
-      releaseTag: "v0.11.2",
-      nodeVersion: "24.18.0",
-    }).find((command) => command.label === "release:consumer");
-
-    expect(releaseConsumer).toEqual({
+  it("keeps the same ordered local gate on newer Node, except for the minimum-version assertion", () => {
+    const releaseTag = "v0.11.2";
+    const floor = createRepoGate({ releaseTag, nodeVersion: MINIMUM_NODE_VERSION });
+    const newer = createRepoGate({ releaseTag, nodeVersion: "24.18.0" });
+    const releaseConsumer = {
       label: "release:consumer",
       command: "pnpm",
-      args: ["run", "release:consumer", "--", "--tag", "v0.11.2"],
-    });
+      args: ["run", "release:consumer", "--", "--tag", releaseTag],
+    };
+
+    expect(floor.filter((gate) => gate.label === "release:consumer")).toEqual([{
+      ...releaseConsumer,
+      args: [...releaseConsumer.args, "--require-minimum"],
+    }]);
+    expect(newer).toEqual(floor.map((gate) => gate.label === "release:consumer" ? releaseConsumer : gate));
   });
 
   it("derives the release smoke tag from the app manifest", () => {
