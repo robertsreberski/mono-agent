@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { HOST_TURN_CONTEXT_GUIDANCE } from "@mono-agent/conversation";
 import { execFileSync } from "node:child_process";
@@ -627,7 +628,7 @@ it.each(["disabled", "failed-start", "undefined-standalone", "retained-history"]
 });
 
 it("G02: configured no-service composition preserves a clean foreground continuation", async () => {
-  const root = await mkdtemp(resolve(process.cwd(), "node_modules/.configured-clean-continuation-"));
+  const root = await mkdtemp(resolve(tmpdir(), "configured-clean-continuation-"));
   let responder: Awaited<ReturnType<typeof createConfiguredAgentResponderForApp>> | undefined;
   try {
     const instancesRoot = resolve(root, "children");
@@ -641,6 +642,7 @@ it("G02: configured no-service composition preserves a clean foreground continua
     harnessMock.mockClear();
     const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "continued once", providerSessionId: options.sessionId })) };
     responder = await createConfiguredAgentResponderForApp({ config, runtime: runtime as never } as never, {});
+    expect(harnessMock.mock.calls[0]?.[0]).toMatchObject({ cwd: root });
     const options = harnessMock.mock.calls[0]![0] as { runtimeOptionsForRequest(input: unknown): Promise<{ runtimeOptions?: { subagents?: unknown } }> };
     const extension = await options.runtimeOptionsForRequest({ request: { conversationId: "conversation" }, runId: "run", context: { sections: [] } });
     const result = await presentTool(createAgentManageTool(extension.runtimeOptions!.subagents as never)).execute("send", { id: "child", message: "continue" });

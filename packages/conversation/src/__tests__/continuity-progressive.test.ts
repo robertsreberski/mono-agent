@@ -14,6 +14,7 @@ import { reclaimProgress, upkeepBytes } from "../continuity/progress.js";
 import { fitsLedgerPrefix } from "../continuity/render-fit.js";
 import { ledgerHash, fitLedgerSelection, projectedLedgerPayloadBytes, LEDGER_PAYLOAD_BYTES, normalizeLedger, renderLedger, selectLedgerSources, spanKey, validateLedgerOutput, type LedgerEntry } from "../continuity/ledger.js";
 import type { ConversationHarnessOptions } from "../harness/contracts.js";
+import { seedPurgedTerminalUpkeepTail } from "./fixtures/continuity-journal-tail.js";
 
 const word = (n: number) => String.fromCharCode(97 + Math.floor(n / 676) % 26, 97 + Math.floor(n / 26) % 26, 97 + n % 26);
 const scope = { logicalConversationId: "fictional", currentConversationId: "fictional", currentRunId: "new-turn" };
@@ -393,8 +394,16 @@ it("reports a definitive rolled-back dispatch as skipped without consuming boots
 
 it("reclaims terminal progress journals and proof-obsolete offers, but never uncertain rows or markers", async () => {
   const f = await fixture(); f.respond(() => []);
-  for (let i = 0; i < 72; i++) { await f.capture(1, `New fictional ${i}.`); await f.prepare(); }
+  await f.capture(1, "First fictional source."); await f.prepare();
+  const first = await f.mutateDb(db => {
+    const row = db.prepare("SELECT operation_id FROM continuity_upkeep_operations WHERE state='terminal'").get() as { operation_id: string };
+    seedPurgedTerminalUpkeepTail(db, row.operation_id, 70);
+    return row.operation_id;
+  });
+  // A real preparation changes the fence and reclaims the old terminal tail.
+  await f.capture(1, "Next fictional source."); await f.prepare();
   expect(f.db(db => db.prepare("SELECT count(*) n FROM continuity_upkeep_operations").get())).toEqual({ n: 64 });
+  expect(f.db(db => db.prepare("SELECT 1 FROM continuity_upkeep_operations WHERE operation_id=?").get(first))).toBeUndefined();
   expect((await f.writer.mutateUpkeep({ kind: "inspect", scope: { logicalId: "fictional", conversationId: "fictional" } }))!.bootstrap).toBe(false);
   await f.mutateDb(db => { db.prepare("INSERT INTO continuity_upkeep_offers VALUES ('fictional','fictional','incarnation','obsolete',9999,'gone',0,1,'obsolete','failed',NULL,0,1)").run(); reclaimProgress(db, "fictional", "fictional"); });
   expect(f.db(db => db.prepare("SELECT count(*) n FROM continuity_upkeep_offers WHERE span_key='obsolete'").get())).toEqual({ n: 0 });
