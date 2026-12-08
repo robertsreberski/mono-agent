@@ -30,8 +30,10 @@ const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const pathname = new URL(url, location.href).pathname;
-  if (pathname === "/api/v1/host/update" && new URLSearchParams(location.search).get("id")?.startsWith("screens-agentsettings--")) {
-    return Promise.resolve(Response.json(hostUpdateView(availableNightly)));
+  if (new URLSearchParams(location.search).get("id")?.startsWith("screens-agentsettings--")) {
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (pathname === "/api/v1/host/update" && method === "GET") return Promise.resolve(Response.json(hostUpdateView(availableNightly)));
+    if (pathname === "/api/v1/host/update/check" && method === "POST") return Promise.resolve(Response.json({ ...hostUpdateView(availableNightly), checkError: null }));
   }
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capability-actions" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(capabilityActions));
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/credentials" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(credentialSnapshot));

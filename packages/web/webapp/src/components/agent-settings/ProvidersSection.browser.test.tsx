@@ -106,13 +106,13 @@ describe("settings provider density", () => {
   const denseStatus = () => ({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: Array.from({ length: 9 }, (_, index) => ({ providerId: `fixture-${index}`, label: `Provider ${index}`, state: "missing", verification: "not_verified", methods: [] })) });
   const denseUsage = () => ({ schema: "mono-agent.provider-usage.v1", providers: Array.from({ length: 9 }, (_, index) => ({ providerId: `fixture-${index}`, label: `Provider ${index}`, fetchedAt: new Date().toISOString(), stale: false, windows: [{ kind: "weekly", label: "Weekly", usedPercent: 25, periodMs: 604800000, resetsAt: new Date(Date.now() + 300000000).toISOString() }] })) });
   it("keeps Restart geometry and focus while delayed provider results arrive in a different leaf", async () => {
-    await page.viewport(390, 720);
+    await page.viewport(1200, 720);
     let resolveAuth!: (value: unknown) => void;
     let resolveUsage!: (value: unknown) => void;
     store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, supportsProviderUsage: true, restart: { supported: true } });
     mocks.providerAuthStatus.mockReturnValueOnce(new Promise((done) => { resolveAuth = done; })).mockResolvedValue(denseStatus());
     mocks.providerUsage.mockReturnValueOnce(new Promise((done) => { resolveUsage = done; }));
-    render(<div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="stacked" onClose={() => undefined} onNotice={() => undefined} /></div>);
+    render(<div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="split" onClose={() => undefined} onNotice={() => undefined} /></div>);
     const scroller = document.querySelector<HTMLElement>(".settings-content")!;
     scroller.style.overflowAnchor = "none";
     const restart = screen.getByRole("heading", { name: "Restart & status" });
@@ -121,28 +121,35 @@ describe("settings provider density", () => {
     await waitFor(() => expect(mocks.providerUsage).toHaveBeenCalled());
     await screen.findByRole("button", { name: "Restart Atlas" });
     const initialTop = restart.getBoundingClientRect().top;
+    const readsBeforeUsage = mocks.providerAuthStatus.mock.calls.length;
     await act(async () => { resolveAuth(denseStatus()); resolveUsage(denseUsage()); });
-    expect(screen.queryByText("Provider 8")).toBeNull();
+    await screen.findByRole("button", { name: "Providers Sign-in required" });
+    // Completing usage causes a fresh passive auth read even while Restart shows.
+    await waitFor(() => expect(mocks.providerAuthStatus.mock.calls.length).toBeGreaterThan(readsBeforeUsage));
     expect(restart.getBoundingClientRect().top).toBe(initialTop);
     expect(scroller.scrollTop).toBe(0);
     expect(document.activeElement).toBe(restart);
   });
   it.each(["wheel", "scrollbar", "dashboard"])('does not re-scroll after %s interaction while providers are pending', async (interaction) => {
-    await page.viewport(390, 720);
+    await page.viewport(1200, 720);
     let resolve!: (value: unknown) => void;
     store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, restart: { supported: true } });
     mocks.providerAuthStatus.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-    render(<><button type="button">Dashboard search</button><div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="stacked" onClose={() => undefined} onNotice={() => undefined} /></div></>);
+    render(<><button type="button">Dashboard search</button><div style={{ height: "100dvh", width: "100vw" }}><AgentSettingsScreen section="agent" layout="split" onClose={() => undefined} onNotice={() => undefined} /></div></>);
     const scroller = document.querySelector<HTMLElement>(".settings-content")!;
     scroller.style.overflowAnchor = "none";
     await waitFor(() => expect(mocks.providerAuthStatus).toHaveBeenCalled());
-    scroller.scrollTop = 0;
+    await screen.findByRole("button", { name: "Restart Atlas" });
+    scroller.style.maxHeight = "105px";
+    scroller.scrollTop = 50;
+    const position = scroller.scrollTop;
+    expect(position).toBeGreaterThan(0);
     if (interaction === "wheel") fireEvent.wheel(scroller);
     if (interaction === "scrollbar") fireEvent.pointerDown(scroller, { clientX: scroller.getBoundingClientRect().right - 2 });
     if (interaction === "dashboard") screen.getByRole("button", { name: "Dashboard search" }).focus();
     await act(async () => resolve(denseStatus()));
-    expect(screen.queryByText("Provider 8")).toBeNull();
-    expect(scroller.scrollTop).toBe(0);
+    await screen.findByRole("button", { name: "Providers Sign-in required" });
+    expect(scroller.scrollTop).toBe(position);
     if (interaction === "dashboard") expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard search" }));
   });
 

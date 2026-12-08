@@ -32,7 +32,7 @@ Open `http://127.0.0.1:5050`, pick the agent, and send a message. Guided setup i
 
 ### Enable optional features later
 
-Open **Agent settings → Capabilities** in the [web console](/observability/web-console/#discover-optional-capabilities).
+Open **Settings → Agent → Advanced → Capabilities** in the [web console](/observability/web-console/#discover-optional-capabilities).
 Supporting agents offer a preview and confirmed Save for Memory Lite, controls
 for valid existing cron jobs, and subagent delegation, plus write-only credential
 fields and one-level Undo. Older agents, including published 0.26.0, show manual

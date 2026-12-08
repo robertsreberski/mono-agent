@@ -193,7 +193,7 @@ Open `http://127.0.0.1:5050`. **You should see** the console with your agent in 
 
 *Works with the published release for both the agent and the console.*
 
-Select **Settings** (the sliders icon next to **New conversation**), then open **Agent → Capabilities**. With the agent selected, you can also open `http://127.0.0.1:5050/?settings=capabilities` directly; to open a specific agent's page, use `http://127.0.0.1:5050/?agent=<source-id>&settings=capabilities`, the link shape the `init` console handoff opens.
+Select **Settings** (the sliders icon next to **New conversation**), then open **Agent → Advanced → Capabilities**. With the agent selected, you can also open `http://127.0.0.1:5050/?settings=capabilities` directly; to open a specific agent's page, use `http://127.0.0.1:5050/?agent=<source-id>&settings=capabilities`, the link shape the `init` console handoff opens.
 
 **You should see** one card per optional feature: memory, webhook, Telegram, Slack, the OpenAI-compatible API, scheduled jobs (cron), the A2A provider, the sandbox, MCP / tools, built-in tracing, and a separate Subagents card. Each card shows a status (**Ready**, **Waiting**, **Disabled**, or **Needs attention**), a short **Next:** hint, and **Details & manual setup** with the exact config and `.env` steps.
 

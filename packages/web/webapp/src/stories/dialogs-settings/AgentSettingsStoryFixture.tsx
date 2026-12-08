@@ -32,6 +32,7 @@ export function Preview({ variant, section, layout, directLeaf = false }: { read
   const [pinError, setPinError] = useState(false);
   const [navigation, setNavigation] = useState<{ initial: SettingsLeaf | null; leaf: SettingsLeaf | null }>({ initial: section, leaf: section });
   const leaf = navigation.initial === section ? navigation.leaf : section;
+  useEffect(() => { setNavigation({ initial: section, leaf: section }); }, [section]);
   select(variant, () => setPinError(true));
   Object.assign(storyStore, { bootstrap: { ...originalBootstrap, console: { ...originalBootstrap.console,
     appearance: { name: "Garden Console", theme: "evergreen", monogram: "GC" } } } });

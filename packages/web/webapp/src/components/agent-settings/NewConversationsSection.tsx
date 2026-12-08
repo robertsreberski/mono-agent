@@ -91,7 +91,11 @@ export function NewConversationsSection({ agent, onNotice, onSaveError }: { read
         }
         cleanup();
       }, 0);
-    } catch (caught) { const detail = caught instanceof Error ? caught.message : String(caught); setError(detail); if (mounted.current) onSaveError?.(`Saving failed. ${detail}`); }
+    } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : String(caught);
+      if (mounted.current) setError(detail);
+      onSaveError?.(`Saving failed. ${detail}`);
+    }
     finally { finishSave(); if (!restoreQueued) cleanup(); }
   };
   const saveBar = <div className={`settings-savebar${error ? " is-error" : ""}`}><div className="settings-savebar-text">{error ? `Couldn't save: ${error}` : <><span className="settings-dot" /> Unsaved <b>{startModel} · {startEffort}</b></>}</div>

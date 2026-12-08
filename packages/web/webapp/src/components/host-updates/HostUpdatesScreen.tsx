@@ -13,6 +13,7 @@ import "./host-updates.css";
  * install offers and which services run a build that differs from it. Commit
  * subjects and release notes are untrusted plain text and render as text.
  */
+// The console embeds this page; focused tests also render the standalone shell.
 export function HostUpdatesScreen({ layout, onClose, embedded = false }: { readonly layout: "split" | "stacked"; readonly onClose: () => void; readonly embedded?: boolean }) {
   const host = useHostUpdate();
   const titleRef = useRef<HTMLHeadingElement>(null);

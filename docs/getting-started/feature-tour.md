@@ -13,7 +13,7 @@ The Capabilities page, its Enable actions, credential fields, and Undo are in th
 
 ## Four ways to turn something on
 
-- **Console: Enable.** On a supporting agent, **Agent settings → Capabilities** has an Enable button for three features: **Enable Memory Lite…**, **Enable cron controls…**, and **Enable subagents…**. Each one previews the exact config it will write and saves only after **Confirm Save**.
+- **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** has an Enable button for three features: **Enable Memory Lite…**, **Enable cron controls…**, and **Enable subagents…**. Each one previews the exact config it will write and saves only after **Confirm Save**.
 - **Console: credentials.** Some Capabilities cards have write-only fields for a secret such as a bot token or API key. The value goes to the agent's `.env` file and is never shown again. Saving a Telegram, Slack, or OpenAI-compatible API credential also turns that channel on in the config.
 - **Config.** Edit `mono-agent.config.json` (and `.env` for secrets), run `mono-agent validate`, then restart the agent. Every Capabilities card has **Details & manual setup** with the exact block to add, so you can use the card as a guide even when it has no button.
 - **CLI or always on.** A few features are a command (`mono-agent sandbox setup`, `mono-agent auth login`) or need no setup at all.

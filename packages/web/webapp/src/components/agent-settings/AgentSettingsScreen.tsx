@@ -4,7 +4,7 @@ import { CapabilitiesSection } from "./CapabilitiesSection";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
-import { hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
+import { clearSettingsDraftIfEqual, hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
 import type { SettingsLeaf } from "../../mobile-history";
 import { Icon } from "../Icon";
 import { runningCountFor } from "../running-count";
@@ -131,7 +131,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const [pushed, setPushed] = useState(false);
   const mobile = layout === "stacked";
   const useMobile = useRef(mobile); useMobile.current = mobile;
-  const draft = useSettingsDraft(agent?.sourceId ?? "");
+  const draftOwner = agent?.sourceId;
+  const savedModel = agent?.runSettings.override?.model ?? "";
+  const savedEffort = agent?.runSettings.override?.effort ?? "";
+  const savedContext = agent?.runSettings.override?.context1M ?? null;
+  const draft = useSettingsDraft(draftOwner ?? "");
+  useEffect(() => {
+    if (draftOwner !== undefined) clearSettingsDraftIfEqual(draftOwner, { model: savedModel, effort: savedEffort, context1M: savedContext });
+  }, [draftOwner, savedModel, savedEffort, savedContext]);
   const update = useHostUpdate().view;
   const badges: Partial<Record<SettingsLeaf, Badge>> = {};
   if (agent && hasSettingsDraft(draft, agent.runSettings.override)) badges["new-conversations"] = { text: "Unsaved", tone: "warning" };
@@ -176,6 +183,11 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   }, [mobile, onBack, onClose]);
 
   const [announcement, setAnnouncement] = useState("");
+  const announcementSource = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    announcementSource.current = draftOwner;
+    return () => { announcementSource.current = undefined; };
+  }, [draftOwner]);
   const eventState = { usageRefreshing: provider?.usageRefreshing, usageFeedback: provider?.usageFeedback,
     check: provider?.check, session: provider?.session, restartStage: restart?.progressStage,
     restartOutcome: restart?.outcome, restartUnknown: restart?.requestUnknown };
@@ -252,6 +264,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   return <div className="settings-workspace" data-view={section === null ? "directory" : "page"} data-dir-motion={returning ? "back" : undefined} data-leaf-motion={pushed ? "push" : undefined} data-modal-surface="settings">
     {restartAgent && (visitedAgent || opensAgentOwners) && <RestartOwnerBridge key={restartAgent.sourceId} agent={restartAgent} onChange={onRestartChange} />}
     {agent && (visitedAgent || opensAgentOwners) && <ProvidersOwnerBridge key={providerKey} agent={agent} onChange={onProviderChange} />}
+    <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
     <nav ref={directory} className="settings-directory" aria-label="Settings">
       <header className="settings-header settings-directory-header">
         {mobile && backButton("Back from settings")}
@@ -272,7 +285,6 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
       </header>
       <main className="settings-content" ref={page}>
         <div className="settings-pane">
-          <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
           {mobile && directLeaf && <button type="button" className="settings-button is-ghost" onClick={() => navigate(null)}>All settings</button>}
           {registered?.summary && <p className="settings-section-summary">{registered.summary}</p>}
           {registered?.scope === "Agent" && !pageAgent && <p className="settings-notice">{unavailable}</p>}
@@ -285,7 +297,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             </button>)}
           </div>}
           {section === "new-conversations" && agent && <section data-settings-target="new-conversations" className="settings-page-section">
-            <NewConversationsSection key={agent.sourceId} agent={agent} onNotice={message => { setAnnouncement(message); onNotice(message); }} onSaveError={setAnnouncement} />
+            <NewConversationsSection key={agent.sourceId} agent={agent} onNotice={message => { setAnnouncement(message); onNotice(message); }} onSaveError={message => { if (announcementSource.current === agent.sourceId) setAnnouncement(message); }} />
           </section>}
           {section === "providers" && agent && <section className="settings-page-section">
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}

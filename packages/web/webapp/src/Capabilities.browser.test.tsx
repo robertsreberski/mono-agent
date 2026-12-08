@@ -48,9 +48,17 @@ async function settleAndReveal(width: number) {
       expect(surface.getBoundingClientRect().width).toBe(width);
     }
   });
-  const target = screen.getByRole("heading", { name: "Capabilities", level: 1 });
-  document.querySelector<HTMLElement>(".settings-content")!.scrollTop = 0;
-  await waitFor(() => expect(target.getBoundingClientRect().top).toBeLessThan(window.innerHeight - 160));
+  const scroller = surface.querySelector<HTMLElement>(".settings-content")!;
+  scroller.scrollTop = 0;
+  await waitFor(() => {
+    const content = within(scroller);
+    const target = content.queryByRole("heading", { name: "Memory" })
+      ?? content.getByText(/connection is degraded|doesn't report capabilities/);
+    const viewport = scroller.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(viewport.top);
+    expect(rect.bottom).toBeLessThanOrEqual(viewport.bottom);
+  });
 }
 for (const width of [390, 1440]) describe(`Capabilities in console settings at ${width}px`, () => {
   it("shows a compact mixed-status overview and real catalog setup, without horizontal overflow", async () => {

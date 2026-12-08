@@ -176,7 +176,7 @@ describe("settings screen navigation", () => {
     view.rerender(<App />);
     await waitFor(() => expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible());
     expect(document.activeElement).toBe(search);
-    expect(document.querySelectorAll('.settings-screen [role="status"]')).toHaveLength(1);
+    expect(document.querySelectorAll('.settings-workspace > [role="status"]')).toHaveLength(1);
   });
   it("keeps a model picker open when only the provider owner generation changes (R2)", async () => {
     await page.viewport(1200, 800);
@@ -221,7 +221,7 @@ describe("settings screen navigation", () => {
     await page.viewport(1200, 800);
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
-    for (const width of [901, 1024, 1440]) {
+    for (const width of [901, 1024, 1100, 1101, 1440]) {
       await page.viewport(width, 800);
       expect(document.querySelectorAll(".settings-content")).toHaveLength(1);
       expect(screen.getByRole("navigation", { name: "Settings" })).toBeVisible();
@@ -575,20 +575,28 @@ describe("settings screen navigation", () => {
   });
   it("repeats the same section intent after a user scrolls away without pushing history", async () => {
     await page.viewport(390, 844);
-    render(<App />);
-    const start = position();
-    const request = () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } }));
-    request();
-    const target = await screen.findByRole("heading", { name: "Providers" });
-    await waitFor(() => expect(document.activeElement).toBe(target));
-    const scroller = document.querySelector<HTMLElement>(".settings-content")!;
-    screen.getByRole("button", { name: "Back from settings" }).focus();
-    expect(scroller.scrollTop).toBe(0);
-    request();
-    await waitFor(() => expect(document.activeElement).toBe(target));
-    expect(scroller.scrollTop).toBe(0);
-    expect(position()).toBe(start + 1);
-    expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers");
+    storeMock.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true }) as never;
+    const read = vi.spyOn(api, "providerAuthStatus").mockResolvedValue({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers:
+      Array.from({ length: 18 }, (_, i) => ({ providerId: `mock-${i}`, label: `Synthetic provider ${i}`, state: "missing", verification: "not_verified", methods: [], usages: [] })) });
+    try {
+      render(<App />);
+      const start = position();
+      const request = () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "providers" } }));
+      request();
+      const target = await screen.findByRole("heading", { name: "Providers" });
+      await waitFor(() => expect(document.activeElement).toBe(target));
+      await screen.findByText("Synthetic provider 17");
+      const scroller = document.querySelector<HTMLElement>(".settings-content")!;
+      scroller.scrollTop = 320;
+      fireEvent.wheel(scroller, { deltaY: 320 });
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+      screen.getByRole("button", { name: "Back from settings" }).focus({ preventScroll: true });
+      request();
+      await waitFor(() => expect(document.activeElement).toBe(target));
+      expect(scroller.scrollTop).toBe(0);
+      expect(position()).toBe(start + 1);
+      expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers");
+    } finally { read.mockRestore(); }
   });
   it("closes legacy depth-two entries without reopening the old index", async () => {
     await page.viewport(390, 844);

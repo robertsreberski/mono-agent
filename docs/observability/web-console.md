@@ -313,7 +313,7 @@ At startup, mono-agent inspects the existing Tailscale Serve configuration. It p
 
 ## Discover optional capabilities
 
-Open **Settings → Agent → Capabilities** to see memory (Lite, Journal or BuJo),
+Open **Settings → Agent → Advanced → Capabilities** to see memory (Lite, Journal or BuJo),
 webhook, Telegram, Slack, OpenAI-compatible API, cron, sandbox, MCP/tools and
 built-in tracing. A compact responsive grid shows purpose, status (text and icon)
 and the primary next step; expand a card for requirements, qualitative usage/cost,
