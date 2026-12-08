@@ -4,6 +4,7 @@ import { createMonoRuntime } from "@mono-agent/turn/host";
 import { runtimeOptionsForLocalProvider } from "@mono-agent/turn/host/config";
 import type { MonoRuntimeLike } from "@mono-agent/turn/host/types";
 
+import { launcherPrivacyDiscoveryForProcess, resolveLauncherPrivacyHelp, shouldInspectLauncherPrivacy } from "../service/launchd/launcher-privacy-help.js";
 import type { ConfiguredAgentRuntimeOptions } from "./configured-agent-options.js";
 import { configuredSandboxEngine, runtimeHostOptionsForConfig } from "./configured-runtime-options.js";
 import { fallbackChainForConfig } from "./configured-runtime-routes.js";
@@ -27,25 +28,30 @@ export function createConfiguredAgentRuntime(
 /** @internal App/harness seam; callers are already inside the shared root/request choke point. */
 export function createConfiguredAgentRuntimeForApp(
   input: MonoAgentConfig | ConfiguredAgentRuntimeOptions,
-  internal: { readonly suppressSandboxEngine?: boolean } = {},
+  internal: { readonly suppressSandboxEngine?: boolean; readonly configPath?: string } = {},
 ): MonoRuntimeLike {
   const config = isRuntimeOptions(input) ? input.config : input;
   const options = isRuntimeOptions(input) ? input : undefined;
-  return createConfiguredAgentRuntimeBase(config, options, internal.suppressSandboxEngine === true);
+  return createConfiguredAgentRuntimeBase(config, options, internal.suppressSandboxEngine === true, internal.configPath);
 }
 
 function createConfiguredAgentRuntimeBase(
   config: MonoAgentConfig,
   options: ConfiguredAgentRuntimeOptions | undefined,
   suppressSandboxEngine = false,
+  configPath?: string,
 ): MonoRuntimeLike {
   assertNoRetiredMonoAgentConfig(config);
   const fallback = fallbackChainForConfig(config, options);
   const sandboxEngine = suppressSandboxEngine || config.sandbox?.mode !== "native"
     ? undefined
     : configuredSandboxEngine(options?.sandboxEngine);
+  const inspectPrivacy = configPath !== undefined && shouldInspectLauncherPrivacy();
+  let privacy: Awaited<ReturnType<typeof resolveLauncherPrivacyHelp>>;
+  const discover = inspectPrivacy ? launcherPrivacyDiscoveryForProcess(configPath) : undefined;
   const runtimeOptions: Parameters<typeof createMonoRuntime>[0] = {
     ...runtimeHostOptionsForConfig(config),
+    ...(inspectPrivacy ? { localPermissionHelp: (failure) => privacy?.forFailure(failure) } : {}),
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
     ...fallback,
     ...(fallback.fallbackChain === undefined
@@ -69,7 +75,19 @@ function createConfiguredAgentRuntimeBase(
           }),
         }),
   };
-  return createMonoRuntime(runtimeOptions);
+  const runtime = createMonoRuntime(runtimeOptions);
+  if (!inspectPrivacy) return runtime;
+  const promptWithPrivacy = async (prompt: string) => {
+    privacy = await discover?.();
+    return privacy == null ? prompt : `${prompt}\n\n${privacy.explain}`;
+  };
+  return {
+    ...runtime,
+    async run(prompt, runOptions) { return await runtime.run(await promptWithPrivacy(prompt), runOptions); },
+    ...(runtime.prepareNativeDispatch === undefined ? {} : {
+      async prepareNativeDispatch(prompt, runOptions) { return await runtime.prepareNativeDispatch!(await promptWithPrivacy(prompt), runOptions); },
+    }),
+  };
 }
 
 function isRuntimeOptions(value: MonoAgentConfig | ConfiguredAgentRuntimeOptions): value is ConfiguredAgentRuntimeOptions {

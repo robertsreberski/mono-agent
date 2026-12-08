@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+import { sweepLauncherRollbackPins } from "../launchd/launcher-rollback-pin.js";
 import { fileURLToPath } from "node:url";
 
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
@@ -153,6 +155,8 @@ export async function runWebLogMaintenanceCommand(
       // prior durable result: a clean deferral must never erase a real failure.
       return 0;
     }
+    await sweepLauncherRollbackPins(dirname(dirname(paths.launchd.launchAgentsDir)), paths.launchd.launchAgentsDir)
+      .catch(() => undefined); // A retained recovery pin must never block maintenance.
     // Re-authenticate after lock acquisition so lock waiting cannot preserve
     // stale helper or main-plist authority.
     await authenticate();

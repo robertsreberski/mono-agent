@@ -1,4 +1,4 @@
-import { matchesInstalledLauncher } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
+import { installedLauncherLayout } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
 import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -304,7 +304,7 @@ export function parseLaunchdProgramArguments(value, trusted) {
       || !parsed.cliPath.startsWith(`${resolve(trusted.home, ".mono-agent", "runtimes", "agent-app")}/`)
       || !parsed.cliPath.endsWith("/node_modules/@mono-agent/app/dist/cli.js")) return null;
     const launcherPath = value[0];
-    return matchesInstalledLauncher(launcherPath, trusted.home, trusted.label, parsed.configPath)
+    return installedLauncherLayout(launcherPath, trusted.home, trusted.label, parsed.configPath) !== undefined
       ? { ...parsed, launcherPath, launchdProgramArguments: [...value] } : null;
   }
   if (value.some((entry) => /\s/u.test(entry))) return null;

@@ -3,7 +3,7 @@
 import { commandAdmission, commandWorkdir } from "./command-admission.js";
 import { runForegroundCommand } from "./foreground-command.js";
 import { normalizeBackgroundTimeoutMs, normalizeProcessTimeoutMs } from "./command-timeouts.js";
-import { sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
+import { appendPermissionHint, permissionFailureHint, processFailureDiagnostic, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 
 import { passthroughSandbox } from "../../agent/sandbox-seam.js";
 import { DEFAULT_MAX_BASH_OUTPUT_CHARS } from "../shared/constants.js";
@@ -139,30 +139,35 @@ export async function execToolRun(
       resolvedCtx,
     );
   }
-  const sandboxDiagnostic = sandboxFailureDiagnostic(prepared.sandboxed,
-    `${result.stderr ?? ""}\n${result.spawnError?.message ?? ""}`);
+  const diagnostic = processFailureDiagnostic(result);
+  const sandboxDiagnostic = sandboxFailureDiagnostic(prepared.sandboxed, diagnostic);
+  const withDiagnostic = (message: string) => withPartial(`${sandboxDiagnostic?.prefix ?? ""}${message}`, partial);
+  const privacyHint = () => permissionFailureHint(resolvedCtx, diagnostic, prepared.sandboxed);
   if (result.spawnError) {
     return finishError(
-      withPartial(`${sandboxDiagnostic?.prefix ?? ""}Exit code 1:\n${result.spawnError.message}`, partial),
+      withDiagnostic(`Exit code 1:\n${result.spawnError.message}`),
       { ...outcome, status: "error", code: sandboxDiagnostic?.code ?? "spawn_error", exitCode: 1 },
       maxChars,
       resolvedCtx,
+      privacyHint(),
     );
   }
   if (result.code !== null && result.code !== 0) {
     return finishError(
-      withPartial(`${sandboxDiagnostic?.prefix ?? ""}Exit code ${result.code}`, partial),
+      withDiagnostic(`Exit code ${result.code}`),
       { ...outcome, status: "error", code: sandboxDiagnostic?.code ?? "nonzero_exit" },
       maxChars,
       resolvedCtx,
+      privacyHint(),
     );
   }
   if (result.signal) {
     return finishError(
-      withPartial(`${sandboxDiagnostic?.prefix ?? ""}Exit code 1:\nProcess terminated by ${result.signal}`, partial),
+      withDiagnostic(`Exit code 1:\nProcess terminated by ${result.signal}`),
       { ...outcome, status: "error", code: sandboxDiagnostic?.code ?? "signal", exitCode: 1 },
       maxChars,
       resolvedCtx,
+      privacyHint(),
     );
   }
   if (cleanupError) {
@@ -214,8 +219,9 @@ function finish(text: any, outcome: any, maxChars: any, ctx: any, error: any) {
   };
 }
 
-function finishError(text: any, outcome: any, maxChars: any, ctx: any) {
-  return finish(text, outcome, maxChars, ctx, true);
+function finishError(text: any, outcome: any, maxChars: any, ctx: any, hint = "") {
+  const result = finish(text, outcome, maxChars, ctx, true);
+  return appendPermissionHint(result, hint);
 }
 
 function failed(text: any, code: any, startedAt: any) {

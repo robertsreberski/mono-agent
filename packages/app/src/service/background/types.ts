@@ -152,6 +152,9 @@ export interface BackgroundDeps {
   /** Hold KeepAlive respawns until the replacement runtime and plist are committed. */
   readonly acquireRuntimePublicationBarrier?: (target: BackgroundLifecycleTarget) => Promise<OwnerPrivateLock | undefined>;
   readonly resolveApprovedSnapshot?: (binding: ApprovedBackgroundSnapshotBinding) => BackgroundSnapshot;
+  readonly sweepLifecycleArtifacts?: (target: BackgroundLifecycleTarget) => Promise<void>;
+  readonly parkApprovedSnapshots?: (target: BackgroundLifecycleTarget, rollback: import("./approved-background-snapshot.js").ApprovalRollbackDefinitions) => Promise<import("./approved-background-snapshot.js").ParkedStartupApprovals | undefined>;
+  readonly acquireStoppedWorkerLease?: (target: InstanceTarget) => Promise<{ release(): Promise<void> } | undefined>;
   readonly invalidateApprovedSnapshots?: (target: BackgroundLifecycleTarget) => Promise<void>;
   readonly captureSnapshot?: (target: InstanceTarget) => Promise<BackgroundSnapshot>;
   readonly stdout: (text: string) => void;
@@ -196,7 +199,8 @@ export interface LaunchdControllerOptions {
 }
 
 export interface BackgroundReadyInternalOptions {
-  readonly migrateLauncher?: boolean;
+  /** Explicit force restart mutates the session state after the writer stops. */
+  readonly whileStopped?: () => Promise<void>;
   readonly unattendedMaintenance?: MaintenanceActivityRequest;
   readonly checkoutRecovery?: NonNullable<LaunchdControllerOptions["checkoutSource"]> & {
     readonly upgradeOnly: boolean;

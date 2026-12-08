@@ -523,6 +523,8 @@ export interface MonoRuntimeCompactionRecord {
 
 
 export interface MonoRuntimeHostOptions extends RuntimeToolOptions {
+  /** Optional host-owned help for a failed local permission operation. */
+  readonly localPermissionHelp?: (failure: string) => string | undefined;
   readonly observers?: readonly unknown[];
   readonly runtimeBrand?: unknown;
   /** Host-level prompt-fragment override defaults; a per-run `prompts` wins over these. */

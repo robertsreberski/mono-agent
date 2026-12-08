@@ -35,7 +35,7 @@ static bool absolute(const char *path) {
         if (!length || (length == 1 && p[0] == '.')
             || (length == 2 && p[0] == '.' && p[1] == '.')) return false;
         p += length;
-        if (*p == '/') ++p;
+        if (*p == '/' && !*++p) return false;
     }
     return true;
 }
@@ -75,50 +75,22 @@ static bool proof(const char *value) {
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")] == '\0';
 }
 
-/* Find the signed binding relative to our own Mach-O, never relative to cwd,
- * argv[0], or HOME. The state root also anchors the managed closure lookup. */
-static bool read_identity(bool *web, char *config, char *runtime_prefix) {
+/* Anchor the managed closure to our own Mach-O, not cwd, argv[0], or HOME. */
+static bool read_identity(char *runtime_prefix) {
     char executable[PATH_MAX], path[PATH_MAX];
     uint32_t size = sizeof executable;
     if (_NSGetExecutablePath(executable, &size) || !realpath(executable, path)) return false;
-    const char *suffix = ".app/Contents/MacOS/launcher";
-    if (!ends_with(path, suffix)) return false;
-    const char *bundle = path + strlen(path) - strlen(suffix);
-    while (bundle > path && bundle[-1] != '/') --bundle;
-    if (bundle == path || *bundle == '.') return false;
-    const char *end = bundle - 1;
-    const char *label = end;
-    while (label > path && label[-1] != '/') --label;
-    const char *anchor = "/.mono-agent/launchers/";
-    if (label == end || label - path <= (ptrdiff_t)strlen(anchor)
-        || strncmp(label - strlen(anchor), anchor, strlen(anchor))) return false;
-    const char *console_label = "com.mono-agent-web";
-    *web = (size_t)(end - label) == strlen(console_label)
-        && !strncmp(label, console_label, strlen(console_label));
+    const char *suffix = "/.mono-agent/launchers/Mono Agent.app/Contents/MacOS/Mono Agent";
+    if (!ends_with(path, suffix) || strlen(path) <= strlen(suffix)) return false;
     int length = snprintf(runtime_prefix, PATH_MAX, "%.*s/.mono-agent/runtimes/agent-app/",
-        (int)(label - path - strlen(anchor)), path);
-    if (length < 0 || length >= PATH_MAX) return false;
-    if (*web) return true;
-    char *macos = strrchr(path, '/');
-    *macos = '\0';
-    *strrchr(path, '/') = '\0';
-    if (strlen(path) + sizeof "/Resources/config-path" > sizeof path) return false;
-    strcat(path, "/Resources/config-path");
-    FILE *binding = fopen(path, "rb");
-    if (!binding) return false;
-    size_t bytes = fread(config, 1, PATH_MAX, binding);
-    bool ok = !ferror(binding) && bytes > 1 && bytes < PATH_MAX
-        && config[bytes - 1] == '\n' && !memchr(config, '\0', bytes);
-    fclose(binding);
-    if (!ok) return false;
-    config[bytes - 1] = '\0';
-    return absolute(config) && clean(config);
+        (int)(strlen(path) - strlen(suffix)), path);
+    return length > 0 && length < PATH_MAX;
 }
 
-static bool agent_arguments(int argc, char **args, const char *config) {
+static bool agent_arguments(int argc, char **args) {
     if ((argc != 8 && argc != 10) || strcmp(args[0], "start")
         || strcmp(args[1], "--foreground") || strcmp(args[2], "--config")
-        || strcmp(args[3], config)) return false;
+        || !absolute(args[3])) return false;
     if (argc == 10) {
         if (strcmp(args[4], "--env-file") || !absolute(args[5])) return false;
         args += 2;
@@ -140,16 +112,22 @@ static bool web_arguments(int argc, char **args) {
 }
 
 static bool worker_arguments(int argc, char **argv) {
-    bool web;
-    char config[PATH_MAX], runtime_prefix[PATH_MAX];
+    char runtime_prefix[PATH_MAX];
     if (argc < 3 || strcmp(argv[1], ENV_PATH) || strcmp(argv[2], "-i")
-        || !read_identity(&web, config, runtime_prefix)) return false;
+        || !read_identity(runtime_prefix)) return false;
     for (int i = 3; i < argc; ++i) if (!clean(argv[i])) return false;
+    int node_index = 3;
+    while (node_index < argc && argv[node_index][0] != '/') ++node_index;
+    if (argc - node_index < 3) return false;
+    const bool web = !strcmp(argv[node_index + 2], "web");
+    const int worker_index = node_index + 2;
+    if (!(web ? web_arguments(argc - worker_index, argv + worker_index)
+        : agent_arguments(argc - worker_index, argv + worker_index))) return false;
+
     bool have_marker = false, have_path = false;
     const char *previous = NULL;
     size_t previous_length = 0;
-    int index = 3;
-    for (; index < argc && argv[index][0] != '/'; ++index) {
+    for (int index = 3; index < node_index; ++index) {
         const char *entry = argv[index], *equals = strchr(entry, '=');
         if (!equals) return false;
         size_t length = (size_t)(equals - entry);
@@ -166,14 +144,13 @@ static bool worker_arguments(int argc, char **argv) {
             have_marker = !strcmp(equals + 1, "1");
         }
     }
-    if (!have_marker || !have_path || argc - index < 2) return false;
-    const char *node = argv[index++], *cli = argv[index++];
+    if (!have_marker || !have_path) return false;
+    const char *node = argv[node_index], *cli = argv[node_index + 1];
     /* env treats any operand containing '=' as an assignment, not a program. */
     if (strchr(node, '=') || strchr(cli, '=') || !absolute(node) || !ends_with(node, "/node") || !absolute(cli)
         || strncmp(cli, runtime_prefix, strlen(runtime_prefix))
         || !ends_with(cli, "/node_modules/@mono-agent/app/dist/cli.js")) return false;
-    return web ? web_arguments(argc - index, argv + index)
-        : agent_arguments(argc - index, argv + index, config);
+    return true;
 }
 
 static void empty_handler(int signal_number) { (void)signal_number; }

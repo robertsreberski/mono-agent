@@ -54,6 +54,7 @@ const TOOL_CONTEXT_KEYS = (([
   "qaOutputDir",
   "sandboxPolicy",
   "sandboxEngine",
+  "localPermissionHelp",
 ]) as const);
 
 /**
@@ -165,6 +166,7 @@ export type ToolContext = {
   sandboxPolicy?: SandboxPolicy | undefined;
   sandboxEngine?: RuntimeSandboxEngine | undefined;
   sandbox: RuntimeSandbox;
+  localPermissionHelp?: ((failure: string) => string | undefined) | undefined;
   runtimeBrand: RuntimeBrand;
   toolEnvironment?: {
       schema: 1;

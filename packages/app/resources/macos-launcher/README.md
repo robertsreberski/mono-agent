@@ -1,8 +1,8 @@
 # macOS managed worker launcher
 
-`launcher` is the unsigned universal input for the per-service app bundles. It
+`launcher` is the unsigned universal input for the shared `Mono Agent.app` bundle. It
 supports arm64 and x86_64 with a macOS 13 deployment target. End users do not
-build it: the managed runtime ships these bytes and macOS signs each staged
+build it: the managed runtime ships these bytes and macOS signs the staged
 bundle using `/usr/bin/codesign` with hardened runtime enabled. The npm tarball
 stores this non-`bin` resource at mode `0644`; provisioning copies it into the
 private bundle at mode `0700`. No package script runs or signs it at install time.
@@ -16,14 +16,11 @@ cmp packages/app/resources/macos-launcher/launcher ./launcher.rebuilt
 
 The linker generates content-based UUIDs and omits the linker signature. CI selects
 this Xcode build, checks both slices, and compares the distributable input byte
-for byte. The installed signature instead binds each bundle's own metadata and
-resources. The `.app` filename matches the bundle display name so macOS can
-show it even on prompt surfaces that use the filename. The unique, private
-per-label directory and signed identity still anchor the executable lookup.
-Do not rename an installed bundle or copy new launcher bytes into it: that changes
-its ad-hoc code identity. The installed launcher freezes the environment
-allowlists, web themes and worker argument grammar. Keep them compatible with installed launchers, or
-bump the ABI and ship an explicit restart migration that verifies the new
-bundle before stopping the old job, retains the old identity until the paired
-publication succeeds, and explains the fresh macOS prompt. Scheduled recovery
-must not perform that migration.
+for byte. The installed signature instead binds the shared app's metadata and
+resource-access entitlements. ABI 2 anchors the runtime to
+`~/.mono-agent/launchers/Mono Agent.app/Contents/MacOS/Mono Agent` and accepts
+only the managed worker or console grammar. The installed-definition reader
+also recognizes the shipped ABI 1 per-service bundles and historical bare
+workers. Do not copy new bytes into an installed bundle: that changes its ad-hoc
+code identity and can require new grants for all managed services. Scheduled
+recovery must preserve the published launch form. See the [security reference](../../../../docs/reference/setup-security.md#macos-privacy-identity-for-managed-services).

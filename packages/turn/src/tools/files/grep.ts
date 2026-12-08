@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { isPermissionErrno, permissionFailureHint, processFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 import { execFile } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { promisify } from "node:util";
@@ -6,7 +8,7 @@ import {
   DEFAULT_MAX_SEARCH_LINES,
   SEARCH_MAX_BUFFER,
 } from "../shared/constants.js";
-import { boundedInt, safeStat } from "../shared/dedup.js";
+import { boundedInt } from "../shared/dedup.js";
 import {
   isPathAllowed,
   isPathLexicallyAllowed,
@@ -61,7 +63,13 @@ export async function grepToolImpl({
   if (protectedExecution) {
     ({ cwd, searchTarget } = protectedSearch);
   } else {
-    const stat = safeStat(target);
+    let stat;
+    try { stat = statSync(target); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") return `Error: ${code} inspecting path.` + permissionFailureHint(ctx, error, false, target);
+      stat = undefined;
+    }
     if (!stat) return `Error: Path not found: ${target}`;
     cwd = stat.isDirectory() ? target : dirname(target);
     searchTarget = stat.isDirectory() ? "." : basename(target);
@@ -103,7 +111,9 @@ export async function grepToolImpl({
         || protectedResult.code !== 0
         || protectedResult.bufferExceeded
         || protectedResult.timedOut) {
-        return "Error: Protected filesystem search was denied.";
+        const diagnostic = protectedResult === null ? "" : processFailureDiagnostic(protectedResult);
+        return `Error: Protected filesystem search was denied${isPermissionErrno(diagnostic) ? " (EPERM)" : ""}.`
+          + permissionFailureHint(ctx, diagnostic, true, target);
       }
       stdout = protectedResult.stdout;
     }
@@ -125,7 +135,7 @@ export async function grepToolImpl({
     });
     return formatted === "No matches found." ? formatted : `${formatted}\n\n${excludedPathSummary()}`;
   } catch (err: any) {
-    if (protectedExecution) return "Error: Protected filesystem search was denied.";
+    if (protectedExecution) return "Error: Protected filesystem search was denied." + permissionFailureHint(ctx, err, true, target);
     if (err.code === 1) return "No matches found.";
     if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || /maxBuffer/i.test(err.message || "")) {
       return `${capLines(err.stdout || "", {
@@ -137,6 +147,6 @@ export async function grepToolImpl({
         ctx,
       })}\n\n${excludedPathSummary()}`;
     }
-    return `Error: ${err.message}`;
+    return `Error: ${err.message}` + permissionFailureHint(ctx, err, false, target);
   }
 }

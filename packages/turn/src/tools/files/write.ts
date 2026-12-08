@@ -1,3 +1,4 @@
+import { permissionFailureHint } from "../shared/sandbox-diagnostics.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { MAX_WRITE_BYTES } from "../shared/constants.js";
@@ -48,14 +49,14 @@ export async function writeToolImpl({ file_path, content, workdir }: { file_path
         cwd: protectedTarget.cwd,
       }, { sandboxPolicy, sandboxEngine, ctx, input: content || "" });
       if (!protectedCommandSucceeded(protectedResult)) {
-        return "Error: Protected filesystem write was denied.";
+        return "Error: Protected filesystem write was denied." + permissionFailureHint(ctx, protectedResult?.stderr, true, target);
       }
     } else {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content || "", "utf8");
     }
-  } catch {
-    return "Error: Protected filesystem write was denied.";
+  } catch (error) {
+    return "Error: Protected filesystem write was denied." + permissionFailureHint(ctx, error, protectedExecution, target);
   }
   return `Successfully wrote ${bytes} bytes to ${target}`;
 }

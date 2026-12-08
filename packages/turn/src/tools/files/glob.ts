@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { isPermissionErrno, permissionFailureHint, processFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -46,7 +48,13 @@ export async function globToolImpl({ pattern, path, limit, offset = 0, max_match
     return `Error: Path not allowed: ${cwd}`;
   }
   if (!protectedExecution) {
-    const stat = safeStat(cwd);
+    let stat;
+    try { stat = statSync(cwd); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") return `Error: ${code} inspecting path.` + permissionFailureHint(ctx, error, false, cwd);
+      stat = undefined;
+    }
     if (!stat?.isDirectory()) return `Error: Glob path is not a directory: ${cwd}`;
   }
   const resultLimit = boundedInt(limit ?? max_matches, DEFAULT_MAX_SEARCH_LINES, { min: 1, max: 1000 });
@@ -84,7 +92,9 @@ export async function globToolImpl({ pattern, path, limit, offset = 0, max_match
         || protectedResult.code !== 0
         || protectedResult.bufferExceeded
         || protectedResult.timedOut) {
-        return "Error: Protected filesystem search was denied.";
+        const diagnostic = protectedResult === null ? "" : processFailureDiagnostic(protectedResult);
+        return `Error: Protected filesystem search was denied${isPermissionErrno(diagnostic) ? " (EPERM)" : ""}.`
+          + permissionFailureHint(ctx, diagnostic, true, cwd);
       }
       stdout = protectedResult.stdout;
     }
@@ -113,7 +123,7 @@ export async function globToolImpl({ pattern, path, limit, offset = 0, max_match
     });
     return result === "No files found matching pattern." ? result : `${result}\n\n${excludedPathSummary()}`;
   } catch (err: any) {
-    if (protectedExecution) return "Error: Protected filesystem search was denied.";
+    if (protectedExecution) return "Error: Protected filesystem search was denied." + permissionFailureHint(ctx, err, true, cwd);
     if (err.code === 1) return "No files found matching pattern.";
     if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || /maxBuffer/i.test(err.message || "")) {
       return `${capLines(err.stdout || "", {
@@ -125,6 +135,6 @@ export async function globToolImpl({ pattern, path, limit, offset = 0, max_match
         ctx,
       })}\n\n${excludedPathSummary()}`;
     }
-    return `Error: ${err.message}`;
+    return `Error: ${err.message}` + permissionFailureHint(ctx, err, false, cwd);
   }
 }

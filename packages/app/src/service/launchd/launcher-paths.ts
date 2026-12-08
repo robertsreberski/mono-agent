@@ -1,8 +1,9 @@
 import { basename, isAbsolute, resolve } from "node:path";
 
 export {
-  LAUNCHER_ABI, WEB_LAUNCHD_LABEL, isLauncherLabel, launcherBundleAt, launcherConfigHash, launcherIdentifier,
-  launcherInfoPlist, launcherPaths, matchesInstalledLauncher, readInstalledLauncher,
+  launcherAbi, WEB_LAUNCHD_LABEL, isLauncherLabel, launcherBundleAt, launcherConfigHash, launcherIdentifier,
+  launcherInfoPlist, launcherPaths, installedLauncherLayout, readPerServiceLauncher, readSharedLauncher, sharedLauncherPaths, sharedLauncherEntitlementsPlist,
+  SHARED_LAUNCHER_ID, SHARED_LAUNCHER_NAME, SHARED_LAUNCHER_PRIVACY, type LauncherLayout, type LauncherBundlePaths,
 } from "../../../resources/macos-launcher/launcher-directory.mjs";
 
 export function isLauncherRuntimePaths(home: string, node: string, cli: string): boolean {

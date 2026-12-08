@@ -1,4 +1,4 @@
-import { launcherIdentifier, launcherInfoPlist } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
+import { launcherIdentifier, launcherInfoPlist, sharedLauncherPaths, SHARED_LAUNCHER_ID, SHARED_LAUNCHER_NAME } from "../../packages/app/resources/macos-launcher/launcher-directory.mjs";
 import {
   chmodSync,
   linkSync,
@@ -545,17 +545,21 @@ describe("parseLaunchdProgramArguments", () => {
     });
   });
 
-  it("admits only the trusted agent’s launcher and proves its separate Node PID", () => {
+  it.each(["bundled-v1", "shared"])("admits only the trusted agent’s %s launcher and proves its separate Node PID", (layout) => {
     const home = mkdtempSync(join(tmpdir(), "mono-fleet-launcher-"));
     try {
       const label = deriveLaunchdLabel(config);
-      const contents = `${home}/.mono-agent/launchers/${label}/Mono Agent – Morgan.app/Contents`;
-      const launcherPath = `${contents}/MacOS/launcher`;
+      const shared = layout === "shared" ? sharedLauncherPaths(home) : undefined;
+      const contents = `${shared?.bundle ?? `${home}/.mono-agent/launchers/${label}/Mono Agent – Morgan.app`}/Contents`;
+      const launcherPath = shared?.executable ?? `${contents}/MacOS/launcher`;
       mkdirSync(`${contents}/MacOS`, { recursive: true, mode: 0o700 });
-      mkdirSync(`${contents}/Resources`, { mode: 0o700 });
+      if (shared === undefined) {
+        mkdirSync(`${contents}/Resources`, { mode: 0o700 });
+        writeFileSync(`${contents}/Resources/config-path`, `${config}\n`, { mode: 0o600 });
+      }
       writeFileSync(launcherPath, "fixture", { mode: 0o700 });
-      writeFileSync(`${contents}/Resources/config-path`, `${config}\n`, { mode: 0o600 });
-      writeFileSync(`${contents}/Info.plist`, launcherInfoPlist(launcherIdentifier(config), "Mono Agent – Morgan"), { mode: 0o600 });
+      writeFileSync(`${contents}/Info.plist`, launcherInfoPlist(shared === undefined ? launcherIdentifier(config) : SHARED_LAUNCHER_ID,
+        shared === undefined ? "Mono Agent – Morgan" : SHARED_LAUNCHER_NAME, layout), { mode: 0o600 });
       const cliPath = `${home}/.mono-agent/runtimes/agent-app/1/abi-137/digest/node_modules/@mono-agent/app/dist/cli.js`;
       const worker = managedArguments("MONO_AGENT_MANAGED_WORKER=1", "PATH=/usr/bin").map((arg) => arg === CLI ? cliPath : arg);
       const argv = [launcherPath, ...worker];

@@ -85,40 +85,66 @@ Every worker must acquire one owner-only canonical per-config lifetime lease. Ca
 
 ### macOS privacy identity for managed services
 
-New launchd workers and the managed web console run through separate signed
-app bundles. macOS can attribute ordinary Node descendants (including shell
-tools and MCP servers) to `Mono Agent – <agent name>` or to
-`Mono Agent Console`. The `.app` filename matches the privacy display name,
-which is fixed at creation. If another agent already uses the name, the new
-identity gets a short, stable config suffix. These identities do not grant
-access by themselves and are not a sandbox. They are not a security boundary
-against code already running as the same user, who can modify the runtime or
-configuration. macOS can attribute a descendant
-that launches a separate application to that application instead. Foreground
-runs and scheduled maintenance helpers do not use the bundles.
+Managed launchd agents and the console use one signed app at
+`~/.mono-agent/launchers/Mono Agent.app`. The app and executable are both named
+`Mono Agent`, the name macOS uses in privacy prompts and background notices.
+macOS can attribute ordinary Node descendants, including shells and MCP servers,
+to the shared app. A descendant that launches a separate application can be
+attributed to that application instead. Foreground runs and scheduled helpers
+do not use the app.
 
-Existing services migrate on an explicit terminal `mono-agent restart` for
-an agent, or `mono-agent web restart` for the console. Scheduled recovery and
-supervised self-restart preserve the installed launch mode. Previous `node`
-privacy grants do not transfer: expect new prompts when a protected resource
-is first accessed, and approve only the access you intend. Each agent needs its
-own grant. Node and managed-runtime upgrades reuse the signed bundle unchanged;
-a config move or launcher replacement can require reauthorization. Renaming an
-agent or changing the console's appearance in Settings does not change the
-existing bundle's privacy name. A future release that
-requires an incompatible launcher ABI must migrate the identity on explicit
-restart: stage the new bundle, stop the old writer, replace the bundle and its
-paired definitions, and expect a fresh macOS prompt. Scheduled recovery cannot
-change the identity.
+**Every grant to `Mono Agent` applies to all managed agents and the console.**
+The launcher accepts only the managed agent or console worker argument grammar,
+a managed runtime CLI under the account's private runtime prefix, and reviewed
+environment variables. The Node path must be absolute and end in `/node`,
+but it is not restricted to the managed runtime prefix or a trusted Node binary. Unlike the old per-agent bundles, it is not bound to a
+particular config: it accepts any canonical absolute config path, including any
+config the owner's account can write. It is not a sandbox or a security boundary
+against software already running as that user.
 
-Ordinary stop retains the bundle for the next start. To discard one identity,
-first stop that service successfully, then remove **only** its app bundle at
-`~/.mono-agent/launchers/<canonical-launchd-label>/<privacy name>.app`, or for the
-console, `~/.mono-agent/launchers/com.mono-agent-web/Mono Agent Console.app`.
-The canonical agent label appears in the lifecycle output. Leave other
-bundles and grants alone. If rolling back to a CLI that does not read bundled
-jobs, use the new CLI to stop first, then start with the older CLI so it
-publishes a matching worker and helper. Keep the bundle for re-adoption.
+Explicit agent start, restart, or install and `mono-agent web restart` move old
+jobs to the shared app. The controller verifies the shared identity before
+stopping the old writer and restores the previous definition if the replacement
+fails. An interrupt waits until the active lifecycle change and its cleanup
+settle. If a controller is killed outright, the next lifecycle operation
+checks the owner of abandoned rollback state before reclaiming it; unknown
+ownership or a changed definition does not authorize restoring old approvals.
+The controller removes an old per-service bundle only after successful replacement
+and when no loaded account job can be found referencing it. Recovery,
+supervised self-restart, and launchd KeepAlive preserve the published launch
+form. If an old bundle was retained, try another explicit restart. To remove
+it manually, first confirm no loaded job uses it, then remove only that service’s
+old `~/.mono-agent/launchers/<label>/<Display Name>.app` and its now-empty
+label directory. In System Settings → Privacy & Security, select the stale
+per-service entry in each applicable pane and remove it where offered. Do not
+remove the shared `Mono Agent.app` or its entries. Existing grants to Node or
+per-agent apps do not transfer. Ordinary Node
+and managed-runtime upgrades leave the shared bundle and its grants intact.
+
+**Full Disk Access is manual.** Open System Settings → Privacy & Security →
+Full Disk Access. Drag in the shared app or use **+**, then **Cmd+Shift+G** and
+enter its bundle path. Enable it and retry; restart the affected service if
+needed. Grant it only if you intend broad access for all managed agents and the
+console. For Reminders, Calendars, Contacts, Automation, Files & Folders and
+other prompt-based permissions, check the corresponding Privacy & Security pane
+for `Mono Agent`. If there is no entry, macOS has not shown the prompt; report it
+as a bug if access keeps failing. The shared app declares stable purpose
+strings and the documented Hardened Runtime resource-access entitlements so
+macOS can ask for consent. Neither the strings nor the entitlements grant
+permission; library validation and loader protections remain enabled.
+
+A verified shared worker can tell you where to grant access, both when you ask
+and when a local tool reports `EPERM` or “Operation not permitted.” A permission
+error can also come from the tool sandbox. The hint does not override sandbox
+policy or enable an agent to grant itself access. The hint is not added to
+background process completions or to stderr emitted by an MCP server after
+it has connected.
+
+Stop a migrated job with the new CLI before rolling back to a version that
+cannot read the shared launch definition. The older CLI can create its own
+per-service bundle; keep the shared app for any other jobs using it. To discard
+the shared identity, first stop **all** jobs using it. Removing or re-signing
+it can require granting permissions again for every managed service.
 
 ### Recovery controller and bounded launchd logs
 

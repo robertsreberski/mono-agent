@@ -3,9 +3,10 @@ import {
   constants, closeSync, fstatSync, fsyncSync, lstatSync, openSync, readSync,
   renameSync, unlinkSync, type Stats,
 } from "node:fs";
-import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
+import { currentLifecycleArtifactOwner, lifecycleArtifactOwner, lifecycleArtifactOwnerIsDead } from "../launchd/lifecycle-artifact-owner.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
 import { decodeBackgroundSnapshot, encodeBackgroundSnapshot, type BackgroundSnapshot } from "./background-snapshot.js";
 
@@ -230,6 +231,30 @@ export async function stageApprovedBackgroundSnapshot(
 export async function invalidateApprovedBackgroundSnapshots(
   input: Pick<ApprovedBackgroundSnapshotBinding, "managedRoot" | "label">,
 ): Promise<void> {
+  await (await parkApprovedBackgroundSnapshots(input))?.discard();
+}
+
+export interface ApprovalRollbackDefinitions {
+  /** Hex digests of the exact old and replacement ProgramArguments sequences. */
+  readonly previous: string | null;
+  readonly replacement: string;
+}
+
+export function startupApprovalDefinitionHash(argv: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+}
+
+export interface ParkedStartupApprovals {
+  restore(): Promise<void>;
+  discard(): Promise<void>;
+}
+
+/** Revoke this label before writing replacement argv, but retain valid
+ * old approvals until the migration is either committed or rolled back. */
+export async function parkApprovedBackgroundSnapshots(
+  input: Pick<ApprovedBackgroundSnapshotBinding, "managedRoot" | "label">,
+  rollback?: ApprovalRollbackDefinitions,
+): Promise<ParkedStartupApprovals | undefined> {
   if (!isAbsolute(input.managedRoot) || !/^com\.mono-agent\.[A-Za-z0-9_-]+$/u.test(input.label)) {
     throw new Error("The startup approval invalidation binding is invalid.");
   }
@@ -250,18 +275,111 @@ export async function invalidateApprovedBackgroundSnapshots(
     // Startup still rejects wrong modes; a lifecycle owner may repair them.
     await ensureOwnerPrivateLaunchdDirectory(store);
     const entry = join(store, input.label);
-    const quarantined = `${entry}.quarantined-${randomUUID()}`;
-    try { await rename(entry, quarantined); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    try { await lstat(entry); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
     }
-    syncDirectory(store);
-    // Revocation is committed already; unreadable remnants cannot block restart.
-    await rm(quarantined, { recursive: true, force: true }).catch(() => undefined);
+    const owner = await currentLifecycleArtifactOwner();
+    const archive = await mkdtemp(`${entry}.quarantined-`);
+    const parked = join(archive, "approvals");
+    let renamed = false;
+    try {
+      await writeFile(join(archive, "owner.json"), JSON.stringify({ owner, ...(rollback === undefined ? {} : { rollback }) }),
+        { flag: "wx", mode: 0o600 });
+      await rename(entry, parked);
+      renamed = true;
+      syncDirectory(store);
+    } catch (error) {
+      if (!renamed) await rm(archive, { recursive: true, force: true });
+      throw error;
+    }
+    return {
+      async restore() { await restoreParkedApprovals(store, entry, archive); },
+      // Revocation already committed; unreadable remnants cannot block restart.
+      async discard() { await rm(archive, { recursive: true, force: true }).catch(() => undefined); },
+    };
   } else {
     // Renaming a foreign entry or a link needs only the private parent's
     // ownership. The link target and foreign descendants are never touched.
     await rename(store, `${store}.quarantined-${randomUUID()}`);
     await ensureOwnerPrivateLaunchdDirectory(store);
     syncDirectory(input.managedRoot);
+  }
+}
+
+async function restoreParkedApprovals(store: string, entry: string, archive: string): Promise<void> {
+  const parked = join(archive, "approvals");
+  assertPrivate(await lstat(store), true);
+  assertPrivate(await lstat(archive), true);
+  // Preserve the existing fail-closed behavior for corrupt/linked state.
+  try { assertPrivate(await lstat(parked), true); } catch { return; }
+  try {
+    await lstat(entry);
+    throw new Error("New startup approval state prevents restoring the old approvals.");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await rename(parked, entry);
+  syncDirectory(store);
+  await rm(archive, { recursive: true, force: true });
+}
+
+/** Only under this label's lifecycle lock. A loaded definition wins over the
+ * on-disk definition. Unknown ownership or argv is never a restoration grant. */
+export async function sweepOrphanedStartupApprovals(
+  input: Pick<ApprovedBackgroundSnapshotBinding, "managedRoot" | "label">,
+  currentDefinition: () => Promise<string | null | undefined>,
+): Promise<void> {
+  if (!isAbsolute(input.managedRoot) || !/^com\.mono-agent\.[A-Za-z0-9_-]+$/u.test(input.label)) return;
+  const store = join(input.managedRoot, "approved-startup");
+  const entry = join(store, input.label);
+  try {
+    assertPrivate(await lstat(input.managedRoot), true);
+    assertPrivate(await lstat(store), true);
+  } catch { return; }
+  const prefix = `${input.label}.quarantined-`;
+  const archives = (await readdir(store)).filter((name) => name.startsWith(prefix)
+    && /^[A-Za-z0-9]{6}$/u.test(name.slice(prefix.length))).sort().slice(0, 64);
+  let definition: string | null | undefined;
+  let observed = false;
+  for (const name of archives) {
+    const archive = join(store, name);
+    const record = (() => {
+      try {
+        assertPrivate(lstatSync(archive), true);
+        const owner = readPrivate(join(archive, "owner.json"));
+        return owner === undefined ? undefined : JSON.parse(owner.bytes.toString("utf8")) as {
+          owner?: unknown; rollback?: ApprovalRollbackDefinitions;
+        } | null;
+      } catch { return undefined; }
+    })();
+    const owner = lifecycleArtifactOwner(record?.owner);
+    if (owner === undefined || !await lifecycleArtifactOwnerIsDead(owner)) continue;
+    // Missing parked bytes indicate a crash before rename or after restoration.
+    try { await lstat(join(archive, "approvals")); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await rm(archive, { recursive: true, force: true });
+      continue;
+    }
+    const rollback = record?.rollback;
+    if (rollback === undefined) {
+      await rm(archive, { recursive: true, force: true });
+      continue;
+    }
+    if (rollback === null || !/^[a-f0-9]{64}$/u.test(rollback.replacement)
+      || (rollback.previous !== null && !/^[a-f0-9]{64}$/u.test(rollback.previous))) continue;
+    if (!observed) { definition = await currentDefinition(); observed = true; }
+    if (definition === null || definition === rollback.replacement) {
+      await rm(archive, { recursive: true, force: true });
+    } else if (definition !== undefined && definition === rollback.previous) {
+      // An active, independently published approval supersedes a dead backup.
+      try { assertPrivate(await lstat(entry), true); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") continue;
+        await restoreParkedApprovals(store, entry, archive);
+        continue;
+      }
+      await rm(archive, { recursive: true, force: true });
+    }
   }
 }
