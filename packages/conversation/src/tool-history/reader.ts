@@ -1,3 +1,4 @@
+import { usesToolHistoryReadBusyWindow } from "./busy-wait.js";
 import { scanLedgerHistory } from "./ranked-scan.js";
 import { readLedger } from "../continuity/ledger-storage.js";
 import { inspectContinuityPurges, pendingContinuityPurges } from "./continuity-purge.js";
@@ -426,7 +427,7 @@ export class ToolHistoryReader {
       const fileSize = assertSecureReadableFile(this.databasePath);
       if (options.zeroLengthAsAbsent === true && fileSize === 0) return undefined;
       database = new DatabaseSync(this.databasePath, { readOnly: true });
-      database.exec("PRAGMA busy_timeout=250");
+      database.exec(usesToolHistoryReadBusyWindow() ? "PRAGMA busy_timeout=0" : "PRAGMA busy_timeout=250");
       validateDatabase(database);
       return database;
     } catch (error) {

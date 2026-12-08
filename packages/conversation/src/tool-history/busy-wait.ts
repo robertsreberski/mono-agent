@@ -68,24 +68,42 @@ export function isToolHistorySqliteBusy(error: unknown): boolean {
   return primary === 5 /* SQLITE_BUSY */ || primary === 6 /* SQLITE_LOCKED */;
 }
 
+// Reader callbacks are synchronous: keep the override on this stack only,
+// never across an await or on the public reader instance.
+let withoutNativeReadWait = false;
+export function usesToolHistoryReadBusyWindow(): boolean { return withoutNativeReadWait; }
+export function withoutNativeToolHistoryReadWait<T>(read: () => T): T {
+  const previous = withoutNativeReadWait;
+  withoutNativeReadWait = true;
+  try { return read(); } finally { withoutNativeReadWait = previous; }
+}
+
+type ReadWindowOptions = { readonly window?: "history" | "upkeep"; readonly signal?: AbortSignal };
+
 /**
  * Retry a complete read (a fresh connection per attempt), never a mutation.
  * The History read window is 5 s; upkeep preparation uses its existing 10 s
  * ceiling. The window and abort signal gate attempts, not an already running
  * synchronous SQLite call. Backoff yields to the host without sleeping it.
  */
-export async function retryToolHistoryRead<T>(
-  read: () => T,
-  { window = "history", signal }: { readonly window?: "history" | "upkeep"; readonly signal?: AbortSignal } = {},
+export function retryToolHistoryRead<T>(read: () => T, options?: ReadWindowOptions): Promise<T> {
+  return retryToolHistoryReadWithinWindow(() => read(), options);
+}
+
+/** A compound read can use its current in-budget source if another retry cannot fit. */
+export async function retryToolHistoryReadWithinWindow<T>(
+  read: (canRetry: () => boolean) => T,
+  { window = "history", signal }: ReadWindowOptions = {},
 ): Promise<T> {
   signal?.throwIfAborted();
   const deadline = performance.now() + (window === "upkeep" ? 10_000 : 5_000);
   for (let attempt = 0; ; attempt += 1) {
-    try { return read(); }
+    const delay = retryDelay(attempt);
+    try { return withoutNativeToolHistoryReadWait(() => read(() => performance.now() + delay < deadline && !signal?.aborted)); }
     catch (error) {
       const remaining = deadline - performance.now();
       if (!isToolHistorySqliteBusy(error) || remaining <= 0 || signal?.aborted) throw error;
-      try { await sleep(Math.min(retryDelay(attempt), remaining), undefined, { signal }); }
+      try { await sleep(Math.min(delay, remaining), undefined, { signal }); }
       catch (waitError) { throw signal?.aborted ? error : waitError; }
       if (signal?.aborted || performance.now() >= deadline) throw error;
     }
