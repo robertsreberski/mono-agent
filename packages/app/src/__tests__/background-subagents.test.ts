@@ -78,13 +78,22 @@ const done = async (service: ProcessJobsServiceHandle, id: string) => {
 // Captured before any case fakes timers: these waits measure real durable I/O.
 const realSetTimeout = globalThis.setTimeout;
 const realClearTimeout = globalThis.clearTimeout;
-async function withinDurableDelivery<T>(result: Promise<T>, observation: string): Promise<T> {
+const realNow = performance.now.bind(performance);
+async function beforeRealDeadline<T>(deadline: number, observation: string, observe: () => Promise<T>): Promise<T> {
+  const expired = () => new Error(`Timed out waiting for ${observation} before the durable-delivery deadline.`);
+  const remaining = deadline - realNow();
+  if (remaining <= 0) throw expired();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([result, new Promise<never>((_resolve, reject) => {
-      timer = realSetTimeout(() => reject(new Error(`${observation} did not arrive within ${DURABLE_DELIVERY_TIMEOUT_MS}ms.`)), DURABLE_DELIVERY_TIMEOUT_MS);
+    const result = await Promise.race([observe(), new Promise<never>((_resolve, reject) => {
+      timer = realSetTimeout(() => reject(expired()), Math.ceil(remaining));
     })]);
+    if (realNow() >= deadline) throw expired();
+    return result;
   } finally { realClearTimeout(timer); }
+}
+function withinDurableDelivery<T>(result: Promise<T>, observation: string): Promise<T> {
+  return beforeRealDeadline(realNow() + DURABLE_DELIVERY_TIMEOUT_MS, observation, () => result);
 }
 const realDelay = (ms: number) => new Promise<void>((done) => { realSetTimeout(done, ms); });
 // The parent-stop proof polls the store every 20ms for at most 4s.
@@ -99,27 +108,30 @@ const STOP_PROOF_WINDOW_MS = 4_000;
  * the proof polls for, and only then let the proof observe it. The product
  * deadline is unchanged, and the receipt must still arrive inside its window.
  */
-async function stopObservingDurableSettlement(store: Awaited<ReturnType<typeof openProcessJobStore>>, jobId: string,
-  stop: () => Promise<any>): Promise<any> {
+async function stopObservingDurableSettlement(
+  store: Pick<Awaited<ReturnType<typeof openProcessJobStore>>, "get">,
+  jobId: string,
+  stop: () => Promise<any>,
+  deadline = realNow() + DURABLE_DELIVERY_TIMEOUT_MS,
+): Promise<any> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const frozenAt = Date.now();
   try {
     let answered = false;
-    const stopping = stop().finally(() => { answered = true; });
+    const stopping = beforeRealDeadline(deadline, `stop receipt for ${jobId}`, stop).finally(() => { answered = true; });
     // A real-time observation can fail before the receipt is awaited.
     void stopping.catch(() => {});
-    const deadline = performance.now() + DURABLE_DELIVERY_TIMEOUT_MS;
     for (;;) {
-      const record = await store.get(jobId);
+      const record = await beforeRealDeadline(deadline, `durable settlement of ${jobId}`, () => store.get(jobId));
       if (record && isTerminalProcessJobState(record.state) && !hasSubagentObligation(record)) break;
-      if (performance.now() >= deadline) throw new Error(`Process job ${jobId} did not settle durably within ${DURABLE_DELIVERY_TIMEOUT_MS}ms.`);
-      await realDelay(STOP_PROOF_POLL_MS);
+      await beforeRealDeadline(deadline, `durable settlement of ${jobId}`, () => realDelay(STOP_PROOF_POLL_MS));
     }
     while (!answered) {
-      if (performance.now() >= deadline) throw new Error(`Stop receipt for ${jobId} did not arrive within ${DURABLE_DELIVERY_TIMEOUT_MS}ms.`);
       // With only the 6s tool deadline pending, the proof is in real I/O: advance nothing.
-      if (vi.getTimerCount() > 1) await vi.advanceTimersByTimeAsync(STOP_PROOF_POLL_MS);
-      await realDelay(STOP_PROOF_POLL_MS);
+      if (vi.getTimerCount() > 1) {
+        await beforeRealDeadline(deadline, `stop receipt for ${jobId}`, () => vi.advanceTimersByTimeAsync(STOP_PROOF_POLL_MS));
+      }
+      await beforeRealDeadline(deadline, `stop receipt for ${jobId}`, () => realDelay(STOP_PROOF_POLL_MS));
     }
     const receipt = await stopping;
     expect(Date.now() - frozenAt).toBeLessThan(STOP_PROOF_WINDOW_MS);
@@ -176,21 +188,45 @@ async function bindManagedFixture(f: Awaited<ReturnType<typeof fixture>>,
 }
 
 describe("parent stop", () => {
-  it("parent stop cancels queued reservation without a provider call", async () => {
-    const f = await managedFixture(undefined, { maxQueued: 1 }); const gate = deferred<any>();
-    const run = vi.fn(() => gate.promise); const { agent, send } = tools(f, run);
-    const first = await agent.execute("hold", { id: "holder", persist: true, background: true, prompt: "hold" });
+  it("parent stop restores real timers when its durable state read stalls", async () => {
+    const stalled = deferred<undefined>();
+    const get = vi.fn(() => stalled.promise);
     try {
-      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
-      const queued = await agent.execute("queue", { id: "helper", persist: true, background: true, prompt: "queue" });
+      await expect(stopObservingDurableSettlement({ get }, "queued", async () => undefined, realNow() + 250))
+        .rejects.toThrow("Timed out waiting for durable settlement of queued");
+      expect(get).toHaveBeenCalledOnce();
+      expect(vi.isFakeTimers()).toBe(false);
+    } finally { stalled.resolve(undefined); }
+  });
+
+  it("parent stop cancels queued reservation without a provider call", async () => {
+    // Leave time for teardown even if setup consumed part of the proof budget.
+    // Never start a fresh wall-clock window while the holder is gated.
+    const deadline = realNow() + DURABLE_DELIVERY_TIMEOUT_MS;
+    const f = await managedFixture(undefined, { maxQueued: 1 });
+    const gate = deferred<{ text: string }>();
+    const entered = deferred<void>();
+    const run = vi.fn(() => { entered.resolve(); return gate.promise; });
+    const { agent, send } = tools(f, run);
+    type StartReceipt = { details: { jobId: string } };
+    let holderJobId: string;
+    try {
+      const first = await beforeRealDeadline<StartReceipt>(deadline, "holder admission", () =>
+        agent.execute("hold", { id: "holder", persist: true, background: true, prompt: "hold" }));
+      holderJobId = first.details.jobId;
+      await beforeRealDeadline(deadline, "holder provider entry", () => entered.promise);
+      expect(run).toHaveBeenCalledOnce();
+      const queued = await beforeRealDeadline<StartReceipt>(deadline, "queued admission", () =>
+        agent.execute("queue", { id: "helper", persist: true, background: true, prompt: "queue" }));
       const stopped = await stopObservingDurableSettlement(f.store, queued.details.jobId,
-        () => send.execute("stop", { id: "helper", stop: true }));
+        () => send.execute("stop", { id: "helper", stop: true }), deadline);
       expect(stopped.details.stop).toMatchObject({ status: "stopped", turns: 0, resumable: true, jobId: queued.details.jobId });
       expect(run).toHaveBeenCalledOnce();
-      expect(await f.instances.get("helper")).toMatchObject({ status: "closed", turns: 0 });
-      expect((await f.instances.get("helper"))?.recovery).toBeUndefined();
+      const instance = await beforeRealDeadline(deadline, "closed queued instance", () => f.instances.get("helper"));
+      expect(instance).toMatchObject({ status: "closed", turns: 0 });
+      expect(instance?.recovery).toBeUndefined();
     } finally { gate.resolve({ text: "done" }); }
-    await done(f.service, first.details.jobId);
+    await done(f.service, holderJobId);
   }, 30_000);
   it("cooperative stop permits ordinary resume and close", async () => {
     const f = await managedFixture(); const entered = deferred<void>(); const sessions: string[] = [];
