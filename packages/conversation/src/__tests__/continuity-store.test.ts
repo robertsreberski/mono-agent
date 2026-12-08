@@ -10,7 +10,8 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 import { ToolHistoryWriter, acquireToolHistoryWriter } from "../tool-history/writer.js";
 import { ToolHistoryReader } from "../tool-history/reader.js";
-import { requestedArtifactRoot } from "../tool-history/paths.js";
+import { canonicalToolArtifactRoot } from "../tool-history/artifacts.js";
+import { canonicalHistoryRoot, requestedArtifactRoot } from "../tool-history/paths.js";
 import type { WorkerInput } from "../tool-history/contracts.js";
 import { continuityGenerationId, continuityRecordId, retainContinuity } from "../tool-history/continuity-storage.js";
 import { retainContinuityText } from "../tool-history/continuity-payload.js";
@@ -321,9 +322,15 @@ describe("scoped retrieval, durable summary references and shared retention", ()
 
   it("reports a damaged v3 schema on the worker message channel without an uncaught error", async () => {
     const path = await damagedV3Store();
-    const artifactRoot = requestedArtifactRoot(undefined, path);
+    const lexicalArtifactRoot = requestedArtifactRoot(undefined, path);
+    const artifactRoot = canonicalToolArtifactRoot(lexicalArtifactRoot);
     const worker = new Worker(new URL("../../dist/tool-history/writer-worker.js", import.meta.url), {
-      workerData: { root: path, continuityEnabled: false, artifactRoot, artifactRootAliases: [artifactRoot] } satisfies WorkerInput,
+      workerData: {
+        root: canonicalHistoryRoot(path),
+        continuityEnabled: false,
+        artifactRoot,
+        artifactRootAliases: [artifactRoot, lexicalArtifactRoot],
+      } satisfies WorkerInput,
     });
     const responses: unknown[] = [];
     worker.on("message", (response: unknown) => responses.push(response));
