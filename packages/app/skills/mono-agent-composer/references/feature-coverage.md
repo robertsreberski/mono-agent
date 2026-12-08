@@ -19,7 +19,8 @@ OpenCode Go supports `opencode-go:glm-5.4` natively and temporarily backfills
 `opencode-go:minimax-m4` and `opencode-go:subq-savant-1.4-free` until pinned Pi
 ships each matching row. MiniMax M4 offers `low`, `medium`, `high`, `xhigh`, and
 `max`; the other two offer `low`, `high`, and `max`. SubQ Savant is a free beta
-route without zero data retention; requests may be retained and reviewed.
+route that does not offer zero data retention; requests may be retained and
+reviewed.
 
 ## Runtime
 
