@@ -20,7 +20,7 @@ export async function prepareSrtSocketTemp(
   // without accounting for bwrap's filesystem masks can hide it from the child.
   if (platform !== "darwin") return undefined;
   // Match Node's POSIX os.tmpdir() lookup against the *launch* environment.
-  if (muxPathFits(env.TMPDIR || env.TEMP || env.TMP || "/tmp")) return undefined;
+  if (muxPathFits(env.TMPDIR || env.TMP || env.TEMP || "/tmp")) return undefined;
 
   const remove = (directory: string) => rm(directory, { recursive: true, force: true });
   // Use only canonical system temp roots, not a possibly sandbox-writable

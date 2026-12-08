@@ -29,10 +29,16 @@ describe("SRT socket temp directory", () => {
 
   it("counts UTF-8 bytes and honors POSIX temp environment precedence", async () => {
     await expect(prepareSrtSocketTemp("darwin", { TMPDIR: "/short", TEMP: deep, TMP: deep }, acceptsPath)).resolves.toBeUndefined();
-    await expect(prepareSrtSocketTemp("darwin", { TMPDIR: undefined, TEMP: "/short", TMP: deep }, acceptsPath)).resolves.toBeUndefined();
+    await expect(prepareSrtSocketTemp("darwin", { TMPDIR: undefined, TMP: "/short", TEMP: deep }, acceptsPath)).resolves.toBeUndefined();
     await expect(prepareSrtSocketTemp("darwin", { TMPDIR: "" }, acceptsPath)).resolves.toBeUndefined();
     expect(fs.mkdtemp).not.toHaveBeenCalled();
     const temp = await prepareSrtSocketTemp("darwin", { TMP: `/${"é".repeat(50)}` }, acceptsPath);
+    expect(temp?.path).toBe(privateDirectory);
+    await temp?.cleanup();
+  });
+
+  it("uses a deep TMP over a short TEMP when TMPDIR is unset", async () => {
+    const temp = await prepareSrtSocketTemp("darwin", { TMP: deep, TEMP: "/short" }, acceptsPath);
     expect(temp?.path).toBe(privateDirectory);
     await temp?.cleanup();
   });

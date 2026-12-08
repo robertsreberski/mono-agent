@@ -12,7 +12,7 @@ import { isIP } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { debuglog, promisify } from "node:util";
 
 import { CodedError } from "@mono-agent/contracts";
 
@@ -25,6 +25,7 @@ import {
 } from "./managed.js";
 
 const execFileAsync = promisify(execFile);
+const debugSrt = debuglog("mono-agent-srt");
 
 const DEFAULT_DENY_WRITE = [".env", ".env.*", ".git/config", ".git/hooks/**"] as const;
 
@@ -872,13 +873,14 @@ async function writeSrtLaunchFiles(
   const settingsPath = resolve(directory, "settings.json");
   const shellReadRoots = await runtimeShellReadRoots();
   const expandedRuntimeReadRoots = await expandRuntimeReadRoots([...runtimeReadRoots, ...shellReadRoots]);
-  const content = `${JSON.stringify(srtSettingsForPolicy(
+  const settings = srtSettingsForPolicy(
     policy,
     settingsPath,
     expandedRuntimeReadRoots,
     { allowLocalBinding },
     trustedReadOnlyRoots,
-  ), null, 2)}\n`;
+  );
+  const content = `${JSON.stringify(settings, null, 2)}\n`;
   const noFollow = fsConstants.O_NOFOLLOW ?? 0;
   let handle;
   try {
@@ -914,12 +916,14 @@ async function writeSrtLaunchFiles(
           // SRT 0.0.64 strips one trailing `/**` from the serialized write
           // roots, then interprets any remaining glob syntax in Seatbelt.
           // Never place a host socket under a grant we cannot prove literal.
-          writableRoots ??= policy.writableRoots.map((root) => {
-            const stripped = canonicalPolicyPath(root).replace(/\/\*\*$/u, "") || "/";
+          // Use the canonical strings already written to disk. Resolving the
+          // input roots again can observe a different symlink target.
+          writableRoots ??= settings.filesystem.allowWrite.map((root) => {
+            const stripped = root.replace(/\/\*\*$/u, "") || "/";
             if (/[*?\[\]]/u.test(stripped)) {
               throw new Error("Cannot select a safe SRT socket directory with a glob in sandbox writable roots");
             }
-            return canonicalPolicyPath(stripped).normalize("NFC").toLowerCase();
+            return stripped.normalize("NFC").toLowerCase();
           });
           return writableRoots.some((root) => pathContains(root, candidate.toLowerCase()));
         },
@@ -947,7 +951,7 @@ async function writeSrtLaunchFiles(
           // This listener does not extend any caller wait or keep the host
           // alive. Host exit before child close can leave this private temp
           // directory for the system temp lifecycle.
-          void closed.then(temp.cleanup).catch(() => undefined);
+          void closed.then(temp.cleanup).catch((error) => debugSrt("Deferred socket cleanup failed: %s", error?.code ?? "unknown error"));
         },
       },
     }),
