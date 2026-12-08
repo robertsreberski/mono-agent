@@ -2467,13 +2467,15 @@ function absentRouteRunner(): CommandRunner {
 describe("web console exposure contract", () => {
   it.each(["success", "signing-failure", "main-plist-failure", "plist-failure"] as const)("handles v1 console restart with %s", async (scenario) => {
     const home = await testHome();
+    // Bundle files and the mocked launchd domains must use the same account.
+    const uid = (await lstat(home)).uid;
     const paths = managedWebPaths(home);
     const old = installedLauncherFixture(home, WEB_LAUNCHD_LABEL, "Mono Agent Console", undefined, "bundled-v1");
     addLauncherFixtureSignature(old.bundle);
     const cliPath = launcherArtifactFixture(home);
-    const { fixture, captured, deps } = await managedStartHarness(home);
+    const { fixture, captured, deps } = await managedStartHarness(home, { getuid: () => uid });
     const prepareLauncher = vi.fn<NonNullable<RunWebCommandDeps["prepareLauncher"]>>(async (input) => await prepareLaunchdLauncher(input, {
-      platform: "darwin", home, uid: process.getuid?.() ?? 501, codesign: async (args) => {
+      platform: "darwin", home, uid, codesign: async (args) => {
         if (args[0] === "--force") {
           expect(fixture.loaded.get(WEB_LAUNCHD_LABEL)).toBe(true);
           expect(fixture.calls.some(([verb]) => verb === "bootout")).toBe(false);
@@ -2489,7 +2491,7 @@ describe("web console exposure contract", () => {
         worker: { pid: 778, incarnation: { schema: "mono-agent.process-incarnation.v2", bootSessionId: "fixture", processStartId: "worker" } } }),
       isAlive: (pid) => fixture.isAlive(pid === 778 ? 777 : pid),
       launchctl: async (args) => {
-        if (args[0] === "print" && ["gui/501", "user/501"].includes(args[1] ?? "")) {
+        if (args[0] === "print" && [`gui/${uid}`, `user/${uid}`].includes(args[1] ?? "")) {
           return { code: 0, stdout: "\tservices = {\n\t}\n", stderr: "" };
         }
         const result = await fixture.runner(args);
@@ -2530,7 +2532,7 @@ describe("web console exposure contract", () => {
     expect(cached?.[0]).toBe(installed?.executable);
     expect(fixture.loaded.get(WEB_LAUNCHD_LABEL)).toBe(true);
     expect(fixture.loaded.get(WEB_MAINTENANCE_LAUNCHD_LABEL)).toBe(true);
-    if (scenario === "success") expect(readPerServiceLauncher(home, WEB_LAUNCHD_LABEL)).toBeUndefined();
+    if (scenario === "success") expect(readPerServiceLauncher(home, WEB_LAUNCHD_LABEL), captured.stderr).toBeUndefined();
     else expect(await readdir(launcherPaths(home, WEB_LAUNCHD_LABEL).directory)).toEqual([old.bundleName]);
     if (scenario !== "success") {
       expect(await readFile(paths.launchd.plistPath)).toEqual(mainBefore);

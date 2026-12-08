@@ -2943,6 +2943,8 @@ describe("restartBackground", () => {
     "handles v1 launcher publication during %s without mixing bundle and plist layouts", async (scenario) => {
       const home = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-v1-agent-")));
       try {
+        // Bundle files and the mocked launchd domains must use the same account.
+        const uid = (await lstat(home)).uid;
         const configPath = join(home, "mono-agent.config.json");
         const label = deriveLaunchdLabel(configPath);
         const paths = launchdPathsFor(label, home);
@@ -2963,7 +2965,7 @@ describe("restartBackground", () => {
         const sharedAlready = scenario === "retry-retire" || scenario === "force-lease-refusal";
         const previousPath = sharedAlready
           ? (await prepareLaunchdLauncher({ runtimeCliPath: cliPath, identity: { kind: "agent", configPath } },
-            { home, platform: "darwin", codesign: fakeLauncherCodesign })).executable
+            { home, platform: "darwin", uid, codesign: fakeLauncherCodesign })).executable
           : old.executable;
         const oldPlist = buildPlistXml({ ...target, ...paths, launcherPath: previousPath,
           expectedBackgroundSnapshot: encodeBackgroundSnapshot(makeSnapshot(target, "prior")), expectedManagedRuntimeLaunch: "prior-proof" });
@@ -2978,7 +2980,7 @@ describe("restartBackground", () => {
           get mainPrintOutput() { return managedLaunchctlPrint(target, { cliPath, launcherPath: cachedLauncher, snapshot: makeSnapshot(target, "prior") }); },
         });
         const runner: LaunchctlRunner = async (args) => {
-          if (args[0] === "print" && ["gui/501", "user/501"].includes(args[1] ?? "")) {
+          if (args[0] === "print" && [`gui/${uid}`, `user/${uid}`].includes(args[1] ?? "")) {
             return { code: 0, stdout: "\tservices = {\n\t}\n", stderr: "" };
           }
           if (args[0] === "bootstrap" && args[2] === paths.plistPath) {
@@ -3005,7 +3007,7 @@ describe("restartBackground", () => {
           list: listReturning(() => (scenario === "readiness-failure" || scenario === "approval-restore-failure") ? [] : [makeSource(target, { pid: workerPid })]),
         });
         const prepareLauncher = vi.fn<NonNullable<BackgroundDeps["prepareLauncher"]>>(async (input) => await prepareLaunchdLauncher(input, {
-          home, platform: "darwin", codesign: async (args) => {
+          home, platform: "darwin", uid, codesign: async (args) => {
             if (args[0] === "--force") {
               expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
               if (scenario === "signing-failure") return { code: 1, stderr: "fixture signing denied", stdout: "" };
@@ -3018,7 +3020,7 @@ describe("restartBackground", () => {
         const otherRunner = makeRunner({ loaded: true });
         const other = makeHarness({ runner: otherRunner.runner, acquireLifecycleLock, list: listReturning(() => [makeSource(otherTarget)]) });
         let otherStopped = false;
-        const deps: BackgroundDeps = { ...harness.deps, prepareLauncher,
+        const deps: BackgroundDeps = { ...harness.deps, getuid: () => uid, prepareLauncher,
           parkApprovedSnapshots: async (_target, rollback) => {
             const parked = await parkApprovedBackgroundSnapshots({ label, managedRoot }, rollback);
             return scenario !== "approval-restore-failure" || parked === undefined ? parked : { ...parked,
@@ -3030,7 +3032,7 @@ describe("restartBackground", () => {
           listTraceSources: (async (options: Parameters<BackgroundDeps["listTraceSources"]>[0]) => {
             if (scenario === "parallel-stop" && cachedLauncher !== previousPath && !otherStopped) {
               otherStopped = true;
-              expect(await stopBackground(otherTarget, other.deps, POLL), other.err.join(" ")).toBe(0);
+              expect(await stopBackground(otherTarget, { ...other.deps, getuid: () => uid }, POLL), other.err.join(" ")).toBe(0);
             }
             return await harness.deps.listTraceSources(options);
           }) as BackgroundDeps["listTraceSources"],
@@ -3083,7 +3085,7 @@ describe("restartBackground", () => {
         const installed = previousPerService ? readPerServiceLauncher(home, label, configPath) : readSharedLauncher(home);
         expect(installed?.bundle).toBe(previousPerService ? old.bundle : sharedLauncherPaths(home).bundle);
         if (failed || scenario === "scheduled") expect(await readdir(launcherPaths(home, label).directory)).toEqual([old.bundleName]);
-        else expect(readPerServiceLauncher(home, label, configPath)).toBeUndefined();
+        else expect(readPerServiceLauncher(home, label, configPath), harness.err.join(" ")).toBeUndefined();
         expect(readLaunchdPlistArguments(await readFile(paths.plistPath, "utf8"))?.[0]).toBe(installed?.executable);
         expect(fake.runner.isLoaded(label)).toBe(true);
         expect(fake.runner.isLoaded(helperLabel)).toBe(true);
@@ -3096,8 +3098,8 @@ describe("restartBackground", () => {
         if (scenario === "approval-restore-failure") expect(harness.err.join(" ")).toContain("fixture approval restore refused");
         if (scenario === "force-lease-refusal") {
           expect(harness.err.join(" ")).toContain("foreground or orphaned worker");
-          expect(fake.calls).toContainEqual(["bootstrap", "gui/501", paths.plistPath]);
-          expect(fake.calls).toContainEqual(["bootstrap", "gui/501", helperPath]);
+          expect(fake.calls).toContainEqual(["bootstrap", `gui/${uid}`, paths.plistPath]);
+          expect(fake.calls).toContainEqual(["bootstrap", `gui/${uid}`, helperPath]);
         }
       } finally { await rm(home, { recursive: true, force: true }); }
     });
