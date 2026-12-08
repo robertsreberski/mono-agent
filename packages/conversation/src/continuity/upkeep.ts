@@ -33,21 +33,34 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
     frozen = undefined; gap = true;
     return true;
   };
+  const sameLedger = (expected: NonNullable<typeof frozen>, actual: typeof frozen) =>
+    actual?.generation.id === expected.generation.id && actual.generation.manifest === expected.generation.manifest
+    && JSON.stringify(actual.generation.inputs) === JSON.stringify(expected.generation.inputs);
   return {
     get gap() { return gap; },
     clearFrozen,
-    current(emit: (event: RuntimeEventLike) => void) {
-      if (integrityFailed) { integrityWarning(emit); return undefined; }
-      if (!frozen || !history) return undefined;
-      try { if (history.reader.ledger(scope)?.generation.id !== frozen.generation.id) clearFrozen(); }
+    current() {
+      if (!frozen || !history || integrityFailed) return undefined;
+      try { if (!sameLedger(frozen, history.reader.ledger(scope))) clearFrozen(); }
       catch (error) {
         if (isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError) throw error;
-        clearFrozen(); integrityFailed = true; integrityWarning(emit);
+        clearFrozen(); integrityFailed = true;
       }
       return frozen;
     },
-    currentUnavailable(emit: (event: RuntimeEventLike) => void) {
-      if (clearFrozen()) unavailableWarning(emit); // Concurrent renders can exhaust the same window.
+    // The full ledger reader verifies every inherited input id/digest, even
+    // when an input does not appear in the separately bounded pack snapshot.
+    currentVisible(expected: NonNullable<typeof frozen>): boolean {
+      try { return sameLedger(expected, history?.reader.ledger(scope)); }
+      catch (error) {
+        if (isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError) throw error;
+        integrityFailed = true;
+        return false;
+      }
+    },
+    reportRender(emit: (event: RuntimeEventLike) => void, unavailable: boolean) {
+      if (integrityFailed) integrityWarning(emit);
+      if (unavailable) unavailableWarning(emit);
     },
     async prepare(eligibility: UpkeepEligibility, reason: string, emit: (event: RuntimeEventLike) => void) {
       if (!config?.enabled && !history?.ledgerEnabled) return;

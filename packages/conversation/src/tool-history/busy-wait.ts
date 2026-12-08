@@ -125,3 +125,16 @@ export async function retryToolHistoryReadWithinDeadline<T, R>(
     return consume(value);
   }
 }
+
+/** A proof wait shares the consuming read's existing budget. The owning
+ * callback also receives that deadline and cannot start SQLite after it. */
+export async function awaitToolHistoryReadDeadline(work: () => Promise<void>, deadline: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) throw new ToolHistoryReadDeadlineError();
+  const timer = new AbortController();
+  try {
+    await Promise.race([work(), sleep(remaining, undefined, { signal: AbortSignal.any([signal, timer.signal]) })
+      .then(() => { throw new ToolHistoryReadDeadlineError(); })]);
+  } finally { timer.abort(); }
+}

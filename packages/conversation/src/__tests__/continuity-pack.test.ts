@@ -169,6 +169,7 @@ it("stops a persistent exclusive lock at the pack window and shares the unavaila
 
 it.each(["pending", "acknowledged"])("suppresses a matching %s purge between two uncontended renders sharing a source read", async state => {
   const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
+  await f.supplier(history, 8000, "cold_rebuild", () => {}); // Establish the snapshot the consuming calls would reuse.
   const first = f.supplier(history, 8000, "cold_rebuild", emit);
   persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
   if (state === "acknowledged") {

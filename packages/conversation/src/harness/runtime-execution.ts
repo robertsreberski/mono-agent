@@ -1,4 +1,4 @@
-import { retryToolHistoryRead } from "../tool-history/busy-wait.js";
+import { retryToolHistoryRead, retryToolHistoryReadWithinDeadline } from "../tool-history/busy-wait.js";
 import { renderToolHistoryProjection, type PreparedToolHistoryProjection } from "../tool-history/projection.js";
 import { stageContinuityInput, continuityOwnerTextCandidate, clearContinuityInput } from "../tool-history/continuity-input.js";
 import { memoryUserText } from "./memory-persistence.js";
@@ -544,8 +544,9 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
       const retainedScope = { logicalConversationId: options.toolHistory?.logicalConversationId(request.conversationId) ?? request.conversationId,
         currentConversationId: request.conversationId, currentRunId: runId,
         ...(request.continuation?.historyBoundary === undefined ? {} : { historyBoundary: request.continuation.historyBoundary }) };
-      const readRetained = <T>(owner: NonNullable<HarnessRuntimeRouting["withContinuityOwner"]>, read: () => T) =>
-        owner(() => retryToolHistoryRead(read, { signal: request.abortSignal }));
+      const readRetained = <T>(owner: NonNullable<HarnessRuntimeRouting["withContinuityOwner"]>, read: () => T, deadline?: number) => owner(() => deadline === undefined
+        ? retryToolHistoryRead(read, { signal: request.abortSignal })
+        : retryToolHistoryReadWithinDeadline(() => read(), deadline, request.abortSignal, value => value));
       const retainedAccess = (epoch: string | undefined, handleId: string | undefined, owner: HarnessRuntimeRouting["withContinuityOwner"]): RuntimeRunOptions["retainedSummaryAccess"] =>
         epoch && handleId && owner && options.toolHistory?.continuityEnabled === true && !sessionIsolated ? {
           destination: { logicalConversationId: retainedScope.logicalConversationId, conversationId: request.conversationId, epoch, handleId },
@@ -558,7 +559,6 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
       const coldContext = !preparation && routing.continuityPack
         && (continuityHistory.length > 0 || routing.boundaryReason !== undefined || options.toolHistory?.upkeep?.enabled || options.toolHistory?.ledgerEnabled) ? async (budget: { maxTokens: number; reason: string; primaryAttempt: boolean }) => {
         try {
-          let toolIds: ReadonlySet<string> = new Set();
           await routing.continuityPack!.prepare({ effectiveModel, requestInference: {
             ...(typeof requestRuntimeOptions?.resolvePiApiKey === "function" ? { resolvePiApiKey: requestRuntimeOptions.resolvePiApiKey as NonNullable<MonoRuntimeHostOptions["resolvePiApiKey"]> } : {}),
             ...(typeof requestRuntimeOptions?.resolveCustomPricing === "function" ? { resolveCustomPricing: requestRuntimeOptions.resolveCustomPricing as NonNullable<MonoRuntimeHostOptions["resolveCustomPricing"]> } : {}),
@@ -571,9 +571,9 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
           const hasCanonicalReplay = !historyOmitted || budget.reason === "detached_context";
           const replayedHistory = hasCanonicalReplay ? continuityHistory : [];
           let proof: ReturnType<NonNullable<typeof options.toolHistory>["reader"]["eligibleRetainedSummary"]>;
-          const beforeServingSummary = budget.primaryAttempt && primaryRetainedAccess ? async () => {
+          const beforeServingSummary = budget.primaryAttempt && primaryRetainedAccess ? async (deadline: number) => {
             try {
-              proof = await readRetained((routing.withContinuityOwner ?? reconciliation!.withContinuityOwner)!, () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope));
+              proof = await readRetained((routing.withContinuityOwner ?? reconciliation!.withContinuityOwner)!, () => options.toolHistory!.reader.eligibleRetainedSummary(retainedScope), deadline);
             } catch {
               // Optional admission failure does not invalidate visible pack evidence.
               try { emitRuntimeEvent({ type: "runtime_warning", warning_kind: "retained_summary_admission_skipped",
@@ -581,17 +581,17 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
               catch { /* Diagnostics cannot discard continuity either. */ }
             }
           } : undefined;
-          const rendered = await routing.continuityPack!.render(replayedHistory, budget.maxTokens,
+          const { result, toolIds } = await routing.continuityPack!.render(replayedHistory, budget.maxTokens,
             budget.reason === "detached_context" ? budget.reason : routing.boundaryReason ?? budget.reason, emitRuntimeEvent,
-            ids => { toolIds = ids; }, availability, beforeServingSummary);
-          const messages = rendered.messages;
-          // Per-call metadata stays with these exact messages, never read from
-          // the supplier's shared last-rendered accessor across attempts.
-          const selected = rendered.summarySelection, binding = proof?.binding;
-          const retainedSummary = binding && selected && ["recordId", "generationId", "sha256", "retainedBytes"].every(key =>
-            (selected as unknown as Record<string, unknown>)[key] === (binding as unknown as Record<string, unknown>)[key])
-            ? { binding, selection: selected } : undefined;
-          const result = { messages, ...(retainedSummary ? { retainedSummary } : {}) };
+            ({ messages, summarySelection, toolIds }) => {
+              // Per-call metadata stays with these exact messages, never read from
+              // the supplier's shared last-rendered accessor across attempts.
+              const selected = summarySelection, binding = proof?.binding;
+              const retainedSummary = binding && selected && ["recordId", "generationId", "sha256", "retainedBytes"].every(key =>
+                (selected as unknown as Record<string, unknown>)[key] === (binding as unknown as Record<string, unknown>)[key])
+                ? { binding, selection: selected } : undefined;
+              return { result: { messages, ...(retainedSummary ? { retainedSummary } : {}) }, toolIds };
+            }, availability, beforeServingSummary);
           if (toolIds.size === 0 || !hasCanonicalReplay) return result;
           let projectionUnavailable = false;
           const projection = renderToolHistoryProjection(!historyOmitted ? toolProjection

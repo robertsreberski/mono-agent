@@ -204,6 +204,46 @@ it("exposes only the final successful renderer entry with exact UTF-8 location a
   expect(rejected.degradedReason).toBe("headroom"); expect(rejected.summarySelection).toBeUndefined();
 });
 
+it("does not open SQLite when the owned summary proof wait exhausts the original render deadline", async () => {
+  const f = await fixture(); await publish(f);
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
+  let now = performance.now(), expired = false, lateOpens = 0;
+  const originalDeadline = now + 5_000;
+  const snapshot = f.reader.snapshotContinuity.bind(f.reader);
+  vi.spyOn(f.reader, "snapshotContinuity").mockImplementationOnce(scope => {
+    const source = snapshot(scope); now += 750; return source;
+  });
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const exec = DatabaseSync.prototype.exec;
+  const opens = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+    if (expired && sql.startsWith("PRAGMA busy_timeout=")) lateOpens += 1;
+    return exec.call(this, sql);
+  });
+  const emit = vi.fn(), commit = vi.fn(({ messages }) => messages);
+  const proof = vi.fn(async (deadline: number) => { now = deadline + 1; expired = true; });
+  try {
+    const messages = await supplier.render([], 8000, "cold_rebuild", emit, commit, undefined, proof);
+    expect(proof).toHaveBeenCalledExactlyOnceWith(originalDeadline);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(lateOpens).toBe(0);
+    expect(messages[0]?.content).toContain("coverage gap");
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+  } finally { opens.mockRestore(); clock.mockRestore(); }
+});
+
+it("hands off the checked pack synchronously before its committing notification", async () => {
+  const f = await fixture(); await publish(f);
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: scope.currentConversationId, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;
+  const order: string[] = [];
+  const messages = await supplier.render([], 8000, "cold_rebuild", event => {
+    if (event.type === "continuity_pack_injected") order.push("injection");
+  }, ({ messages }) => { order.push("consumer"); return messages; });
+  expect(order).toEqual(["consumer", "injection"]);
+  expect(messages[0]?.content).toContain("Generated summary evidence");
+});
+
 it.each(["omission", "trigger_headroom", "purge", "source_changed", "unavailable"])("clears supplier selection after %s, outside all projected messages", async reason => {
   const f = await fixture(); await publish(f, preparation("supplier", "Whole fictional summary. ".repeat(120)));
   const options = { toolHistory: { ...f, logicalConversationId: () => scope.logicalConversationId, continuityEnabled: true } } as unknown as ConversationHarnessOptions;

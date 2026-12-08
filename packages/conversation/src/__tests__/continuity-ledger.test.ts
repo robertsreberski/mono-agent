@@ -94,6 +94,7 @@ async function owner(f: Awaited<ReturnType<typeof fixture>>, text = "Never send 
       kind: "owner" as const, provenance: "host-owner" as const, sequence: i, text,
       source: { attestation: { inputId: `${generationId}-${i}`, requestDigest: digest } } })) });
   await f.writer.commitContinuity({ generationId, conversationId: "fictional", canonicalDigest: digest });
+  return generationId;
 }
 async function tool(f: Awaited<ReturnType<typeof fixture>>, text: string) {
   const binding = { conversationId: "fictional", logicalConversationId: "fictional", runId: "effect", isolated: false, continuityEnabled: true as const, finalizedContinuity: true as const };
@@ -244,16 +245,82 @@ it("rechecks frozen ledger visibility before serving an uncontended shared snaps
   }
 });
 
-async function preparedLedgerFence() {
+async function preparedLedgerFence(beforePrepare?: (f: Awaited<ReturnType<typeof fixture>>, emit: ReturnType<typeof vi.fn>) => void) {
   const f = await fixture(); await owner(f);
   const selection = selectLedgerSources(f.reader.snapshotContinuity(scope));
   await f.writer.publishLedger(validateLedgerOutput(output(selection), selection, scope));
   const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled: true } } as unknown as ConversationHarnessOptions,
     { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
   const emit = vi.fn();
+  beforePrepare?.(f, emit);
   await supplier.prepare(eligible, "cold_rebuild", emit);
   return { ...f, supplier, emit };
 }
+
+it("honors a purge installed by a pre-commit degradation callback", async () => {
+  let installed = false;
+  const f = await preparedLedgerFence((f, emit) => {
+    vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => { throw new Error("Fictional invalid ledger"); });
+    emit.mockImplementation((event) => {
+      if (event.warning_kind === "ledger_integrity" && !installed) {
+        persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
+        installed = true;
+      }
+    });
+  });
+  expect(installed).toBe(true);
+  const messages = await f.supplier([], 8000, "cold_rebuild", f.emit);
+  expect(messages[0]?.content).toContain("coverage gap");
+  expect(JSON.stringify(messages)).not.toContain("Never send");
+  expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+});
+
+it("reports one ledger integrity warning when source validation retries", async () => {
+  const f = await preparedLedgerFence();
+  vi.spyOn(f.reader, "ledger").mockImplementationOnce(() => { throw new Error("Fictional invalid ledger"); });
+  const visible = vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementationOnce(() => {
+    throw Object.assign(new Error("Fictional busy visibility"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+  });
+  const messages = await f.supplier([], 8000, "cold_rebuild", f.emit);
+  expect(visible.mock.calls.length).toBeGreaterThan(1);
+  expect(JSON.stringify(messages)).toContain("Never send");
+  expect(f.emit.mock.calls.filter(([event]) => event.warning_kind === "ledger_integrity")).toHaveLength(1);
+});
+
+it("withholds the pack if a ledger-only input beyond the snapshot disappears during resolution", async () => {
+  const f = await fixture();
+  const run = await owner(f, "Fictional older evidence.", 128);
+  for (let n = 0; n < 3; n++) await owner(f, "Fictional older evidence.", 128);
+  const tail = "Fictional ledger-only boundary input.";
+  await owner(f, tail);
+  const snapshot = f.reader.snapshotContinuity(scope);
+  const alternate = f.reader.snapshotContinuity({ ...scope, currentRunId: run });
+  const record = alternate.records.find(row => row.text === tail)!;
+  expect(snapshot.records).toHaveLength(512);
+  expect(snapshot.records.some(row => row.recordId === record.recordId)).toBe(false);
+  const selection = selectLedgerSources({ ...alternate, records: [record] });
+  await f.writer.publishLedger(validateLedgerOutput(output(selection), selection, scope));
+  const supplier = createContinuityPackSupplier({ toolHistory: { ...f, logicalConversationId: (id: string) => id, continuityEnabled: true, ledgerEnabled: true } } as unknown as ConversationHarnessOptions,
+    { conversationId: "fictional", userMessage: "Current.", abortSignal: new AbortController().signal }, "current")!;
+  const emit = vi.fn(), read = f.reader.ledger.bind(f.reader);
+  await supplier.prepare(eligible, "cold_rebuild", emit);
+  let resolved = false, deleted = false;
+  vi.spyOn(f.reader, "ledger").mockImplementationOnce(scope => {
+    const result = read(scope);
+    resolved = result?.generation.inputs.some(input => input.recordId === record.recordId) === true;
+    const db = new DatabaseSync(f.reader.databasePath);
+    try {
+      db.exec("PRAGMA foreign_keys=ON");
+      deleted = db.prepare("DELETE FROM continuity_records WHERE record_id=?").run(record.recordId).changes === 1;
+    } finally { db.close(); }
+    return result;
+  });
+  const messages = await supplier([], 8000, "cold_rebuild", emit);
+  expect(resolved && deleted).toBe(true);
+  expect(messages[0]?.content).toContain("coverage gap");
+  expect(JSON.stringify(messages)).not.toContain("Derived fictional state.");
+  expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
+});
 
 it.each(["observed-by-ledger", "last-slot-busy"])("does not serve pack quotations when a purge lands after source visibility (%s)", async timing => {
   const f = await preparedLedgerFence();
@@ -285,10 +352,11 @@ it.each(["observed-by-ledger", "last-slot-busy"])("does not serve pack quotation
 
 it("suppresses a pack whose source is deleted and acknowledged inside ledger resolution", async () => {
   const f = await preparedLedgerFence(), ledger = f.reader.ledger.bind(f.reader);
+  let suppressedRead = false, acknowledged = false;
   vi.spyOn(f.reader, "ledger").mockImplementationOnce(scope => {
     persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
     const hidden = ledger(scope);
-    expect(hidden).toBeUndefined(); // The real reader does not distinguish suppression from absence.
+    suppressedRead = hidden === undefined;
     const claimed = claimContinuityPurge(f.root, pendingContinuityPurges(f.root)[0]!.path);
     const db = new DatabaseSync(f.reader.databasePath);
     try {
@@ -297,10 +365,14 @@ it("suppresses a pack whose source is deleted and acknowledged inside ledger res
       db.exec("COMMIT");
     } finally { db.close(); }
     acknowledgeContinuityPurge(f.root, claimed);
-    expect(pendingContinuityPurges(f.root)).toHaveLength(0);
+    acknowledged = true;
     return hidden;
   });
   const messages = await f.supplier([], 8000, "cold_rebuild", f.emit);
+  expect(suppressedRead).toBe(true);
+  expect(acknowledged).toBe(true);
+  expect(pendingContinuityPurges(f.root)).toHaveLength(0);
+  expect(f.reader.snapshotContinuity(scope).records).toHaveLength(0);
   expect(JSON.stringify(messages)).not.toContain("Never send");
   expect(messages[0]?.content).toContain("coverage gap");
   expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "continuity_pack_injected" }));
