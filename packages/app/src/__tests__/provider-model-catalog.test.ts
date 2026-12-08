@@ -165,8 +165,7 @@ describe("provider-model-catalog", () => {
 
     const full = listPiBuiltinModels("opencode-go");
     expect(full.some((model) => model.id === "deepseek-v4.1-flash")).toBe(true);
-    // 27 upstream rows: far below the 100 default cap, so maxAdvertisedModels
-    // behavior is unchanged (no totalModelCount).
+    // Below the 100 default cap: both native and backfilled rows are counted.
     expect(provider?.modelCount).toBe(full.length);
     expect(provider?.totalModelCount).toBeUndefined();
 
@@ -185,6 +184,19 @@ describe("provider-model-catalog", () => {
 
     const ref = parseMonoRuntimeModelReference("opencode-go:deepseek-v4.1-flash");
     expect(catalog.describe([ref])[ref.reference]?.effortLevels).toEqual(effort.effortLevels);
+  });
+
+  it.each([
+    ["glm-5.4", 1_000_000, ["low", "high", "max"]],
+    ["minimax-m4", 1_000_000, ["low", "medium", "high", "xhigh", "max"]],
+    ["subq-savant-1.4-free", 4_194_304, ["low", "high", "max"]],
+  ] as const)("advertises OpenCode Go %s in the picker and describes its route", (id, contextWindow, effortLevels) => {
+    const provider = "opencode-go";
+    const catalog = buildProviderModelCatalog({ providers: [{ id: provider }] });
+    const row = { id, provider, contextWindow, effortLevels, reasoning: true };
+    const ref = parseMonoRuntimeModelReference(`${provider}:${id}`);
+    expect(catalog.listModels(provider).models.filter((model) => model.id === id)).toMatchObject([row]);
+    expect(catalog.describe([ref])[ref.reference]).toMatchObject({ contextWindow, effortLevels });
   });
 
   it("caps openrouter at 100 and reports totalModelCount when not narrowed", () => {

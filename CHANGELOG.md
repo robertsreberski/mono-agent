@@ -4,6 +4,10 @@
 
 - Show monthly workspace spend limits for Codex Enterprise and show the plan
   without an error when Codex explicitly reports no limits.
+- Add MiniMax M4 and SubQ Savant 1.4 Free to OpenCode Go routing, guided setup,
+  and model pickers alongside Pi's native GLM-5.4. SubQ Savant is a free beta
+  model that does not offer zero data retention; requests may be retained and
+  reviewed.
 - Upgrade the bundled Pi runtime to 1.8.0. Enable `xhigh` effort for Gemini 4
   Neon on Google AI Studio as well as GitHub Copilot, and honor the selected
   starting effort on OpenAI Codex. Routes that use retired catalog model IDs

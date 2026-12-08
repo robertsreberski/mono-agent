@@ -47,6 +47,22 @@ describe("doctor Pi provider catalog", () => {
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
     expect(sectionById(report, "runtime").status).toBe("ok");
   });
+  it("validates the new and native OpenCode Go routes without accepting unknown models", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
+    const json = {
+      runtime: {
+        model: "opencode-go:minimax-m4",
+        fallbacks: [{ model: "opencode-go:subq-savant-1.4-free" }, { model: "opencode-go:glm-5.4" }],
+      },
+      context: { identityPath: "IDENTITY.md" },
+    };
+    const configPath = await writeConfig(json);
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
+    expect(sectionById(report, "runtime").status).toBe("ok");
+    const config = resolveJsonMonoAgentConfig({ cwd: dir, json });
+    expect(piModelResolutionIssue(config, parseMonoRuntimeModelReference("opencode-go:fictional-missing-model")))
+      .toContain("pi model not found");
+  });
   it("validates Neon and reports Google credentials without exposing them", async () => {
     await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
     const authPath = join(dir, "auth.json");
