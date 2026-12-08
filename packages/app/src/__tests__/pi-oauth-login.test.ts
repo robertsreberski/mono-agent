@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { loginPiOAuth, type PiOAuthLoginCallbacks } from "@mono-agent/turn/ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   assertPiOAuthLoginPersistenceSupported,
@@ -22,6 +22,9 @@ const execFileAsync = promisify(execFile);
 const wrongStateFixtureReportPrefix = "mono-agent-pi-oauth-wrong-state:";
 const wrongStateFixture = fileURLToPath(new URL("./fixtures/pi-oauth-wrong-state.mjs", import.meta.url));
 const entryFixture = fileURLToPath(new URL("./fixtures/pi-oauth-login-entry.ts", import.meta.url));
+const entryFixtureCaseTimeoutMs = 20_000;
+const entryFixtureStartupLimitMs = 10_000;
+const loginSettledMarker = "login settled\n";
 
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -328,43 +331,61 @@ describe("Pi OAuth terminal wrapper", () => {
 
 describe("Pi OAuth helper process lifecycle", () => {
   it.skipIf(process.platform === "win32")("exits once login settles even while an idle callback connection stays open", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
-    dirs.push(dir);
-
-    const result = await runEntryFixture(dir, "idle-callback", { keepStdinOpen: true, killAfterMs: 10_000 });
+    const result = await runEntryFixture("idle-callback", { keepStdinOpen: true, killAfterMs: 10_000 });
 
     expect(result).toMatchObject({ code: 0, signal: null, killed: false });
     expect(result.stdout).toContain("Credentials saved to auth.json");
-    expect(JSON.parse(await readFile(join(dir, "auth.json"), "utf8"))).toEqual({
+    expect(JSON.parse(await readFile(join(result.cwd, "auth.json"), "utf8"))).toEqual({
       anthropic: { type: "oauth", access: "fictional-access", refresh: "fictional-refresh", expires: 4_200_000_000_000 },
     });
-  }, 20_000);
+  }, entryFixtureCaseTimeoutMs);
 
   it.skipIf(process.platform === "win32")("control: the same idle connection keeps a process alive without the explicit exit", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
-    dirs.push(dir);
-
-    const result = await runEntryFixture(dir, "idle-callback-no-exit", { keepStdinOpen: true, killAfterMs: 3_000 });
+    const result = await runEntryFixture("idle-callback-no-exit", {
+      keepStdinOpen: true, killAfterMs: 3_000, waitForLoginSettlement: true,
+    });
 
     // The credential was written and login settled, yet the process had to be
     // killed: this is the hang the explicit exit removes.
     expect(result.stdout).toContain("login settled");
     expect(result.killed).toBe(true);
-  }, 20_000);
+    expect(result.signal).toBe("SIGKILL");
+  }, entryFixtureCaseTimeoutMs);
 
   it.skipIf(process.platform === "win32")("fails loudly when terminal input closes before a selection is answered", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-"));
-    dirs.push(dir);
-
-    const result = await runEntryFixture(dir, "terminal-select", { keepStdinOpen: false, killAfterMs: 10_000 });
+    const result = await runEntryFixture("terminal-select", { keepStdinOpen: false, killAfterMs: 10_000 });
 
     expect(result).toMatchObject({ code: 1, killed: false });
     expect(result.stdout).toContain("Enter number (1-2): ");
     expect(result.stderr).toContain(
       "Pi OAuth login failed: Terminal input closed before an answer was entered; login did not complete.",
     );
-    await expect(stat(join(dir, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
-  }, 20_000);
+    await expect(stat(join(result.cwd, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  }, entryFixtureCaseTimeoutMs);
+
+  it("joins delayed scratch allocation when the lifecycle fixture times out", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-delayed-"));
+    dirs.push(scratch);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let finish!: () => Promise<void>;
+    const run = runEntryFixture("idle-callback-no-exit", { keepStdinOpen: true, killAfterMs: 3_000 }, {
+      allocate: async () => { await gate; return scratch; },
+      onFinished: (cleanup) => { finish = cleanup; },
+    });
+    const aborted = expect(run).rejects.toMatchObject({ name: "AbortError" });
+    // Fire the real finish hook at the timeout boundary, before allocation
+    // returns. No real Vitest failure or extra wall-clock budget is needed.
+    const teardown = finish();
+    const waited = await Promise.race([
+      teardown.then(() => false),
+      new Promise<boolean>((resolve) => setImmediate(() => resolve(true))),
+    ]);
+    release();
+    await Promise.all([teardown, aborted]);
+    expect(waited).toBe(true);
+    await expect(stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 describe("Pi OAuth terminal input", () => {
@@ -416,35 +437,87 @@ function fakeTerminal(): { input: PassThrough; output: PassThrough; terminal: Re
   return { input, output, terminal: createTerminalIo({ input, output, terminal: true }) };
 }
 
+type EntryFixtureLifecycle = {
+  allocate: () => Promise<string>;
+  onFinished: (cleanup: () => Promise<void>) => void;
+};
+
 async function runEntryFixture(
-  cwd: string,
   mode: string,
-  options: { readonly keepStdinOpen: boolean; readonly killAfterMs: number },
-): Promise<{ code: number | null; signal: NodeJS.Signals | null; killed: boolean; stdout: string; stderr: string }> {
+  options: { readonly keepStdinOpen: boolean; readonly killAfterMs: number; readonly waitForLoginSettlement?: true },
+  lifecycle: EntryFixtureLifecycle = {
+    allocate: () => mkdtemp(join(tmpdir(), "mono-agent-pi-oauth-entry-")),
+    onFinished: onTestFinished,
+  },
+) {
+  const deadline = performance.now() + entryFixtureCaseTimeoutMs;
+  const cancellation = new AbortController();
+  let closed: Promise<[number | null, NodeJS.Signals | null]> | undefined;
+  let stop: (() => void) | undefined;
+  // Defer allocation so the hook owns its promise before work can begin.
+  const allocation = Promise.resolve().then(lifecycle.allocate);
+  lifecycle.onFinished(async () => {
+    cancellation.abort();
+    stop?.();
+    await closed;
+    const scratch = await allocation.catch(() => undefined);
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  });
+
   const require = createRequire(import.meta.url);
   const viteNode = createRequire(require.resolve("vitest/package.json")).resolve("vite-node/vite-node.mjs");
+  const cwd = await allocation;
+  cancellation.signal.throwIfAborted();
+  if (performance.now() >= deadline) throw new Error("OAuth fixture deadline expired before launch.");
   const child = spawn(process.execPath, [viteNode, entryFixture, mode], {
     cwd,
     env: { ...process.env },
     stdio: ["pipe", "pipe", "pipe"],
   });
+  let spawnError: Error | undefined;
+  child.once("error", (error) => { spawnError = error; });
+  closed = new Promise((resolve) => child.once("close", (code, signal) => resolve([code, signal])));
+  type StopReason = "startup" | "observation" | "deadline" | "teardown";
+  let stopReason: StopReason | undefined;
+  let killed = false;
+  const kill = (reason: StopReason) => {
+    if (stopReason !== undefined) return;
+    stopReason = reason;
+    killed = child.kill("SIGKILL");
+  };
+  stop = () => kill("teardown");
+  const awaitingSettlement = options.waitForLoginSettlement === true;
+  let observing = !awaitingSettlement;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (delay: number, reason: "startup" | "observation") => {
+    const remaining = Math.floor(deadline - performance.now());
+    // Never count a shortened post-settlement window as proof of liveness.
+    if (remaining < delay) kill("deadline");
+    else timer = setTimeout(() => kill(reason), delay);
+  };
   let stdout = "";
   let stderr = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+    if (!observing && stopReason === undefined && stdout.includes(loginSettledMarker)) {
+      observing = true;
+      clearTimeout(timer);
+      arm(options.killAfterMs, "observation");
+    }
+  });
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  arm(awaitingSettlement ? entryFixtureStartupLimitMs : options.killAfterMs,
+    awaitingSettlement ? "startup" : "observation");
   if (!options.keepStdinOpen) child.stdin.end();
-  let killed = false;
-  const timer = setTimeout(() => {
-    killed = true;
-    child.kill("SIGKILL");
-  }, options.killAfterMs);
   try {
-    const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
-      child.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
-    });
-    return { code, signal, killed, stdout, stderr };
+    const [code, signal] = await closed;
+    if (spawnError) throw spawnError;
+    if (stopReason === "startup") throw new Error("OAuth fixture did not report login settlement before the startup watchdog.");
+    if (stopReason === "deadline") throw new Error("OAuth fixture could not complete its observation within the case deadline.");
+    return { cwd, code, signal, killed, stdout, stderr };
   } finally {
     clearTimeout(timer);
+    stop = undefined;
     child.stdin.destroy();
   }
 }
