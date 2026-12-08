@@ -49,6 +49,7 @@ it("exposes only the curated package-root runtime boundary", () => {
     "processIncarnationFromJson",
     "readProcessIncarnation",
     "renderSkillIndexSection",
+    "retryToolHistoryRead",
     "toolHistoryDiskUsage",
     "toolHistoryLogicalConversationId",
     "toolPolicyToRuntimeOptions"

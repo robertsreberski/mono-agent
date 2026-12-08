@@ -1,6 +1,6 @@
 {
   "schema": "history-overlap-source-pins-v1",
-  "note": "Re-frozen public source overlap inputs after the scoped History cutover; not an external holdout freeze or semantic independence approval.",
+  "note": "Re-frozen public overlap source inventory for current History guidance and continuity pack lock handling; not an external holdout freeze or semantic independence approval.",
   "sources": [
     {
       "name": "scripts/lib/continuity-generator.mjs",
@@ -16,7 +16,7 @@
     },
     {
       "name": "packages/conversation/src/continuity/pack.ts",
-      "sha256": "15bcd675fe83ada98952e97eca67982d6094f26e1efb9e1d2aa87d8ec8fb6f69"
+      "sha256": "0d7c0ffbe28ad272c1d8cffef2312f030a7aad26eaa46eef8dd7498daee24b0a"
     },
     {
       "name": "packages/conversation/src/continuity/render-fit.ts",

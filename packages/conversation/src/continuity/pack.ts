@@ -234,7 +234,7 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
   let summarySelection: RetainedSummarySelection | undefined;
   type ReadFlight = { deadline: number; users: number; reported: Set<string> };
   let flight: ReadFlight | undefined, terminalReports: Set<string> | undefined;
-  const emptyPack = (degradedReason: ContinuityPack["degradedReason"], omitted = 0): ContinuityPack =>
+  const emptyPack = (degradedReason?: ContinuityPack["degradedReason"], omitted = 0): ContinuityPack =>
     ({ tokens: 0, counts: { owner: 0, tool: 0, summary: 0, evidence: 0 }, omitted, unknownOverlap: 0, ownerDeduped: 0, toolReserved: 0, ledgerEntries: 0, ...(degradedReason ? { degradedReason } : {}) });
   type RenderedPack = { messages: readonly RuntimeMessage[]; summarySelection?: RetainedSummarySelection; toolIds: ReadonlySet<string> };
   const render = async <T>(history: readonly HistoryMessage[], maxTokens: number, reason: string, emit: (event: RuntimeEventLike) => void, commit: (rendered: RenderedPack) => T,
@@ -314,7 +314,7 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
       return result;
     };
     try {
-      if (maxTokens < 500) return serve(emptyPack("trigger_headroom"));
+      if (maxTokens < 500) return serve({ ...emptyPack(), degradedReason: "trigger_headroom" });
       // Let simultaneous callers join this flight before authorizing any result.
       await Promise.resolve();
       const attempt = <R>(consume: (pack: ContinuityPack) => R) => retryToolHistoryReadWithinDeadline(readPack, deadline, signal, consume);
