@@ -1,3 +1,4 @@
+import { isToolHistorySqliteBusy } from "../tool-history/busy-wait.js";
 import { DatabaseSync } from "node:sqlite";
 import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { CONTINUITY_PACK_MAX_TOKENS, PACK_HEADER, PACK_RETRIEVAL_GUIDANCE, packTokens } from "../continuity/render-fit.js";
@@ -194,12 +195,20 @@ it.each(["pending", "acknowledged"])("suppresses a matching %s purge between two
 it("rechecks purge before releasing a pack retried under a real lock", async () => {
   const f = await busyPackFixture(), history = [] as const, emit = vi.fn();
   await f.supplier(history, 8000, "cold_rebuild", emit);
+  const visible = f.reader.continuitySnapshotVisible.bind(f.reader);
+  const conflict = Promise.withResolvers<unknown>();
+  vi.spyOn(f.reader, "continuitySnapshotVisible").mockImplementation((...args) => {
+    try { return visible(...args); }
+    catch (error) { conflict.resolve(error); throw error; }
+  });
   const lock = holdSqliteReadLock(f.reader.databasePath, 2000);
   try {
     const read = f.supplier(history, 8000, "cold_rebuild", emit);
+    expect(isToolHistorySqliteBusy(await Promise.race([conflict.promise, read]))).toBe(true);
     persistContinuityPurge(f.root, { scope: "logical", conversationId: "fictional" });
     expect(JSON.stringify(await read)).not.toContain("Fictional retained lock evidence.");
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ error_code: "purge_pending" }));
+    expect(emit.mock.calls.filter(([event]) => event.type === "continuity_pack_injected")).toHaveLength(1); // Only the pre-lock render.
     expect(lock.held).toBe(true);
   } finally { lock.release(); }
 });

@@ -281,10 +281,18 @@ export function createContinuityPackSupplier(options: ConversationHarnessOptions
           catch (error) {
             ledgerUnavailable = isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError;
             if (!isToolHistorySqliteBusy(error) || canRetry() || request.abortSignal.aborted || performance.now() >= loaded.deadline) throw error;
-            // No next retry fits, but the source passed its final fence in
-            // this attempt. Serve deterministic evidence without any more SQL.
+            // No next ledger retry fits. Deterministic evidence still needs
+            // the final purge check under this same deadline.
             upkeep.currentUnavailable(emit);
           }
+          // Preserve a purge already seen by the ledger, and catch intents
+          // installed during its read (or since the failed last-slot attempt).
+          // Physical attribution cannot open SQLite past the active deadline.
+          if (ledger === "purge_pending" || toolHistory.reader.continuitySuppressed(scopeForRender)) {
+            upkeep.current(emit, true);
+            return { pack: emptyPack("purge_pending"), reported };
+          }
+          if (performance.now() >= loaded.deadline) throw new ToolHistoryReadDeadlineError();
           return { pack: renderContinuityPack(source, history, maxTokens, ledger, upkeep.gap, historyScopes), reported };
         }, loaded.deadline, request.abortSignal, ({ pack, reported }) => consume(pack, reported));
       } catch {

@@ -33,14 +33,23 @@ export function createLedgerSupplier(options: ConversationHarnessOptions, reques
     current(emit: (event: RuntimeEventLike) => void, suppressed: boolean) {
       if (integrityFailed) { integrityWarning(emit); return undefined; }
       if (!frozen || !history) return undefined;
-      try { if (suppressed || history.reader.continuitySuppressed(scope) || history.reader.ledger(scope)?.generation.id !== frozen.generation.id) { frozen = undefined; gap = true; } }
+      try {
+        if (suppressed || history.reader.continuitySuppressed(scope)) {
+          frozen = undefined; gap = true;
+          return "purge_pending" as const;
+        }
+        if (history.reader.ledger(scope)?.generation.id !== frozen.generation.id) { frozen = undefined; gap = true; }
+      }
       catch (error) {
         if (isToolHistorySqliteBusy(error) || error instanceof ToolHistoryReadDeadlineError) throw error;
         frozen = undefined; gap = true; integrityFailed = true; integrityWarning(emit);
       }
       return frozen;
     },
-    currentUnavailable(emit: (event: RuntimeEventLike) => void) { frozen = undefined; gap = true; unavailableWarning(emit); },
+    currentUnavailable(emit: (event: RuntimeEventLike) => void) {
+      if (!frozen) return; // Several renders can exhaust the same read window.
+      frozen = undefined; gap = true; unavailableWarning(emit);
+    },
     async prepare(eligibility: UpkeepEligibility, reason: string, emit: (event: RuntimeEventLike) => void) {
       if (!config?.enabled && !history?.ledgerEnabled) return;
       prepared ??= (async () => {
