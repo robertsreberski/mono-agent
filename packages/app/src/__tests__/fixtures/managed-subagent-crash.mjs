@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { mock } from "node:test";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createManagedCrashScratch, hasLiveManagedCrashUsers, reclaimManagedCrashScratch, registerManagedCrashUser } from "./managed-crash-scratch.mjs";
 
 // Keep transitive public/private self imports on the same built graph too.
 const turnSourceRoot = new URL("../../../../turn/src/", import.meta.url).href;
@@ -166,13 +167,25 @@ async function owner(root, scenario) {
     };
   }
   const marker = resolve(root, "executions.txt");
-  const script = `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'start\\n'); ${shortCommand ? "process.stdout.write('done')" : "setInterval(() => {}, 1000)"}`;
-  const command = (body) => fauxToolCall("Exec", { executable: process.execPath, args: ["-e", body], workdir: root, timeout_ms: shortCommand ? 4000 : 290_000 });
+  const scratchModule = new URL("./managed-crash-scratch.mjs", import.meta.url).href;
+  const command = (line, output) => fauxToolCall("Exec", {
+    executable: process.execPath, workdir: root, timeout_ms: shortCommand ? 4000 : 290_000,
+    args: ["--input-type=module", "-e", [
+      `import { appendFileSync } from "node:fs";`,
+      `import { registerManagedCrashUser } from ${JSON.stringify(scratchModule)};`,
+      `const driverIsLive = registerManagedCrashUser(${JSON.stringify(root)});`,
+      `appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(line + "\n")});`,
+      // An intentional owner crash leaves the command running for recovery.
+      // Only a lost test driver (not the owner) makes it exit on its own.
+      output === undefined ? "setInterval(() => { if (!driverIsLive()) process.exit(0); }, 1000);"
+        : `process.stdout.write(${JSON.stringify(output)});`,
+    ].join("\n")],
+  });
   faux.setResponses(midOperation
-    ? [fauxAssistantMessage([command(`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'first\\n'); process.stdout.write('placed')`)]),
-      fauxAssistantMessage([command(`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'second\\n'); setInterval(() => {}, 1000)`)]),
+    ? [fauxAssistantMessage([command("first", "placed")]),
+      fauxAssistantMessage([command("second")]),
       fauxAssistantMessage([fauxText("Verification returned.")])]
-    : [fauxAssistantMessage([command(script)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
+    : [fauxAssistantMessage([command("start", shortCommand ? "done" : undefined)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
   phaseProgress("admitting managed child");
   if (shortCommand) mock.timers.enable({ apis: ["setTimeout"] });
   const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
@@ -343,15 +356,23 @@ function waitForOwnerReady(host) {
     void host.exited.then(({ code, signal, output }) => reject(new Error(`Managed owner exited (${code ?? signal}) while ${phase}. ${output}`)), reject);
   }).finally(() => { clearTimeout(timer); host.process.off("message", message); });
 }
-if (mode === "owner") await owner(resolve(process.argv[3]), process.argv[4]);
-else if (mode === "recover") await recover(resolve(process.argv[3]), Number(process.argv[4]), Number(process.argv[5]));
-else {
+if (mode === "owner" || mode === "recover") {
+  const root = resolve(process.argv[3]);
+  assert(root.startsWith(verification + sep));
+  assert(process.connected, "Managed proof worker requires its driver IPC channel.");
+  const driverLost = () => process.exit(1);
+  process.once("disconnect", driverLost);
+  try {
+    registerManagedCrashUser(root);
+    if (mode === "owner") await owner(root, process.argv[4]);
+    else await recover(root, Number(process.argv[4]), Number(process.argv[5]));
+  } finally { process.off("disconnect", driverLost); }
+} else {
   assert(["running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
   const keepScratch = keepVerificationScratch();
   await mkdir(verification, { recursive: true });
-  // An overlapping proof may already own a live scratch root. Only the driver
-  // that creates a root may remove it; never sweep a shared name prefix.
-  const root = await mkdtemp(resolve(verification, "managed-crash-"));
+  await reclaimManagedCrashScratch(verification, { keep: keepScratch });
+  const root = await createManagedCrashScratch(verification);
   const host = child(["owner", root, mode]);
   let helper;
   let proof;
@@ -384,9 +405,14 @@ else {
     if (actual && processIncarnationsEqual(actual, proof.command.incarnation)) {
       try { process.kill(-proof.command.pgid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
     }
-    // Only this driver creates the root, so only it removes it — after every
-    // child it owns is dead. Cleanup failures are reported, never thrown, so
-    // they cannot mask the proof verdict.
-    await removeVerificationScratch(root, { keep: keepScratch, label: "managed-crash" });
+    // A command may still be exiting if the fixture failed before recording
+    // its proof. Leave that root for the next reclaimer, not a racing rm.
+    try {
+      if (!await hasLiveManagedCrashUsers(root)) {
+        await removeVerificationScratch(root, { keep: keepScratch, label: "managed-crash" });
+      }
+    } catch (error) {
+      console.error(`[managed-crash] could not inspect scratch for cleanup: ${error?.message ?? error}`);
+    }
   }
 }

@@ -59,16 +59,27 @@ async function fakeProofSrtExecutable(suffix: string): Promise<{ root: string; p
 }
 
 afterEach(async () => {
-  try { await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); }
-  finally { vi.unstubAllEnvs(); }
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-function useShortSrtSocketPath() {
-  // SRT appends its PID and a counter to TMPDIR for the mux socket. A deep
-  // absolute worktree TMPDIR can exceed macOS's 104-byte sun_path before SRT
-  // exercises any policy. In these proofs each SRT child has a dedicated
-  // fixture cwd, so a relative TMPDIR gives it a short, isolated socket name.
-  if (Buffer.byteLength(join(tmpdir(), "srt-mux-2147483647-zzzzz.sock")) >= 104) vi.stubEnv("TMPDIR", ".");
+function withSrtFixture(run: (base: string) => Promise<void>) {
+  return async () => {
+    const base = await realpath(await tempDir());
+    // Allocate from the inherited writable temp root before changing TMPDIR.
+    // For a deep path, run host probes from this unique fixture cwd so all
+    // their relative scratch stays here, even in a read-only checkout. Each
+    // SRT child still resolves its short mux socket under its own work dir.
+    if (Buffer.byteLength(join(tmpdir(), "srt-mux-2147483647-zzzzz.sock")) < 104) return run(base);
+    const cwd = process.cwd();
+    process.chdir(base);
+    try {
+      vi.stubEnv("TMPDIR", ".");
+      await run(base);
+    } finally {
+      vi.unstubAllEnvs();
+      process.chdir(cwd);
+    }
+  };
 }
 
 describe("sandbox policy", () => {
@@ -514,10 +525,8 @@ describe("srt integration contract", () => {
   it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))(
     "keeps protected process-job state unreadable and immutable through real SRT while siblings work",
     { timeout: 240_000 },
-    async () => {
-      useShortSrtSocketPath();
+    withSrtFixture(async (base) => {
       const execFileAsync = promisify(execFile);
-      const base = await realpath(await tempDir());
       const workspace = join(base, "workspace");
       const privateRoot = join(workspace, ".mono-agent");
       const stateDir = join(privateRoot, "process-jobs");
@@ -692,7 +701,7 @@ describe("srt integration contract", () => {
       }
       expect(racedResults.join("\n")).not.toContain("EXACT_PROCESS_JOB_SECRET");
       expect(await readFile(secretPath, "utf8")).toBe("EXACT_PROCESS_JOB_SECRET\n");
-    },
+    }),
   );
 
   it("accepts an all-network posture with the sandbox off or native", () => {
@@ -769,10 +778,8 @@ describe("srt integration contract", () => {
   it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))(
     "enforces filesystem scopes while leaving the network open under all-network mode",
     { timeout: 240_000 },
-    async () => {
-      useShortSrtSocketPath();
+    withSrtFixture(async (base) => {
       const execFileAsync = promisify(execFile);
-      const base = await realpath(await tempDir());
       const workspace = join(base, "workspace");
       const secret = join(base, "sibling-secret.txt");
       await mkdir(workspace, { recursive: true });
@@ -830,7 +837,7 @@ describe("srt integration contract", () => {
       } finally {
         server.close();
       }
-    },
+    }),
   );
 
   it("canonicalizes policy roots so macOS /tmp and /var aliases remain usable", async () => {
