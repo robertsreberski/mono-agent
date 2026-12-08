@@ -5,11 +5,10 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { mock } from "node:test";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { resolve, sep } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createManagedCrashScratch, hasLiveManagedCrashUsers, reclaimManagedCrashScratch, registerManagedCrashUser } from "./managed-crash-scratch.mjs";
 
 // Keep transitive public/private self imports on the same built graph too.
 const turnSourceRoot = new URL("../../../../turn/src/", import.meta.url).href;
@@ -34,11 +33,12 @@ const { readProcessIncarnation, processIncarnationsEqual } = await import("@mono
 const { createAgentTool } = await import("../../../../turn/dist/tools/delegation/agent-tool.js");
 const { createRuntime } = await import("../../../../turn/dist/runtime/create-runtime.js");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
-const { keepVerificationScratch, removeVerificationScratch } = await import("./verification-scratch.mjs");
 
 const ROOT = fileURLToPath(new URL("../../../../../", import.meta.url)).replace(/\/$/, "");
 assert.equal(process.cwd(), ROOT);
-const verification = resolve(ROOT, ".mono-agent/verification");
+const assignedScratch = process.env.MONO_AGENT_MANAGED_CRASH_SCRATCH;
+assert(assignedScratch && isAbsolute(assignedScratch), "Managed crash driver needs a private scratch parent from its test.");
+const verification = await realpath(assignedScratch);
 const mode = process.argv[2] ?? "running";
 const origin = { conversationId: "web:crash", baseConversationId: "web:crash", bucket: null,
   replyToConversationId: "web:crash", normalizedReplyTarget: "web:crash", runId: "crash", historyBoundary: "crash", channel: "web" };
@@ -50,7 +50,7 @@ async function until(description, operation, timeout = 20_000) {
   throw new Error(`Bounded physical proof condition timed out: ${description}.`);
 }
 async function open(root, options = {}) {
-  assert(root.startsWith(verification + sep));
+  assert.equal(dirname(root), verification);
   await mkdir(resolve(root, "lease-home"), { recursive: true, mode: 0o700 });
   const ownership = await acquireAgentRootOwnership(root, { homeDir: resolve(root, "lease-home") });
   const stateDir = resolve(root, "jobs");
@@ -167,17 +167,14 @@ async function owner(root, scenario) {
     };
   }
   const marker = resolve(root, "executions.txt");
-  const scratchModule = new URL("./managed-crash-scratch.mjs", import.meta.url).href;
+  const commandTimeoutMs = shortCommand ? 4_000 : 290_000;
   const command = (line, output) => fauxToolCall("Exec", {
-    executable: process.execPath, workdir: root, timeout_ms: shortCommand ? 4000 : 290_000,
-    args: ["--input-type=module", "-e", [
-      `import { appendFileSync } from "node:fs";`,
-      `import { registerManagedCrashUser } from ${JSON.stringify(scratchModule)};`,
-      `const driverIsLive = registerManagedCrashUser(${JSON.stringify(root)});`,
-      `appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(line + "\n")});`,
-      // An intentional owner crash leaves the command running for recovery.
-      // Only a lost test driver (not the owner) makes it exit on its own.
-      output === undefined ? "setInterval(() => { if (!driverIsLive()) process.exit(0); }, 1000);"
+    executable: process.execPath, workdir: root, timeout_ms: commandTimeoutMs,
+    args: ["-e", [
+      `require('node:fs').appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(line + "\n")});`,
+      // Recovery must stop the command after the intended owner kill. Keep an
+      // independent ceiling only for an unexpectedly lost proof driver.
+      output === undefined ? `setTimeout(() => {}, ${commandTimeoutMs});`
         : `process.stdout.write(${JSON.stringify(output)});`,
     ].join("\n")],
   });
@@ -358,21 +355,18 @@ function waitForOwnerReady(host) {
 }
 if (mode === "owner" || mode === "recover") {
   const root = resolve(process.argv[3]);
-  assert(root.startsWith(verification + sep));
+  assert.equal(dirname(root), verification);
   assert(process.connected, "Managed proof worker requires its driver IPC channel.");
   const driverLost = () => process.exit(1);
   process.once("disconnect", driverLost);
   try {
-    registerManagedCrashUser(root);
     if (mode === "owner") await owner(root, process.argv[4]);
     else await recover(root, Number(process.argv[4]), Number(process.argv[5]));
   } finally { process.off("disconnect", driverLost); }
 } else {
   assert(["running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
-  const keepScratch = keepVerificationScratch();
-  await mkdir(verification, { recursive: true });
-  await reclaimManagedCrashScratch(verification, { keep: keepScratch });
-  const root = await createManagedCrashScratch(verification);
+  // Scratch belongs to the caller. A peer driver never scans or removes it.
+  const root = await mkdtemp(resolve(verification, "managed-crash-"));
   const host = child(["owner", root, mode]);
   let helper;
   let proof;
@@ -405,14 +399,7 @@ if (mode === "owner" || mode === "recover") {
     if (actual && processIncarnationsEqual(actual, proof.command.incarnation)) {
       try { process.kill(-proof.command.pgid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
     }
-    // A command may still be exiting if the fixture failed before recording
-    // its proof. Leave that root for the next reclaimer, not a racing rm.
-    try {
-      if (!await hasLiveManagedCrashUsers(root)) {
-        await removeVerificationScratch(root, { keep: keepScratch, label: "managed-crash" });
-      }
-    } catch (error) {
-      console.error(`[managed-crash] could not inspect scratch for cleanup: ${error?.message ?? error}`);
-    }
+    // On an incomplete proof, the caller retains this private scratch: there
+    // is no proof that a command released just before failure has exited.
   }
 }
