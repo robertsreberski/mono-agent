@@ -220,10 +220,18 @@ it("keeps interleaved runs on different models isolated in ONE shared journal", 
     records: [{ recordId: continuityRecordId("fictional-other", generationId), runId: "historical-other", inputId: "owner-other", kind: "owner", provenance: "host-owner", sequence: 0,
       text: "Keep the confirmation requirement.", source: { attestation: { inputId: "owner-other", requestDigest: digest } } }] });
   await f.writer.commitContinuity({ generationId, conversationId: "fictional-other", canonicalDigest: digest });
-  let release!: () => void;
-  const pending = new Promise<void>(resolve => { release = resolve; });
+  let signalFirstWaiting!: () => void, releaseFirst!: () => void;
+  const firstWaiting = new Promise<void>(resolve => { signalFirstWaiting = resolve; });
+  const pending = new Promise<void>(resolve => { releaseFirst = resolve; });
   const bind = vi.fn(async (model: { reference: string }) => {
-    if (model.reference === "fictional:first") await pending; else release();
+    if (model.reference === "fictional:first") {
+      signalFirstWaiting();
+      await pending;
+    } else {
+      // Do not release the first binding before it reaches the interleave point.
+      await firstWaiting;
+      releaseFirst();
+    }
     return { model: model.reference, complete: async (prompt: string, _signal: AbortSignal, budget: any) => {
       const span = prompt.split("\n").map(line => { try { return JSON.parse(line); } catch { return {}; } }).find(row => row.id);
       return { text: JSON.stringify({ entries: [{ kind: "constraint", value: "Require confirmation.", status: "active", sources: [span.id] }], covered: [span.id] }),
@@ -234,8 +242,8 @@ it("keeps interleaved runs on different models isolated in ONE shared journal", 
     upkeep: { enabled: true, recorderNamespace: f.recorderNamespace, bind }, mutateUpkeep: f.mutate,
     publishLedger: f.writer.publishLedger.bind(f.writer) } } as unknown as ConversationHarnessOptions;
   const conversations = ["fictional", "fictional-other"];
+  await Promise.all(conversations.map((conversationId, index) => f.recording(`origin-${index}`, conversationId)));
   const results = await Promise.all(conversations.map(async (conversationId, index) => {
-    await f.recording(`origin-${index}`, conversationId);
     const model = { provider: "fictional", model: index ? "second" : "first", reference: index ? "fictional:second" : "fictional:first" };
     const events: any[] = [];
     await createLedgerSupplier(options, { conversationId, userMessage: "Current.", abortSignal: new AbortController().signal }, `origin-${index}`).prepare(

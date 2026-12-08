@@ -651,8 +651,10 @@ it("accounts a paid related-source tombstone without publishing or blocking the 
   const f = await fixture(); await f.capture(); const complete = f.complete.getMockImplementation()!; let identity: string | undefined;
   f.complete.mockImplementationOnce(async (...args) => {
     const result = await complete(...args);
-    identity = f.db(db => JSON.parse((db.prepare("SELECT reservation FROM continuity_upkeep_operations").get() as any).reservation).reservationIdentity);
-    await f.mutateDb(db => db.exec("UPDATE continuity_records SET retained_text=NULL WHERE ordinal=1"));
+    await f.mutateDb(db => {
+      identity = JSON.parse((db.prepare("SELECT reservation FROM continuity_upkeep_operations").get() as any).reservation).reservationIdentity;
+      db.exec("UPDATE continuity_records SET retained_text=NULL WHERE ordinal=1");
+    });
     return { ...result, receipt: { ...result.receipt, inputTokens: 25, outputTokens: 5, costUsd: 0.002 } };
   });
   const result = await f.prepare(); expect(result.events).toContainEqual(expect.objectContaining({ status: "invalid", failure: "publish_source_changed", costUsd: 0.002 }));
