@@ -5,6 +5,8 @@ import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
+export const SHARED_LAUNCHER_NAME = "Mono Agent";
+export const SHARED_LAUNCHER_ID = "dev.mono-agent.launcher";
 export const WEB_LAUNCHD_LABEL = "com.mono-agent-web";
 const AGENT_LABEL = /^com\.mono-agent\.[a-z0-9][a-z0-9-]{0,39}-[a-f0-9]{8}$/u;
 
@@ -28,32 +30,92 @@ export function launcherIdentifier(configPath) {
   return configPath === undefined ? "dev.mono-agent.tcc.console" : `dev.mono-agent.tcc.agent.${launcherConfigHash(configPath)}`;
 }
 
-export function launcherBundleAt(directory, bundleName) {
-  if (basename(bundleName) !== bundleName || !bundleName.endsWith(".app")) throw new Error("Invalid launcher bundle name.");
+export function launcherBundleAt(directory, bundleName, layout = "bundled-v1") {
+  const name = bundleName.slice(0, -4);
+  if (basename(bundleName) !== bundleName || !bundleName.endsWith(".app") || !name || name.startsWith(".")) {
+    throw new Error("Invalid launcher bundle name.");
+  }
   const bundle = resolve(directory, bundleName);
-  return { bundleName, bundle, executable: resolve(bundle, "Contents/MacOS/launcher") };
+  return { bundleName, bundle, executable: resolve(bundle, "Contents/MacOS", layout === "shared" ? SHARED_LAUNCHER_NAME : "launcher"), layout };
 }
+
+export function sharedLauncherPaths(home) {
+  if (!isAbsolute(home)) throw new Error("A shared macOS launcher requires an account home.");
+  const root = resolve(home, ".mono-agent", "launchers");
+  return { root, ...launcherBundleAt(root, `${SHARED_LAUNCHER_NAME}.app`, "shared") };
+}
+
+// Changing any of this signed metadata resets grants for every existing user.
+// Keep even optional macOS 13+ purpose strings stable; EventKit and tccd use
+// both the compatibility keys and the granular macOS 14+ keys.
+export const SHARED_LAUNCHER_PRIVACY = Object.freeze({
+  purposes: Object.freeze({
+    NSRemindersUsageDescription: "A configured agent is asking to use your reminders.",
+    NSRemindersFullAccessUsageDescription: "A configured agent is asking to read and update your reminders.",
+    NSCalendarsUsageDescription: "A configured agent is asking to use your calendars.",
+    NSCalendarsFullAccessUsageDescription: "A configured agent is asking to read and update your calendars.",
+    NSCalendarsWriteOnlyAccessUsageDescription: "A configured agent is asking to add events to your calendars.",
+    NSContactsUsageDescription: "A configured agent is asking to use your contacts.",
+    NSPhotoLibraryUsageDescription: "A configured agent is asking to use your photo library.",
+    NSPhotoLibraryAddUsageDescription: "A configured agent is asking to add items to your photo library.",
+    NSAppleEventsUsageDescription: "A configured agent is asking to send commands to another app.",
+    NSMicrophoneUsageDescription: "A configured agent is asking to use your microphone.",
+    NSCameraUsageDescription: "A configured agent is asking to use your camera.",
+    NSSpeechRecognitionUsageDescription: "A configured agent is asking to recognize speech.",
+    // The WhenInUse spelling is for iOS; this is the native macOS key.
+    NSLocationUsageDescription: "A configured agent is asking to use your location.",
+    NSDesktopFolderUsageDescription: "A configured agent is asking to use your Desktop folder.",
+    NSDocumentsFolderUsageDescription: "A configured agent is asking to use your Documents folder.",
+    NSDownloadsFolderUsageDescription: "A configured agent is asking to use your Downloads folder.",
+    NSRemovableVolumesUsageDescription: "A configured agent is asking to use files on a removable volume.",
+    NSNetworkVolumesUsageDescription: "A configured agent is asking to use files on a network volume.",
+    NSFileProviderDomainUsageDescription: "A configured agent is asking to use files managed by a file provider.",
+    NSLocalNetworkUsageDescription: "A configured agent is asking to connect to your local network.",
+    NSBluetoothAlwaysUsageDescription: "A configured agent is asking to connect to a Bluetooth device.",
+    NSHomeKitUsageDescription: "A configured agent is asking to use your home accessories.",
+    NSSystemAdministrationUsageDescription: "A configured agent is asking to manage a system setting.",
+  }),
+  entitlements: Object.freeze([
+    "com.apple.security.automation.apple-events",
+    "com.apple.security.device.audio-input",
+    "com.apple.security.device.camera",
+    "com.apple.security.personal-information.addressbook",
+    "com.apple.security.personal-information.calendars",
+    "com.apple.security.personal-information.location",
+    "com.apple.security.personal-information.photos-library",
+  ]),
+});
 
 function escapeXml(value) {
   return value.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;")
     .replace(/"/gu, "&quot;").replace(/'/gu, "&apos;");
 }
 
-export const LAUNCHER_ABI = "1";
+export function launcherAbi(layout) {
+  return layout === "bundled-v1" ? "1" : "2";
+}
 
-export function launcherInfoPlist(id, displayName) {
-  return `<?xml version="1.0" encoding="UTF-8"?>
+const PLIST_START = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>${id}</string>
+`;
+const PLIST_END = "</dict></plist>\n";
+
+export function launcherInfoPlist(id, displayName, layout = "bundled-v1") {
+  const purposes = layout === "shared" ? Object.entries(SHARED_LAUNCHER_PRIVACY.purposes)
+    .map(([key, text]) => `<key>${key}</key><string>${escapeXml(text)}</string>\n`).join("") : "";
+  return `${PLIST_START}<key>CFBundleIdentifier</key><string>${id}</string>
 <key>CFBundleName</key><string>${escapeXml(displayName)}</string>
 <key>CFBundleDisplayName</key><string>${escapeXml(displayName)}</string>
-<key>CFBundleExecutable</key><string>launcher</string>
+<key>CFBundleExecutable</key><string>${layout === "shared" ? SHARED_LAUNCHER_NAME : "launcher"}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>${LAUNCHER_ABI}</string>
+<key>CFBundleVersion</key><string>${launcherAbi(layout)}</string>
 <key>LSUIElement</key><true/>
-</dict></plist>
-`;
+${purposes}${PLIST_END}`;
+}
+
+export function sharedLauncherEntitlementsPlist() {
+  return PLIST_START + SHARED_LAUNCHER_PRIVACY.entitlements.map((key) => `<key>${key}</key><true/>\n`).join("") + PLIST_END;
 }
 
 function check(path, uid, dir, executable = false, privateMode = true) {
@@ -64,7 +126,7 @@ function check(path, uid, dir, executable = false, privateMode = true) {
 }
 
 /** Missing is not a trusted bundle. Ambiguity or unsafe state is a hard error. */
-export function readInstalledLauncher(home, label, configPath, uid = process.getuid?.()) {
+export function readPerServiceLauncher(home, label, configPath, uid = process.getuid?.()) {
   const { root, directory } = launcherPaths(home, label);
   try {
     check(home, uid, true, false, false);
@@ -85,7 +147,6 @@ export function readInstalledLauncher(home, label, configPath, uid = process.get
   }
   const contents = resolve(paths.bundle, "Contents");
   for (const dir of [paths.bundle, contents, dirname(paths.executable)]) check(dir, uid, true);
-  check(paths.executable, uid, false, true);
   let boundConfig;
   if (label !== WEB_LAUNCHD_LABEL) {
     const binding = resolve(contents, "Resources/config-path");
@@ -99,17 +160,42 @@ export function readInstalledLauncher(home, label, configPath, uid = process.get
       throw new Error(`Launcher config binding does not match ${label}`);
     }
   }
-  const info = resolve(contents, "Info.plist");
-  check(info, uid, false);
-  if (readFileSync(info, "utf8") !== launcherInfoPlist(launcherIdentifier(boundConfig), name)) {
-    throw new Error(`Launcher Info.plist does not match its filename or identity at ${directory}`);
+  checkBundleFiles(paths, uid, launcherInfoPlist(launcherIdentifier(boundConfig), name));
+  return paths;
+}
+
+export function readSharedLauncher(home, uid = process.getuid?.()) {
+  const paths = sharedLauncherPaths(home);
+  try {
+    check(home, uid, true, false, false);
+    for (const dir of [dirname(paths.root), paths.root, paths.bundle]) check(dir, uid, true);
+  } catch (error) {
+    if (error?.code === "ENOENT") return undefined;
+    throw error;
   }
-  return { ...paths, displayName: name };
+  checkBundleFiles(paths, uid, launcherInfoPlist(SHARED_LAUNCHER_ID, SHARED_LAUNCHER_NAME, "shared"));
+  return paths;
+}
+
+function checkBundleFiles(paths, uid, expectedInfo) {
+  const contents = resolve(paths.bundle, "Contents");
+  const info = resolve(contents, "Info.plist");
+  const macos = dirname(paths.executable);
+  check(contents, uid, true);
+  check(macos, uid, true);
+  check(info, uid, false);
+  if (readFileSync(info, "utf8") !== expectedInfo) throw new Error(`Launcher Info.plist does not match ${paths.bundle}`);
+  check(paths.executable, uid, false, true);
+  const entries = readdirSync(macos);
+  if (entries.length !== 1 || entries[0] !== basename(paths.executable)) throw new Error(`Unexpected files in ${macos}`);
 }
 
 /** Strict parsers fail closed without turning invalid filesystem data into authority. */
-export function matchesInstalledLauncher(program, home, label, configPath) {
-  if (typeof program !== "string") return false;
-  try { return readInstalledLauncher(home, label, configPath)?.executable === program; }
-  catch { return false; }
+export function installedLauncherLayout(program, home, label, configPath) {
+  if (typeof program !== "string" || !isLauncherLabel(label)) return undefined;
+  try {
+    const installed = program === sharedLauncherPaths(home).executable
+      ? readSharedLauncher(home) : readPerServiceLauncher(home, label, configPath);
+    return installed !== undefined && installed.executable === program ? installed.layout : undefined;
+  } catch { return undefined; }
 }

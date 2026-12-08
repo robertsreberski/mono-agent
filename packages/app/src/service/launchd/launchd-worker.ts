@@ -1,3 +1,4 @@
+import type { LauncherLayout } from "./launcher-paths.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import {
@@ -21,7 +22,7 @@ export interface LaunchdWorkerServiceInfo extends LaunchdServiceInfo {
   readonly relaunchOnFailure?: boolean;
   readonly processes?: LaunchdLauncherProcesses;
   /** Exact grammar of the cached job, independently of whether it is running. */
-  readonly form?: "legacy" | "bundled";
+  readonly form?: "legacy" | LauncherLayout;
 }
 
 /** Inspect the cached definition, and never infer the worker PID from trace data. */
@@ -42,21 +43,21 @@ export async function launchdWorkerInfo(runner: LaunchctlRunner, label: string, 
     ...(definition === undefined ? {} : { relaunchOnFailure: launchdRelaunchesOnFailure(result.stdout) }),
   };
   if (definition === undefined) return info;
-  const form = definition.launcherPath === undefined ? "legacy" : "bundled";
+  const form = definition.launcherLayout ?? "legacy";
   if (pid === undefined) return { ...info, form };
   if (definition.launcherPath === undefined) return { ...info, form, workerPid: pid };
   const processes = await (options.probe ?? probeLaunchdLauncher)({ pid, uid,
     launcherPath: definition.launcherPath, nodePath: definition.nodePath });
-  if (processes === undefined || processes.service.pid !== pid || processes.worker.pid === pid) return { ...info, form: "bundled" };
+  if (processes === undefined || processes.service.pid !== pid || processes.worker.pid === pid) return { ...info, form };
   const current = await runner(["print", target]);
   if (current.code !== 0 || cachedWorkerServicePid(current.stdout) !== pid
     || JSON.stringify(readLaunchdArguments(current.stdout)) !== JSON.stringify(readLaunchdArguments(result.stdout))
     || readLaunchdField(current.stdout, "program") !== definition.launcherPath
     || JSON.stringify(parseWorker(current.stdout, label, home)) !== JSON.stringify(definition)
     || launchdRelaunchesOnFailure(current.stdout) !== launchdRelaunchesOnFailure(result.stdout)) {
-    return { loaded: true, pid, form: "bundled" };
+    return { loaded: true, pid, form };
   }
-  return { ...info, form: "bundled", workerPid: processes.worker.pid, processes };
+  return { ...info, form, workerPid: processes.worker.pid, processes };
 }
 
 function cachedWorkerServicePid(output: string): number | undefined {

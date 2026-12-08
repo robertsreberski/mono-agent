@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, mkdtempSync, realpathSync } from "node:fs";
-import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { BACKGROUND_OPERATIONAL_ENV_NAMES, MANAGED_BACKGROUND_WORKER_ENV } from "../service/background/background-environment.js";
@@ -12,13 +12,13 @@ import {
   buildLaunchdProgramArguments, buildWebLaunchdProgramArguments, deriveLaunchdLabel,
   parseLaunchdManagedWorkerDefinition, type LaunchctlRunner, type PlistInput,
 } from "../service/launchd/launchd.js";
-import { prepareLaunchdLauncher, type LauncherBundleDeps } from "../service/launchd/launcher-bundle.js";
-import { launcherBundleAt, launcherConfigHash, launcherPaths, WEB_LAUNCHD_LABEL } from "../service/launchd/launcher-paths.js";
+import { perServiceDirectoryIsUnused, prepareLaunchdLauncher, type LauncherBundleDeps } from "../service/launchd/launcher-bundle.js";
+import { launcherBundleAt, launcherPaths, sharedLauncherPaths, sharedLauncherEntitlementsPlist, SHARED_LAUNCHER_NAME, SHARED_LAUNCHER_PRIVACY, WEB_LAUNCHD_LABEL } from "../service/launchd/launcher-paths.js";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "../service/launchd/launchd-worker.js";
 import { managedAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "../service/web/appearance.js";
 import { decodeLaunchdWebWorker, MANAGED_LAUNCHD_WEB_ENV_NAMES, WEB_THEMES } from "../service/web/web-service-definition.js";
 
-import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
+import { addLauncherFixtureSignature, fakeLauncherCodesign, installedLauncherFixture } from "./fixtures/installed-launcher.js";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "mono-launcher-reader-")));
 afterAll(async () => { await rm(home, { recursive: true, force: true }); });
@@ -41,8 +41,8 @@ ${args.map((arg) => `\t\t${arg}`).join("\n")}
 \t}
 \tpid = ${pid}
 `;
-const installed = installedLauncherFixture(home, label, "Mono Agent – Morgan", config);
-const consoleLauncher = installedLauncherFixture(home, WEB_LAUNCHD_LABEL, "Mono Agent Console");
+const installed = installedLauncherFixture(home, label, "Mono Agent – Morgan", config, "shared");
+const consoleLauncher = installed;
 const bundleArgs = buildLaunchdProgramArguments({ ...input, launcherPath: installed.executable });
 
 it("round trips the legacy and canonical bundled agent argv without changing its proofs", () => {
@@ -56,7 +56,7 @@ it("round trips the legacy and canonical bundled agent argv without changing its
   expect(parseLaunchdManagedWorkerDefinition(loaded(bundleArgs))).toBeUndefined();
   expect(parseLaunchdManagedWorkerDefinition(loaded(bundleArgs), { home: "/bad/home", label })).toBeUndefined();
   expect(parse([launcherBundleAt(launcherPaths(home, deriveLaunchdLabel("/mock/elsewhere/config.json")).directory, "Mono Agent – Morgan.app").executable, ...legacy])).toBeUndefined();
-  expect(parse([`${dirname(bundleArgs[0]!)}/./launcher`, ...legacy])).toBeUndefined();
+  expect(parse([`${dirname(bundleArgs[0]!)}/./${basename(bundleArgs[0]!)}`, ...legacy])).toBeUndefined();
   expect(parse(bundleArgs, "/usr/bin/env")).toBeUndefined();
   expect(parse(bundleArgs.slice(0, -2))).toBeUndefined();
   for (const [valid, invalid] of [[input.nodePath, "/mock/runtime=wrong/node"],
@@ -67,19 +67,48 @@ it("round trips the legacy and canonical bundled agent argv without changing its
   expect(parse([...bundleArgs.slice(0, 4), bundleArgs[3]!, ...bundleArgs.slice(4)])).toBeUndefined();
 });
 
-it("rejects extra bundles or metadata inconsistent with the name and identifier", async () => {
+it("accepts v1 agent and console argv without admitting a mismatched or symlinked executable", async () => {
+  const v1Home = await mkdtemp(join(tmpdir(), "mono-launcher-v1-reader-"));
+  try {
+    const agent = installedLauncherFixture(v1Home, label, "Mono Agent – Morgan", config, "bundled-v1");
+    const web = installedLauncherFixture(v1Home, WEB_LAUNCHD_LABEL, "Mono Agent Console", undefined, "bundled-v1");
+    const cliPath = cli.replace(home, v1Home);
+    const agentArgs = buildLaunchdProgramArguments({ ...input, cliPath, launcherPath: agent.executable });
+    const webArgs = buildWebLaunchdProgramArguments({ ...input, cliPath, label: WEB_LAUNCHD_LABEL, launcherPath: web.executable,
+      host: "127.0.0.1", port: 5051, theme: "ocean", environment: { PATH: "/usr/bin", MONO_AGENT_MANAGED_WEB_WORKER: "1" } });
+    const parse = (argv: readonly string[]) => parseLaunchdManagedWorkerDefinition(loaded(argv), { home: v1Home, label });
+    expect(parse(agentArgs)).toMatchObject({ launcherLayout: "bundled-v1", launcherPath: agent.executable });
+    expect(decodeLaunchdWebWorker(webArgs, v1Home)).toMatchObject({ launcherLayout: "bundled-v1", launcherPath: web.executable });
+    expect(parse([agent.executable.replace(/launcher$/u, "Mono Agent – Morgan"), ...agentArgs.slice(1)])).toBeUndefined();
+    await rename(agent.executable, join(v1Home, "bin"));
+    await symlink(join(v1Home, "bin"), agent.executable);
+    expect(parse(agentArgs)).toBeUndefined();
+  } finally { await rm(v1Home, { recursive: true, force: true }); }
+});
+
+it("does not search other bundles and rejects metadata inconsistent with the name and identifier", async () => {
   const foil = join(dirname(installed.bundle), "Mono Agent – Other.app");
   await mkdir(foil, { mode: 0o700 });
-  try { expect(parseLaunchdManagedWorkerDefinition(loaded(bundleArgs), { home, label })).toBeUndefined(); }
+  try { expect(parseLaunchdManagedWorkerDefinition(loaded(bundleArgs), { home, label })).toMatchObject({ launcherLayout: "shared" }); }
   finally { await rm(foil, { recursive: true, force: true }); }
   const info = join(installed.bundle, "Contents/Info.plist");
   const original = await readFile(info, "utf8");
   try {
-    for (const invalid of [original.replace("Mono Agent – Morgan", "Mono Agent – Someone"), original.replace("dev.mono-agent", "dev.foreign")]) {
+    for (const invalid of [original.replace("Mono Agent", "Another App"), original.replace("dev.mono-agent", "dev.foreign")]) {
       await writeFile(info, invalid);
       expect(parseLaunchdManagedWorkerDefinition(loaded(bundleArgs), { home, label })).toBeUndefined();
     }
   } finally { await writeFile(info, original); }
+});
+
+it("rejects a wrong v2 executable name even when it exists", async () => {
+  const wrong = join(dirname(installed.executable), "Another name");
+  await rename(installed.executable, wrong);
+  try {
+    const parse = (argv: readonly string[]) => parseLaunchdManagedWorkerDefinition(loaded(argv), { home, label });
+    expect(parse([wrong, ...bundleArgs.slice(1)])).toBeUndefined();
+    expect(parse(bundleArgs)).toBeUndefined();
+  } finally { await rename(wrong, installed.executable); }
 });
 
 it("accepts the bundled web producer only in its exact ordered launchd form", () => {
@@ -91,7 +120,7 @@ it("accepts the bundled web producer only in its exact ordered launchd form", ()
   expect(decodeLaunchdWebWorker(legacy, home)).toMatchObject({ nodePath: web.nodePath });
   expect(decodeLaunchdWebWorker(bundled, home)).toMatchObject({ launcherPath: bundled[0], definition: { name: "Fixture" } });
   expect(decodeLaunchdWebWorker(bundled, "/bad/home")).toBeUndefined();
-  expect(decodeLaunchdWebWorker([bundleArgs[0]!, ...legacy], home)).toBeUndefined();
+  expect(decodeLaunchdWebWorker([bundleArgs[0]!, ...legacy], home)?.launcherLayout).toBe("shared");
   expect(decodeLaunchdWebWorker([...bundled.slice(0, 3), "NODE_OPTIONS=--version", ...bundled.slice(3)], home)).toBeUndefined();
   expect(decodeLaunchdWebWorker([...bundled.slice(0, -2), "--theme", "evergreen"], home)).toBeUndefined();
 });
@@ -107,7 +136,7 @@ it("uses only an exact cached launcher and its proved worker; a changing lookup 
   expect(legacy).toMatchObject({ form: "legacy", pid: 123, workerPid: 123 });
   expect(probe).not.toHaveBeenCalled();
   const bundled = await launchdWorkerInfo(async () => ok(loaded(bundleArgs)), label, 501, { home, probe });
-  expect(bundled).toMatchObject({ form: "bundled", pid: 123, workerPid: 456, processes });
+  expect(bundled).toMatchObject({ form: "shared", pid: 123, workerPid: 456, processes });
   expect(probe).toHaveBeenCalledWith({ pid: 123, uid: 501, launcherPath: bundleArgs[0], nodePath: input.nodePath });
   const runner = vi.fn<LaunchctlRunner>().mockResolvedValueOnce(ok(loaded(bundleArgs))).mockResolvedValue(ok(loaded(bundleArgs, 124)));
   expect(await launchdWorkerInfo(runner, label, 501, { home, probe })).not.toHaveProperty("workerPid");
@@ -149,7 +178,7 @@ it("classifies a clean dormant web worker and can unload it", async () => {
   };
   const options = { home };
   const initial = await launchdWorkerInfo(runner, WEB_LAUNCHD_LABEL, 501, options);
-  expect(initial).toMatchObject({ loaded: true, form: "bundled", relaunchOnFailure: true });
+  expect(initial).toMatchObject({ loaded: true, form: "shared", relaunchOnFailure: true });
   expect(initial.workerPid).toBeUndefined();
   expect(await unloadLaunchdService(WEB_LAUNCHD_LABEL, initial, [], { runner, now: () => 0, sleep: async () => {},
     isAlive: () => false }, 501, { timeoutMs: 200, intervalMs: 20 }, undefined, options)).toEqual({ ok: true });
@@ -165,7 +194,7 @@ it("tolerates a post-bootout no-PID reading and clears dead unverified crash-loo
     return ok(loaded(bundleArgs));
   };
   const history = new LaunchdWriterHistory();
-  history.observe({ loaded: true, form: "bundled", pid: 122 });
+  history.observe({ loaded: true, form: "shared", pid: 122 });
   const options = { home, probe: async () => processes, isProcessLive: async () => false };
   const service = await launchdWorkerInfo(runner, label, 501, options);
   expect(await unloadLaunchdService(label, service, [], { runner, now: () => now, sleep: async (ms) => { now += ms; },
@@ -197,6 +226,7 @@ it("keeps the C argument ABI in sync with both TypeScript producers", async () =
   const quoted = (text: string) => [...text.matchAll(/"([^"\n]+)"/gu)].map((match) => match[1]!);
   const section = (name: string) => source.split(`static bool ${name}(`)[1]!.split("\n}")[0]!;
   expect(quoted(source.split("operational[] = {")[1]!.split("};")[0]!)).toEqual(BACKGROUND_OPERATIONAL_ENV_NAMES);
+  expect(section("read_identity")).toContain(`/${SHARED_LAUNCHER_NAME}.app/Contents/MacOS/${SHARED_LAUNCHER_NAME}"`);
   expect(quoted(source.match(/^#define AGENT_MARKER .*$/mu)![0])).toEqual([MANAGED_BACKGROUND_WORKER_ENV]);
   expect([...quoted(source.match(/^#define WEB_MARKER .*$/mu)![0]),
     ...quoted(section("allowed_name").split("WEB_MARKER")[1]!) ]).toEqual(MANAGED_LAUNCHD_WEB_ENV_NAMES);
@@ -214,78 +244,83 @@ async function bundleFixture() {
   await mkdir(artifact, { recursive: true });
   await writeFile(join(artifact, "launcher"), "fixture", { mode: 0o644 });
   await writeFile(join(artifact, "SHA256"), `${createHash("sha256").update("fixture").digest("hex")}  launcher\n`);
-  const prepare = { runtimeCliPath: join(pkg, "dist/cli.js"), identity: { kind: "agent" as const, configPath: config, name: "Morgan & <Team>\u202e" } };
-  const codesign = vi.fn<NonNullable<LauncherBundleDeps["codesign"]>>().mockImplementation(async (args) => {
-    if (args[0] === "--force") {
-      const signature = join(args.at(-1)!, "Contents/_CodeSignature");
-      await mkdir(signature, { mode: 0o755 });
-      await writeFile(join(signature, "CodeResources"), "signature");
-    }
-    const hash = "1".repeat(40);
-    return { ...ok(`# designated => cdhash H"${hash}"\n`), stderr: `CodeDirectory v=20500 flags=0x10002(adhoc,runtime) hashes=3+3\nCDHash=${hash}\n` };
-  });
+  const prepare = { runtimeCliPath: join(pkg, "dist/cli.js"), identity: { kind: "agent" as const, configPath: config } };
+  const codesign = vi.fn<NonNullable<LauncherBundleDeps["codesign"]>>(fakeLauncherCodesign);
   const deps = { home: root, platform: "darwin" as const, codesign };
-  const dirs = launcherPaths(root, label);
-  return { root, prepare, deps, paths: { ...dirs, ...launcherBundleAt(dirs.directory, "Mono Agent – Morgan & <Team>.app") } };
+  return { root, prepare, deps, paths: sharedLauncherPaths(root) };
 }
 
-describe("private bundle publication", () => {
-  it("signs a bounded, escaped display name and reuses the bytes regardless of runtime and name changes", async () => {
+describe("private shared bundle publication", () => {
+  it("publishes one signed identity across simultaneous agent and console starts, then reuses bytes", async () => {
     const test = await bundleFixture();
     try {
-      await prepareLaunchdLauncher(test.prepare, test.deps);
+      const launchers = await Promise.all([
+        prepareLaunchdLauncher(test.prepare, test.deps),
+        prepareLaunchdLauncher({ ...test.prepare, identity: { kind: "agent", configPath: "/mock/agent-two/config.json" } }, test.deps),
+        prepareLaunchdLauncher({ ...test.prepare, identity: { kind: "web" } }, test.deps),
+      ]);
+      expect(launchers).toEqual(Array(3).fill({ executable: test.paths.executable }));
+      expect(await readdir(test.paths.root)).toEqual([`${SHARED_LAUNCHER_NAME}.app`]);
       const info = join(test.paths.bundle, "Contents/Info.plist");
       const saved = await readFile(info, "utf8");
-      expect(saved).toContain("Mono Agent – Morgan &amp; &lt;Team&gt;</string>");
-      expect(saved).not.toContain("\u202e");
-      await prepareLaunchdLauncher({ runtimeCliPath: "/unavailable/dist/cli.js",
-        identity: { ...test.prepare.identity, name: "Renamed" } }, test.deps);
+      for (const [key, text] of Object.entries(SHARED_LAUNCHER_PRIVACY.purposes)) {
+        expect(saved).toContain(`<key>${key}</key><string>${text}</string>`);
+      }
+      for (const key of ["CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"]) {
+        expect(saved).toContain(`<key>${key}</key><string>${SHARED_LAUNCHER_NAME}</string>`);
+      }
+      // Deliberate compatibility tripwire: editing either signed plist affects grants.
+      expect(createHash("sha256").update(saved).update(sharedLauncherEntitlementsPlist()).digest("hex"))
+        .toBe("2d6b053d6bec1c07f0a01afcd47a2cdd167d00048f6261b29f6b54c48b00ae91");
+      await prepareLaunchdLauncher({ ...test.prepare, runtimeCliPath: "/unavailable/dist/cli.js" }, test.deps);
       expect(test.deps.codesign.mock.calls.filter(([args]) => args[0] === "--force")).toHaveLength(1);
       expect(await readFile(info, "utf8")).toBe(saved);
       await access(test.paths.executable, constants.X_OK);
     } finally { await rm(test.root, { recursive: true, force: true }); }
   });
 
-  it("reserves NFC names, suffixes only duplicates, and retains the original name after rename", async () => {
-    const test = await bundleFixture();
-    try {
-      const configPath = "/mock/agent-two/config.json";
-      const name = " . /:Cafe\u0301 ";
-      const a = { ...test.prepare, identity: { ...test.prepare.identity, name } };
-      const b = { ...a, identity: { ...a.identity, configPath } };
-      const first = await prepareLaunchdLauncher(a, test.deps);
-      const second = await prepareLaunchdLauncher(b, test.deps);
-      expect(first).toContain("Mono Agent – Café.app/Contents/MacOS/launcher");
-      expect(second).toContain(`Mono Agent – Café (${launcherConfigHash(configPath).slice(0, 8)}).app/Contents/MacOS/launcher`);
-      expect(await prepareLaunchdLauncher({ ...a, identity: { ...a.identity, name: "Renamed" } }, test.deps)).toBe(first);
-    } finally { await rm(test.root, { recursive: true, force: true }); }
-  });
-
-  it("rejects an aliased account home and names the conflicting label when a name inventory is unsafe", async () => {
+  it("rejects an aliased home, unexpected signed entitlements, symlinks, and an unavailable shared identity under recovery", async () => {
     const test = await bundleFixture();
     const alias = `${test.root}-alias`;
     try {
       await symlink(test.root, alias);
       await expect(prepareLaunchdLauncher(test.prepare, { ...test.deps, home: alias })).rejects.toThrow("canonical filesystem path");
-      expect(test.deps.codesign).not.toHaveBeenCalled();
-      const offending = deriveLaunchdLabel("/mock/elsewhere/config.json");
-      const paths = launcherPaths(test.root, offending);
-      await mkdir(join(paths.directory, "One.app"), { recursive: true, mode: 0o700 });
-      await mkdir(join(paths.directory, "Two.app"), { mode: 0o700 });
-      await expect(prepareLaunchdLauncher(test.prepare, test.deps)).rejects.toThrow(`already installed for ${offending}`);
+      await expect(prepareLaunchdLauncher({ ...test.prepare, preserveLayout: "shared" }, test.deps)).rejects.toThrow("published shared launcher is missing");
+      await expect(prepareLaunchdLauncher(test.prepare, { ...test.deps, platform: "linux" })).rejects.toThrow("requires macOS");
+      test.deps.codesign.mockResolvedValueOnce({ code: 1, stderr: "fixture signing failure", stdout: "" });
+      await expect(prepareLaunchdLauncher(test.prepare, test.deps)).rejects.toThrow("fixture signing failure");
+      expect(await readdir(test.paths.root)).toEqual([]);
+      await expect(prepareLaunchdLauncher(test.prepare, { ...test.deps, codesign: async (args) => {
+        const result = await fakeLauncherCodesign(args);
+        return args[0] === "--display" && args.includes("--entitlements")
+          ? { ...result, stdout: result.stdout.replace("</dict>", "<key>com.apple.security.cs.disable-library-validation</key><true/></dict>") } : result;
+      } })).rejects.toThrow("unexpected resource entitlements");
+      expect(await readdir(test.paths.root)).toEqual([]);
+      await symlink(test.root, test.paths.bundle);
+      await expect(prepareLaunchdLauncher(test.prepare, test.deps)).rejects.toThrow("Unsafe launcher entry");
     } finally { await rm(alias, { force: true }); await rm(test.root, { recursive: true, force: true }); }
   });
 
-  it("does not write a bundle on signing failure, refuses symlinks, and is Darwin-only", async () => {
+  it("keeps retired paths when any dormant job references them or launchd cannot prove its inventory", async () => {
     const test = await bundleFixture();
     try {
-      await expect(prepareLaunchdLauncher(test.prepare, { ...test.deps, platform: "linux" })).rejects.toThrow("requires macOS");
-      expect(test.deps.codesign).not.toHaveBeenCalled();
-      test.deps.codesign.mockResolvedValueOnce({ code: 1, stderr: "fixture signing failure", stdout: "" });
-      await expect(prepareLaunchdLauncher(test.prepare, test.deps)).rejects.toThrow("fixture signing failure");
-      expect(await readdir(test.paths.directory)).toEqual([]);
-      await symlink(test.root, test.paths.bundle);
-      await expect(prepareLaunchdLauncher(test.prepare, test.deps)).rejects.toThrow("Unsafe launcher entry");
+      const old = installedLauncherFixture(test.root, label, "Mono Agent – Morgan", config);
+      addLauncherFixtureSignature(old.bundle);
+      const directory = dirname(old.bundle);
+      const shared = await prepareLaunchdLauncher({ ...test.prepare, migrateFrom: "bundled-v1" }, test.deps);
+      const runner = (program: string, snapshot = "\tservices = {\n\t\t- 0 dev.fixture\n\t}\n"): LaunchctlRunner =>
+        async ([, target]) => ok(target?.split("/").length === 2 ? snapshot : `\tprogram = ${program}\n`);
+      expect(await perServiceDirectoryIsUnused(runner(old.executable), 501, directory)).toBe(false);
+      await expect(shared.migration?.retire(runner(old.executable))).rejects.toThrow("keeping it");
+      expect(await readdir(directory)).toEqual([old.bundleName]);
+      await expect(shared.migration?.retire(runner(shared.executable, "unrecognized inventory"))).rejects.toThrow("keeping it");
+      const link = join(directory, "unsafe-link");
+      await symlink(test.root, link);
+      await expect(shared.migration?.retire(runner(shared.executable))).rejects.toThrow("Unexpected files");
+      await rm(link);
+      await shared.migration?.retire(runner(shared.executable));
+      await expect(access(directory)).rejects.toThrow(/ENOENT/u);
+      await access(shared.executable, constants.X_OK);
     } finally { await rm(test.root, { recursive: true, force: true }); }
   });
 });
@@ -312,16 +347,16 @@ it.skipIf(process.platform !== "darwin")("signs and executes the real agent and 
       });`);
     const configPath = join(root, "mono-agent.config.json");
     const agent = await prepareLaunchdLauncher({ runtimeCliPath: cliPath, runtimeNodePath: nodePath,
-      identity: { kind: "agent", configPath, name: "Launch test" } }, { home: root });
+      identity: { kind: "agent", configPath } }, { home: root });
     const web = await prepareLaunchdLauncher({ runtimeCliPath: cliPath, runtimeNodePath: nodePath, identity: { kind: "web" } }, { home: root });
     // Reuse also verifies both hardened codesign slices and their implied DRs.
-    expect(await prepareLaunchdLauncher({ runtimeCliPath: cliPath, identity: { kind: "web" } }, { home: root })).toBe(web);
+    expect(await prepareLaunchdLauncher({ runtimeCliPath: cliPath, identity: { kind: "web" } }, { home: root })).toEqual(web);
     const agentEnv = { PATH: "/usr/bin:/bin", [MANAGED_BACKGROUND_WORKER_ENV]: "1" };
     const webEnv = { PATH: "/usr/bin:/bin", MONO_AGENT_MANAGED_WEB_WORKER: "1",
       [WEB_APPEARANCE_STARTUP_ENV]: await managedAppearanceStartup(root, { theme: "ocean", name: "Fixture" }) };
     const agentArgv = buildLaunchdProgramArguments({ ...input, label: deriveLaunchdLabel(configPath), configPath, nodePath, cliPath,
-      launcherPath: agent, environment: agentEnv });
-    const webArgv = buildWebLaunchdProgramArguments({ ...input, label: WEB_LAUNCHD_LABEL, nodePath, cliPath, launcherPath: web,
+      launcherPath: agent.executable, environment: agentEnv });
+    const webArgv = buildWebLaunchdProgramArguments({ ...input, label: WEB_LAUNCHD_LABEL, nodePath, cliPath, launcherPath: web.executable,
       environment: webEnv, host: "127.0.0.1", port: 5051, theme: "ocean", name: "Fixture" });
     expect(decodeLaunchdWebWorker(webArgv, root)?.definition).toMatchObject({ theme: "ocean", name: "Fixture" });
     async function run(argv: readonly string[], mode: string) {
@@ -339,6 +374,14 @@ it.skipIf(process.platform !== "darwin")("signs and executes the real agent and 
         child.on("close", (code, signal) => done({ code, signal, stdout }));
       });
     }
+    const wrongName = join(dirname(agent.executable), "launcher");
+    // Copy rather than rename the installed executable. The embedded ad-hoc
+    // signature still permits exec, but the v2 launcher rejects its own path.
+    await cp(agent.executable, wrongName);
+    expect(await run([wrongName, ...agentArgv.slice(1)], "0")).toMatchObject({ code: 64, stdout: "" });
+    await rm(wrongName);
+    expect(basename(web.executable)).toBe(SHARED_LAUNCHER_NAME);
+    expect(web.executable).toBe(agent.executable);
     for (const [argv, environment] of [[agentArgv, agentEnv], [webArgv, webEnv]] as const) {
       for (const code of [0, 42]) {
         const launched = await run(argv, String(code));

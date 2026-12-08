@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
-import { isLauncherRuntimePaths, launcherConfigHash, matchesInstalledLauncher, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
+import { isLauncherRuntimePaths, launcherConfigHash, installedLauncherLayout, WEB_LAUNCHD_LABEL, type LauncherLayout } from "./launcher-paths.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import {
   isBackgroundOperationalEnvName,
@@ -119,6 +119,7 @@ export interface LaunchdServiceInfo {
 
 export interface LaunchdManagedWorkerDefinition {
   readonly launcherPath?: string;
+  readonly launcherLayout?: LauncherLayout;
   readonly plistPath: string;
   readonly nodePath: string;
   readonly cliPath: string;
@@ -827,11 +828,13 @@ export function parseLaunchdManagedWorkerArguments(
   }
   const configPath = args[index++];
   if (configPath === undefined || !isAbsolute(configPath)) return undefined;
+  let launcherLayout: LauncherLayout | undefined;
   if (launcherPath !== undefined) {
     if (trusted === undefined || configPath !== resolve(configPath)
       || trusted.label !== deriveLaunchdLabel(configPath)
-      || !isLauncherRuntimePaths(trusted.home, nodePath, cliPath)
-      || !matchesInstalledLauncher(launcherPath, trusted.home, trusted.label, configPath)) return undefined;
+      || !isLauncherRuntimePaths(trusted.home, nodePath, cliPath)) return undefined;
+    launcherLayout = installedLauncherLayout(launcherPath, trusted.home, trusted.label, configPath);
+    if (launcherLayout === undefined) return undefined;
   }
   let envFile: string | undefined;
   if (args[index] === "--env-file") {
@@ -851,7 +854,7 @@ export function parseLaunchdManagedWorkerArguments(
     || index !== args.length) return undefined;
 
   return {
-    ...(launcherPath === undefined ? {} : { launcherPath }),
+    ...(launcherPath === undefined || launcherLayout === undefined ? {} : { launcherPath, launcherLayout }),
     nodePath,
     cliPath,
     configPath,

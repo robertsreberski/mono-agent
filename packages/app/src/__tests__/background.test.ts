@@ -1,3 +1,8 @@
+import { addLauncherFixtureSignature, fakeLauncherCodesign, installedLauncherFixture, launcherArtifactFixture } from "./fixtures/installed-launcher.js";
+import { prepareLaunchdLauncher } from "../service/launchd/launcher-bundle.js";
+import { launcherPaths, readPerServiceLauncher, readSharedLauncher, sharedLauncherPaths } from "../service/launchd/launcher-paths.js";
+import { readLaunchdPlistArguments } from "../service/launchd/launchd.js";
+import { writeOwnerPrivateLaunchdFile } from "../service/launchd/plist-files.js";
 import { withLegacyWebWorker } from "./fixtures/launchd-worker-print.js";
 import { errorLine } from "../cli/ui.js";
 import { maintainLaunchdLogsWithLifecycleLockOperation } from "../service/launchd/background-log-maintenance.js";
@@ -29,7 +34,7 @@ import type { BackgroundSnapshot } from "../service/background/background-snapsh
 import { invalidateApprovedBackgroundSnapshots, resolveApprovedBackgroundSnapshot, stageApprovedBackgroundSnapshot } from "../service/background/approved-background-snapshot.js";
 import { encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
 import type { LaunchdLogInspection } from "../service/launchd/launchd-logs.js";
-import { buildLaunchdProgramArguments, deriveLaunchdLabel } from "../service/launchd/launchd.js";
+import { buildLaunchdProgramArguments, buildPlistXml, deriveLaunchdLabel, deriveLaunchdMaintenanceLabel, launchdPathsFor } from "../service/launchd/launchd.js";
 import { recordManagedSnapshotRefusal } from "../cli/commands/cli-background-command.js";
 import type { LaunchctlRunner } from "../service/launchd/launchd.js";
 import type { ProcessIncarnation } from "@mono-agent/conversation/process-incarnation";
@@ -136,12 +141,14 @@ function managedLaunchctlPrint(
   overrides: {
     readonly cliPath?: string;
     readonly launchProof?: string;
+    readonly launcherPath?: string;
     readonly snapshot?: BackgroundSnapshot;
     readonly pid?: number;
   } = {},
 ): string {
   const args = buildLaunchdProgramArguments({
     label: target.label,
+    ...(overrides.launcherPath === undefined ? {} : { launcherPath: overrides.launcherPath }),
     nodePath: target.nodePath,
     cliPath: overrides.cliPath ?? "/home/u/.mono-agent/runtimes/agent-app/old/dist/cli.js",
     configPath: target.configPath,
@@ -155,7 +162,7 @@ function managedLaunchctlPrint(
   });
   return `gui/501/${target.label} = {\n`
     + `\tpath = ${target.paths.plistPath}\n`
-    + "\tprogram = /usr/bin/env\n"
+    + `\tprogram = ${args[0]}\n`
     + `\targuments = {\n${args.map((argument) => `\t\t${argument}`).join("\n")}\n\t}\n`
     + `\tworking directory = ${target.cwd}\n`
     + `\tstdout path = ${target.paths.stdoutPath}\n`
@@ -317,7 +324,7 @@ function makeHarness(opts: {
   const deps: BackgroundDeps = {
     runner: async (args) => {
       const result = await opts.runner(args);
-      if (args[0] !== "print" || args[1]?.includes("mono-agent-maintenance.") || result.code !== 0
+      if (args[0] !== "print" || args[1]?.split("/").length !== 3 || args[1]?.includes("mono-agent-maintenance.") || result.code !== 0
         || result.stdout.includes("program =")) return result;
       const pid = /\bpid = (\d+)/u.exec(result.stdout)?.[1];
       const detail = managedLaunchctlPrint(makeTarget(), { pid: Number(pid ?? 0) });
@@ -709,7 +716,7 @@ describe("startBackground", () => {
       const webStart = runWebCommand({ positionals: ["start"], env: {}, loopback: true }, {
         platform: "darwin", homeDir, getuid: () => 501, prepareState: async () => undefined,
         acquireLifecycleLock: async () => async () => undefined, launchctl: withLegacyWebWorker(webRunner), healthcheck: async () => true,
-        prepareLauncher: async () => join(homeDir, ".mono-agent", "launchers", "com.mono-agent-web", "Mono Agent Console.app", "Contents/MacOS/launcher"),
+        prepareLauncher: async () => ({ executable: sharedLauncherPaths(homeDir).executable }),
         isAlive: () => true, stdout: { write: (text) => { webOutput += text; } }, stderr: { write: (text) => { webErrors += text; } },
         ensureManagedRuntime: async (input) => ensureManagedBackgroundRuntime({ ...input, currentCliPath, packageSource, homeDir, nodePath: process.execPath }, {
           ...defaults, now: () => CLOCK_START + waited,
@@ -2898,7 +2905,7 @@ describe("runLogMaintenanceFixture", () => {
 });
 
 describe("restartBackground", () => {
-  it("preserves a running legacy agent on start but explicitly migrates it on restart", async () => {
+  it("migrates legacy agent definitions only on explicit start or restart", async () => {
     const fixture = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-migration-")));
     try {
       const configPath = join(fixture, "mono-agent.config.json");
@@ -2911,14 +2918,14 @@ describe("restartBackground", () => {
         const harness = makeHarness({ runner: fake.runner, currentPid: () => process.pid, list: listReturning(() => [makeSource(target)]) });
         const prepareLauncher = vi.fn(async () => {
           expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
-          return `/home/u/.mono-agent/launchers/${target.label}/Mono Agent – Morgan.app/Contents/MacOS/launcher`;
+          return { executable: sharedLauncherPaths("/home/u").executable };
         });
         return { harness, prepareLauncher, deps: { ...harness.deps, prepareLauncher } };
       };
       const legacy = setup();
       expect(await startBackground(target, legacy.deps, POLL), legacy.harness.err.join(" ")).toBe(0);
-      expect(legacy.prepareLauncher).not.toHaveBeenCalled();
-      expect(legacy.harness.written[0]?.data).not.toContain("MonoAgent.app");
+      expect(legacy.prepareLauncher).toHaveBeenCalledWith(expect.objectContaining({ migrateFrom: "legacy" }));
+      expect(legacy.harness.written[0]?.data).toContain("Mono Agent.app/Contents/MacOS/Mono Agent");
       const scheduled = setup(true);
       expect(await maintainLaunchdController(target, scheduled.deps, { sourceAvailable: false,
         controlPoll: POLL, readinessPoll: POLL }), scheduled.harness.err.join(" ")).toBe(0);
@@ -2927,10 +2934,119 @@ describe("restartBackground", () => {
       const migration = setup();
       expect(await restartBackground(target, migration.deps, POLL), migration.harness.err.join(" ")).toBe(0);
       expect(migration.prepareLauncher).toHaveBeenCalledOnce();
-      expect(migration.harness.written[0]?.data).toContain("Mono Agent – Morgan.app/Contents/MacOS/launcher");
+      expect(migration.harness.written[0]?.data).toContain("Mono Agent.app/Contents/MacOS/Mono Agent");
       expect(migration.harness.written[1]?.data).not.toContain("MonoAgent.app");
     } finally { await rm(fixture, { recursive: true, force: true }); }
   });
+
+  it.each(["restart", "start", "force", "stop", "scheduled", "signing-failure", "main-plist-failure", "plist-failure", "readiness-failure"] as const)(
+    "handles v1 launcher publication during %s without mixing bundle and plist layouts", async (scenario) => {
+      const home = await realpath(await mkdtemp(join(tmpdir(), "mono-launcher-v1-agent-")));
+      try {
+        const configPath = join(home, "mono-agent.config.json");
+        const label = deriveLaunchdLabel(configPath);
+        const paths = launchdPathsFor(label, home);
+        const helperLabel = deriveLaunchdMaintenanceLabel(label);
+        const helperPath = join(paths.launchAgentsDir, `${helperLabel}.plist`);
+        const cliPath = launcherArtifactFixture(home);
+        const target = makeTarget({ label, configPath, cwd: home, paths, cliPath });
+        const old = installedLauncherFixture(home, label, "Mono Agent – Morgan", configPath, "bundled-v1");
+        addLauncherFixtureSignature(old.bundle);
+        await mkdir(paths.launchAgentsDir, { recursive: true, mode: 0o700 });
+        await writeFile(configPath, '{"agent":{"name":"Changed display name"}}');
+        const oldPlist = buildPlistXml({ ...target, ...paths, launcherPath: old.executable,
+          expectedBackgroundSnapshot: encodeBackgroundSnapshot(makeSnapshot(target, "prior")), expectedManagedRuntimeLaunch: "prior-proof" });
+        const oldHelper = `<plist><dict><key>Label</key><string>${helperLabel}</string></dict></plist>`;
+        await writeOwnerPrivateLaunchdFile(paths.plistPath, oldPlist);
+        await writeOwnerPrivateLaunchdFile(helperPath, oldHelper);
+        let cachedLauncher = old.executable;
+        const launcherPid = 91_123;
+        const workerPid = 91_234;
+        const fake = makeRunner({ loaded: true, initialPid: launcherPid, bootstrapPid: launcherPid,
+          maintenanceLoaded: true, maintenancePid: process.pid,
+          get mainPrintOutput() { return managedLaunchctlPrint(target, { cliPath, launcherPath: cachedLauncher, snapshot: makeSnapshot(target, "prior") }); },
+        });
+        const runner: LaunchctlRunner = async (args) => {
+          if (args[0] === "print" && ["gui/501", "user/501"].includes(args[1] ?? "")) {
+            return { code: 0, stdout: "\tservices = {\n\t}\n", stderr: "" };
+          }
+          if (args[0] === "bootstrap" && args[2] === paths.plistPath) {
+            cachedLauncher = readLaunchdPlistArguments(await readFile(paths.plistPath, "utf8"))![0]!;
+            expect([old.executable, readSharedLauncher(home)?.executable]).toContain(cachedLauncher);
+          }
+          return await fake.runner(args);
+        };
+        const harness = makeHarness({ runner, currentPid: () => process.pid,
+          isAlive: (pid) => pid === workerPid ? fake.runner.isLoaded(label) : fake.runner.isAlive(pid),
+          list: listReturning(() => scenario === "readiness-failure" ? [] : [makeSource(target, { pid: workerPid })]),
+        });
+        const prepareLauncher = vi.fn<NonNullable<BackgroundDeps["prepareLauncher"]>>(async (input) => await prepareLaunchdLauncher(input, {
+          home, platform: "darwin", codesign: async (args) => {
+            if (args[0] === "--force") {
+              expect(fake.calls.some(([verb]) => verb === "bootout")).toBe(false);
+              if (scenario === "signing-failure") return { code: 1, stderr: "fixture signing denied", stdout: "" };
+            }
+            return await fakeLauncherCodesign(args);
+          },
+        }));
+        let rejectedWrite = false;
+        const deps: BackgroundDeps = { ...harness.deps, prepareLauncher,
+          ensureManagedRuntime: async (input) => ({ ...await harness.deps.ensureManagedRuntime(input), cliPath }),
+          probeLauncher: async () => ({ service: { pid: launcherPid, incarnation: processIncarnation("fixture-launcher") },
+            worker: { pid: workerPid, incarnation: processIncarnation("fixture-worker") } }),
+          writeFile: async (path, data) => {
+            expect(fake.runner.isLoaded(label)).toBe(false);
+            if (scenario === "main-plist-failure" && path === paths.plistPath) {
+              expect(readSharedLauncher(home)?.layout).toBe("shared");
+              throw new Error("fixture main plist not writable");
+            }
+            if (scenario === "plist-failure" && path === helperPath && !rejectedWrite) {
+              rejectedWrite = true;
+              expect(readSharedLauncher(home)?.layout).toBe("shared");
+              throw new Error("fixture helper write refused");
+            }
+            await writeOwnerPrivateLaunchdFile(path, data);
+          },
+        };
+        const whileStopped = vi.fn(async () => {
+          expect(fake.runner.isLoaded(label)).toBe(false);
+          expect(readPerServiceLauncher(home, label, configPath)?.layout).toBe("bundled-v1");
+        });
+        if (scenario === "stop") {
+          expect(await stopBackground(target, deps, POLL), harness.err.join(" ")).toBe(0);
+          expect(prepareLauncher).not.toHaveBeenCalled();
+          expect(fake.runner.isLoaded(label)).toBe(false);
+          expect(fake.runner.isLoaded(helperLabel)).toBe(false);
+          expect(readPerServiceLauncher(home, label, configPath)?.executable).toBe(old.executable);
+          expect(readSharedLauncher(home)).toBeUndefined();
+          expect(harness.removed).toEqual(expect.arrayContaining([paths.plistPath, helperPath]));
+          return;
+        }
+        const result = scenario === "scheduled" ? await maintainLaunchdController(target, deps, {
+          sourceAvailable: false, controlPoll: POLL, readinessPoll: POLL,
+        }) : scenario === "start" ? await startBackground(target, deps, POLL)
+          : scenario === "force" ? await forceRestartBackground(target, deps, whileStopped, POLL)
+          : await restartBackground(target, deps, POLL);
+        const failed = scenario.endsWith("-failure");
+        expect(result, harness.err.join(" ")).toBe(failed ? 1 : 0);
+        expect(whileStopped).toHaveBeenCalledTimes(scenario === "force" ? 1 : 0);
+        expect(prepareLauncher).toHaveBeenCalledWith(expect.objectContaining(scenario === "scheduled"
+          ? { preserveLayout: "bundled-v1" } : { migrateFrom: "bundled-v1" }));
+        const installed = failed || scenario === "scheduled" ? readPerServiceLauncher(home, label, configPath) : readSharedLauncher(home);
+        expect(installed?.bundle).toBe(failed || scenario === "scheduled" ? old.bundle : sharedLauncherPaths(home).bundle);
+        if (failed || scenario === "scheduled") expect(await readdir(launcherPaths(home, label).directory)).toEqual([old.bundleName]);
+        else expect(readPerServiceLauncher(home, label, configPath)).toBeUndefined();
+        expect(readLaunchdPlistArguments(await readFile(paths.plistPath, "utf8"))?.[0]).toBe(installed?.executable);
+        expect(fake.runner.isLoaded(label)).toBe(true);
+        expect(fake.runner.isLoaded(helperLabel)).toBe(true);
+        if (failed) {
+          expect(await readFile(paths.plistPath, "utf8")).toBe(oldPlist);
+          expect(await readFile(helperPath, "utf8")).toBe(oldHelper);
+        }
+        if (scenario === "signing-failure") expect(fake.calls.every(([verb]) => verb !== "bootout")).toBe(true);
+        if (failed && scenario !== "signing-failure") expect(harness.err.join(" ")).toContain("was rolled back");
+      } finally { await rm(home, { recursive: true, force: true }); }
+    });
 
   it.each([stopBackground, restartBackground])("preserves both definitions when a historical job has a foreign live trace writer (%p)", async (command) => {
     const target = makeTarget();
@@ -2969,7 +3085,7 @@ describe("restartBackground", () => {
         return published ? managedLaunchctlPrint(target) : "\tprogram = /mock/historical-worker\n\tpid = 4321\n";
       } });
       const harness = makeHarness({ runner: fake.runner, isAlive: fake.runner.isAlive, list: listReturning(() => [makeSource(target)]) });
-      const prepareLauncher = vi.fn(async () => `/home/u/.mono-agent/launchers/${target.label}/Mono Agent – Morgan.app/Contents/MacOS/launcher`);
+      const prepareLauncher = vi.fn(async () => ({ executable: sharedLauncherPaths("/home/u").executable }));
       const result = await restartBackground(target, { ...harness.deps, prepareLauncher, writeFile: async (path, data) => {
         published ||= path === target.paths.plistPath;
         await harness.deps.writeFile(path, data);
@@ -2978,7 +3094,7 @@ describe("restartBackground", () => {
       expect(prepareLauncher).toHaveBeenCalledOnce();
       expect(fake.calls).toContainEqual(["bootout", `gui/501/${target.label}`]);
       expect(harness.err.join(" ")).toContain("controlling it by the launchd service PID only");
-      expect(harness.written[0]?.data).toContain("Mono Agent – Morgan.app");
+      expect(harness.written[0]?.data).toContain("Mono Agent.app");
     } finally { await rm(fixture, { recursive: true, force: true }); }
   });
 

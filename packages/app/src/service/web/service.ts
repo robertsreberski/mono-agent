@@ -1,6 +1,6 @@
 import { inLinuxWebServiceCgroup, inspectConsoleAppearance, managedAppearanceStartup, parseAppearanceStartup, WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
-import { prepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
+import { prepareLaunchdLauncher, type LauncherMigration } from "../launchd/launcher-bundle.js";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-worker.js";
 import { publishedLauncherForm } from "../launchd/launcher-publication.js";
 import { unloadLaunchdService } from "../background/background-lifecycle-utils.js";
@@ -26,6 +26,7 @@ import {
   DEFAULT_WEB_PORT,
   DEFAULT_WEB_THEME,
   decodeManagedWebDefinition,
+  decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
@@ -43,6 +44,7 @@ import {
   launchdServiceInfo,
   launchdWebMaintenanceInfo,
   makeLaunchctlRunner,
+  readLaunchdPlistArguments,
   WEB_LAUNCHD_LABEL,
   WEB_MAINTENANCE_LAUNCHD_LABEL,
   webMaintenanceCalendarMinute,
@@ -205,6 +207,8 @@ export async function startWebBackground(
   }
   let previous: PreviousWebServiceSnapshot | undefined;
   let previousStopped = false;
+  let previousHelperStopped = false;
+  let launcherMigration: LauncherMigration | undefined;
   let replacementLaunchAttempted = false;
   const replacementWriters = new LaunchdWriterHistory();
   let publicationAttempted = false;
@@ -213,7 +217,7 @@ export async function startWebBackground(
   const fail = async (message: string, error?: unknown): Promise<number> => {
     stderr.write(ui.errorLine(`${message}${error === undefined ? "" : `: ${errorMessage(error)}`}`));
     if (previousStopped && previous !== undefined) {
-      const recovery = await restorePreviousWebService(previous, paths, launchctl, getuid(), deps, replacementWriters);
+      const recovery = await restorePreviousWebService(previous, paths, launchctl, getuid(), deps, replacementWriters, launcherMigration, previousHelperStopped);
       if (recovery.ok) {
         stderr.write(ui.style.yellow("⚠ The failed restart was rolled back and the previous web worker is running again.\n"));
       } else {
@@ -248,7 +252,12 @@ export async function startWebBackground(
       }
       if (publicationAttempted && publicationSnapshot !== undefined && safeToRestorePublication) {
         try {
-          await restoreWebPublication(paths, publicationSnapshot, deps.writePrivateFile ?? writeOwnerPrivateLaunchdFile);
+          await restoreWebPublication(paths, publicationSnapshot, deps.writePrivateFile ?? writeOwnerPrivateLaunchdFile, launcherMigration !== undefined);
+          if (launcherMigration !== undefined && previousHelperStopped) {
+            const restored = await bootstrap(launchctl, paths.maintenancePlistPath, getuid());
+            if (restored.code !== 0) throw new Error(commandDetail(restored) || "the prior helper did not reload");
+          }
+          if (launcherMigration !== undefined) stderr.write(ui.hint("Restored the previous console launcher and definition."));
         } catch (restoreError) {
           stderr.write(ui.style.yellow(`⚠ Could not restore the pre-start service definition: ${errorMessage(restoreError)}\n`));
         }
@@ -429,11 +438,26 @@ export async function startWebBackground(
     try {
       const home = deps.homeDir ?? accountHomeDirectory();
       const form = await publishedLauncherForm(paths.launchd.plistPath, WEB_LAUNCHD_LABEL, home, existing, restart);
-      if (form === "bundled" || form === "absent" || restart) {
+      if (form === "shared" || form === "bundled-v1" || form === "absent" || restart) {
         const prepareLauncher = deps.prepareLauncher ?? ((input) => prepareLaunchdLauncher(input, {
           home, uid, platform: deps.platform ?? process.platform,
         }));
-        launcherPath = await prepareLauncher({ runtimeCliPath: runtime.cliPath, runtimeNodePath: runtime.nodePath, identity: { kind: "web" } });
+        const prepared = await prepareLauncher({ runtimeCliPath: runtime.cliPath, runtimeNodePath: runtime.nodePath,
+          ...(form === "shared" || (!restart && form === "bundled-v1") ? { preserveLayout: form } : {}),
+          ...(restart && (form === "legacy" || form === "bundled-v1") ? { migrateFrom: form } : {}),
+          ...(form === "absent" ? (restart ? { checkRetiredBundle: true } : { reusePerService: true }) : {}),
+          identity: { kind: "web" } });
+        launcherMigration = prepared.migration;
+        launcherPath = prepared.executable;
+        if (launcherMigration !== undefined && existingPlist !== undefined) {
+          const secured = await readOwnerPrivateLaunchdPlist(paths.launchd.plistPath);
+          const args = readLaunchdPlistArguments(secured.contents);
+          const before = args === undefined ? undefined : decodeLaunchdWebWorker(args, home);
+          if (secured.contents !== existingPlist || before === undefined
+            || before.launcherPath !== (form === "bundled-v1" ? launcherMigration.previousExecutable : undefined)) {
+            throw new Error("The prior web definition does not match the launcher staged for migration.");
+          }
+        }
       }
     } catch (error) {
       return await fail("Could not prepare the macOS web console privacy identity", error);
@@ -458,6 +482,7 @@ export async function startWebBackground(
         stderr.write(ui.errorLine("Could not prove the web-maintenance helper stopped; both definitions were preserved."));
         return 1;
       }
+      previousHelperStopped = true;
       helper = { loaded: false };
     }
     if (existing.loaded) {
@@ -633,6 +658,16 @@ export async function startWebBackground(
       );
     }
 
+    await launcherMigration?.retire(launchctl).catch((error: unknown) => {
+      stderr.write(ui.hint(`Retained the previous console launcher directory: ${errorMessage(error)}.`));
+    });
+    // After committing the new identity, later display errors cannot use the
+    // prior definition: its launcher was deliberately retired.
+    if (launcherMigration !== undefined) {
+      previousStopped = false;
+      publicationAttempted = false;
+      replacementLaunchAttempted = false;
+    }
     stdout.write(`${ui.badge("ok")}${ui.style.bold(restart ? "Restarted mono-agent web" : "Started mono-agent web")}\n`);
     printWebUrls(stdout, `http://${urlHost(host)}:${String(port)}/`, port, host, deps.discoverNetworkAddresses);
     stdout.write("No app authentication is enabled; anyone who can reach this port can operate discovered agents.\n");
@@ -966,8 +1001,11 @@ async function publishPairedWebPlists(
   mainPlist: string,
   helperInputs: WebMaintenancePublicationInputs,
   writer: (path: string, contents: string) => Promise<void>,
+  keepUnchanged = false,
 ): Promise<string> {
-  await writer(paths.launchd.plistPath, mainPlist);
+  if (!keepUnchanged || await readOptionalText(paths.launchd.plistPath) !== mainPlist) {
+    await writer(paths.launchd.plistPath, mainPlist);
+  }
   // Every main write creates a new inode, even when bytes are identical. Read
   // the post-write composite identity before generating the paired helper.
   const mainIdentity = await inspectOwnerPrivateLaunchdPlist(paths.launchd.plistPath);
@@ -976,7 +1014,9 @@ async function publishPairedWebPlists(
     ...helperInputs,
     expectedWebPlistIdentity: mainIdentity,
   });
-  await writer(paths.maintenancePlistPath, helperPlist);
+  if (!keepUnchanged || await readOptionalText(paths.maintenancePlistPath) !== helperPlist) {
+    await writer(paths.maintenancePlistPath, helperPlist);
+  }
   const committedHelper = await readOwnerPrivateLaunchdPlist(paths.maintenancePlistPath);
   if (committedHelper.contents !== helperPlist) {
     throw new Error("The web-maintenance helper changed while paired publication was verified.");
@@ -1110,6 +1150,8 @@ async function restorePreviousWebService(
   uid: number,
   deps: RunWebCommandDeps,
   writers: LaunchdWriterHistory,
+  migration: LauncherMigration | undefined,
+  helperWasLoaded: boolean,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> {
   try {
     const currentHelper = await launchdServiceInfo(runner, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
@@ -1131,12 +1173,12 @@ async function restorePreviousWebService(
     if (snapshot.helperInputs === undefined) {
       return { ok: false, detail: "the prior main definition has no structured helper inputs" };
     }
-    if (snapshot.recordText === undefined) await rm(paths.recordPath, { force: true });
-    else await writer(paths.recordPath, snapshot.recordText);
-    await publishPairedWebPlists(paths, snapshot.plist, snapshot.helperInputs, writer);
-    const helperBooted = await bootstrap(runner, paths.maintenancePlistPath, uid);
-    if (helperBooted.code !== 0) {
-      return { ok: false, detail: commandDetail(helperBooted) || `helper launchctl bootstrap exited ${String(helperBooted.code)}` };
+    await restoreWebPublication(paths, snapshot, writer, migration !== undefined);
+    if (migration === undefined || helperWasLoaded) {
+      const helperBooted = await bootstrap(runner, paths.maintenancePlistPath, uid);
+      if (helperBooted.code !== 0) {
+        return { ok: false, detail: commandDetail(helperBooted) || `helper launchctl bootstrap exited ${String(helperBooted.code)}` };
+      }
     }
     const booted = await bootstrap(runner, paths.launchd.plistPath, uid);
     if (booted.code !== 0) {
@@ -1164,9 +1206,10 @@ async function restoreWebPublication(
   paths: ManagedWebPaths,
   snapshot: WebPublicationSnapshot,
   writer: (path: string, contents: string) => Promise<void>,
+  keepUnchanged = false,
 ): Promise<void> {
   if (snapshot.recordText === undefined) await rm(paths.recordPath, { force: true });
-  else await writer(paths.recordPath, snapshot.recordText);
+  else if (!keepUnchanged || await readOptionalText(paths.recordPath) !== snapshot.recordText) await writer(paths.recordPath, snapshot.recordText);
   if (snapshot.plist === undefined) {
     await rm(paths.maintenancePlistPath, { force: true });
     await rm(paths.launchd.plistPath, { force: true });
@@ -1174,7 +1217,7 @@ async function restoreWebPublication(
     if (snapshot.helperInputs === undefined) {
       throw new Error("Cannot restore a main web plist without structured helper inputs.");
     }
-    await publishPairedWebPlists(paths, snapshot.plist, snapshot.helperInputs, writer);
+    await publishPairedWebPlists(paths, snapshot.plist, snapshot.helperInputs, writer, keepUnchanged);
   }
 }
 

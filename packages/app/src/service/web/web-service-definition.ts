@@ -2,7 +2,7 @@ import { WEB_APPEARANCE_STARTUP_ENV } from "./appearance.js";
 import { basename } from "node:path";
 
 import { isBackgroundOperationalEnvName } from "../background/background-environment.js";
-import { isLauncherRuntimePaths, matchesInstalledLauncher, WEB_LAUNCHD_LABEL } from "../launchd/launcher-paths.js";
+import { isLauncherRuntimePaths, installedLauncherLayout, WEB_LAUNCHD_LABEL } from "../launchd/launcher-paths.js";
 
 import type { WebTheme } from "@mono-agent/web";
 
@@ -178,7 +178,8 @@ export const MANAGED_LAUNCHD_WEB_ENV_NAMES = [
 /** Keep historical bare definitions readable; require the current exact producer tail for bundles. */
 export function decodeLaunchdWebWorker(argv: readonly string[], home: string) {
   const launcherPath = argv[0] === "/usr/bin/env" ? undefined : argv[0];
-  if (launcherPath !== undefined && !matchesInstalledLauncher(launcherPath, home, WEB_LAUNCHD_LABEL)) return undefined;
+  const launcherLayout = launcherPath === undefined ? undefined : installedLauncherLayout(launcherPath, home, WEB_LAUNCHD_LABEL);
+  if (launcherPath !== undefined && launcherLayout === undefined) return undefined;
   const args = launcherPath === undefined ? argv : argv.slice(1);
   const definition = decodeManagedWebDefinition(args);
   if (definition === undefined || args.some((arg) => /[\u0000-\u001f\u007f]/u.test(arg))) return undefined;
@@ -201,5 +202,5 @@ export function decodeLaunchdWebWorker(argv: readonly string[], home: string) {
     || args[i + 2] !== "web" || args[i + 3] !== "run" || args[i + 4] !== "--host"
     || args[i + 6] !== "--port" || args[i + 7] !== String(definition.port) || args[i + 8] !== "--theme"
     || (args.length !== i + 10 && (args.length !== i + 12 || args[i + 10] !== "--name")))) return undefined;
-  return { definition, nodePath, cliPath, ...(launcherPath === undefined ? {} : { launcherPath }) };
+  return { definition, nodePath, cliPath, ...(launcherPath === undefined || launcherLayout === undefined ? {} : { launcherPath, launcherLayout }) };
 }

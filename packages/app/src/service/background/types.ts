@@ -196,7 +196,8 @@ export interface LaunchdControllerOptions {
 }
 
 export interface BackgroundReadyInternalOptions {
-  readonly migrateLauncher?: boolean;
+  /** Explicit force restart mutates the session state after the writer stops. */
+  readonly whileStopped?: () => Promise<void>;
   readonly unattendedMaintenance?: MaintenanceActivityRequest;
   readonly checkoutRecovery?: NonNullable<LaunchdControllerOptions["checkoutSource"]> & {
     readonly upgradeOnly: boolean;
