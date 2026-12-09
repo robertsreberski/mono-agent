@@ -238,6 +238,47 @@ describe("pending input in Running and Recent", () => {
   });
 });
 
+describe.each(["light", "dark"] as const)("open Settings header in %s mode", (scheme) => {
+  it.each(["evergreen", "ocean", "plum", "terracotta"] as const)("stays distinct from New conversation in %s", async (theme) => {
+    await page.viewport(1440, 900);
+    await commands.emulateColorScheme(scheme);
+    const data = bootstrap(agents, [alphaThread], alphaThread.id);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...data, console: { ...data.console, theme } });
+    openConsole();
+    const settings = await screen.findByRole("button", { name: "Settings", expanded: false });
+    const primary = screen.getByRole("button", { name: "New conversation" });
+    await waitFor(() => expect(document.documentElement.dataset.consoleTheme).toBe(theme));
+    const primaryFill = getComputedStyle(primary).backgroundColor;
+    await userEvent.click(settings);
+    expect(settings).toHaveAttribute("aria-expanded", "true");
+
+    const expectOpenTreatment = () => {
+      const style = getComputedStyle(settings);
+      expect(style.backgroundColor).not.toBe(primaryFill);
+      expect(style.borderTopStyle).toBe("solid");
+      expect(style.borderTopWidth).toBe("1px");
+      expect(style.borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(style.borderTopColor).not.toBe(style.backgroundColor);
+    };
+    const locator = page.elementLocator(settings);
+    if (matchMedia("(hover: hover)").matches) {
+      expect(settings.matches(":hover")).toBe(true);
+      expectOpenTreatment();
+      await locator.unhover();
+      expect(settings.matches(":hover")).toBe(false);
+    }
+    expectOpenTreatment();
+
+    primary.focus();
+    await userEvent.tab({ shift: true });
+    expect(settings).toHaveFocus();
+    expect(settings.matches(":focus-visible")).toBe(true);
+    expect(getComputedStyle(settings).outlineStyle).toBe("solid");
+    expect(getComputedStyle(settings).outlineWidth).toBe("2px");
+    expectOpenTreatment();
+  });
+});
+
 describe("the dashboard as the desktop column", () => {
   beforeEach(async () => { await page.viewport(1_280, 800); });
 
