@@ -15,7 +15,7 @@ const conversationCountLabel = (count: number): string =>
 
 /** What the month figure covers; the same basis as each conversation's own usage. */
 export const PROJECT_MONTH_COST_BASIS =
-  "Active conversations in this project and their background jobs, by message date in the current UTC month. Archived conversations are not included.";
+  "Active member conversations in this project and their background jobs, by message date in the current UTC month. Archived conversations and Telegram topics are not included.";
 
 /**
  * One statement for the month's cost. A total with any unknown part is

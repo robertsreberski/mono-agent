@@ -100,7 +100,8 @@ describe("ProjectPage", () => {
     expect(screen.queryByText(/Known cost/u)).toBeNull();
     const statement = document.querySelector(".project-month-cost");
     expect(statement).toHaveAttribute("title", PROJECT_MONTH_COST_BASIS);
-    expect(PROJECT_MONTH_COST_BASIS).toMatch(/background jobs.*UTC month/u);
+    // A bound Telegram topic counts as a conversation but has no priced history here.
+    expect(PROJECT_MONTH_COST_BASIS).toMatch(/^Active member conversations .*background jobs.*UTC month.*Telegram topics are not included\.$/u);
     expect(screen.getByText(`Cost basis: ${PROJECT_MONTH_COST_BASIS}`)).toHaveClass("sr-only");
   });
 

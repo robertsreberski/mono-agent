@@ -505,9 +505,11 @@ export type WebTagChangedPayload =
  * member's conversation usage: messages created in the month, synchronous
  * children inside their parent, each detached background job once, upkeep
  * deduplicated per conversation. Absent when no priced observation exists; a
- * measured zero is kept as zero. `null` (browser wire: `monthCostUnknown`)
- * when any contributing cost is unknown or only a lower bound is known;
- * `monthKnownUsd` then carries the priced part.
+ * measured zero is kept as zero. When any contributing cost is unknown or only
+ * a lower bound is known, the server's internal value is `null`; the browser
+ * wire never carries that `null`: it omits `monthUsd` and sets
+ * `monthCostUnknown: true` instead. `monthKnownUsd` then carries the priced
+ * part. An omitted `monthUsd` without the marker means no priced observation.
  */
 
 export type WebProjectColor = "default" | "blue" | "purple" | "amber" | "rose";

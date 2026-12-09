@@ -700,10 +700,13 @@ unknown provider. At most 20 named models plus Other and 10 conversation/project
 rankings are returned, without discarding counters from the total.
 
 Project rankings show all retained member spend and a separately labelled
-**Active-conversation basis**. That comparison preserves existing project summary
-rules: current non-archived members, main message costs, no detached-job surcharge.
-It equals the existing project-month figure for the same UTC calendar-month range;
-it need not equal the broader analytics total. Membership attribution is current.
+**Active-conversation basis**. That comparison uses the same per-conversation
+ledger as project month figures: current non-archived members, each folded on its
+own ledger with synchronous children inside their parent, each detached background
+job once and upkeep deduplicated per conversation; a known lower bound shows as
+unknown with its priced part. It equals the project-month figure for the same UTC
+calendar-month range; it need not equal the broader analytics total, which also
+includes archived members. Membership attribution is current.
 
 Queries are indexed and memoized, bounded to 90 days (7 days hourly), 100,000
 candidate messages, 64 MiB of message parts, a bounded read deadline and a 2 MiB
@@ -1028,7 +1031,7 @@ When no live answer stands behind the section — the event stream has dropped, 
 
 **Recent** is the selected agent's current archive shelf, and its head carries the list's two chips: **Chats** and **Automations**. Each row carries a glyph for what it is: an alert for a presented failure, cancellation or interruption, otherwise a clock for cron, an activity trace for a webhook, and a conversation glyph for everything else. Trouble takes the glyph, and the row's accessible name still says where the conversation came from. Searching replaces these rows with server-side results; the chips stay, and switching to Automations clears the query, which means something else there.
 
-**Projects** are one agent's named containers of conversations, with a **+ New** action in the section head. Opening one replaces the Dashboard in the same slot with the project page: the agent label to walk back, the project name with its `N conversations · N running · $X this month` line (active member conversations and their background jobs, by message date in the UTC month; with unpriced work it reads `cost unknown this month ($X priced so far)`), a context card, and the member conversations sorted by recent. The context is free text, prepended operator-facing and at dispatch time to every turn of every member conversation, so existing conversations pick it up on their next turn; it is never stored in a message or shown as part of one. The conversation header menu offers **Add to project…** and **Remove from project** (a member instead offers **Move to…**). Archiving a project hides its entry while keeping chats, membership, and injection; deleting one detaches its chats back to the agent, where they reappear immediately. There is no cross-agent membership and no URL for a project: the open project is transient console state.
+**Projects** are one agent's named containers of conversations, with a **+ New** action in the section head. Opening one replaces the Dashboard in the same slot with the project page: the agent label to walk back, the project name with its `N conversations · N running · $X this month` line (active member conversations and their background jobs, by message date in the UTC month; with unpriced work, or work priced only as a lower bound, it reads `cost unknown this month ($X priced so far)`), a context card, and the member conversations sorted by recent. The context is free text, prepended operator-facing and at dispatch time to every turn of every member conversation, so existing conversations pick it up on their next turn; it is never stored in a message or shown as part of one. The conversation header menu offers **Add to project…** and **Remove from project** (a member instead offers **Move to…**). Archiving a project hides its entry while keeping chats, membership, and injection; deleting one detaches its chats back to the agent, where they reappear immediately. There is no cross-agent membership and no URL for a project: the open project is transient console state.
 
 Choose a default, blue, purple, amber, or rose tint in project settings. The chat
 toolbar badge shows its effective project. Join, leave, and move requests during

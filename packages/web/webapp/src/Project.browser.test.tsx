@@ -401,11 +401,15 @@ describe.each([
       expect(screen.queryByText(/^Cost basis:/u)).toBeNull();
     } else {
       expect(span).toBeVisible();
-      // One statement: it never splits its priced part onto another line.
-      expect(span!.getClientRects()).toHaveLength(1);
+      // One statement: its text never splits its priced part onto another
+      // line. An inline-block keeps one element rect even when its contents
+      // wrap, so measure the text's own line boxes.
+      const statementRange = document.createRange();
+      statementRange.selectNodeContents(span!);
+      expect(statementRange.getClientRects()).toHaveLength(1);
       expect(span!.getBoundingClientRect().right).toBeLessThanOrEqual(width);
-      expect(span!.title).toMatch(/background jobs.*UTC month/u);
-      expect(screen.getByText(/^Cost basis: Active conversations in this project and their background jobs/u)).toHaveClass("sr-only");
+      expect(span!.title).toMatch(/background jobs.*UTC month.*Telegram topics are not included/u);
+      expect(screen.getByText(/^Cost basis: Active member conversations in this project and their background jobs/u)).toHaveClass("sr-only");
     }
     if (state === "partial" || state === "exact" && label === "desktop") await capture(`synthetic-project-month-cost-${state}-${label}`);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
