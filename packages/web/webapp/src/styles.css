@@ -279,6 +279,8 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .dashboard-header-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .agent-settings-button, .new-thread-button { width: 36px; height: 36px; display: grid; place-items: center; flex: none; padding: 0; border: 0; border-radius: 10px; cursor: pointer; }
 .agent-settings-button, .dashboard-header-actions .header-notifications { color: var(--text-soft); background: var(--surface-subtle); }
+/* An open view, not a primary action or an enabled toggle. */
+.agent-settings-button[aria-expanded="true"] { color: var(--text); background: var(--surface-raised); border: 1px solid var(--text-muted); }
 .agent-settings-button:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
 .new-thread-button { color: var(--accent); background: var(--accent-soft); }
 .new-thread-button:hover:not(:disabled) { color: var(--accent-strong); filter: brightness(1.06); }
@@ -2419,7 +2421,6 @@ textarea.wake-text { min-height: calc(3lh + 24px); max-height: calc(12lh + 24px)
 /* ---- Shell slot ------------------------------------------------------- */
 .settings-region { grid-column: 2; grid-row: 1; min-width: 0; height: 100%; }
 .app-shell.is-settings-open .chat-region { visibility: hidden; }
-.agent-settings-button[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 .agent-settings-button { position: relative; }
 .agent-settings-button .settings-dot { position: absolute; top: 5px; right: 5px; box-shadow: 0 0 0 2px var(--panel); }
 

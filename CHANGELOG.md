@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Give the open web console Settings button a neutral fill and visible border
+  so it stands apart from New conversation and enabled notifications.
+
 - Stop repeating a subagent's route inside its expanded Activity row. The
   route badge already shows it; the row now adds a route note only when the
   child fell back, retried or ran differently from its request.
