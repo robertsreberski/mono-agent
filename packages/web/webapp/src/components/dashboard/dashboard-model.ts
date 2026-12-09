@@ -1,7 +1,7 @@
 import { formatUsageCost } from "../../usage";
 import { costAmount } from "../../../../src/cost-wire.js";
 import {
-  threadJobSummaries,
+  INPUT_REQUIRED, threadAwaitingInput, threadJobSummaries,
   threadOutcomeError,
   threadPresentation,
 } from "../../thread-presentation";
@@ -166,7 +166,7 @@ export const groupRunningThreads = (
     const threads = byAgent.get(agent.sourceId);
     return threads === undefined || threads.length === 0
       ? []
-      : [{ agent, threads: [...threads].sort(byMostRecentThenId) }];
+      : [{ agent, threads: [...threads].sort((a, b) => Number(threadAwaitingInput(b)) - Number(threadAwaitingInput(a)) || byMostRecentThenId(a, b)) }];
   });
 };
 
@@ -191,8 +191,8 @@ export const runningCardStatus = (thread: ThreadSummary): string => {
   const activity = runState.status === "running" ? runState.activity : undefined;
   if (activity === undefined) return threadPresentation(thread).text;
   const calls = activity.toolCallCount;
-  const head = activity.phase === "asking"
-    ? "Asking you a question"
+  const head = threadAwaitingInput(thread) ? INPUT_REQUIRED
+    : activity.phase === "asking" ? "Asking you a question"
     : calls > 0
       ? `Working · ${String(calls)} tool call${calls === 1 ? "" : "s"}`
       : "Working…";
@@ -206,4 +206,4 @@ export const runningCardStatus = (thread: ThreadSummary): string => {
 
 /** Whether a card has been told anything yet about the turn it is drawing. */
 export const runningCardPending = (thread: ThreadSummary): boolean =>
-  thread.runState.status !== "running" || thread.runState.activity === undefined;
+  !threadAwaitingInput(thread) && (thread.runState.status !== "running" || thread.runState.activity === undefined);

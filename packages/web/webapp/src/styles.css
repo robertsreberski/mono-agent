@@ -472,6 +472,24 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .automation-health.is-disabled { background: var(--text-muted); }
 .automation-enabled { flex: none; padding: 2px 5px; color: var(--text-muted); background: var(--surface-subtle); border-radius: 5px; font-size: 8px; font-weight: 750; letter-spacing: .04em; text-transform: uppercase; }
 .automation-enabled.is-enabled { color: var(--accent); background: var(--accent-soft); }
+.running-card.is-awaiting-input,
+.thread-item.is-awaiting-input {
+  background: color-mix(in srgb, var(--warning) 9%, var(--surface-raised));
+  box-shadow: inset 3px 0 var(--warning);
+}
+.running-card.is-awaiting-input { border-color: color-mix(in srgb, var(--warning) 50%, var(--line)); }
+.running-card.is-awaiting-input:hover { border-color: var(--warning); }
+.thread-item.is-awaiting-input .thread-preview-text,
+.running-card.is-awaiting-input .running-card-status {
+  min-width: min(105px, 100%);
+  color: color-mix(in srgb, var(--warning) 78%, var(--text));
+  font-size: 11px;
+  font-weight: 680;
+}
+.is-awaiting-input .thread-preview-text,
+.is-awaiting-input .running-card-status { order: -1; }
+.input-required-icon { margin-inline-end: 4px; vertical-align: -2px; }
+.thread-item.is-awaiting-input .thread-trigger { border-radius: inherit; }
 .thread-preview-text time { color: var(--text-soft); }
 /* Route metadata stays quieter than titles and activity purposes. Model-specific
    effort signals stay light; no badge border/fill competes with actual status. */

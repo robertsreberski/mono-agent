@@ -261,8 +261,8 @@ export const stripCapabilityUrls = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const withoutTransientCompaction = (thread: ThreadSummary): ThreadSummary => {
-  const { compaction: _transient, ...stored } = thread;
+const withoutTransientThreadState = (thread: ThreadSummary): ThreadSummary => {
+  const { compaction: _compaction, awaitingInput: _awaitingInput, ...stored } = thread;
   return stored;
 };
 
@@ -323,12 +323,12 @@ const readThreadRow = (value: unknown): PersistedThread | undefined => {
   const sanitized = sanitizeCronTranscript(value.thread, messages as readonly WebMessage[]);
   return {
     id: value.id,
-    thread: withoutTransientCompaction(sanitized.thread),
+    thread: withoutTransientThreadState(sanitized.thread),
     messages: sanitized.messages,
     ...(typeof value.messagesNextCursor === "string"
       ? { messagesNextCursor: value.messagesNextCursor }
       : {}),
-    ...(typeof value.etag === "string" && !sanitized.changed && !hasUnknownMarkers && !("modelTransitions" in value) && !("projectTransitions" in value) ? { etag: value.etag } : {}),
+    ...(typeof value.etag === "string" && sanitized.thread.awaitingInput !== true && !sanitized.changed && !hasUnknownMarkers && !("modelTransitions" in value) && !("projectTransitions" in value) ? { etag: value.etag } : {}),
     repairedToolCallIds: stringsOf(value.repairedToolCallIds),
     pagedInIds: stringsOf(value.pagedInIds).filter((id) => sanitized.messages.some((message) => message.id === id)),
     savedAt: typeof value.savedAt === "number" ? value.savedAt : 0,
@@ -342,7 +342,7 @@ const readBucketRow = (value: unknown): PersistedBucket | undefined => {
   if (!Array.isArray(value.threads) || !value.threads.every(isSummary)) return undefined;
   return {
     key: value.key,
-    threads: value.threads.map(withoutTransientCompaction),
+    threads: value.threads.map(withoutTransientThreadState),
     nextCursor: typeof value.nextCursor === "string" ? value.nextCursor : null,
     savedAt: typeof value.savedAt === "number" ? value.savedAt : 0,
   };
@@ -632,13 +632,13 @@ export const createThreadPersistence = (
     const transcript = stripCapabilityUrls(entry.messages);
     return {
       id: entry.thread.id,
-      thread: withoutTransientCompaction(entry.thread),
+      thread: withoutTransientThreadState(entry.thread),
       messages: transcript.messages,
       ...(entry.messagesNextCursor === undefined
         ? {}
         : { messagesNextCursor: entry.messagesNextCursor }),
       // Only with the bytes it describes. See the file header.
-      ...(entry.etag === undefined || transcript.stripped ? {} : { etag: entry.etag }),
+      ...(entry.etag === undefined || transcript.stripped || entry.thread.awaitingInput === true ? {} : { etag: entry.etag }),
       repairedToolCallIds: [...entry.repairedToolCallIds],
       pagedInIds: [...entry.pagedInIds],
       savedAt,
@@ -872,7 +872,7 @@ export const createThreadPersistence = (
         };
         if (state.bucket !== undefined) {
           transaction.objectStore(BUCKET_STORE).put(browserCostWire({ ...state.bucket,
-            threads: state.bucket.threads.map(withoutTransientCompaction), savedAt }));
+            threads: state.bucket.threads.map(withoutTransientThreadState), savedAt }));
         }
         if (state.snapshot !== undefined) {
           const meta = transaction.objectStore(META_STORE);

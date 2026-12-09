@@ -2,7 +2,7 @@ import {
   ThreadListItemPrimitive,
   useAuiState,
 } from "@assistant-ui/react";
-import { threadPresentation, threadRowExcerpt } from "../../thread-presentation";
+import { INPUT_REQUIRED, threadAwaitingInput, threadPresentation, threadRowExcerpt } from "../../thread-presentation";
 import type { AgentSummary, CatalogModel, ProjectColor, ThreadSummary } from "../../types";
 import { Icon } from "../Icon";
 import { TagChip } from "../tag/TagChip";
@@ -60,6 +60,7 @@ export function ThreadListItem({
   );
   const isActive = selected && highlightSelected;
   const presentation = threadPresentation(thread);
+  const awaitingInput = threadAwaitingInput(thread);
   // A settled success leaves the status slot empty; the row spends it on the
   // newest reply instead. Anything the status line still says keeps its place,
   // so the excerpt below is either the status text or the excerpt, never both.
@@ -79,13 +80,11 @@ export function ThreadListItem({
     : dashboardKindLabel(kind);
   return (
     <ThreadListItemPrimitive.Root
-      className={`thread-item is-conversation${isActive ? " is-active" : ""}`}
+      className={`thread-item is-conversation${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
     >
       <ThreadListItemPrimitive.Trigger
         className="thread-trigger"
-        aria-label={project === undefined
-          ? `Open ${thread.title}`
-          : `Open ${thread.title}, in project ${project.name}`}
+        aria-label={`Open ${thread.title}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
         onClick={onNavigate}
       >
         <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
@@ -102,9 +101,10 @@ export function ThreadListItem({
             <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
           </span>
           <span className="thread-preview">
-            {presentation.active && <i className="thread-running" role="img" aria-label={presentation.text} />}
+            {presentation.active && !awaitingInput && <i className="thread-running" role="img" aria-label={presentation.text} />}
             {project !== undefined && <ProjectTag name={project.name} color={project.color} />}
             <span className="thread-preview-text" title={previewText}>
+              {awaitingInput && <Icon className="input-required-icon" name="alert" size={12} />}
               {previewText}
             </span>
             {tags.length > 0 && <span className="thread-tags" aria-label="Conversation tags">

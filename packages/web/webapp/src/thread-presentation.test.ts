@@ -11,6 +11,13 @@ const jobs = (overrides: Partial<JobActivity> = {}): JobActivity =>
   ({ queued: 0, starting: 0, running: 0, ...overrides });
 
 describe("conversation status presentation", () => {
+  it("keeps a confirmed pending question active and ignores a marker on a settled turn", () => {
+    expect(present({ runState: { status: "running" }, awaitingInput: true, jobActivity: jobs({ queued: 1 }) }))
+      .toEqual({ text: "Input required · 1 background job queued", active: true });
+    expect(present({ runState: { status: "complete" }, awaitingInput: true }))
+      .toEqual({ text: "", active: false });
+  });
+
   it("distinguishes no meaningful outcome from missing historical metadata", () => {
     const base = { runState: { status: "complete" as const, finishedAt: later },
       jobActivity: jobs({ latestTerminal: { state: "failed" as const, completedAt: ended } }) };

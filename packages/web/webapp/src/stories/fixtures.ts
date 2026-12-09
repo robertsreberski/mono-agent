@@ -6,6 +6,9 @@ export const atlas = agent("atlas", { label: "Atlas", pinned: true, updatedAt: "
 export const grove = agent("grove", { label: "Grove", status: "offline", updatedAt: "2026-01-15T10:00:00Z" });
 export const gardenThread = thread("garden-planner", "atlas", { title: "Garden planner", messageCount: 8, projectId: "garden", tagIds: [researchTag.id], createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
 export const runningThread = thread("seed-catalog", "atlas", { title: "Seed catalog", runState: { status: "running" }, messageCount: 3, createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
+export const awaitingInputThread = thread("trail-map-review", "atlas", {
+  title: "Review the garden trail map", runState: { status: "running" }, awaitingInput: true,
+});
 export const gardenProject = project("garden", "atlas", { name: "Garden planner", color: "blue", conversationCount: 2, createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
 /** A state-correct fictional command job: active work carries no exit code or finish stamp. */
 export const sampleJob = (state: ProcessJobState, output = "Garden plan ready\n"): Extract<ProcessJobProjection, { tool: "Exec" | "Bash" }> => {
