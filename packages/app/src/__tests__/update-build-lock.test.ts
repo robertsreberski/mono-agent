@@ -93,7 +93,8 @@ describe.skipIf(process.platform === "win32")("reclaiming the lock of a root bui
     const child = spawn(process.execPath, ["--input-type=module", "-e",
       `const { acquireBuildLock } = await import(${JSON.stringify(moduleUrl)}); acquireBuildLock(${JSON.stringify(root)}); setInterval(() => {}, 1000);`],
     { stdio: "ignore", detached: true });
-    const deadline = Date.now() + 10_000;
+    // Generous: a loaded host can take seconds to start Node.
+    const deadline = Date.now() + 30_000;
     while (!existsSync(buildLockPath(root))) {
       if (Date.now() > deadline) throw new Error("the script did not take the lock");
       await new Promise((resolve) => setTimeout(resolve, 20));
