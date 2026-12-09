@@ -3,6 +3,7 @@ import { access, lstat, open, realpath, statfs } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
+import { appBuildStampRefusal } from "./app-build-stamp.js";
 import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import { APPLY_SELECT_EVERYTHING, selectedCutoverServices } from "./apply-plan.js";
@@ -297,8 +298,11 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   // (an owned console is in the cohort whether or not it is loaded).
   const owned = new Set([...roster.cohort.map((service) => service.label), ...roster.notRunning]);
   const retry = applyRetryLabels(journal).filter((label) => owned.has(label));
+  // The root marker alone is not enough: a package-only app build after a root
+  // build rewrites dist and removes the app's own stamp. Then it is rebuilt.
   const alreadyBuilt = state.head === target.commit && attestation.state === "attested"
-    && attestation.commit === target.commit && attestation.sourceState === "clean";
+    && attestation.commit === target.commit && attestation.sourceState === "clean"
+    && appBuildStampRefusal(install.cliPath, { commit: target.commit }) === undefined;
   const plan: ApplyPlan = {
     schema: "mono-agent.update-apply-plan.v1",
     operationId: input.operationId,

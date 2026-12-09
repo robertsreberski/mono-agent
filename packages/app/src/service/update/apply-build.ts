@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { appBuildStampRefusal } from "./app-build-stamp.js";
 import { applyPaths, boundedDetail, buildFailureEffect, buildFailureRecovery, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import { writeUpdateHold } from "./apply-hold.js";
@@ -161,7 +162,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
 
     if (plan.alreadyBuilt) {
       step("attest");
-      const attested = await attestTarget(deps.git, checkout, plan.targetCommit);
+      const attested = await attestTarget(deps.git, checkout, plan.targetCommit) ?? candidateStampRefusal(plan);
       if (attested !== undefined) throw new StepFailure("attest", attested);
       await phase("build:attested", "already built");
       return { ok: true, built: false };
@@ -205,7 +206,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
 
     // 7. Attest: HEAD is the target and clean, the marker names exactly it, and no other build runs.
     step("attest");
-    const attested = await attestTarget(deps.git, checkout, plan.targetCommit);
+    const attested = await attestTarget(deps.git, checkout, plan.targetCommit) ?? candidateStampRefusal(plan);
     if (attested !== undefined) throw new StepFailure("attest", attested);
     await phase("build:attested");
     return { ok: true, built: true };
@@ -262,6 +263,12 @@ function cutoverSummary(cutover: Extract<CutoverResult, { ok: true }>): string {
   if (cutover.notRunning > 0) parts.push(`${String(cutover.notRunning)} not running (they use the new build when started)`);
   if ((cutover.skipped ?? 0) > 0) parts.push(`${String(cutover.skipped)} left untouched because they changed since the update planned them`);
   return parts.join(", ");
+}
+
+/** The candidate app (this install's CLI in the checkout) must itself report the target, clean. */
+function candidateStampRefusal(plan: ApplyPlan): string | undefined {
+  const refusal = appBuildStampRefusal(plan.controllerCli, { commit: plan.targetCommit, ...(plan.targetVersion === undefined ? {} : { version: plan.targetVersion }) });
+  return refusal === undefined ? undefined : `the built app ${refusal}`;
 }
 
 function rosterChange(plan: ApplyPlan, roster: ApplyRoster): string | undefined {

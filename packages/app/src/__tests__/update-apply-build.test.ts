@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -81,6 +81,8 @@ function fakePnpm(f: UpdateFixture, observed: Observed, behaviour: { install?: n
         schemaVersion: 2, gitSha: behaviour.markerCommit ?? f.git(f.checkout, "rev-parse", "HEAD"), completedAt: "2026-11-28T10:05:00.000Z",
         nodeVersion: "24.15.0", nodeAbi: "137", sourceState: "clean", outputDigest: "a".repeat(64), dependencyDigest: "b".repeat(64),
       });
+      // Like the root build: the app it built carries the same identity.
+      writeFileSync(join(f.packageRoot, "dist", "build-identity.json"), `${JSON.stringify({ commit: behaviour.markerCommit ?? f.git(f.checkout, "rev-parse", "HEAD"), sourceState: "clean" })}\n`);
     } finally {
       script.releaseBuildLock(f.checkout, lock);
     }
@@ -374,6 +376,27 @@ describe("in-place build — corrections", () => {
     expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
     expect((await readBuildAttestation(f.checkout)).attestation).toEqual({ state: "unattested", reason: "missing" });
     expect(await inspectMaintenanceSource(join(f.packageRoot, "dist", "cli.js"), f.home)).toMatchObject({ kind: "unavailable", reason: "build marker missing" });
+  });
+
+  it("a package-only app build after the root build: the preflight rebuilds, and a runner admitted before it stops nothing", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    const head = f.git(f.checkout, "rev-parse", "HEAD");
+    f.writeMarker(head);
+    const admitted = await planFor(f);
+    expect(admitted.alreadyBuilt).toBe(true);
+    // \`pnpm --dir packages/app build\` at the same clean HEAD: clear-build-identity.mjs removes the
+    // app's stamp and dist is rewritten, while the root marker still names the commit.
+    rmSync(join(f.packageRoot, "dist", "build-identity.json"));
+    expect((await readBuildAttestation(f.checkout)).attestation).toMatchObject({ state: "attested", commit: head });
+    // A new preflight no longer trusts the marker alone: it rebuilds.
+    expect((await planFor(f)).alreadyBuilt).toBe(false);
+    // The operation admitted before the package-only build fails attestation; the cutover never runs.
+    const { mutate } = await diskJournal(f, admitted);
+    let cutover = false;
+    const journal = await runPlannedApply({ ...deps(f, admitted, { calls: [] }), mutate, cutover: async () => { cutover = true; return { ok: true, restarted: 1, notRunning: 0, onTarget: 0 }; } });
+    expect(cutover).toBe(false);
+    expect(journal.outcome).toMatchObject({ result: "failed", detail: expect.stringMatching(/attest step failed: the built app carries no build identity stamp.*running services were not touched/u) });
   });
 
   it("an already-built re-run goes straight to the cutover; the hold stays through it and is cleared at the terminal write", async () => {

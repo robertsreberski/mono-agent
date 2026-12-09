@@ -289,7 +289,7 @@ async function cutoverRun(input: {
   const [
     { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { fetchConsoleServedBuild, replaceWebConsole },
     { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover }, { agentCutoverLifecycle, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime },
-    { defaultBackgroundDeps },
+    { defaultBackgroundDeps }, { appBuildStampRefusal },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
     import("./service/launchd/launchd.js"),
@@ -300,6 +300,7 @@ async function cutoverRun(input: {
     import("./service/update/apply-cutover.js"),
     import("./service/update/apply-cutover-lifecycle.js"),
     import("./service/background/deps.js"),
+    import("./service/update/app-build-stamp.js"),
   ]);
   const [{ withWebLifecycleLock }, { managedWebPaths }, { assessServiceOwnership, createLaunchctlPrinter }] = await Promise.all([
     import("./service/web/service.js"),
@@ -315,10 +316,21 @@ async function cutoverRun(input: {
     return { ok: false, detail: "the install's CLI is not inside the attested checkout; no service was restarted", restarted: 0 };
   }
   const expectedBuild = { version, commit: plan.targetCommit };
+  // Before the first stop: the candidate itself, and every closure staged from
+  // it, must report exactly the target build (version, commit, clean).
+  const candidateStamp = appBuildStampRefusal(candidateCli, expectedBuild);
+  if (candidateStamp !== undefined) {
+    return { ok: false, detail: `the built app ${candidateStamp}; no service was restarted. Run \`pnpm run build\` in the checkout, then \`mono-agent update\` again`, restarted: 0 };
+  }
   const runner = makeLaunchctlRunner();
   const processStartedAt = async (pid: number) => (await readProcessIncarnation(pid))?.processStartId;
   const background = defaultBackgroundDeps();
-  const stage = memoiseManagedRuntime(background.ensureManagedRuntime);
+  const stage = memoiseManagedRuntime(async (stageInput) => {
+    const staged = await background.ensureManagedRuntime(stageInput);
+    const refusal = appBuildStampRefusal(staged.cliPath, expectedBuild);
+    if (refusal !== undefined) throw new Error(`the staged runtime ${refusal}`);
+    return staged;
+  });
   const sources = defaultInventorySources(input.homeDir, {}, input.uid);
   // Ownership after the build, by the roster's own rules against the plan's
   // controller CLI: another install may have restarted a service meanwhile.

@@ -124,6 +124,8 @@ export function createUpdateFixture(): UpdateFixture {
       const path = join(checkout, ".mono-agent-build.json");
       writeFileSync(path, `${JSON.stringify(marker)}\n`, { mode: 0o600 });
       chmodSync(path, 0o600);
+      // The root provenance build also stamps the app it built.
+      writeFileSync(join(packageRoot, "dist", "build-identity.json"), `${JSON.stringify({ commit, sourceState })}\n`);
     },
     writePolicy(overrides = {}) {
       const directory = join(home, ".mono-agent", "updates");
