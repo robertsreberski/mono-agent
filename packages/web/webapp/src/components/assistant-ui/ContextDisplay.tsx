@@ -149,8 +149,10 @@ function CostSection({ totals, loading, id }: { readonly totals?: WebThreadUsage
   const cost = (slice: WebUsageSlice) => totals?.upkeep ? formatUsageCost(slice) : slice.costUsd === null ? "unknown" : slice.costUsd === undefined ? "—" : `${slice.costPartial ? "≥" : ""}${formatUsd(slice.costUsd)}`;
   const moreRows = models.slice(4);
   // The folded rows keep the shared rules: unknown stays unknown with its known subtotal, a floor stays a floor.
+  // A known subtotal without a total is an unknown total, so it is never dropped from the fold.
   const more = sumUsageSlices(moreRows.map(({ costUsd, knownCostUsd, costPartial }) => ({
-    ...(costUsd === undefined ? {} : { costUsd }), ...(knownCostUsd === undefined ? {} : { knownCostUsd }), ...(costPartial ? { costPartial } : {}) })));
+    ...(costUsd !== undefined ? { costUsd } : knownCostUsd !== undefined ? { costUsd: null } : {}),
+    ...(knownCostUsd === undefined ? {} : { knownCostUsd }), ...(costPartial ? { costPartial } : {}) })));
   return <section className="context-display-section" aria-labelledby={id} aria-busy={loading || undefined}>
     <div className="context-display-section-heading"><h3 className="context-display-eyebrow" id={id}>Estimated cost</h3>
       {(loading && totals === undefined || total?.costUsd !== undefined) && <span className="context-display-cost-total">{total === undefined ? "—" : cost(total)}</span>}
