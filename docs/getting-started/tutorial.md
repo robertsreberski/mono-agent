@@ -189,6 +189,11 @@ Open `http://127.0.0.1:5050`. **You should see** the console with your agent in 
 | The message fails or no reply arrives | Run `mono-agent validate` in the agent folder. A `[waiting]` or `[error]` runtime or provider section means the model route needs sign-in or a reachable local server. |
 | The page loads on another computer | It is reachable through a proxy or route you set up before. See the [console security boundary](/observability/web-console/#security-boundary-trusted-network-no-login). |
 
+On builds that include **Settings → This browser**, use **Data & cache** to
+change data mode or clear this browser’s cache, and **Notifications** to inspect
+permission or send a test. These controls do not change another device’s settings.
+The Dashboard footer and bell remain shortcuts.
+
 ## 5. Turn on one feature from the Capabilities page
 
 *Works with the published release for both the agent and the console.*

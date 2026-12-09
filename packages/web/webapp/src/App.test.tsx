@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { noteComposerAttachments, resetComposerDraft, writeComposerDraft } from "./composer-draft";
 import { readDataModeSetting, resetDataModeSession, writeDataModeSetting } from "./data-mode";
@@ -746,17 +746,14 @@ describe("App command palette", () => {
     expect(screen.getByRole("option", { name: /^New conversation\b/iu })).toBeDisabled();
   });
 
-  it("gives the operator a way to clear what this browser has stored", async () => {
-    // The console keeps recent conversations on the device now, so there has to
-    // be one action that takes them off it -- and it has to say that it did.
+  it("opens browser data from the cache command without clearing anything", async () => {
+    storeMock.clearCachedData.mockClear();
     render(<App />);
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-
-    fireEvent.click(screen.getByRole("option", { name: "Clear cached data" }));
-
-    await waitFor(() => expect(storeMock.clearCachedData).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("alert"))
-      .toHaveTextContent("Cleared the conversations this browser had stored.");
+    fireEvent.change(screen.getByRole("textbox", { name: "Search commands" }), { target: { value: "clear cached data" } });
+    fireEvent.click(screen.getByRole("option", { name: "Settings: Data & cache" }));
+    expect(await screen.findByRole("heading", { name: "Data & cache" })).toBeVisible();
+    expect(storeMock.clearCachedData).not.toHaveBeenCalled();
   });
 });
 
@@ -785,20 +782,17 @@ describe("App data mode", () => {
     });
   };
 
-  it("cycles the mode from the palette and says what the session has cost", async () => {
+  it("opens data mode from the palette without cycling it, then applies the chosen setting immediately", async () => {
     recordDataUsage(2_048);
     render(<App />);
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-
-    const action = screen.getByRole("option", { name: /^Data: Auto · Full/u });
-    // Estimated here, and marked as such: no resource observer is installed in
-    // a test, exactly as none exists on a browser without resource timing.
-    expect(action).toHaveTextContent("~2 KiB");
-    fireEvent.click(action);
-
-    await waitFor(() => { expect(readDataModeSetting()).toBe("lean"); });
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    expect(screen.getByRole("option", { name: /^Data: Lean/u })).toBeVisible();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search commands" }), { target: { value: "lean" } });
+    fireEvent.click(screen.getByRole("option", { name: "Settings: Data & cache" }));
+    expect(await screen.findByRole("radio", { name: "Auto" })).toBeChecked();
+    expect(screen.getByText("~2 KiB")).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "Lean" }));
+    expect(readDataModeSetting()).toBe("lean");
+    expect(screen.getByText("Lean active")).toBeVisible();
   });
 
   it("offers Lean once to a home-screen install that cannot read the network", async () => {

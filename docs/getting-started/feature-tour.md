@@ -11,6 +11,10 @@ This page lists what an agent can do and where you turn each feature on. Some fe
 The Capabilities page, its Enable actions, credential fields, and Undo are in the published `0.28.0` release. On older versions, use the config route in the table below. See [Release status](/reference/release-status/).
 :::
 
+In builds with **Settings → This browser**, **Data & cache** and **Notifications**
+control this browser only. They are separate from agent configuration and shared
+console appearance.
+
 ## Four ways to turn something on
 
 - **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** has an Enable button for three features: **Enable Memory Lite…**, **Enable cron controls…**, and **Enable subagents…**. Each one previews the exact config it will write and saves only after **Confirm Save**.

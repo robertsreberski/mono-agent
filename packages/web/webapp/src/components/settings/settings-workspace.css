@@ -282,3 +282,21 @@ h1.settings-directory-title { outline: 0; }
 @media (pointer: coarse), (hover: none) {
   .settings-page[data-leaf="capabilities"] .credential-form input { font-size: 16px; }
 }
+
+/* Browser-local fields use the same rows and touch targets as the other scopes. */
+.settings-scope-flag { color: var(--text-muted); }
+.browser-data-field { position: relative; min-width: 0; margin: 0; padding: 0; border: 0; }
+.browser-data-field legend { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 8px; padding: 0; }
+.browser-data-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; width: min(100%, 320px); padding: 3px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 12px; }
+.browser-settings-value { flex: none; color: var(--text-soft); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.settings-page .browser-notifications-toggle:disabled { cursor: default; opacity: 1; }
+.browser-settings-feedback:empty { margin: 0; position: absolute; }
+.browser-cache-backdrop { position: fixed; inset: 0; z-index: 110; background: rgb(0 0 0 / 48%); }
+.browser-cache-confirm { position: fixed; z-index: 111; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(100% - 34px, 360px); max-height: calc(100dvh - 34px); overflow: auto; padding: 16px; background: var(--surface-raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-lg); }
+.browser-cache-confirm h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+.browser-cache-confirm p { margin: 0 0 12px; color: var(--text-soft); font-size: 12px; line-height: 1.45; }
+.browser-cache-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (pointer: coarse), (hover: none) {
+  .browser-data-modes .wake-segment, .browser-settings-group .settings-button, .browser-cache-confirm .settings-button { min-height: 44px; }
+  .browser-data-modes .wake-segment { font-size: 16px; }
+}

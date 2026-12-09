@@ -1,6 +1,7 @@
 import { routeWriteState } from "./mobile-history";
 import { webPushPreview } from "../../src/push-preview";
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { NotificationsContext, useNotifications, type NotificationFeedback, type NotificationPreference } from "./notifications-context";
 import { api, ApiError } from "./api";
 import { Icon } from "./components/Icon";
 import { useConsoleStore } from "./console-store";
@@ -24,14 +25,6 @@ export const NOTIFICATION_OPEN_CONVERSATION_EVENT = "mono-agent:open-conversatio
 const PUSH_CHANGE_MESSAGE_TYPE = "mono-agent:push-subscription-change";
 const PUSH_PENDING_EVENT_TYPE = "mono-agent:push-pending";
 const SERVICE_WORKER_VERSION_REQUEST = "mono-agent:notification-sw-version";
-
-export type NotificationPreference =
-  | "unsupported"
-  | "prompt"
-  | "disabled"
-  | "enabled"
-  | "denied"
-  | "degraded";
 
 interface RunSnapshot {
   readonly id?: string;
@@ -104,6 +97,9 @@ const pushSupported = (): boolean =>
 const permissionGranted = (): boolean =>
   typeof Notification !== "undefined" && Notification.permission === "granted";
 
+const browserPermission = (): NotificationPermission | "unsupported" =>
+  pageNotificationsSupported() ? Notification.permission : "unsupported";
+
 const preference = (): NotificationPreference => {
   if (!pageNotificationsSupported()) return "unsupported";
   if (Notification.permission === "denied") return "denied";
@@ -131,17 +127,17 @@ const openNotificationConversation = (
   }));
 };
 
-interface NotificationsValue {
-  readonly preference: NotificationPreference;
-  readonly toggle: () => Promise<void>;
+async function queuePushTest(id: string): Promise<boolean> {
+  try { await api.testPushSubscription(id); return true; }
+  catch { return false; }
 }
-
-const NotificationsContext = createContext<NotificationsValue | null>(null);
 
 export function NotificationsProvider({ children }: { readonly children: ReactNode }) {
   const store = useConsoleStore();
   const [currentPreference, setCurrentPreference] = useState<NotificationPreference>(preference);
   const [pushActive, setPushActive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const pendingAction = useRef(false);
   const previousRuns = useRef<ReadonlyMap<string, RunSnapshot> | null>(null);
   const notifiedTurns = useRef(new Set<string>());
   const handledDeepLink = useRef<string | null>(null);
@@ -259,16 +255,26 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
     }
   }, [pushApplicationServerKey, pushKeyFingerprint, pushServiceWorkerVersion]);
 
-  const toggle = useCallback(async () => {
+  // The bell and Settings are two entry points to the same operation owner.
+  const runAction = useCallback(async (action: () => Promise<void>, report: NotificationFeedback) => {
+    if (pendingAction.current) return;
+    pendingAction.current = true;
+    setBusy(true);
+    try { await action(); }
+    catch { report("Could not change notifications for this browser. Check site permissions and try again."); }
+    finally { pendingAction.current = false; setBusy(false); }
+  }, []);
+
+  const toggle = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(async () => {
     if (!pageNotificationsSupported()) {
-      dispatchNotice("Push notifications require a secure browser context.");
+      report("Push notifications require a secure browser context.");
       setCurrentPreference("unsupported");
       return;
     }
     if (Notification.permission === "denied") {
       localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
       setCurrentPreference("denied");
-      dispatchNotice("Notifications are blocked in this browser's site settings.");
+      report("Notifications are blocked in this browser's site settings.");
       return;
     }
     if (currentPreference === "enabled" && localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) === "1") {
@@ -280,8 +286,10 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
         localStorage.setItem(PUSH_PENDING_DELETE_STORAGE_KEY, id);
         await finishPendingDeletion().catch(() => undefined);
       }
-      const registration = await navigator.serviceWorker.ready;
-      await (await registration.pushManager.getSubscription())?.unsubscribe().catch(() => false);
+      if (pushSupported()) {
+        const registration = await navigator.serviceWorker.ready;
+        await (await registration.pushManager.getSubscription())?.unsubscribe().catch(() => false);
+      }
       localStorage.removeItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
       return;
     }
@@ -291,28 +299,37 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
     if (permission !== "granted") {
       localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
       setCurrentPreference(permission === "denied" ? "denied" : "prompt");
-      if (permission === "denied") dispatchNotice("Notifications are blocked in this browser's site settings.");
+      if (permission === "denied") report("Notifications are blocked in this browser's site settings.");
       return;
     }
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
     if (!pushSupported()) {
       setPushActive(false);
       setCurrentPreference("enabled");
-      dispatchNotice("Background push is unavailable here. On iPhone or iPad, add the console to the Home Screen over HTTPS; until then the page must remain open.");
+      report("Background push is unavailable here. On iPhone or iPad, add the console to the Home Screen over HTTPS; until then the page must remain open.");
       return;
     }
     await reconcile(true);
     const id = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
     if (id) {
-      await api.testPushSubscription(id).catch(() => {
-        dispatchNotice("Push was connected, but the test notification could not be queued.");
-      });
+      if (!await queuePushTest(id)) report("Push was connected, but the test notification could not be queued.");
     } else {
       localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
       setCurrentPreference("degraded");
-      dispatchNotice("Push could not be connected. Reload after the service worker finishes updating and try again.");
+      report("Push could not be connected. Reload after the service worker finishes updating and try again.");
     }
-  }, [currentPreference, reconcile]);
+  }, report), [currentPreference, reconcile, runAction]);
+
+  const permission = browserPermission();
+  const canTest = permission === "granted" && currentPreference === "enabled" && pushActive;
+  const test = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(async () => {
+    const id = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
+    if (!canTest || !permissionGranted() || !id) {
+      report("Connect background push on this device before sending a test.");
+      return;
+    }
+    report(await queuePushTest(id) ? "Test notification queued for this device." : "The test notification could not be queued. Try again.");
+  }, report), [canTest, runAction]);
 
   useEffect(() => {
     // `reconcile` changes identity only when the push identity does, so this
@@ -422,15 +439,14 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
   }, [currentPreference, pushActive, store]);
 
   return (
-    <NotificationsContext.Provider value={{ preference: currentPreference, toggle }}>
+    <NotificationsContext.Provider value={{ preference: currentPreference, permission, canTest, busy, toggle, test }}>
       {children}
     </NotificationsContext.Provider>
   );
 }
 
 export function NotificationBell() {
-  const notifications = useContext(NotificationsContext);
-  if (!notifications) throw new Error("NotificationBell must be used inside NotificationsProvider.");
+  const notifications = useNotifications();
   const enabled = notifications.preference === "enabled";
   const unavailable = notifications.preference === "unsupported";
   const blocked = notifications.preference === "denied";
@@ -450,6 +466,7 @@ export function NotificationBell() {
       className={`icon-button header-notifications${enabled ? " is-enabled" : ""}${degraded ? " is-degraded" : ""}`}
       aria-label={label}
       aria-pressed={enabled}
+      aria-busy={notifications.busy || undefined}
       title={label}
       disabled={unavailable}
       onClick={() => void notifications.toggle()}

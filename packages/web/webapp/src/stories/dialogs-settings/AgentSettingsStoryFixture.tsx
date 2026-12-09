@@ -1,3 +1,4 @@
+import { NotificationsContext, type NotificationsValue } from "../../notifications-context";
 import type { SettingsLeaf } from "../../mobile-history";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { AgentSettingsScreen } from "../../components/agent-settings/AgentSettingsScreen";
@@ -54,12 +55,12 @@ function retainDraft(variant: Variant) {
   };
 }
 
-type PreviewProps = { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; readonly directLeaf?: boolean; readonly switcher?: Switcher };
+type PreviewProps = { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; readonly directLeaf?: boolean; readonly switcher?: Switcher; readonly notificationExample?: "enabled" | "denied" | "unsupported" };
 export function Preview(props: PreviewProps) {
   return <ScopedPreview key={`${props.variant}:${props.switcher ?? "none"}`} {...props} />;
 }
 
-function ScopedPreview({ variant, section, layout, directLeaf = false, switcher }: PreviewProps) {
+function ScopedPreview({ variant, section, layout, directLeaf = false, switcher, notificationExample }: PreviewProps) {
   const [fixture, setFixture] = useState<ReturnType<typeof makeFixture> | null>(null);
   const [pinError, setPinError] = useState(false);
   const [picked, setPicked] = useState<string>();
@@ -73,7 +74,7 @@ function ScopedPreview({ variant, section, layout, directLeaf = false, switcher 
   }, [variant, switcher]);
   const sourceId = picked ?? (switcher === "switched" ? grove.sourceId : switcher === "vanished" ? "fern-former-source" : undefined);
   if (!fixture) return null;
-  return <StoryStoreProvider value={fixture}>
+  const content = <StoryStoreProvider value={fixture}>
     <div className="app-shell is-settings-open">
       <div className="dashboard-panel" aria-hidden={layout === "stacked" || undefined} inert={layout === "stacked"}><Dashboard settingsOpen highlightSelected={false} /></div>
       <div className="chat-region" aria-hidden="true" inert />
@@ -81,6 +82,17 @@ function ScopedPreview({ variant, section, layout, directLeaf = false, switcher 
       {pinError && <div className="toast" role="alert">Example pin unavailable</div>}
     </div>
   </StoryStoreProvider>;
+  if (!notificationExample) return content;
+  const enabled = notificationExample === "enabled";
+  const notifications: NotificationsValue = {
+    preference: notificationExample,
+    permission: enabled ? "granted" : notificationExample,
+    canTest: enabled,
+    busy: false,
+    toggle: async () => undefined,
+    test: async report => { report?.("Example test notification queued for this device."); },
+  };
+  return <NotificationsContext.Provider value={notifications}>{content}</NotificationsContext.Provider>;
 }
 export async function waitForEnabledButton(root: HTMLElement, label: string): Promise<HTMLButtonElement> {
   for (let attempt = 0; attempt < 40; attempt++) {

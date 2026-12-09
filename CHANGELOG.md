@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add **This browser** to Settings for local data mode, confirmed cache
+  clearing, and device notification permission and testing. The Dashboard
+  footer and bell still work as shortcuts. These choices do not sync.
+
 - Find settings from the command palette by searching for sign-in, quota history,
   restart, build, theme, or updates. Navigate between Providers and Usage
   analytics without changing agents. Both Usage analytics and Capabilities use

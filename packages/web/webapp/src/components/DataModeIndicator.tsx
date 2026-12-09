@@ -4,7 +4,7 @@ import {
   useDataMode,
   useDataModeSetting,
 } from "../data-mode";
-import { dataUsageRatePerMinute, formatDataBytes, useDataUsage } from "../data-usage";
+import { dataUsageRatePerMinute, dataUsageSummary, useDataUsage } from "../data-usage";
 import { Icon } from "./Icon";
 
 /**
@@ -24,34 +24,19 @@ export function DataModeIndicator() {
   const usage = useDataUsage();
   const rate = dataUsageRatePerMinute();
   const label = dataModeLabel(setting, mode);
-  // A total the browser measured and a total the console added up from body
-  // lengths are two different claims, and the second one overstates a compressed
-  // response. The tilde is the difference, and the accessible name says it in
-  // words rather than in punctuation.
-  const spent = `${usage.measured ? "" : "~"}${formatDataBytes(usage.bytes)}`;
-  const spoken = usage.measured
-    ? formatDataBytes(usage.bytes)
-    : `an estimated ${formatDataBytes(usage.bytes)}`;
-  // The rate is the half of this control that answers "is the link expensive
-  // RIGHT NOW", and it was on screen and not in the accessible name -- so a
-  // screen reader was told the session total and nothing about the minute the
-  // operator is deciding in. Estimated in the same words as the total, because
-  // it is the same measurement.
-  const spokenRate = rate > 0
-    ? `, ${usage.measured ? "" : "about "}${formatDataBytes(rate)} in the last minute`
-    : "";
+  const meter = dataUsageSummary(usage, rate);
   return (
     <button
       type="button"
       className={`data-mode-indicator is-${mode}`}
-      aria-label={`Data ${label}, ${spoken} this session${spokenRate}. Change data mode.`}
+      aria-label={`Data ${label}, ${meter.spoken}. Change data mode.`}
       title="Auto follows the connection; Lean loads pictures and apps only when you ask."
       onClick={() => { cycleDataModeSetting(); }}
     >
       <Icon name="activity" size={14} />
       <span className="data-mode-name">{label}</span>
       <span className="data-mode-bytes">
-        {rate > 0 ? `${spent} · ${formatDataBytes(rate)}/min` : spent}
+        {meter.text}
       </span>
     </button>
   );

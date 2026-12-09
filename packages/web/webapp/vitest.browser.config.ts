@@ -160,6 +160,7 @@ const checkServerVoicePlayback: BrowserCommand<[object, object, number[]]> = asy
 };
 
 export default defineConfig({
+  optimizeDeps: { include: ["@base-ui/react/alert-dialog"] },
   resolve: { alias: sharedSourceAliases },
   plugins: [react()],
   ...(screenshotDirectories.length === 0 ? {} : { server: { fs: { allow: [searchForWorkspaceRoot(process.cwd()), ...screenshotDirectories] } } }),

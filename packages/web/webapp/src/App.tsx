@@ -18,17 +18,13 @@ import { TagSettingsSheet, type TagSettingsState } from "./components/tag/TagSet
 import { ProjectSettingsSheet, type ProjectSettingsState } from "./components/project/ProjectSettingsSheet";
 import { useConsoleStore } from "./console-store";
 import {
-  cycleDataModeSetting,
-  dataModeLabel,
   markLeanDataModeOffered,
   shouldOfferLeanDataMode,
-  useDataMode,
   useDataModeSetting,
   writeDataModeSetting,
 } from "./data-mode";
 import { hasUnrecoverableComposerContent } from "./composer-draft";
 import { useDocumentVisible } from "./document-visibility";
-import { formatDataBytes, useDataUsage } from "./data-usage";
 import {
   hasHorizontalScrollAncestor,
   isMobileDrawerSwipe,
@@ -67,6 +63,8 @@ const DRAWER_SWIPE_EXCLUDED = [
   "textarea",
   "[contenteditable='true']",
   "[role='dialog']",
+  "[role='alertdialog']",
+  ".browser-cache-backdrop",
   "[data-slot='composer-trigger-popover']",
   "[data-slot='model-selector-content']",
   ".context-display-popover",
@@ -194,13 +192,12 @@ const settingsCommands = [
   { id: "restart", leaf: "agent", label: "Settings: Restart & status", aliases: "relaunch agent health last operation", icon: "settings", agent: true },
   { id: "agent-about", leaf: "agent-about", label: "Settings: About this agent", aliases: "agent build version commit source", icon: "agent", agent: true },
   { id: "console-about", leaf: "console-about", label: "Settings: About this console", aliases: "console build version commit", icon: "settings", agent: false },
+  { id: "browser-data", leaf: "browser-data", label: "Settings: Data & cache", aliases: "this browser data mode lean full auto cache clear cached data", icon: "activity", agent: false },
+  { id: "browser-notifications", leaf: "browser-notifications", label: "Settings: Notifications", aliases: "this browser push notifications alerts permission notification bell", icon: "bell", agent: false },
 ] as const satisfies readonly { id: string; leaf: SettingsLeaf; label: string; aliases: string; icon: IconName; agent: boolean }[];
 
 function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { readonly onClose: () => void } & PaletteSettingsProps) {
   const store = useConsoleStore();
-  const dataModeSetting = useDataModeSetting();
-  const dataMode = useDataMode();
-  const dataUsage = useDataUsage();
   const [query, setQuery] = useState("");
   const settingsAgent = settingsSourceId === undefined || store.selectedAgent?.sourceId === settingsSourceId
     ? store.selectedAgent : store.agents.find(agent => agent.sourceId === settingsSourceId);
@@ -280,28 +277,6 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
           void store.setAgentPinned(agent.sourceId, !agent.pinned).catch(() => undefined);
         },
       },
-      {
-        id: "data-mode",
-        // The setting AND what it resolves to, because on the phone this
-        // console is installed on those two are never the same thing.
-        label: `Data: ${dataModeLabel(dataModeSetting, dataMode)}`,
-        // `~` where the console is estimating rather than reading a measurement.
-        hint: `${dataUsage.measured ? "" : "~"}${formatDataBytes(dataUsage.bytes)}`,
-        icon: "activity",
-        run: () => { cycleDataModeSetting(); },
-      },
-      {
-        id: "clear-cache",
-        label: "Clear cached data",
-        icon: "trash",
-        run: () => {
-          void store.clearCachedData().then(() => {
-            window.dispatchEvent(new CustomEvent("mono-agent:notice", {
-              detail: { message: "Cleared the conversations this browser had stored." },
-            }));
-          }).catch(() => undefined);
-        },
-      },
       ...(store.hiddenOfflineAgentCount > 0
         ? [{
             id: "offline-agents",
@@ -325,7 +300,7 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
         run: () => store.selectAgent(agent.sourceId),
       })),
     ],
-    [dataMode, dataModeSetting, dataUsage.bytes, dataUsage.measured, onOpenSettings, settingsAgent, store],
+    [onOpenSettings, settingsAgent, store],
   );
   const normalized = query.trim().toLowerCase().normalize("NFC");
   const terms = normalized.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
