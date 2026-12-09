@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -271,6 +271,8 @@ describe("run attribution in a real transcript", () => {
 
     assertRule();
     const fallback = messageOf(SECOND_ANSWER).querySelector<HTMLElement>(".run-attribution");
+    // Visibility doesn't mean the chat has reached its resting position.
+    await waitFor(() => expect(getComputedStyle(fallback!.closest(".chat-region")!).transform).toBe("none"));
     expect(fallback?.getBoundingClientRect().right).toBeLessThanOrEqual(390);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
     await capture("run-attribution-mobile");
