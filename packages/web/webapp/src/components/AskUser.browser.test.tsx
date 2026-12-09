@@ -93,7 +93,10 @@ describe("AskUser cards in Chromium", () => {
     expect(card).toBeVisible();
     expect(card.closest(".activity-content")).toBeNull();
     expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
-    expect(parseFloat(getComputedStyle(card).borderInlineStartWidth)).toBeGreaterThan(1);
+    // The attention treatment is a symmetric warning border, not a one-sided rail.
+    const border = getComputedStyle(card);
+    expect(new Set([border.borderTopWidth, border.borderRightWidth, border.borderBottomWidth, border.borderLeftWidth]).size).toBe(1);
+    expect(new Set([border.borderTopColor, border.borderRightColor, border.borderBottomColor, border.borderLeftColor]).size).toBe(1);
 
     const option = within(card).getByRole("radio", { name: /Preview first/ });
     await userEvent.tab();
