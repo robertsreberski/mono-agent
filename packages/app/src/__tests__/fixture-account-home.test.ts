@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
@@ -31,6 +32,18 @@ import { PRODUCTION_UPDATER_LAUNCHD_LABEL, UPDATER_LAUNCHD_LABEL } from "../serv
 import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 
 const FIXTURE_ID = "0123456789abcdef0123456789abcdef";
+/**
+ * Several suites below run the COMPILED graph (packages/app/dist) in child
+ * processes, as launchd would, like the other dist-graph tests in this
+ * package. The repository's test pipelines build first. A bare package test
+ * run without a build skips them with this reason; CI never skips them.
+ */
+const BUILT_GRAPH = existsSync(join(import.meta.dirname, "..", "..", "dist", "host", "fixture-account-home.js"));
+const NEEDS_BUILD = "(needs the built app: pnpm --filter @mono-agent/app run build)";
+if (!BUILT_GRAPH && process.env.CI !== undefined) {
+  throw new Error(`fixture-account-home tests ${NEEDS_BUILD}; CI must build before testing`);
+}
+
 let scratch: string | undefined;
 
 afterEach(async () => {
@@ -274,7 +287,7 @@ describe("fixture launchctl guard", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")("fixture seam in a real child process (built graph)", () => {
+describe.skipIf(process.platform === "win32" || !BUILT_GRAPH)(`fixture seam in a real child process (built graph)${BUILT_GRAPH ? "" : ` ${NEEDS_BUILD}`}`, () => {
   const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
   const script = `
     const [{ accountHomeDirectory }, launchd, updater, paths] = await Promise.all([
@@ -458,7 +471,7 @@ describe("production web worker environment", () => {
   });
 });
 
-describe.runIf(process.platform === "darwin")("fixture worker definitions against the signed launcher's validator", () => {
+describe.runIf(process.platform === "darwin" && BUILT_GRAPH)(`fixture worker definitions against the signed launcher's validator${BUILT_GRAPH ? "" : ` ${NEEDS_BUILD}`}`, () => {
   const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
   const launcherBytes = join(import.meta.dirname, "..", "..", "resources", "macos-launcher", "launcher");
   /** The exact web and agent argv the fixture's own producers would persist, with a node that does not exist. */
@@ -558,7 +571,7 @@ describe.runIf(process.platform === "darwin")("fixture worker definitions agains
   }, 60_000);
 });
 
-describe.skipIf(process.platform === "win32")("fixture console label in maintenance and launcher code", () => {
+describe.skipIf(process.platform === "win32" || !BUILT_GRAPH)(`fixture console label in maintenance and launcher code${BUILT_GRAPH ? "" : ` ${NEEDS_BUILD}`}`, () => {
   const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
   it("finds the console launcher under the fixture home (harness run 2: the console helper read it under <home>/.mono-agent and exited 1)", async () => {
     const home = await validFixture();
@@ -583,7 +596,7 @@ describe.skipIf(process.platform === "win32")("fixture console label in maintena
   });
 });
 
-describe.runIf(process.platform === "darwin")("fixture seam: update enrolment and apply act only on a checkout inside the fixture", () => {
+describe.runIf(process.platform === "darwin" && BUILT_GRAPH)(`fixture seam: update enrolment and apply act only on a checkout inside the fixture${BUILT_GRAPH ? "" : ` ${NEEDS_BUILD}`}`, () => {
   const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
   /** A minimal mono-agent workspace checkout (git repository) at `dir`. */
   const checkoutAt = async (dir: string): Promise<string> => {
@@ -659,7 +672,7 @@ describe.runIf(process.platform === "darwin")("fixture seam: update enrolment an
   });
 });
 
-describe.skipIf(process.platform === "win32")("fixture scope derived by launchd-started managed children", () => {
+describe.skipIf(process.platform === "win32" || !BUILT_GRAPH)(`fixture scope derived by launchd-started managed children${BUILT_GRAPH ? "" : ` ${NEEDS_BUILD}`}`, () => {
   const distPath = (path: string): string => join(import.meta.dirname, "..", "..", "dist", path);
   /** The seam modules as a staged runtime has them: copied under `<root>/runtime/host/`. */
   const runtimeIn = async (root: string): Promise<string> => {
