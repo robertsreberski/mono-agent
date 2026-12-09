@@ -162,6 +162,14 @@ describe("JsonlRunRecorder", () => {
       expect(await errorOnly.fail(new Error("Synthetic dispatch failure"))).not.toHaveProperty("usage");
     });
 
+    it("recovers the receipt when the result's cost placeholder carries no evidence", async () => {
+      for (const result of [{ cancelled: true, cost: {} }, { cancelled: true, usage: { cost_usd: undefined } }]) {
+        const recorder = createJsonlRunRecorder({ runId: "placeholder", conversationId: "web:fictional", artifactDir: await tempDir() });
+        recorder.onEvent(provisional(0.5, 30));
+        expect((await recorder.finish(result)).usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5 });
+      }
+    });
+
     it("lets a result's reported counters win over the recovered receipt without erasing it with nulls", async () => {
       const recorder = createJsonlRunRecorder({ runId: "merged", conversationId: "web:fictional", artifactDir: await tempDir() });
       recorder.onEvent(provisional(0.5, 30));

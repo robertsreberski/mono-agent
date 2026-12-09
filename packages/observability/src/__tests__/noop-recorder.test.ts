@@ -33,6 +33,11 @@ describe("NoopRunRecorder", () => {
     const priced = new NoopRunRecorder({ runId: "run-demo", conversationId: "conversation-demo" });
     priced.onEvent({ type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5 });
     expect((await priced.finish({ usage: { cost_usd: 0.6 } })).usage).toEqual({ cost_usd: 0.6 });
+    const floor = new NoopRunRecorder({ runId: "run-demo", conversationId: "conversation-demo" });
+    floor.onEvent({ type: "cost_accumulated", cumulativeUsd: 0.4 });
+    floor.onEvent({ type: "cost_accumulated", tokens: { input: 3 } });
+    floor.onEvent({ type: "cost_accumulated", tokens: { input: 4 } });
+    expect((await floor.finish({ cancelled: true, cost: {} })).usage).toEqual({ cost_usd: null, known_cost_usd: 0.4 });
     const none = new NoopRunRecorder({ runId: "run-demo", conversationId: "conversation-demo" });
     expect(await none.fail(new Error("Example failure"))).not.toHaveProperty("usage");
   });

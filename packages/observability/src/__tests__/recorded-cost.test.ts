@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { recordedCost, usageFromRecordedEvents } from "../recorded-cost.js";
+import { hasRecordedCost, recordedCost, usageFromRecordedEvents, withRecordedReceipt } from "../recorded-cost.js";
 
 it.each([
   { summary: { usage: { cost_usd: 3 } }, expected: { total: 3 } },
@@ -33,6 +33,30 @@ it.each([
   { name: "explicit unknown", events: [{ type: "cost_accumulated", cumulativeUsd: null }], expected: { cost_usd: null } },
   { name: "latest wins", events: [{ type: "cost_accumulated", cumulativeUsd: 4 }, { type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 1 }],
     expected: { cost_usd: null, known_cost_usd: 1 } },
+  // A later frame without a price neither erases nor certifies earlier spend:
+  // the earlier price is kept as the known floor of an unknown total.
+  { name: "later cost-less frame", events: [{ type: "cost_accumulated", cumulativeUsd: 4, tokens: { input: 3 } }, { type: "cost_accumulated", tokens: { input: 5 } }],
+    expected: { cost_usd: null, known_cost_usd: 4, input_tokens: 3 } },
 ])("recovers a recorded run receipt: $name", ({ events, expected }) => {
   expect(usageFromRecordedEvents(events)).toEqual(expected);
+});
+
+it.each([
+  { result: { cost: {} }, expected: false },
+  { result: { usage: { cost_usd: undefined } }, expected: false },
+  { result: { usage: { cost_usd: "0.5" } }, expected: false },
+  { result: { cost: { cumulativeUsd: undefined } }, expected: false },
+  { result: { usage: { cost_usd: 0 } }, expected: true },
+  { result: { usage: { cost_usd: null } }, expected: true },
+  { result: { cost: { cumulativeUsd: null, knownCostUsd: 0.2 } }, expected: true },
+  { result: { cost: { totalUsd: 1 } }, expected: true },
+])("treats only recognized cost evidence as a result's own: $result", ({ result, expected }) => {
+  expect(hasRecordedCost(result)).toBe(expected);
+});
+
+it("resolves both cache-write aliases from the result when it reports either", () => {
+  const events = [{ type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5, tokens: { input: 1, cacheCreationTokens: 10 } }];
+  expect(withRecordedReceipt({ cache_write_tokens: 40 }, events)).toMatchObject({ cache_write_tokens: 40, cache_creation_tokens: 40 });
+  expect(withRecordedReceipt({ cache_creation_tokens: 40 }, events)).toMatchObject({ cache_write_tokens: 40, cache_creation_tokens: 40 });
+  expect(withRecordedReceipt({ input_tokens: 2 }, events)).toMatchObject({ cache_write_tokens: 10, cache_creation_tokens: 10, input_tokens: 2 });
 });

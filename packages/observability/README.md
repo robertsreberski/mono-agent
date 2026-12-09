@@ -99,14 +99,20 @@ stream.
 
 ### Terminal cost receipts
 
-A terminal summary takes `usage`/`cost` from its runtime result first. When the
-result carries no cost (a cancellation sealed before the runtime's final
-receipt, or a thrown failure with no result), the JSONL and no-op recorders
-recover the run's latest recorded `cost_accumulated` receipt: a final receipt
-as reported, a provisional one as `usage.cost_usd: null` with its amount in
-`usage.known_cost_usd`. Events after the terminal seal are ignored, a result's
-own counters win, and without a priced receipt no usage is invented. Context
-occupancy events are never summed as billing.
+A terminal summary takes `usage`/`cost` from its runtime result first, when
+that result carries recognized cost evidence: a price (zero included) or an
+explicit `null` unknown. An empty `cost` object or an undefined `cost_usd` is no
+evidence. Otherwise (a cancellation sealed before the runtime's final receipt,
+or a thrown failure with no result), the JSONL and no-op recorders recover the
+run's latest priced `cost_accumulated` receipt: a final receipt as reported, a
+provisional one as `usage.cost_usd: null` with its amount in
+`usage.known_cost_usd`. A later receipt without a price neither erases nor
+certifies an earlier price: it is kept as the known floor of an unknown total.
+Events after the terminal seal are ignored, a result's own counters win (either
+cache-write name sets both), and without a priced receipt no usage is invented.
+Context occupancy events are never summed as billing. A process that dies
+before any terminal seal is marked `interrupted` on restart without recovering
+a cost.
 
 ### Separate upkeep evidence
 

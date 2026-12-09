@@ -7,8 +7,11 @@ export class NoopRunRecorder implements RunRecorder {
   private readonly isolated: boolean | undefined;
   private readonly startedAt = Date.now();
   private eventCount = 0;
-  /** Only the latest cost receipt is kept: every receipt is cumulative. */
-  private lastCostEvent: RuntimeEventLike | undefined;
+  /**
+   * Only the latest priced cost receipt is kept (every receipt is cumulative),
+   * plus the latest unpriced one after it, which keeps that price a floor.
+   */
+  private costEvents: RuntimeEventLike[] = [];
   private terminalPromise: Promise<RunSummary> | undefined;
 
   constructor(input: { readonly runId: string; readonly conversationId: string; readonly isolated?: boolean }) {
@@ -20,7 +23,10 @@ export class NoopRunRecorder implements RunRecorder {
   onEvent(event: RuntimeEventLike): void {
     if (this.terminalPromise !== undefined) return;
     this.eventCount += 1;
-    if (event?.type === "cost_accumulated") this.lastCostEvent = event;
+    if (event?.type !== "cost_accumulated") return;
+    const priced = event.cumulativeUsd === null || (typeof event.cumulativeUsd === "number" && Number.isFinite(event.cumulativeUsd) && event.cumulativeUsd >= 0);
+    const latestPriced = this.costEvents[0];
+    this.costEvents = priced || latestPriced === undefined ? [event] : [latestPriced, event];
   }
 
   async start(): Promise<RunSummary> {
@@ -54,8 +60,8 @@ export class NoopRunRecorder implements RunRecorder {
   private summary(status: RunSummary["status"], failureKind: string | undefined, result: RuntimeResultLike): RunSummary {
     // Same terminal rule as the JSONL recorder: the result first, else the
     // run's own latest recorded cost receipt.
-    const usage = status === "running" || hasRecordedCost(result) || this.lastCostEvent === undefined
-      ? result.usage : withRecordedReceipt(result.usage, [this.lastCostEvent]);
+    const usage = status === "running" || hasRecordedCost(result) || this.costEvents.length === 0
+      ? result.usage : withRecordedReceipt(result.usage, this.costEvents);
     return {
       runId: this.runId,
       conversationId: this.conversationId,
