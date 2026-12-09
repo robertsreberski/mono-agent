@@ -1,6 +1,9 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { AgentSettingsChange, AgentSettingsEffect, AgentSettingsIssue, AgentSettingsRoute, FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
+import { api } from "../../api";
+import type { SettingsEligibility } from "../../../../src/managed-settings.js";
+import { eligibilityCopy, type useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import type { AgentSummary } from "../../types";
 import { Icon } from "../Icon";
 import { ModelName, SettingValue, type SettingsCatalog } from "./AgentSettingsField";
@@ -81,15 +84,32 @@ export function SettingsDiscardDialog({ count, label, leaving, cancel, discard }
   </Dialog.Root>;
 }
 
-export function AgentSettingsReview({ editor, label, catalog, onIssue }: { readonly editor: AgentSettingsEditor; readonly label: string; readonly catalog: SettingsCatalog; readonly onIssue: (issue: AgentSettingsIssue) => void }) {
+export function AgentSettingsReview({ editor, label, catalog, onIssue, compound, runningCount }: {
+  readonly editor: AgentSettingsEditor; readonly label: string; readonly catalog: SettingsCatalog;
+  readonly onIssue: (issue: AgentSettingsIssue) => void;
+  readonly compound?: ReturnType<typeof useManagedSettingsOwner>["save"] | undefined;
+  readonly runningCount?: number | undefined;
+}) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const review = editor.review;
+  const [selected, setSelected] = useState<"save" | "restart">("save");
+  const result = review && "result" in review ? review.result : undefined;
+  const receipt = result?.kind === "ready" && result.intent === "edit" ? result.receipt : undefined;
+  const [eligibility, setEligibility] = useState<{ receipt: string; value: SettingsEligibility }>();
+  useEffect(() => {
+    if (compound === undefined || editor.source === undefined || receipt === undefined) return;
+    const controller = new AbortController();
+    const settle = (value: SettingsEligibility) => { if (!controller.signal.aborted) setEligibility({ receipt, value }); };
+    void api.managedSettingsEligibility(editor.source, controller.signal).then(settle).catch(() => settle({ available: false, reason: "controller_unavailable" }));
+    return () => controller.abort();
+  }, [compound, editor.source, receipt]);
+  const decision = eligibility?.receipt === receipt ? eligibility?.value : undefined;
+  const canRestart = decision?.available === true && compound !== undefined;
   useEffect(() => {
     if (review?.mode === "refused" || review?.mode === "stale" || review?.mode === "expired") noticeRef.current?.focus();
   }, [review?.mode]);
   if (review === undefined) return null;
-  const result = "result" in review ? review.result : undefined;
   const undo = (result?.intent ?? ("intent" in review ? review.intent : undefined)) === "undo";
   const saving = review.mode === "saving";
   const title = undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${editor.count} ${editor.count === 1 ? "change" : "changes"}`;
@@ -106,7 +126,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue }: { reado
       <Dialog.Popup className="sheet cap-review" initialFocus={titleRef}>
         <div aria-hidden="true" className="sheet-handle" />
         <header className="cap-review-head"><Dialog.Title ref={titleRef} tabIndex={-1}>{title}</Dialog.Title>
-          <Dialog.Description>{result?.kind === "no-op" ? label : `${label} · ${undo ? "restores its config file" : "writes to its config file"} · applies after restart`}</Dialog.Description></header>
+          <Dialog.Description>{result?.kind === "no-op" ? label : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>
         <div className="cap-review-body">
           {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : `${editor.count} changes`} against {label}’s config…</p>}
           {review.mode === "stale" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review is out of date.</strong> Nothing was saved. Refresh and compare your edits with the current file.</div>}
@@ -116,7 +136,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue }: { reado
           {result?.kind === "blocked" && <div role="alert" className="cap-blocked"><strong className="cap-error">{result.issues.length} {result.issues.length === 1 ? "issue" : "issues"} to fix. Nothing was saved.</strong>
             <ul>{result.issues.map((issue, i) => <li key={i}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onIssue(issue); }}>
               {issueLabel(issue.field, issue.row)}</button>} <span>{issueText(issue, issue.field === undefined ? undefined : ref(issue.field))}</span></li>)}</ul></div>}
-          {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}.</p>}
+          {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}. {undo ? "" : canRestart ? "Save only or Save and restart." : "Save only. Applies on next start."}</p>}
           {result?.kind === "ready" && (undo ? <>
             <p>{label}’s config file will be restored exactly as it was before the last console save, including its formatting.</p>
             <dl className="cap-undo-facts"><dt>Restored</dt><dd>Every setting that save changed</dd><dt>Not changed</dt><dd>Credentials and environment files</dd><dt>Afterwards</dt><dd>Undo is used up until the next console save</dd></dl>
@@ -137,11 +157,19 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue }: { reado
             <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.</p>
           </>)}
         </div>
-        <footer className="cap-review-actions"><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
+        {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
+          {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
+            : <><strong>Applies on next start.</strong> {decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
+        </p>}
+        <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
             : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(undo ? "undo" : "edit")}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
-            : <button className="settings-button is-primary" type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit} onClick={() => void editor.save()}>{saving ? "Saving…" : undo ? "Confirm Undo" : "Save only"}</button>}
+            : <><button className={`settings-button${canRestart ? "" : " is-primary"}`} type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit}
+                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : "Save only"}</button>
+              {canRestart && <button className="settings-button is-primary cap-save-restart" type="button" aria-describedby="cap-restart-cost"
+                disabled={saving || review.mode !== "review" || result?.kind !== "ready" || !editor.canSubmit} onClick={() => { setSelected("restart"); void editor.save(compound); }}>
+                {saving && selected === "restart" ? "Saving…" : "Save & restart"}</button>}</>}
         </footer>
       </Dialog.Popup>
     </Dialog.Portal>

@@ -4312,7 +4312,7 @@ describe("terminal approval invalidation", () => {
 
 describe("approval invalidation commit points and recovery", () => {
   async function approvedFixture() {
-    const managedRoot = await mkdtemp(join(tmpdir(), "approval-lifecycle-"));
+    const managedRoot = await realpath(await mkdtemp(join(tmpdir(), "approval-lifecycle-")));
     const base = makeTarget();
     const target = makeTarget({ paths: { ...base.paths, logDir: join(managedRoot, "logs") } });
     const anchor = makeSnapshot(target, "original-argv");

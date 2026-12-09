@@ -1,9 +1,10 @@
+import { scheduleRestartStop } from "./restart-response.js";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import {
-  AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES, AgentSettingsError,
+  AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES, AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM, AgentSettingsError,
   parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, parseAgentSettingsPreview,
-  parseAgentSettingsSaved, parseAgentSettingsSnapshot, type AgentSettingsService,
+  parseAgentSettingsSaveAndRestartInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaved, parseAgentSettingsSnapshot, type AgentSettingsService,
 } from "../agent-settings.js";
 
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
@@ -17,26 +18,38 @@ export function registerAgentSettingsRoutes(app: Express, basePath: string, serv
       fail(res, new AgentSettingsError("agent_settings_invalid"));
     } else next();
   });
-  const handle = (operation: "read" | "preview" | "save") => async (req: Request, res: Response) => {
+  const handle = (operation: "read" | "preview" | "save" | "save-and-restart") => async (req: Request, res: Response) => {
     if (service === undefined) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
+    const abort = new AbortController();
+    const closed = () => abort.abort();
     let work;
     try {
       work = operation === "read" ? () => service.read().then(parseAgentSettingsSnapshot)
-        : operation === "preview" ? bindPreview(service, req.body) : bindSave(service, req.body);
+        : operation === "preview" ? bindPreview(service, req.body) : operation === "save" ? bindSave(service, req.body)
+        : bindSaveAndRestart(service, req.body, res, abort.signal);
     } catch { fail(res, new AgentSettingsError("agent_settings_invalid")); return; }
     finally { req.body = undefined; }
+    if (operation === "save-and-restart") {
+      res.once("close", closed);
+      if (res.destroyed || res.closed) closed();
+    }
     try {
       const body = JSON.stringify(await work());
       if (Buffer.byteLength(body) > AGENT_SETTINGS_RESPONSE_BYTES) throw new Error("Response exceeds limit");
-      res.type("application/json").send(body);
+      if (!res.destroyed) res.type("application/json").send(body);
     } catch (error) {
       const sanitized = error instanceof AgentSettingsError && error.code !== "agent_settings_invalid" ? error
-        : new AgentSettingsError(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable");
-      fail(res, sanitized);
-    }
+        : new AgentSettingsError(operation === "save" || operation === "save-and-restart" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable");
+      if (!res.destroyed && !res.headersSent) fail(res, sanitized);
+    } finally { res.off("close", closed); }
   };
   app.get(path, handle("read"));
-  for (const operation of ["preview", "save"] as const) app.post(`${path}/${operation}`, (req: Request, res: Response, next: NextFunction) => {
+  // No route or capability negotiation unless an owner explicitly supplies this port.
+  if (service?.saveAndRestart !== undefined) {
+    app.get(`${path}/save-and-restart`, (_req, res) => { res.json(AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM); });
+  }
+  const operations = service?.saveAndRestart === undefined ? ["preview", "save"] as const : ["preview", "save", "save-and-restart"] as const;
+  for (const operation of operations) app.post(`${path}/${operation}`, (req: Request, res: Response, next: NextFunction) => {
     if (!req.is("application/json") || ![undefined, "identity"].includes(req.headers["content-encoding"])) {
       fail(res, new AgentSettingsError("agent_settings_invalid"), 415);
     } else next();
@@ -57,4 +70,10 @@ function bindPreview(service: AgentSettingsService, raw: unknown) {
 function bindSave(service: AgentSettingsService, raw: unknown) {
   const input = parseAgentSettingsSaveInput(raw);
   return () => service.save(input).then(parseAgentSettingsSaved);
+}
+
+function bindSaveAndRestart(service: AgentSettingsService, raw: unknown, res: Response, signal: AbortSignal) {
+  const input = parseAgentSettingsSaveAndRestartInput(raw);
+  return () => service.saveAndRestart!(input, { signal, onAccepted: (beginStop) => scheduleRestartStop(res, beginStop) })
+    .then(parseAgentSettingsSaveAndRestartResult);
 }

@@ -16,6 +16,13 @@ import { listRecordedRuns } from "@mono-agent/observability";
 import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import { createSupervisedRestartLatch, type SupervisedRestartLatch } from "../../service/restart/supervised-restart-latch.js";
 import type { PreparedSupervisedRestartInputs } from "../../service/restart/supervised-restart.js";
+import { isDeepStrictEqual } from "node:util";
+import { attestManagedSettingsReady } from "../../service/launchd/managed-settings-reconnect.js";
+import { inspectManagedSettingsTarget } from "../../service/launchd/managed-settings-target.js";
+import { assertManagedSettingsLifecycle, retainManagedSettingsLifecycle, withManagedSettingsLifecycle } from "../../service/launchd/managed-settings-lifecycle.js";
+import { managedSettingsOperationWriter, readManagedSettingsOperation } from "../../service/launchd/managed-settings-operation.js";
+import { loadBackgroundSnapshotKey } from "../../service/background/background-snapshot-key.js";
+import type { ManagedSettingsRestartWorker } from "../../setup/managed-settings-restart.js";
 import { acquireFilesystemLifecycleLock } from "../../service/launchd/launchd-lifecycle-lock.js";
 import { resolveConfiguredManagedRuntimePackages } from "../../service/managed-runtime/managed-runtime-packages.js";
 import { resolveApprovedBackgroundSnapshot, stageApprovedBackgroundSnapshot, type ApprovedBackgroundSnapshotBinding } from "../../service/background/approved-background-snapshot.js";
@@ -117,16 +124,19 @@ function printPreflightFailure(result: PreflightFailure): void {
   process.stderr.write(ui.hint("Run `mono-agent validate` for the full report, fix the errors, then retry."));
 }
 
+// Simulate only CLI routing in tests; native filesystem and process probes
+// must continue to observe the real host platform.
 export async function runStart(
   args: ParsedCliArgs,
   env?: Record<string, string | undefined>,
   managedBackgroundWorker = false,
   systemdBackgroundWorker = false,
+  dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
   if (args.foreground) {
-    return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker);
+    return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker, dispatchPlatform);
   }
-  return await runBackgroundCommand(args, "start", env);
+  return await runBackgroundCommand(args, "start", env, dispatchPlatform);
 }
 
 /** Select only the actual reloadable CLI source; managed callers supply their verified snapshot. */
@@ -244,6 +254,7 @@ export async function prepareSupervisedRestartInputs(input: {
   readonly pid?: number;
   readonly uid?: number;
   readonly managedRoot?: string;
+  readonly heldLifecycle?: object;
   readonly retainLifecycle: (release: () => Promise<void>) => void;
 }): Promise<PreparedSupervisedRestartInputs> {
   let release: (() => Promise<void>) | undefined;
@@ -263,9 +274,13 @@ export async function prepareSupervisedRestartInputs(input: {
     const binding = workerApprovalBinding(input);
     const paths = launchdPathsFor(binding.label);
     const lockPaths = input.managedRoot === undefined ? paths : { ...paths, logDir: resolve(input.managedRoot, "logs") };
-    try { release = await acquireFilesystemLifecycleLock({ label: binding.label, paths: lockPaths }, { waitTimeoutMs: 0 }); }
-    catch { return await refuse("Startup approval lifecycle lock is unavailable. The old worker is still serving."); }
-    if (release === undefined) return await refuse("Another lifecycle command is active. Retry after it finishes; the old worker is still serving.");
+    const target = { label: binding.label, paths: lockPaths };
+    if (input.heldLifecycle !== undefined) assertManagedSettingsLifecycle(input.heldLifecycle, target);
+    else {
+      try { release = await acquireFilesystemLifecycleLock(target, { waitTimeoutMs: 0 }); }
+      catch { return await refuse("Startup approval lifecycle lock is unavailable. The old worker is still serving."); }
+      if (release === undefined) return await refuse("Another lifecycle command is active. Retry after it finishes; the old worker is still serving.");
+    }
     let worker: Awaited<ReturnType<typeof launchdWorkerInfo>>;
     try { worker = await launchdWorkerInfo(input.runner, binding.label, input.uid ?? process.getuid!()); }
     catch { return await refuse("Loaded supervisor verification failed. The old worker is still serving."); }
@@ -279,6 +294,14 @@ export async function prepareSupervisedRestartInputs(input: {
         !== JSON.stringify(selectBackgroundOperationalEnvironment(input.env))) {
       return await refuse("Loaded supervisor inputs do not match this worker. The old worker is still serving.");
     }
+    let expectedConfigFingerprint: string | undefined;
+    if (input.heldLifecycle !== undefined) {
+      const record = await readManagedSettingsOperation(target);
+      if (record?.phase !== "saved" || record.save.expectedConfigFingerprint === undefined) return await refuse(INPUT_VALIDATION_REFUSAL);
+      expectedConfigFingerprint = record.save.expectedConfigFingerprint;
+      const identity = await inspectManagedSettingsTarget({ target, definition, runner: input.runner, uid: input.uid ?? process.getuid!(), signal: input.signal });
+      if (!sameManagedSettingsTarget(identity, record.binding)) return await refuse(INPUT_VALIDATION_REFUSAL);
+    }
     let verified: ManagedRuntimeLaunchVerification;
     try { verified = await verifyManagedRuntimeLaunch({ currentCliPath: definition.cliPath, launchProof: binding.launchProof }); }
     catch { return await refuse("Pinned managed runtime verification failed. The old worker is still serving."); }
@@ -289,6 +312,9 @@ export async function prepareSupervisedRestartInputs(input: {
     } catch { return await refuse("Startup .env is invalid or unreadable. The old worker is still serving."); }
     const candidate = await captureDurableBackgroundInputs({ cwd: input.cwd, configPath: input.configPath,
       ...(input.args.envFile === undefined ? {} : { envFile: input.args.envFile }), operationalEnvironment: definition.environment });
+    if (expectedConfigFingerprint !== undefined && candidate.snapshot.configFingerprint !== expectedConfigFingerprint) {
+      return await refuse(INPUT_VALIDATION_REFUSAL);
+    }
     let packages: Awaited<ReturnType<typeof resolveConfiguredManagedRuntimePackages>>;
     try { packages = await resolveConfiguredManagedRuntimePackages({ cwd: input.cwd, configPath: input.configPath, env: candidate.environment }); }
     catch { return await refuse(CLOSURE_REFUSAL); }
@@ -308,14 +334,53 @@ export async function prepareSupervisedRestartInputs(input: {
     try { staged = await stageApprovedBackgroundSnapshot(binding, candidate.snapshot); }
     catch { return await refuse("Startup approval staging failed. The old worker is still serving."); }
     if (input.signal.aborted) return await refuse("Startup input validation timed out. The old worker is still serving.");
-    return { supported: true, dispose, publish: () => {
-      if (input.signal.aborted || release === undefined) throw new Error("Startup approval preparation expired. The old worker is still serving.");
+    return { supported: true, dispose, configFingerprint: final.snapshot.configFingerprint, publish: () => {
+      if (input.heldLifecycle !== undefined) assertManagedSettingsLifecycle(input.heldLifecycle, target);
+      if (input.signal.aborted || (release === undefined && input.heldLifecycle === undefined)) throw new Error("Startup approval preparation expired. The old worker is still serving.");
       assertBackgroundInputVersionsUnchanged(final.inputVersions);
       staged!.publish();
       published = true;
-      input.retainLifecycle(release);
+      input.retainLifecycle(input.heldLifecycle === undefined ? release! : retainManagedSettingsLifecycle(input.heldLifecycle, target));
     } };
   } catch (error) { return await refuse(captureRestartReason(error)); }
+}
+
+function sameManagedSettingsTarget(
+  actual: Awaited<ReturnType<typeof inspectManagedSettingsTarget>>,
+  expected: Awaited<ReturnType<typeof inspectManagedSettingsTarget>>,
+): boolean {
+  return actual.definitionDigest === expected.definitionDigest && actual.runtimeDigest === expected.runtimeDigest
+    && actual.helperDigest === expected.helperDigest;
+}
+
+export function managedSettingsWorker(
+  input: Omit<Parameters<typeof prepareSupervisedRestartInputs>[0], "signal" | "heldLifecycle">,
+  authority: TuiRestartAuthority,
+  loaded: BackgroundSnapshot,
+): ManagedSettingsRestartWorker {
+  const anchor = workerApprovalBinding(input);
+  const target = { label: anchor.label, paths: launchdPathsFor(anchor.label) };
+  return {
+    target, authority, loadProofKey: () => loadBackgroundSnapshotKey(input.configPath),
+    async verifyBinding(binding, signal) {
+      const uid = input.uid ?? process.getuid!();
+      const worker = await launchdWorkerInfo(input.runner, target.label, uid);
+      const definition = worker.definition;
+      if (binding.holdUntil === undefined || Date.parse(binding.holdUntil) <= Date.now()
+        || binding.cwd !== input.cwd || !worker.loaded || worker.workerPid !== (input.pid ?? process.pid) || worker.relaunchOnFailure !== true
+        || definition?.configPath !== input.configPath || definition.cwd !== input.cwd || definition.envFile !== input.args.envFile
+        || definition.expectedBackgroundSnapshot !== anchor.encodedSnapshot || definition.expectedManagedRuntimeLaunch !== anchor.launchProof
+        || !isDeepStrictEqual(selectBackgroundOperationalEnvironment(definition.environment), selectBackgroundOperationalEnvironment(input.env))
+        || !sameBackgroundSnapshot(loaded, decodeBackgroundSnapshot(binding.loadedSnapshot))) throw new Error(INPUT_VALIDATION_REFUSAL);
+      const identity = await inspectManagedSettingsTarget({ target, definition, runner: input.runner, uid, signal });
+      if (!sameManagedSettingsTarget(identity, binding)) throw new Error(INPUT_VALIDATION_REFUSAL);
+      signal.throwIfAborted();
+      const current = await captureDurableBackgroundInputs({ cwd: input.cwd, configPath: input.configPath,
+        ...(input.args.envFile === undefined ? {} : { envFile: input.args.envFile }), operationalEnvironment: definition.environment });
+      if (!sameBackgroundSnapshot(loaded, current.snapshot)) throw new Error(INPUT_VALIDATION_REFUSAL);
+      return () => assertBackgroundInputVersionsUnchanged(current.inputVersions);
+    },
+  };
 }
 
 /**
@@ -328,7 +393,9 @@ async function runForeground(
   env: Record<string, string | undefined> = process.env,
   managedBackgroundWorker = false,
   systemdBackgroundWorker = false,
+  dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
+  const managedSettingsTarget = managedBackgroundWorker && !systemdBackgroundWorker && dispatchPlatform === "darwin";
   const cwd = process.cwd();
   const configPath = await canonicalBackgroundConfigPath(cwd, args.configPath);
 
@@ -407,16 +474,20 @@ async function runForeground(
   let shutdownWaitStarted = false;
   const restartLatch = managedBackgroundWorker || systemdBackgroundWorker ? createSupervisedRestartLatch() : undefined;
   let restartLifecycleRelease: (() => Promise<void>) | undefined;
+  const restartInputs = managedBackgroundWorker && managedRuntime !== undefined ? {
+    args, cwd, configPath, env: startupEnvironment, runtime: managedRuntime,
+    runner: makeLaunchctlRunner(2_000), retainLifecycle: (release: () => Promise<void>) => { restartLifecycleRelease = release; },
+  } : undefined;
   const restartAuthority: TuiRestartAuthority | undefined = restartLatch === undefined ? undefined
     : createSupervisedRestartAuthority({
         configPath,
         startedAt: new Date().toISOString(),
         ...(managedBackgroundWorker ? { launchdRunner: makeLaunchctlRunner(2_000) } : {}),
-        ...(managedBackgroundWorker && managedRuntime !== undefined ? {
-          prepareStartupInputs: (signal: AbortSignal) => prepareSupervisedRestartInputs({
-            args, cwd, configPath, env: startupEnvironment, runtime: managedRuntime!, signal,
-            runner: makeLaunchctlRunner(2_000), retainLifecycle: (release) => { restartLifecycleRelease = release; },
-          }),
+        ...(restartInputs !== undefined ? {
+          prepareStartupInputs: (signal: AbortSignal) => prepareSupervisedRestartInputs({ ...restartInputs, signal }),
+          ...(managedSettingsTarget ? {
+            prepareHeldStartupInputs: (heldLifecycle: object, signal: AbortSignal) => prepareSupervisedRestartInputs({ ...restartInputs, signal, heldLifecycle }),
+          } : {}),
         } : { verifyStartupInputs: () => verifySupervisedRestartInputs({
           args, cwd, configPath, env: startupEnvironment,
           platform: "linux",
@@ -492,8 +563,20 @@ async function runForeground(
     };
     app = managedRuntime === undefined
       ? await startMonoAgentApp(appOptions)
-      : await startVerifiedManagedMonoAgentApp(appOptions, managedRuntime);
+      : await startVerifiedManagedMonoAgentApp(appOptions, managedRuntime,
+        managedSettingsTarget && restartInputs !== undefined && restartAuthority !== undefined && backgroundSnapshot !== undefined
+          ? managedSettingsWorker(restartInputs, restartAuthority, backgroundSnapshot) : undefined);
 
+    if (managedSettingsTarget && restartInputs !== undefined && backgroundSnapshot !== undefined
+      && app.traceabilityStatus.kind === "running" && app.channelStatus("tui").kind === "running") {
+      const label = deriveLaunchdLabel(configPath);
+      const ready = { sourceId: app.traceabilityStatus.sourceId, pid: process.pid,
+        startedAt: new Date(performance.timeOrigin).toISOString(), snapshot: backgroundSnapshot };
+      // A prior exiting worker or active controller may still own lifecycle.
+      // Never wait behind it at startup; status or the helper can attest later.
+      await withManagedSettingsLifecycle({ label, paths: launchdPathsFor(label) }, (held) =>
+        attestManagedSettingsReady({ held, runner: restartInputs.runner, uid: process.getuid!(), ready })).catch(() => undefined);
+    }
     if (managedBackgroundWorker) {
       await clearLaunchdSnapshotRefusal(deriveLaunchdLabel(configPath), launchdPathsFor(deriveLaunchdLabel(configPath)))
         .catch((error) => process.stderr.write(ui.errorLine(`Could not clear the managed snapshot refusal status: ${error instanceof Error ? error.message : String(error)}`)));
@@ -557,12 +640,13 @@ export async function runBackgroundCommand(
   args: ParsedCliArgs,
   command: (typeof BACKGROUND_COMMANDS)[number],
   env: Record<string, string | undefined> = process.env,
+  dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
-  if (process.platform === "linux") {
+  if (dispatchPlatform === "linux") {
     const { runSystemdAgentCommand } = await import("../../service/systemd/systemd-command.js");
     return await runSystemdAgentCommand(args, command, env);
   }
-  const guard = requireDarwin(command);
+  const guard = requireDarwin(command, dispatchPlatform);
   if (guard !== undefined) {
     return guard;
   }
@@ -628,20 +712,41 @@ export async function runBackgroundCommand(
   }
   const deps = defaultBackgroundDeps();
 
-  switch (command) {
-    case "start":
-      return await startBackground(target, deps);
-    case "restart":
-      return args.clearSessions === true
-        ? await runForceRestart(target, deps, controllerEnvironment)
-        : await restartBackground(target, deps);
-    case "stop":
-      return await stopBackground(target, deps);
-    case "status":
-      return await statusBackground(target, deps, { json: args.json === true });
-    case "logs":
-      return await tailLogs(target, deps, { follow: args.follow, lines: args.lines ?? DEFAULT_LOG_LINES });
-  }
+  if (command === "status") return await statusBackground(target, deps, { json: args.json === true });
+  if (command === "logs") return await tailLogs(target, deps, { follow: args.follow, lines: args.lines ?? DEFAULT_LOG_LINES });
+  // The explicit owner may supersede a retained hold, but only after its
+  // lifecycle command succeeds under the very same per-label ownership.
+  const result = await withManagedSettingsLifecycle(target, async (held) => {
+    let record;
+    try { record = await readManagedSettingsOperation(target); }
+    catch {
+      process.stderr.write(ui.errorLine("Retained settings recovery state could not be verified. No LaunchAgent changes were made."));
+      return 1;
+    }
+    const owned: BackgroundDeps = { ...deps, acquireLifecycleLock: async (candidate, options) => {
+      if (candidate.label !== target.label || options?.purpose === "shared-launchd-logs") return await deps.acquireLifecycleLock(candidate, options);
+      assertManagedSettingsLifecycle(held, candidate);
+      return async () => undefined; // The outer lifecycle owner releases after the hold checkpoint.
+    } };
+    const code = command === "start" ? await startBackground(target, owned) : command === "stop" ? await stopBackground(target, owned)
+      : args.clearSessions === true ? await runForceRestart(target, owned, controllerEnvironment) : await restartBackground(target, owned);
+    if (code === 0 && record !== undefined) {
+      if (command !== "stop" && target.expectedSnapshot !== undefined) {
+        // The ready worker cannot take this lock while the explicit lifecycle
+        // command waits for it. Attest before superseding the maintenance hold.
+        await attestManagedSettingsReady({ held, runner: makeLaunchctlRunner(1_200), uid: deps.getuid(), ownerApprovedSnapshot: target.expectedSnapshot,
+          loadSources: async () => (await deps.listTraceSources({ registryDir: target.registryDir })).sources,
+        }).catch(() => undefined);
+      }
+      await managedSettingsOperationWriter.supersede(held, record.operationId).catch(() => {
+        process.stderr.write(ui.hint("The retained settings recovery hold could not be updated."));
+      });
+    }
+    return code;
+  });
+  if (result !== undefined) return result;
+  process.stderr.write(ui.errorLine("Another lifecycle command is already active. No LaunchAgent changes were made."));
+  return 1;
 }
 
 /** Private launchd-only entry point; `runCli` recognizes its launchd-only env marker. */
@@ -854,8 +959,8 @@ export function formatConversationStatePurgeResult(result: PurgeConversationStat
  * Background service mode is launchd-specific. On other platforms point the
  * user at the still-supported blocking foreground path.
  */
-function requireDarwin(command: string): number | undefined {
-  if (process.platform === "darwin") {
+function requireDarwin(command: string, dispatchPlatform = process.platform): number | undefined {
+  if (dispatchPlatform === "darwin") {
     return undefined;
   }
   process.stderr.write(ui.errorLine(`Background service mode (mono-agent ${command}) requires macOS (launchd).`));

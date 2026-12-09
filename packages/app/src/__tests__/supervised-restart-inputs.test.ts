@@ -1,21 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { startTuiAdapter } from "@mono-agent/channel-operator";
 
 import { ensureStartable } from "../service/start-preflight.js";
-import { prepareSupervisedRestartInputs, verifySupervisedRestartInputs } from "../cli/commands/cli-background-command.js";
+import { managedSettingsWorker, prepareSupervisedRestartInputs, runStart, verifySupervisedRestartInputs } from "../cli/commands/cli-background-command.js";
 import { captureBackgroundSnapshot, encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
 import { createSupervisedRestartAuthority } from "../service/restart/supervised-restart-authority.js";
 import { createSupervisedRestartLatch } from "../service/restart/supervised-restart-latch.js";
 import { systemdUnitName } from "../service/systemd/systemd.js";
 import { resolveApprovedBackgroundSnapshot } from "../service/background/approved-background-snapshot.js";
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
-import { launchdPathsFor, deriveLaunchdLabel } from "../service/launchd/launchd.js";
+import { buildLaunchdMaintenanceProgramArguments, deriveLaunchdMaintenanceLabel, launchdMaintenanceEntrypointPathForCli, launchdPathsFor, launchdMaintenanceCalendarMinute, deriveLaunchdLabel, parseLaunchdManagedWorkerDefinition } from "../service/launchd/launchd.js";
 import { workerApprovalBinding } from "../cli/commands/cli-background-command.js";
 import { materializeBackgroundRuntimeInputs } from "../service/background/background-snapshot.js";
 import type { ParsedCliArgs } from "../cli/cli-args.js";
+
+import * as launchd from "../service/launchd/launchd.js";
+import * as workerLease from "../service/background/background-worker-lease.js";
+import * as appController from "../host/app-controller.js";
+import * as appEntry from "../host/app.js";
+import * as maintenanceRuntime from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
+import { managedLaunchdLogMaintenanceEnvironment } from "../service/background/target.js";
+import { inspectManagedSettingsTarget } from "../service/launchd/managed-settings-target.js";
+import { withManagedSettingsLifecycle } from "../service/launchd/managed-settings-lifecycle.js";
+import { managedSettingsOperationWriter } from "../service/launchd/managed-settings-operation.js";
 
 const state = vi.hoisted(() => ({ home: "", root: "", packages: "none" }));
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
@@ -38,7 +48,7 @@ const config = () => JSON.stringify({
 const env = { PATH: "/usr/bin:/bin", MODEL_API_KEY: "fictional-key" };
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "restart-inputs-"));
+  dir = await realpath(await mkdtemp(join(tmpdir(), "restart-inputs-")));
   state.home = dir; state.root = join(dir, "runtime"); state.packages = "none";
   configPath = join(dir, "mono-agent.config.json");
   await writeFile(configPath, config());
@@ -228,4 +238,112 @@ it.each(["mono-agent.config.json", ".env", "IDENTITY.md", "SOUL.md", ".mcp.json"
   expect(result.body.error.message).toContain("inputs changed while preparing the restart");
   expect(result.exitCode).toBe(0); expect(result.stop).not.toHaveBeenCalled();
   expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);
+});
+
+it("refuses an unowned held handle and requires a versioned pinned helper for real held preparation", async () => {
+  const args = await approved();
+  const label = deriveLaunchdLabel(configPath);
+  const target = { label, paths: launchdPathsFor(label) };
+  const root = dirname(target.paths.logDir);
+  const helperLabel = deriveLaunchdMaintenanceLabel(label);
+  const helperArgv = buildLaunchdMaintenanceProgramArguments({
+    label: helperLabel, nodePath: "/node", cliPath: launchdMaintenanceEntrypointPathForCli("/runtime/dist/cli.js"), configPath, cwd: root,
+    controllerCliPath: "/controller/cli.js", agentCwd: dir, agentPath: env.PATH,
+    expectedManagedRuntimeLaunch: args.expectedManagedRuntimeLaunch!, environment: managedLaunchdLogMaintenanceEnvironment(env), calendarMinute: launchdMaintenanceCalendarMinute(label),
+  });
+  const helper = [`\tprogram = /usr/bin/env`, "\targuments = {", ...helperArgv.map((part) => `\t\t${part}`), "\t}",
+    `\tpath = ${resolve(target.paths.launchAgentsDir, `${helperLabel}.plist`)}`, `\tworking directory = ${root}`].join("\n");
+  const worker = launchctlPrint(4321, configPath, args).replace("/cli.js", "/runtime/dist/cli.js");
+  const runner = async (argv: readonly string[]) => ({ code: 0, stderr: "", stdout: argv[1]?.endsWith(`/${helperLabel}`) ? helper : worker });
+  const signal = new AbortController().signal;
+  const capabilities = vi.spyOn(maintenanceRuntime, "readManagedRuntimeUpdateCapabilities").mockResolvedValue(["source-guard-1"]);
+  let release: (() => Promise<void>) | undefined;
+  const input = { args, cwd: dir, configPath, env, signal, runner, pid: 4321, uid: 501,
+    runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules },
+    retainLifecycle: (unlock: () => Promise<void>) => { release = unlock; },
+  };
+  try {
+    expect((await prepareSupervisedRestartInputs({ ...input, heldLifecycle: {} })).supported).toBe(false);
+    expect(capabilities).not.toHaveBeenCalled();
+    const definition = parseLaunchdManagedWorkerDefinition(worker)!;
+    await expect(inspectManagedSettingsTarget({ target, definition, runner, uid: 501, signal })).rejects.toThrow("target could not be verified");
+    capabilities.mockResolvedValue(["source-guard-1", "managed-settings-operation-1"]);
+    const identity = await inspectManagedSettingsTarget({ target, definition, runner, uid: 501, signal });
+    const loaded = await captureBackgroundSnapshot({ cwd: dir, configPath, env });
+    const gate = managedSettingsWorker(input, { verify: async () => ({ supported: true }),
+      accept: () => ({ kind: "refused", reason: "fixture" }), beginStop: () => undefined,
+      processIdentity: () => ({ pid: 4321, startedAt: new Date().toISOString() }),
+    }, loaded);
+    const binding = { ...identity, sourceId: "fixture-source", configPath, cwd: dir,
+      workerVersion: 1 as const, helperVersion: 1 as const, process: { pid: 4321, startedAt: new Date().toISOString() },
+      holdUntil: new Date(Date.now() + 86_400_000).toISOString(), loadedSnapshot: args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
+    };
+    await expect(gate.verifyBinding({ ...binding, definitionDigest: "5".repeat(64) }, signal)).rejects.toThrow();
+    const assertBeforeWrite = await gate.verifyBinding(binding, signal);
+    expect(assertBeforeWrite).not.toThrow();
+    const assertion = await withManagedSettingsLifecycle(target, async (heldLifecycle) => {
+      const operationId = "fixture-op";
+      await managedSettingsOperationWriter.prepare(heldLifecycle, { operationId, binding: { ...identity, sourceId: "fixture-source", configPath, cwd: dir,
+        workerVersion: 1, helperVersion: 1, process: { pid: 4321, startedAt: new Date().toISOString() },
+        holdUntil: new Date(Date.now() + 86_400_000).toISOString(), loadedSnapshot: args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
+      } });
+      await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saving" });
+      await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "save_intent", intent: {
+        configDigest: "3".repeat(64), backupDigest: "4".repeat(64), changeCount: 1,
+      } });
+      await writeFile(configPath, `${config()}\n`);
+      expect(assertBeforeWrite).toThrow();
+      const snapshot = await captureBackgroundSnapshot({ cwd: dir, configPath, env });
+      await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saved", save: {
+        configDigest: "3".repeat(64), backupDigest: "4".repeat(64), savedAt: new Date().toISOString(), changeCount: 1,
+        expectedConfigFingerprint: snapshot.configFingerprint,
+      } });
+      const prepared = await prepareSupervisedRestartInputs({ ...input, heldLifecycle });
+      try {
+        expect(prepared).toMatchObject({ supported: true, configFingerprint: snapshot.configFingerprint });
+        expect(await acquireFilesystemLifecycleLock(target)).toBeUndefined();
+        expect(encodeBackgroundSnapshot(resolveApprovedBackgroundSnapshot(workerApprovalBinding({ args, configPath })))).toBe(args.expectedBackgroundSnapshot);
+        const latch = createSupervisedRestartLatch();
+        expect(latch.accept(prepared, prepared.publish).kind).toBe("accepted");
+        expect(resolveApprovedBackgroundSnapshot(workerApprovalBinding({ args, configPath })).configFingerprint).toBe(snapshot.configFingerprint);
+        return true;
+      } finally { await prepared.dispose(); }
+    });
+    expect(assertion).toBe(true);
+    expect(await acquireFilesystemLifecycleLock(target)).toBeUndefined();
+  } finally { capabilities.mockRestore(); await release?.(); }
+});
+
+
+it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped worker startup protocol only for managed macOS (%s)", async (mode) => {
+  const args = { ...await approved(), foreground: true, configPath };
+  const guard = new Error("fixture stopped at app startup");
+  await mkdir(join(dir, ".mono-agent", "locks"), { mode: 0o700 });
+  const hostPlatform = process.platform;
+  const stopAtStartup = async (): Promise<never> => {
+    expect(process.platform).toBe(hostPlatform);
+    throw guard;
+  };
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
+  const launcher = vi.spyOn(launchd, "makeLaunchctlRunner").mockReturnValue(async () => ({ code: 113, stdout: "", stderr: "" }));
+  const lease = vi.spyOn(workerLease, "acquireBackgroundWorkerLease").mockResolvedValue({ path: "fixture", configPath, ownerPid: process.pid, release: async () => undefined });
+  const verified = vi.spyOn(appController, "startVerifiedManagedMonoAgentApp").mockImplementation(stopAtStartup);
+  const foreground = vi.spyOn(appEntry, "startMonoAgentApp").mockImplementation(stopAtStartup);
+  try {
+    const systemd = mode === "systemd-linux";
+    await expect(runStart(args, { ...env }, mode === "managed-mac", systemd, systemd ? "linux" : "darwin")).rejects.toBe(guard);
+    if (mode === "managed-mac") {
+      expect(foreground).not.toHaveBeenCalled();
+      expect(verified).toHaveBeenCalledOnce();
+      const [options, , managed] = verified.mock.calls[0]!;
+      expect(managed?.authority).toBe(options.restartAuthority);
+      expect(managed?.authority.prepareHeld).toBeTypeOf("function");
+    } else {
+      expect(verified).not.toHaveBeenCalled();
+      expect(foreground).toHaveBeenCalledOnce();
+      expect(foreground.mock.calls[0]?.[0]?.restartAuthority?.prepareHeld).toBeUndefined();
+    }
+  } finally {
+    cwd.mockRestore(); launcher.mockRestore(); lease.mockRestore(); verified.mockRestore(); foreground.mockRestore();
+  }
 });

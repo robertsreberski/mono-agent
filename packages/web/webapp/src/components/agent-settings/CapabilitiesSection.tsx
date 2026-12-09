@@ -1,3 +1,4 @@
+import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { AgentSettingsField, type SettingsCatalog } from "./AgentSettingsField";
 import { AgentSettingsBar, AgentSettingsNotices, AgentSettingsRecovery, AgentSettingsReview } from "./AgentSettingsReview";
 import { editorGroups } from "./agent-settings-presentation";
@@ -69,6 +70,9 @@ interface CapabilityContentProps {
   readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined;
   readonly editor?: AgentSettingsEditor | undefined; readonly restartLink?: (() => void) | undefined;
   readonly catalog?: SettingsCatalog | undefined;
+  readonly compound?: ReturnType<typeof useManagedSettingsOwner>["save"] | undefined;
+  readonly compoundWaiting?: boolean | undefined;
+  readonly runningCount?: number | undefined;
 }
 export function CapabilitiesSection({ session, ...props }: CapabilityContentProps & { readonly session?: ReturnType<typeof useCapabilitySession> }) {
   const ownSession = useCapabilitySession();
@@ -77,7 +81,7 @@ export function CapabilitiesSection({ session, ...props }: CapabilityContentProp
 }
 
 const noCatalog: SettingsCatalog = { options: [], providers: [], status: "loading", labels: new Map(), providerLabels: new Map() };
-function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink, catalog = noCatalog }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
+function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink, catalog = noCatalog, compound, compoundWaiting, runningCount }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
   const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
@@ -163,15 +167,15 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   if (!active) return null;
   const showEditor = editor.snapshot !== undefined && (agent.agentSettingsVersion === 1 || editor.count > 0 || editor.flight !== undefined);
   const showB1aRecovery = agent.agentSettingsVersion === 1 || editor.flight !== undefined || editor.saving;
-  const b1aRecovery = showB1aRecovery ? <AgentSettingsRecovery editor={editor} /> : null;
+  const b1aRecovery = showB1aRecovery && (agent.status !== "offline" || !compoundWaiting) ? <AgentSettingsRecovery editor={editor} /> : null;
   const display = agent.status === "online" ? snapshot : null;
-  const notice = agent.status === "offline" ? "This agent is offline. Capability status is unavailable; no readiness is assumed."
+  const notice = agent.status === "offline" ? (compoundWaiting ? null : "This agent is offline. Capability status is unavailable; no readiness is assumed.")
     : agent.status === "degraded" ? "This agent’s connection is degraded. Capability status cannot be confirmed; check the connection and try again. No readiness is assumed."
     : agent.supportsCapabilitySetup !== true ? "This agent version doesn't report capabilities. Update the agent to view readiness and manual setup steps." : null;
   const actionSnapshot = agent.supportsCapabilityActions === true && actions?.identity === identity ? actions.snapshot : null;
   if (notice && !showEditor) return <>{credentialWarning}<div className="settings-notice">{notice}</div><AgentSettingsNotices editor={editor} catalog={catalog} />{b1aRecovery}</>;
   const errorNotice = <div className="settings-notice">Capability validation is unavailable. {snapshot !== null && "Showing the last report below, not a fresh check. "}Run <code>mono-agent validate</code> in the agent folder. <button className="settings-button" type="button" onClick={() => setRevision((value) => value + 1)}>Retry capability status</button></div>;
-  if (display === null && !showEditor) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}<AgentSettingsNotices editor={editor} catalog={catalog} />{b1aRecovery}</>;
+  if (display === null && !showEditor) return <>{credentialWarning}{error ? errorNotice : compoundWaiting ? null : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}<AgentSettingsNotices editor={editor} catalog={catalog} />{b1aRecovery}</>;
   const refresh = () => { setRevision(value => value + 1); editor.refresh(); };
   const renderAction = (action: CapabilityAction) => actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={refresh}
     saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity}
@@ -228,7 +232,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       <p className="settings-row-note"><strong>Checked <time dateTime={display.observedAt}>{new Date(display.observedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></strong> {display.observation === "loaded-snapshot" ? "against the startup snapshot, not later edits." : "against the saved config."} Passing checks do not prove that a provider or server responds.</p>
       <button type="button" className="settings-button" aria-label="Refresh capability status" onClick={refresh}><Icon name="refresh" size={12} />Refresh</button>
     </div>}
-    {display === null && !error && !notice && <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}
+    {display === null && !error && !notice && !compoundWaiting && <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}
     {agent.status === "online" && agent.agentSettingsVersion !== 1 && <p className="settings-row-note">This agent version can’t edit these settings here. Update the agent to use the editor.</p>}
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
@@ -255,7 +259,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     </article>}
     <p className="settings-row-note"><Terminal /> means these settings are changed in the agent folder, not in the console.</p>
     {showEditor && <><AgentSettingsBar editor={editor} agent={agent} restartLink={restartLink} onDiscard={() => requestAnimationFrame(() => document.querySelector<HTMLElement>("#capability-identity > summary")?.focus())} />
-      <AgentSettingsReview editor={editor} label={agent.label} catalog={catalog} onIssue={focusIssue} /></>}
+      <AgentSettingsReview editor={editor} label={agent.label} catalog={catalog} onIssue={focusIssue} compound={compound} runningCount={runningCount} /></>}
   </>;
   return showEditor ? <div className="cap-editor">{content}</div> : content;
 }

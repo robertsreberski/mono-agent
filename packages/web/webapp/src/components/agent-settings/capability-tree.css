@@ -252,3 +252,31 @@
   .settings-page .cap-savebar.is-saved { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
   .cap-savebar.is-saved .settings-savebar-text { flex-basis: 100%; }
 }
+
+.cap-restart-cost { margin: 0; padding: 10px 20px; color: var(--text-muted); font-size: 12px; }
+.cap-restart-cost.is-warning { padding-inline-start: 32px; text-indent: -12px; }
+.cap-restart-cost.is-warning strong { color: var(--text); }
+.cap-review-actions.has-restart > :first-child { margin-inline-end: auto; }
+.cap-review-actions .settings-button.is-primary:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); filter: brightness(1.06); }
+.managed-settings-status h3, .managed-settings-status dl, .managed-settings-status dd { margin: 0; }
+.managed-settings-status > .settings-row:first-child .settings-row-note:first-child { color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; margin-bottom: 4px; }
+.managed-settings-status h3 { color: var(--text); font-size: var(--settings-item-title); font-weight: 650; line-height: 1.35; }
+.managed-settings-status dl { border-top: 1px solid var(--line); }
+.managed-settings-status dl .settings-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); justify-content: normal; }
+.managed-settings-status dt { color: var(--text-soft); font-size: 11px; font-weight: 600; }
+.managed-settings-status dd { color: var(--text); font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); text-align: start; }
+.managed-settings-status dd small { color: var(--text-muted); font-size: var(--settings-detail-help, 10.5px); font-weight: 500; margin-inline-start: .4em; }
+.cap-restart-cost.is-warning::before, .managed-settings-status dd[data-state]::before { content: ""; display: inline-block; vertical-align: 2px; margin-inline-end: 6px; width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
+.managed-settings-status dd:is([data-state="not_requested"], [data-state="not_done"])::before { display: none; }
+.managed-settings-status dd:is([data-state="committed"], [data-state="accepted"], [data-state="waiting"], [data-state="verified"])::before { background: var(--accent); }
+.managed-settings-status dd[data-state="not_running"] { color: var(--danger); }
+.managed-settings-status dd[data-state="not_running"]::before { background: var(--danger); }
+.managed-settings-status dd:is([data-state="refused"], [data-state="unknown"], [data-state="not_confirmed"]) { color: var(--warning); }
+@media (max-width: 600px) {
+  .cap-review-actions.has-restart { display: grid; grid-template-columns: 1fr 1fr; }
+  .cap-review-actions.has-restart > :first-child { margin-inline-end: 0; }
+  .cap-save-restart { grid-column: 1 / -1; grid-row: 1; }
+  .managed-settings-status dl .settings-row { grid-template-columns: 1fr; gap: 2px; }
+  .settings-page .cap-savebar.cap-verified-savebar { flex-wrap: nowrap; }
+  .cap-verified-savebar.is-saved .settings-savebar-text { flex-basis: auto; }
+}

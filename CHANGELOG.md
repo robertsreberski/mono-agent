@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix `mono-agent restore-settings --config <path>` argument handling and keep
+  competing restart requests out while Undo is preparing. Keep recovery status
+  tied to the latest reviewed change.
+
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
 - A newly started console or agent no longer stops and restarts itself once,
@@ -42,6 +46,15 @@
   routes skipped before dispatch add nothing, and an earlier attempt's unknown
   cost keeps the turn's total unknown with its priced part shown. The total is
   attributed to the model that ran last.
+
+- Save and restart verified macOS LaunchAgents from Capabilities. Follow the
+  save, restart, and reconnect separately; if the console proves the agent is
+  down, review and confirm **Undo & restart**. The owner-terminal restore
+  command restores without starting the agent. Other agents keep Save only.
+
+- Close settings recovery once an explicit `mono-agent start` or `restart`
+  loads the saved settings. After `mono-agent stop`, guide the owner to the
+  restore-only terminal command if the saved file and backup still match.
 
 - Stop repeating a subagent's route inside its expanded Activity row. The
   route badge already shows it; the row now adds a route note only when the

@@ -24,7 +24,8 @@ export function createSupervisedRestartAuthority(
   const freshTokens = new WeakMap<TuiRestartSupport, { expiresAt: number; prepared?: PreparedSupervisedRestartInputs; timer: ReturnType<typeof setTimeout> }>();
   let fresh: Promise<TuiRestartSupport> | undefined;
 
-  const inspect = async (): Promise<TuiRestartSupport> => {
+  const inspect = async (quiet = false): Promise<TuiRestartSupport> => {
+    const { logger: _logger, ...privateDeps } = deps;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<TuiRestartSupport>((resolve) => {
       timer = setTimeout(() => resolve(TIMED_OUT), INSPECTION_TIMEOUT_MS);
@@ -32,7 +33,7 @@ export function createSupervisedRestartAuthority(
     });
     try {
       return await Promise.race([
-        verifySupervisedRestart(deps).catch(() => ({ supported: false, reason: "Supervisor verification failed." })),
+        verifySupervisedRestart(quiet ? privateDeps : deps).catch(() => ({ supported: false, reason: "Supervisor verification failed." })),
         timedOut,
       ]);
     } finally {
@@ -109,6 +110,28 @@ export function createSupervisedRestartAuthority(
       })().finally(() => { fresh = undefined; });
       return fresh;
     },
+    ...(deps.prepareHeldStartupInputs === undefined ? {} : {
+      async prepareHeld(ownership: object, signal: AbortSignal) {
+        if (signal.aborted || !(await inspect(true)).supported || signal.aborted) return undefined;
+        // Unlike a bare restart, the caller owns the lock already. Await cleanup
+        // and never race a mutating preparation against an abandoned timer.
+        const prepared = await deps.prepareHeldStartupInputs!(ownership, signal);
+        if (!prepared.supported || prepared.publish === undefined || prepared.configFingerprint === undefined || signal.aborted) {
+          await prepared.dispose();
+          return undefined;
+        }
+        let usable = true;
+        return {
+          configFingerprint: prepared.configFingerprint,
+          accept() {
+            if (!usable || signal.aborted) return { kind: "refused", reason: "Startup approval preparation expired." } as const;
+            usable = false;
+            return latch.accept(prepared, prepared.publish);
+          },
+          dispose() { usable = false; return prepared.dispose(); },
+        };
+      },
+    }),
     accept(verified) {
       // A committed operation always wins, even when another independent POST
       // completed a fresher inspection or the relaunch policy changed later.

@@ -98,6 +98,16 @@ and never authorize restart. Requests use bounded, uncompressed JSON (32 KiB);
 responses are no-store, bounded to 96 KiB, and exclude raw diagnostics. The
 adapter never owns a config path or the backup. Older agents omit the claim.
 
+### Separately negotiated managed settings submission
+
+An app-owned managed macOS worker exposes `GET /v1/agent-settings/save-and-restart`
+with `{ version: 1, saveAndRestart: true }`. This only indicates protocol
+support; it does not reserve an operation or prove eligibility. A POST on the
+same route adds an operation ID to the v1 Save confirmation. An ID or a ready
+receipt alone cannot authorize a restart. The result separates committed Save
+from restart disposition; it carries no private evidence or approval. Operator
+info, the Save-only routes, and bare `/v1/restart` are unchanged. Foreground, embedded and Linux workers do not expose this protocol.
+
 ### Write-only credential setup
 
 An optional app-owned `CredentialSetupService` advertises
@@ -366,6 +376,7 @@ AGENT_SETTINGS_MAX_EDITS
 AGENT_SETTINGS_MAX_FALLBACKS
 AGENT_SETTINGS_REQUEST_BYTES
 AGENT_SETTINGS_RESPONSE_BYTES
+AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM
 AgentSettingsAvailability
 AgentSettingsChange
 AgentSettingsEdit
@@ -384,6 +395,9 @@ AgentSettingsPreview
 AgentSettingsPreviewInput
 AgentSettingsProcess
 AgentSettingsRoute
+AgentSettingsSaveAndRestartContext
+AgentSettingsSaveAndRestartInput
+AgentSettingsSaveAndRestartResult
 AgentSettingsSaveInput
 AgentSettingsSaved
 AgentSettingsService
@@ -458,6 +472,7 @@ TuiAdapterLogger
 TuiAdapterOptions
 TuiAdapterStartResult
 TuiCatalogModel
+TuiHeldRestartPreparation
 TuiModelCatalogPage
 TuiModelCatalogProvider
 TuiModelCatalogRequest
@@ -471,9 +486,12 @@ TuiSkillInfo
 TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
+isAgentSettingsOperationId
 loadTuiAdapterConfig
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
+parseAgentSettingsSaveAndRestartInput
+parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
@@ -502,6 +520,7 @@ AGENT_SETTINGS_MAX_EDITS
 AGENT_SETTINGS_MAX_FALLBACKS
 AGENT_SETTINGS_REQUEST_BYTES
 AGENT_SETTINGS_RESPONSE_BYTES
+AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM
 AgentSettingsAvailability
 AgentSettingsChange
 AgentSettingsEdit
@@ -520,6 +539,9 @@ AgentSettingsPreview
 AgentSettingsPreviewInput
 AgentSettingsProcess
 AgentSettingsRoute
+AgentSettingsSaveAndRestartContext
+AgentSettingsSaveAndRestartInput
+AgentSettingsSaveAndRestartResult
 AgentSettingsSaveInput
 AgentSettingsSaved
 AgentSettingsService
@@ -560,9 +582,12 @@ OperatorStreamFrameTooLargeError
 ValueByFieldV1
 fetchLongLivedHostWake
 fetchLongLivedTurn
+isAgentSettingsOperationId
 operatorResponseFromFinishFrame
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
+parseAgentSettingsSaveAndRestartInput
+parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot

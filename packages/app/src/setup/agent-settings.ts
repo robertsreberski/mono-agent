@@ -5,14 +5,14 @@ import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
   AGENT_SETTINGS_FIELD_IDS, AGENT_SETTINGS_MAX_EDITS, AGENT_SETTINGS_MAX_FALLBACKS, AGENT_SETTINGS_RESPONSE_BYTES,
-  AgentSettingsError, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput,
+  AgentSettingsError, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, parseAgentSettingsSaveAndRestartInput,
   type AgentSettingsChange, type AgentSettingsEdit, type AgentSettingsEffect, type AgentSettingsIssue,
   type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsService, type AgentSettingsUndoReason,
   type AgentSettingsValue, type FieldIdV1,
 } from "@mono-agent/channel-operator";
 import {
   findDuplicateJsonKeyPaths, mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson,
-  SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue,
+  SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue, type GuardedSettingsJsonWrite,
 } from "@mono-agent/contracts";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { supportsPiContext1M } from "@mono-agent/turn/ai";
@@ -27,6 +27,7 @@ import {
   projectFallbacks, projectedScalar, rawFallbacks, record, reference, settingProjection, unsetValue,
   type MutableJson,
 } from "./agent-settings-registry.js";
+import { saveAndRestartManagedSettings, type ManagedSettingsRestartWorker } from "./managed-settings-restart.js";
 
 const RECEIPT_MS = 5 * 60_000;
 const MAX_RECEIPTS = 16;
@@ -52,6 +53,7 @@ interface Reviewed {
   readonly result: string;
   readonly effects: readonly AgentSettingsEffect[];
   readonly expires: number;
+  readonly changeCount: number;
   readonly backupDigest?: string;
 }
 interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" | "env"> {
@@ -62,6 +64,7 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly log?: (message: string) => void;
   readonly current?: () => boolean;
   readonly now?: () => number;
+  readonly managedRestart?: { readonly worker: ManagedSettingsRestartWorker; readonly sourceId: string };
 }
 
 function parseConfigBytes(bytes: Buffer): SettingsJson {
@@ -319,7 +322,29 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       return fail(mode === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable");
     }
   };
+  const saveBase = async (reviewed: Reviewed) => {
+    const base = await source().catch((error: unknown) => { if (error instanceof AgentSettingsError) throw error; return conflict(); });
+    if (base.digest !== reviewed.digest) return conflict();
+    return base;
+  };
+  const saveGuard = (base: Source) => ({ expectedVersion: base.digest, log: input.log ?? console.info });
+  const writeEdit = async (base: Source, reviewed: Reviewed, edits: readonly AgentSettingsEdit[], commit?: GuardedSettingsJsonWrite["commit"]) => {
+    const initial = evaluate(base, edits);
+    if (initial.issues.length || hash(serialized(initial.json)) !== reviewed.result || !equal(initial.warnings, reviewed.effects)) return conflict();
+    return await writeSettingsJson({ path, patch: initial.patch, guarded: { ...saveGuard(base),
+      ...(commit === undefined ? {} : { commit }),
+      validate: async (json, candidatePath) => {
+        const current = await source();
+        if (current.digest !== base.digest || hash(serialized(json)) !== reviewed.result) return conflict();
+        const next = evaluate(current, edits);
+        if (next.issues.length || !equal(next.warnings, reviewed.effects)) return conflict();
+        commit?.signal.throwIfAborted();
+      await checkHeld(current, candidatePath, json, reviewed);
+      },
+    } });
+  };
   let busy = false;
+  const managed = input.managedRestart;
   return {
     read: () => sanitized("read", async () => {
       const base = await source();
@@ -360,7 +385,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (Buffer.byteLength(JSON.stringify(result)) > AGENT_SETTINGS_RESPONSE_BYTES) return refusal("candidate-invalid");
         for (const [key, value] of receipts) if (value.expires <= now()) receipts.delete(key);
         if (receipts.size >= MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!);
-        receipts.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: warnings, expires,
+        receipts.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: warnings, expires, changeCount: result.changes.length,
           ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }) });
         return result;
       } finally { busy = false; }
@@ -374,30 +399,39 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
       busy = true;
       try {
-        const base = await source().catch((error: unknown) => { if (error instanceof AgentSettingsError) throw error; return conflict(); });
-        if (base.digest !== reviewed.digest) return conflict();
-        const guard = { expectedVersion: base.digest, log: input.log ?? console.info };
+        const base = await saveBase(reviewed);
         if (reviewed.intent.kind === "undo") {
           const undo = await undoBase(base);
           if (undo.reason !== "eligible" || undo.backupDigest !== reviewed.backupDigest || hash(undo.bytes) !== reviewed.result) return conflict();
-          const restored = await restoreGuardedSettingsJson(path, undo.bytes, { ...guard, expectedBackupDigest: undo.backupDigest,
+          const restored = await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest,
             validate: async (json, candidatePath) => checkHeld(base, candidatePath, json, reviewed) });
           return { ...envelope, kind: "undone", revision: revision(restored.version), apply: "next-start" };
         }
-        const edits = reviewed.intent.edits;
-        const initial = evaluate(base, edits);
-        if (initial.issues.length || hash(serialized(initial.json)) !== reviewed.result || !equal(initial.warnings, reviewed.effects)) return conflict();
-        const saved = await writeSettingsJson({ path, patch: initial.patch, guarded: { ...guard,
-          validate: async (json, candidatePath) => {
-            const current = await source();
-            if (current.digest !== base.digest || hash(serialized(json)) !== reviewed.result) return conflict();
-            const next = evaluate(current, edits);
-            if (next.issues.length || !equal(next.warnings, reviewed.effects)) return conflict();
-            await checkHeld(current, candidatePath, json, reviewed);
-          },
-        } });
+        const saved = await writeEdit(base, reviewed, reviewed.intent.edits);
         return { ...envelope, kind: "saved", revision: revision(saved.version), apply: "next-start" };
       } finally { busy = false; }
+    }),
+    ...(managed?.worker.authority.prepareHeld === undefined ? {} : {
+      saveAndRestart: (raw, context) => sanitized("save", async () => {
+        const request = parseAgentSettingsSaveAndRestartInput(raw);
+        identity(request);
+        if (busy) return conflict();
+        const reviewed = receipts.get(request.receipt);
+        if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
+        if (reviewed.intent.kind !== "edit" || reviewed.changeCount === 0) return conflict();
+        const edits = reviewed.intent.edits;
+        busy = true;
+        try {
+          return await saveAndRestartManagedSettings({ ...managed, configPath: path, request, context,
+            reviewedRevision: revision(reviewed.digest), reviewExpires: reviewed.expires, changeCount: reviewed.changeCount,
+            current: () => input.current?.() !== false,
+            save: async (commit) => {
+              receipts.delete(request.receipt);
+              await writeEdit(await saveBase(reviewed), reviewed, edits, commit);
+            },
+          });
+        } finally { busy = false; }
+      }),
     }),
   };
 }

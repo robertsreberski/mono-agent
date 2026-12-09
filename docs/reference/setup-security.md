@@ -13,6 +13,20 @@ The always-on web console deliberately remains a single-owner surface without ap
 
 Webhook and OpenAI-compatible API listeners stay loopback-only unless explicit non-loopback opt-in is paired with a bearer key. A2A also defaults to loopback; public A2A deployments should require a bearer and terminate TLS at a reverse proxy. The repository-level [security policy](https://github.com/robertsreberski/mono-agent/blob/main/SECURITY.md) records vulnerability reporting and the manual local-secret cleanup checklist.
 
+The managed macOS Console can also recover an eligible agent's last **Save &
+restart** if it can prove that exact target is down. This authority applies to
+loopback, widened, and shared managed Consoles: anyone who can reach the Console
+has the same operator authority. Exact-origin checks protect browser request
+integrity; they do not authenticate an owner. Recovery requires a fresh
+confirmation, matching config and backup, and supervisor evidence that the
+worker is down. Console recovery verifies the loaded runtime; terminal restore
+after an unload checks the retained startup inputs instead. Recovery never
+retries or rolls back automatically. The terminal fallback is
+`mono-agent restore-settings --config <path>`; it requires TTY confirmation and
+can restore a verified backup after `mono-agent stop` without starting the
+agent. After restoring, the owner can explicitly run `mono-agent start --config
+<path>`.
+
 ## Readiness is stronger than credential detection
 
 The wizard keeps model discovery, credential detection, and verified readiness separate. After the explicit creation review, it makes one disposable no-tool call for every selected runtime route, in order, with a 90-second cloud or 240-second local deadline per route. A detected Codex or Claude login, or a credential in the Pi auth store, can skip a redundant login prompt but does not make a route ready. Provider failure, timeout, empty output, or any tool action fails that route.

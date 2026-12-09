@@ -1,3 +1,4 @@
+import { withRequestTimeout } from "./request-timeout";
 import { useSyncExternalStore } from "react";
 
 import { api } from "./api";
@@ -91,14 +92,7 @@ const isStarting = (error: unknown): boolean => statusOf(error) === 503;
 const READ_TIMEOUT_MS = 15_000;
 
 async function readHostUpdate(): Promise<unknown> {
-  if (typeof AbortSignal.timeout === "function") return await api.hostUpdate(AbortSignal.timeout(READ_TIMEOUT_MS));
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), READ_TIMEOUT_MS);
-  try {
-    return await api.hostUpdate(abort.signal);
-  } finally {
-    clearTimeout(timer);
-  }
+  return await withRequestTimeout(READ_TIMEOUT_MS, (signal) => api.hostUpdate(signal));
 }
 
 const STARTING_RETRY_MS = 5_000;

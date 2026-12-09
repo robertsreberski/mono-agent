@@ -39,6 +39,7 @@
         "../src/push-preview.ts",
         "../src/project-context.ts",
         "../src/contracts.ts",
+        "../src/managed-settings.ts",
         "../src/appearance-contract.ts",
 
         "../../channel-operator/src/agent-settings.ts",

@@ -384,6 +384,10 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
   { version: 44, name: "usage-analytics-range-index", up: ({ database }) => {
     database.exec("CREATE INDEX IF NOT EXISTS messages_usage_range ON messages(thread_id, created_at, id)");
   } },
+  { version: 45, name: "managed-settings-restart-reservation", up: ({ database }) => {
+    addColumn(database, "restart_operations", "kind", "TEXT NOT NULL DEFAULT 'restart' CHECK (kind IN ('restart', 'settings-save-restart', 'settings-undo-restart'))");
+    addColumn(database, "restart_operations", "parent_operation_id", "TEXT REFERENCES restart_operations(id)");
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -446,7 +450,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       monitor_wake_deliveries: ["projection_json", "thread_id", "payload_sha256"],
       notification_deliveries: ["message_id", "job_id", "run_id"],
       agent_run_overrides: ["source_id", "model", "effort", "context_1m", "updated_at"],
-      restart_operations: ["id", "source_id", "generation", "operation_id", "requested_at", "deadline", "stage", "outcome", "reason", "uncertain", "approximate_running_turns"],
+      restart_operations: ["id", "source_id", "generation", "operation_id", "requested_at", "deadline", "stage", "outcome", "reason", "uncertain", "approximate_running_turns", "kind", "parent_operation_id"],
       restart_proposal_bindings: ["message_id", "part_id", "thread_id", "source_id", "generation", "operation_id"],
       messages: ["seq", "cron_suppressed"],
       message_search_writes: ["message_id"],

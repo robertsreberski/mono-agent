@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// mono-agent-runtime-update-capabilities: source-guard-1
+// mono-agent-runtime-update-capabilities: source-guard-1 managed-settings-operation-1
 // This declaration must stay in the emitted entrypoint: its exact bytes are
 // authenticated by the loaded helper's managed runtime launch proof.
 
@@ -168,13 +168,12 @@ export async function runLaunchdMaintenanceEntry(
     // authority or stale-owner state.
     await deps.sleep(launchdMaintenanceDispersionSeconds(label) * 1_000);
     return await withLaunchdMaintenanceControllerLock(target, deps.gate, async (ownership) => {
-      await deps.verifyEntrypoint({
-        currentEntrypointPath: deps.currentEntrypointPath,
-        launchProof: args.expectedManagedRuntimeLaunch,
-      });
       const heavy = await deps.loadHeavy();
       return await heavy.runLaunchdLogMaintenanceCommandWithLifecycleLease(args, ownership);
-    });
+    }, () => deps.verifyEntrypoint({
+      currentEntrypointPath: deps.currentEntrypointPath,
+      launchProof: args.expectedManagedRuntimeLaunch,
+    }));
   } catch (error) {
     safeStderr(deps, `Scheduled recovery could not establish its dispersed attested ownership boundary: ${safeError(error)}`);
     return 1;

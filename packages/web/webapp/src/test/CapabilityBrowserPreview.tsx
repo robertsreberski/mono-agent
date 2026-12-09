@@ -8,9 +8,9 @@ import { fixtureCatalog, fixtureProviders } from "./agent-settings-fixture";
 import { capabilityConsoleStore as storyStore } from "./capability-console-store";
 import { agent } from "./fixtures";
 
-export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog }) {
+export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog, initialLeaf = "capabilities" }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog; readonly initialLeaf?: SettingsLeaf }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
-  const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
+  const [leaf, setLeaf] = useState<SettingsLeaf | null>(initialLeaf);
   const [sourceId, setSourceId] = useState("atlas");
   const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: offline ? "offline" : degraded ? "degraded" : "online", ...(editable ? { agentSettingsVersion: 1, providers: fixtureProviders } : {}), restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
   const grove = agent("grove", { label: "Grove" });

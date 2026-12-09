@@ -87,13 +87,28 @@ async function holder(lock: string): Promise<{ name: string; owner: Owner } | "e
 }
 
 /** Queue locally; across processes try atomically, recover dead owners, then wait at most 1.5s. */
-export async function withSettingsJsonLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+export async function withSettingsJsonLock<T>(path: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   path = resolve(path);
   const previous = writers.get(path) ?? Promise.resolve();
   let release!: () => void;
   const tail = new Promise<void>((resolve) => { release = resolve; });
   writers.set(path, tail);
-  await previous;
+  const advance = () => { release(); if (writers.get(path) === tail) writers.delete(path); };
+  if (signal === undefined) await previous;
+  else {
+    let abort!: () => void;
+    try {
+      await Promise.race([previous, new Promise<never>((_resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+      })]);
+    } catch (error) {
+      // Keep later writers behind the actual predecessor, not the cancelled waiter.
+      void previous.then(advance);
+      throw error;
+    } finally { signal.removeEventListener("abort", abort); }
+  }
   const token = randomUUID();
   const lock = `${path}.write-lock`;
   const prepared = `${path}.mono-agent-${token}.tmp`;
@@ -101,6 +116,7 @@ export async function withSettingsJsonLock<T>(path: string, work: () => Promise<
   let acquired = false;
   let preparedCreated = false;
   try {
+    signal?.throwIfAborted();
     await protectSettingsJsonArtifacts(path);
     const identity = await (ownStartId ??= processStartId(process.pid));
     const owner: Owner = { version: 1, token, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString(), createdAt: new Date().toISOString(), ...(identity === undefined ? {} : { processStartId: identity }) };
@@ -112,6 +128,7 @@ export async function withSettingsJsonLock<T>(path: string, work: () => Promise<
     const deadline = performance.now() + 1500;
     const checkedLive = new Set<string>();
     while (!acquired) {
+      signal?.throwIfAborted();
       try { await rename(prepared, lock); acquired = true; }
       catch (error) {
         if (!["EEXIST", "ENOTEMPTY"].includes(code(error) ?? "")) throw error;
@@ -126,11 +143,12 @@ export async function withSettingsJsonLock<T>(path: string, work: () => Promise<
         await wait(30);
       }
     }
+    signal?.throwIfAborted();
     return await work();
   } finally {
     try {
       if (acquired) await removeOwner(lock, name);
       else if (preparedCreated) await removeOwner(prepared, name);
-    } finally { release(); if (writers.get(path) === tail) writers.delete(path); }
+    } finally { advance(); }
   }
 }

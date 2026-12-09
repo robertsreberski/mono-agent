@@ -13,6 +13,9 @@ import type {
   BackgroundLifecycleTarget,
   BackgroundLockAcquireOptions,
 } from "./launchd-lifecycle-lock.js";
+import { hasManagedSettingsOperation } from "./managed-settings-operation-paths.js";
+import { withManagedSettingsLifecycle } from "./managed-settings-lifecycle.js";
+import type { TraceSourceListItem } from "@mono-agent/observability";
 import { maintenanceErrorMessage } from "../background/background-lifecycle-utils.js";
 import * as ui from "../../cli/ui.js";
 
@@ -34,11 +37,12 @@ export interface LaunchdMaintenanceGateDependencies {
     options?: BackgroundLockAcquireOptions,
   ) => Promise<(() => Promise<void>) | undefined>;
   readonly stderr: (text: string) => void | Promise<void>;
+  readonly loadReadySources?: () => Promise<readonly TraceSourceListItem[]>;
 }
 
 export function defaultLaunchdMaintenanceGateDependencies(): LaunchdMaintenanceGateDependencies {
   return {
-    runner: makeLaunchctlRunner(),
+    runner: makeLaunchctlRunner(1_200),
     getuid: () => process.getuid?.() ?? 0,
     currentPid: () => process.pid,
     isAlive: processIsAlive,
@@ -57,6 +61,7 @@ export async function withLaunchdMaintenanceControllerLock(
   target: BackgroundLifecycleTarget,
   deps: LaunchdMaintenanceGateDependencies,
   operation: (ownership: LaunchdMaintenanceLifecycleLease) => Promise<number>,
+  verifyEntrypoint?: () => Promise<void>,
 ): Promise<number> {
   const helperLabel = deriveLaunchdMaintenanceLabel(target.label);
   const helperPid = deps.currentPid();
@@ -71,24 +76,38 @@ export async function withLaunchdMaintenanceControllerLock(
     return 1;
   }
 
-  const releasePerAgent = await deps.acquireLifecycleLock(target, {
-    purpose: "lifecycle",
-    waitTimeoutMs: 0,
-  });
-  if (releasePerAgent === undefined) return 0;
-  try {
-    return await operation({
-      label: target.label,
-      pid: helperPid,
-      [OWNED_MAINTENANCE_LIFECYCLE]: true,
-    });
-  } finally {
-    await releasePerAgent().catch((error: unknown) => {
-      safeStderr(deps, ui.errorLine(
-        `Could not release lifecycle lock for ${target.label}: ${maintenanceErrorMessage(error)}`,
-      ));
-    });
-  }
+  const outcome = await withManagedSettingsLifecycle(target, async (held) => {
+    // Losing helpers never pay for attestation, but a winner must verify its
+    // own running entrypoint before writing a reconnect or importing recovery.
+    await verifyEntrypoint?.();
+    // Inspect only after authenticating the helper and crossing the real
+    // per-agent gate. A matching ready worker clears the hold even if no
+    // browser ever opened Settings. Failure to attest never clears it.
+    try {
+      if (await hasManagedSettingsOperation(target)) {
+        const { managedSettingsMaintenanceHeld, readManagedSettingsOperation } = await import("./managed-settings-operation.js");
+        if (managedSettingsMaintenanceHeld(await readManagedSettingsOperation(target))) {
+          if (verifyEntrypoint === undefined) return 0;
+          const { attestManagedSettingsReady } = await import("./managed-settings-reconnect.js");
+          if (!await attestManagedSettingsReady({ held, runner: deps.runner, uid: deps.getuid(),
+            ...(deps.loadReadySources === undefined ? {} : { loadSources: deps.loadReadySources }),
+          }).catch(() => false)) return 0;
+        }
+      }
+    } catch {
+      safeStderr(deps, ui.errorLine("Scheduled maintenance deferred: managed settings state is unavailable."));
+      return 1;
+    }
+    return await operation({ label: target.label, pid: helperPid, [OWNED_MAINTENANCE_LIFECYCLE]: true });
+  }, { acquire: async (target, options) => {
+    const release = await deps.acquireLifecycleLock(target, options);
+    return release === undefined ? undefined : async () => {
+      await release().catch((error: unknown) => {
+        safeStderr(deps, ui.errorLine(`Could not release lifecycle lock for ${target.label}: ${maintenanceErrorMessage(error)}`));
+      });
+    };
+  } });
+  return outcome ?? 0;
 }
 
 /** Reject heavy reconciliation calls that did not cross this authenticated gate. */

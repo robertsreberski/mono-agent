@@ -1,3 +1,4 @@
+import type { ManagedSettingsRestartWorker } from "../setup/managed-settings-restart.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
 import { processBuildIdentity } from "../provenance/build-identity.js";
 import { WorkerActivityTracker } from "../durable-state/worker-activity.js";
@@ -161,13 +162,15 @@ export async function startMonoAgentApp(options: MonoAgentAppOptions = {}): Prom
 export async function startVerifiedManagedMonoAgentApp(
   options: MonoAgentAppOptions,
   verification: ManagedRuntimeLaunchVerification,
+  managedSettingsRestart?: ManagedSettingsRestartWorker,
 ): Promise<MonoAgentApp> {
-  return await startMonoAgentAppInternal(options, verification);
+  return await startMonoAgentAppInternal(options, verification, managedSettingsRestart);
 }
 
 async function startMonoAgentAppInternal(
   options: MonoAgentAppOptions,
   verification?: ManagedRuntimeLaunchVerification,
+  managedSettingsRestart?: ManagedSettingsRestartWorker,
 ): Promise<MonoAgentApp> {
   const startupStartedAt = performance.now();
   const startupPhases: Record<string, number> = {};
@@ -214,6 +217,7 @@ async function startMonoAgentAppInternal(
       ...(options.memoryHealthWorkerTimeoutMs === undefined ? {} : { memoryHealthWorkerTimeoutMs: options.memoryHealthWorkerTimeoutMs }),
       ...(options.activityTracker === undefined ? {} : { activityTracker: options.activityTracker }),
       ...(options.restartAuthority === undefined ? {} : { restartAuthority: options.restartAuthority }),
+      ...(managedSettingsRestart === undefined ? {} : { managedSettingsRestart }),
       trustedRuntimeReadRoots: verification === undefined ? [] : [verification.installRoot],
       ...(verification === undefined ? {} : { verifiedRuntimeProvenanceDetail: verification.provenanceDetail }),
     });
@@ -289,6 +293,7 @@ interface MonoAgentAppControllerInput {
   readonly memoryHealthWorkerTimeoutMs?: number;
   readonly activityTracker?: WorkerActivityTracker;
   readonly restartAuthority?: TuiRestartAuthority;
+  readonly managedSettingsRestart?: ManagedSettingsRestartWorker;
   readonly trustedRuntimeReadRoots: readonly string[];
   /** Launch-verified runtime provenance of a managed worker; console validations reuse it. */
   readonly verifiedRuntimeProvenanceDetail?: string;
@@ -324,6 +329,7 @@ export class MonoAgentAppController implements MonoAgentApp {
   readonly backgroundSnapshot: BackgroundSnapshot | undefined;
   readonly activityTracker: WorkerActivityTracker;
   readonly restartAuthority: TuiRestartAuthority | undefined;
+  readonly managedSettingsRestart: ManagedSettingsRestartWorker | undefined;
   readonly trustedRuntimeReadRoots: readonly string[];
   readonly verifiedRuntimeProvenanceDetail: string | undefined;
   readonly buildIdentity: BuildIdentity | undefined;
@@ -454,6 +460,7 @@ export class MonoAgentAppController implements MonoAgentApp {
     this.traceDefaults = input.traceDefaults;
     this.backgroundSnapshot = input.backgroundSnapshot;
     this.restartAuthority = input.restartAuthority;
+    this.managedSettingsRestart = input.managedSettingsRestart;
     this.memoryHealthWorker = new MemoryHealthWorkerClient({
       ...(input.memoryHealthWorkerUrl === undefined ? {} : { workerUrl: input.memoryHealthWorkerUrl }),
       ...(input.memoryHealthWorkerTimeoutMs === undefined ? {} : { timeoutMs: input.memoryHealthWorkerTimeoutMs }),

@@ -14,8 +14,6 @@ import { checkoutBlockers, updateMaintenanceFixture } from "./fixtures/update-ma
 // The real maintenance command proves its durable snapshot with macOS-only ACL tooling.
 it.skipIf(process.platform !== "darwin")("wires the authenticated helper's real source probe, private CLI, and per-tick diagnostic into reconciliation", async () => {
   const f = await updateMaintenanceFixture();
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   const home = vi.spyOn(account, "accountHomeDirectory").mockReturnValue(f.home);
   // Observe the heavy reconciliation boundary; background.test.ts exercises
   // that implementation with the real guard and fake launchd lifecycle.
@@ -81,7 +79,6 @@ it.skipIf(process.platform !== "darwin")("wires the authenticated helper's real 
     expect(npm.options.checkoutSource).toBeUndefined();
     expect(logCheckoutSourceSkip).not.toHaveBeenCalled();
   } finally {
-    Object.defineProperty(process, "platform", platform);
     home.mockRestore();
     reconcile.mockRestore();
     await f.cleanup();

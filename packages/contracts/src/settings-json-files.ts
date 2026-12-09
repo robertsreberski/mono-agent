@@ -47,9 +47,9 @@ async function hasRepository(path: string): Promise<boolean> {
 function gitUnavailable(error: unknown): boolean {
   return ["ENOENT", "ENOTDIR", "127"].includes(String((error as { code?: unknown }).code));
 }
-async function tracked(path: string): Promise<boolean> {
-  try { await run("git", ["-C", dirname(path), "ls-files", "--error-unmatch", "--", basename(path)], { maxBuffer: 4096 }); return true; }
-  catch (error) { if (gitUnavailable(error)) return false;
+async function tracked(path: string, signal?: AbortSignal): Promise<boolean> {
+  try { await run("git", ["-C", dirname(path), "ls-files", "--error-unmatch", "--", basename(path)], { maxBuffer: 4096, signal }); return true; }
+  catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error)) return false;
     if (Number((error as { code?: unknown }).code) === 1) return false;
     if (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path)) return false;
     return refuse(); }
@@ -72,11 +72,11 @@ export async function protectSettingsJsonArtifacts(path: string): Promise<void> 
   }
 }
 
-export async function protectBackup(path: string): Promise<void> {
+export async function protectBackup(path: string, signal?: AbortSignal): Promise<void> {
   const name = basename(path);
   if (!/^[A-Za-z0-9_.-]+$/u.test(name) || name === ".gitignore") refuse();
   const backup = `${path}.bak`;
-  if (await tracked(backup)) refuse();
+  if (await tracked(backup, signal)) refuse();
   const prior = await snapshot(backup);
   if (prior !== undefined) {
     const stat = await lstat(backup);
@@ -84,8 +84,8 @@ export async function protectBackup(path: string): Promise<void> {
   }
   await protectSettingsJsonArtifacts(path);
   // Verify effective ignore rules in repositories (including ancestor negations).
-  try { await run("git", ["-C", dirname(path), "rev-parse", "--show-toplevel"], { maxBuffer: 4096 }); }
-  catch (error) { if (gitUnavailable(error) || (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path))) return; refuse(); }
-  try { await run("git", ["-C", dirname(path), "check-ignore", "--no-index", "--quiet", "--", basename(backup)]); }
-  catch (error) { if (gitUnavailable(error)) return; refuse(); }
+  try { await run("git", ["-C", dirname(path), "rev-parse", "--show-toplevel"], { maxBuffer: 4096, signal }); }
+  catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error) || (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path))) return; refuse(); }
+  try { await run("git", ["-C", dirname(path), "check-ignore", "--no-index", "--quiet", "--", basename(backup)], { signal }); }
+  catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error)) return; refuse(); }
 }
