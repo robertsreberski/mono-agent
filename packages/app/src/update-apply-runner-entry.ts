@@ -9,7 +9,7 @@ import { basename } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { UPDATE_APPLY_RUNNER_ENTRY_FILE } from "./service/update/apply-updater.js";
+import { UPDATE_APPLY_RUNNER_ENTRY_FILE } from "./service/update/apply-runner-entry-file.js";
 import { verifyRunnerLaunch } from "./service/update/apply-runner-launch.js";
 
 export interface RunnerArguments {

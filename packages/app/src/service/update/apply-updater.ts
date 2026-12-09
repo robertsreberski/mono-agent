@@ -31,7 +31,7 @@ export const UPDATER_LAUNCHD_LABEL: string = scopedFixedServiceLabel(
   activeFixtureAccountScope(),
 );
 /** Reserved runner entrypoint shipped in the app distribution (`dist/`). */
-export const UPDATE_APPLY_RUNNER_ENTRY_FILE = "update-apply-runner-entry.js";
+export { UPDATE_APPLY_RUNNER_ENTRY_FILE } from "./apply-runner-entry-file.js";
 const OPERATION_LOCK_WAIT_MS = 15_000;
 
 export interface UpdaterRunnerLaunch {

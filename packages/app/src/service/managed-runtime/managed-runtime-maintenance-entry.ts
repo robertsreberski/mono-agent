@@ -233,6 +233,11 @@ async function verifyPrivateAncestors(home: string, installRoot: string, signal?
   }
 }
 
+/** A closure file read with the entrypoint rules: no symlink, regular, bounded, unchanged while read. */
+export async function readBoundedClosureFile(path: string): Promise<Buffer> {
+  return (await readStableFile(path, MAX_ENTRY_BYTES, false)).bytes;
+}
+
 async function readStableFile(
   path: string,
   maxBytes: number,

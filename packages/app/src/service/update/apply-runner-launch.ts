@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { readVerifiedClosureEntrypoint } from "../managed-runtime/managed-runtime-maintenance-entry.js";
+import { readBoundedClosureFile, readVerifiedClosureEntrypoint } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { readBoundedOwnerOnlyFile } from "../../durable-state/private-files.js";
-import { UPDATE_APPLY_RUNNER_ENTRY_FILE } from "./apply-updater.js";
+// Side-effect free: verification runs before the authenticated closure's graph loads.
+import { UPDATE_APPLY_RUNNER_ENTRY_FILE } from "./apply-runner-entry-file.js";
 import type { UpdaterRunnerLaunch } from "./apply-updater.js";
 
 /**
@@ -122,7 +122,8 @@ export async function materializeRunnerLaunch(input: {
   );
   const marker = JSON.parse(markerText) as { installedAt?: unknown };
   if (typeof marker.installedAt !== "string") throw new Error("The managed runtime marker has no installation time.");
-  const entry = await readFile(entryPath);
+  // Bounded, no-follow, stable read (the same rule the verification below applies).
+  const entry = await readBoundedClosureFile(entryPath);
   const launchProof = encodeRunnerLaunchProof({
     schema: RUNNER_LAUNCH_SCHEMA,
     markerSha256: sha256(markerText),
