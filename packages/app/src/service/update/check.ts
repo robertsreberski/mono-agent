@@ -1,3 +1,7 @@
+import { constants as fsConstants } from "node:fs";
+import { open } from "node:fs/promises";
+import { resolve } from "node:path";
+
 import { extractChangelogSection } from "./changelog-section.js";
 import type { GitRunner, GitRunResult } from "./git.js";
 import type { DetectedInstall } from "./install.js";
@@ -29,8 +33,8 @@ import type { ApprovedEndpoint } from "./upstream.js";
  * (never the raw origin string, never the remote name, so no remote-tracking
  * ref is opportunistically updated), never follow tags and never write
  * FETCH_HEAD; HEAD, branches, tags, the index and the worktree are untouched.
- * Ancestry runs without replace refs, grafts or lazy fetches, and a shallow
- * or incomplete history is reported as unknown rather than as an answer.
+ * Ancestry runs without replace refs, grafts or lazy fetches. Incomplete
+ * history for the commits being compared is reported as unknown.
  */
 
 export const UPDATE_PRIVATE_REF_PREFIX = "refs/mono-agent-update/";
@@ -38,6 +42,9 @@ const MAIN_REF = `${UPDATE_PRIVATE_REF_PREFIX}main`;
 const STABLE_REF = `${UPDATE_PRIVATE_REF_PREFIX}stable`;
 const FETCH_TIMEOUT_MS = 120_000;
 const LOCAL_TIMEOUT_MS = 15_000;
+const MAX_SHALLOW_BOUNDARIES = 1_024;
+const MAX_SHALLOW_BYTES = MAX_SHALLOW_BOUNDARIES * (64 + 1);
+const MAX_HISTORY_ROOT_BYTES = 64 * 1024;
 const MAX_LISTED_COMMITS = 50;
 const MAX_SUBJECT_BYTES = 200;
 const MAX_COMMIT_LISTING_BYTES = 16 * 1024;
@@ -114,11 +121,11 @@ async function checkCheckout(context: UpdateCheckContext, root: string): Promise
   const endpoint = upstream.endpoint;
   await fetchPrivateRef(git, root, endpoint, "refs/heads/main", MAIN_REF, "origin/main");
   const mainCommit = await resolveCommit(git, root, MAIN_REF, "origin/main");
-  const shallow = await isShallow(git, root);
   const built = context.install.build;
 
   if (context.channel === "nightly") {
-    const comparison = shallow ? { relation: "unknown" as const, unknown: "history_incomplete" as const }
+    const comparison: Comparison = await hasIncompleteHistory(git, root, built, [mainCommit])
+      ? { relation: "unknown", unknown: "history_incomplete" }
       : await commitRelation(git, root, built, mainCommit);
     const availability = availabilityFor(comparison, "main");
     const changes = comparison.relation === "behind" && built.state === "attested"
@@ -131,7 +138,7 @@ async function checkCheckout(context: UpdateCheckContext, root: string): Promise
   const tag = `v${version}`;
   await fetchPrivateRef(git, root, endpoint, `refs/tags/${tag}`, STABLE_REF, tag);
   const tagCommit = await resolveCommit(git, root, STABLE_REF, tag);
-  if (shallow) {
+  if (await hasIncompleteHistory(git, root, built, [mainCommit, tagCommit])) {
     throw new UpdateCheckFailure("target_unresolved", `The checkout's history is shallow, so ${tag} cannot be verified on main.`);
   }
   const onMain = await isAncestor(git, root, tagCommit, mainCommit);
@@ -280,10 +287,86 @@ async function commitRelation(git: GitRunner, root: string, built: BuildAttestat
     : { relation: "unknown", unknown: "history_incomplete" };
 }
 
-async function isShallow(git: GitRunner, root: string): Promise<boolean> {
-  const answer = await git(["rev-parse", "--is-shallow-repository"], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 });
-  // Anything but a definitive "false" is treated as incomplete history.
-  return answer.code !== 0 || answer.stdout.trim() !== "false";
+async function hasIncompleteHistory(
+  git: GitRunner,
+  root: string,
+  built: BuildAttestation,
+  [mainCommit, ...otherTips]: readonly [string, ...string[]],
+): Promise<boolean> {
+  const local = { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS };
+  try {
+    // Ask Git where the shallow file lives, including in the common dir of a linked worktree.
+    const path = await git(["rev-parse", "--git-path", "shallow"], { ...local, maxOutputBytes: 8_192 });
+    if (historyReadFailed(path) || path.code !== 0 || !path.stdout.endsWith("\n") || path.stdout.length <= 1) return true;
+    const shallowPath = resolve(root, path.stdout.slice(0, -1));
+    const shallow = await readShallowFile(shallowPath);
+    if (shallow === "") return false;
+    const boundaries = parseCommitIds(shallow, mainCommit.length);
+    if (boundaries === undefined || boundaries.length > MAX_SHALLOW_BOUNDARIES) return true;
+
+    // The runner disables grafts via /dev/null, which still triggers this advice.
+    const quietGraftAdvice = ["-c", "advice.graftFileDeprecated=false"];
+    const tips = [mainCommit, ...otherTips];
+    if (built.state === "attested" && built.sourceState === "clean") {
+      const present = await git([...quietGraftAdvice, "rev-parse", "--verify", "--quiet", "--end-of-options", `${built.commit}^{commit}`], {
+        ...local, maxOutputBytes: 1_024,
+      });
+      if (historyReadFailed(present)) return true;
+      if (present.code === 0) {
+        const commits = parseCommitIds(present.stdout, mainCommit.length);
+        if (commits === undefined || commits.length !== 1) return true;
+        tips.push(commits[0]!);
+      } else if (present.code !== 1 || present.stdout !== "") return true;
+      // A missing commit isn't a tip. commitRelation still reports build_commit_unknown.
+    }
+
+    // Git makes each shallow boundary parentless. Any reachable boundary is
+    // therefore a root in Git's view of these tips; unrelated roots don't matter.
+    const walked = await git([...quietGraftAdvice, "rev-list", "--max-parents=0", ...tips, "--"], {
+      ...local, maxOutputBytes: MAX_HISTORY_ROOT_BYTES,
+    });
+    if (historyReadFailed(walked) || walked.code !== 0) return true;
+    const roots = parseCommitIds(walked.stdout, mainCommit.length);
+    if (roots === undefined) return true;
+    const boundarySet = new Set(boundaries);
+    if (roots.some((commit) => boundarySet.has(commit))) return true;
+    // Don't trust a no-match if another Git process changed the boundary list.
+    return shallow !== await readShallowFile(shallowPath);
+  } catch {
+    return true;
+  }
+}
+
+function historyReadFailed(result: GitRunResult): boolean {
+  return result.timedOut || result.truncated || result.stderr !== "";
+}
+
+function parseCommitIds(text: string, width: number): string[] | undefined {
+  const commits = text.replace(/\n$/u, "").split("\n");
+  return commits.every((id) => id.length === width && !/[^0-9a-f]/u.test(id)) ? commits : undefined;
+}
+
+async function readShallowFile(path: string): Promise<string> {
+  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (handle === undefined) return "";
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile() || stats.size > MAX_SHALLOW_BYTES) throw new Error("Invalid shallow file.");
+    const buffer = Buffer.alloc(stats.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length !== stats.size) throw new Error("Shallow file changed during the read.");
+    return buffer.subarray(0, length).toString("utf8");
+  } finally {
+    await handle.close();
+  }
 }
 
 async function isAncestor(git: GitRunner, root: string, ancestor: string, descendant: string): Promise<boolean | undefined> {
