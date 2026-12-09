@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Give pending web console questions and the conversations awaiting them an
+  even warning border on every side instead of a one-sided left stripe.
+
 - Group agent Capabilities into expandable Settings rows. Show what the agent
   reports, flag what needs attention, and tuck terminal setup behind the rows
   that need it while keeping the existing Enable, credential, and Undo controls.

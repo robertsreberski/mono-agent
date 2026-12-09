@@ -415,7 +415,8 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .thread-list { display: flex; flex-direction: column; }
 .thread-item { position: relative; display: flex; align-items: stretch; margin: 0 -8px; border-radius: 9px; transition: background 130ms ease; }
 .thread-item + .thread-item::before { content: ""; position: absolute; top: 0; left: 8px; right: 8px; height: 1px; background: var(--line); }
-.thread-item.is-active::before, .thread-item.is-active + .thread-item::before { display: none; }
+.thread-item.is-active::before, .thread-item.is-active + .thread-item::before,
+.thread-item.is-awaiting-input::before, .thread-item.is-awaiting-input + .thread-item::before { display: none; }
 .thread-item:hover { background: var(--surface-hover); }
 .thread-item.is-active { background: var(--surface-raised); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--line); }
 .thread-trigger { min-width: 0; min-height: 58px; flex: 1; display: flex; align-items: center; gap: 10px; padding: 7px 8px; text-align: left; background: transparent; cursor: pointer; }
@@ -475,8 +476,8 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .running-card.is-awaiting-input,
 .thread-item.is-awaiting-input {
   background: color-mix(in srgb, var(--warning) 9%, var(--surface-raised));
-  box-shadow: inset 3px 0 var(--warning);
 }
+.thread-item.is-awaiting-input { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 50%, var(--line)); }
 .running-card.is-awaiting-input { border-color: color-mix(in srgb, var(--warning) 50%, var(--line)); }
 .running-card.is-awaiting-input:hover { border-color: var(--warning); }
 .thread-item.is-awaiting-input .thread-preview-text,
@@ -1219,7 +1220,7 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .tool-status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
 .tool-status.is-running { animation: pulse 1.2s ease infinite; }
 .ask-user-card { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 14px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: var(--radius-md); overflow-wrap: anywhere; }
-.ask-user-card.is-pending { gap: 18px; padding: clamp(14px, 2.5vw, 22px); background: color-mix(in srgb, var(--warning) 6%, var(--surface-raised)); border-color: color-mix(in srgb, var(--warning) 45%, var(--line-strong)); border-inline-start: 4px solid var(--warning); box-shadow: var(--shadow-sm); }
+.ask-user-card.is-pending { gap: 18px; padding: clamp(14px, 2.5vw, 22px); background: color-mix(in srgb, var(--warning) 6%, var(--surface-raised)); border-color: color-mix(in srgb, var(--warning) 45%, var(--line-strong)); box-shadow: var(--shadow-sm); }
 .ask-user-status { display: grid; gap: 5px; }
 .ask-user-heading { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-soft); font-size: 13px; font-weight: 680; }
 .ask-user-heading svg { flex: none; }
