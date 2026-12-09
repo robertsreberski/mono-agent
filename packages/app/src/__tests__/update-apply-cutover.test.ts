@@ -362,6 +362,7 @@ function realLifecycleCutover(host: ReturnType<typeof fakeAgentHost>, p: ApplyPl
     // No config-selected plugins unless a test says so (the real resolver reads the config).
     resolvePackages: async () => [],
     sleep: async () => undefined,
+    verifyOwned: async () => undefined,
     ...extra,
   });
   const deps: ApplyCutoverDeps = {
@@ -476,9 +477,11 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { backgroundDeps: { ...host.deps, acquireLifecycleLock } });
     expect(await runApplyCutover(cutover.deps)).toEqual({ ok: true, restarted: 1, notRunning: 0, onTarget: 0 });
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", wasRunning: true, previousPid: 5555, newPid: 7000 });
-    // Inspection and the restart both wait for the lock (bounded) instead of misreading or refusing.
-    // (The restart's stopped-window log pass also takes the shared log lock, as before.)
+    // Inspection, the ownership re-proof with the restart's snapshot, and the restart all wait for
+    // the lock (bounded) instead of misreading or refusing. (The restart's stopped-window log pass
+    // also takes the shared log lock, as before.)
     expect(requests.filter((options) => (options as { purpose?: string } | undefined)?.purpose !== "shared-launchd-logs")).toEqual([
+      { purpose: "lifecycle", waitTimeoutMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS },
       { purpose: "lifecycle", waitTimeoutMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS },
       { purpose: "lifecycle", waitTimeoutMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS },
     ]);
@@ -532,6 +535,45 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "skipped-changed", previousPid: 4321 });
   });
 
+  it("skips an agent another install took over DURING the build: ownership re-proved under its lifecycle lock, nothing touched", async () => {
+    const host = fakeAgentHost(ALPHA);
+    // The plan (and the hold's roster check) saw it owned; during the build the owner restarted it
+    // from another install, so its recovery helper now names that install's CLI.
+    const held: string[] = [];
+    const acquireLifecycleLock: BackgroundDeps["acquireLifecycleLock"] = async (target) => {
+      held.push(target.label);
+      return async () => { held.pop(); };
+    };
+    const verifyOwned = vi.fn(async (label: string) => {
+      // Re-proved while this agent's lifecycle lock is held.
+      expect(held).toEqual([label]);
+      return "it is no longer controlled by this install (controlled by a different mono-agent install)";
+    });
+    host.setLoadedCli(`${HOME}/.mono-agent/runtimes/agent-app/other-install/dist/cli.js`);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { backgroundDeps: { ...host.deps, acquireLifecycleLock }, verifyOwned });
+    expect(await runApplyCutover(cutover.deps)).toEqual({ ok: true, restarted: 0, notRunning: 0, onTarget: 0, skipped: 1 });
+    expect(verifyOwned).toHaveBeenCalledWith(ALPHA);
+    expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
+    expect(host.staged).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({
+      state: "skipped-changed", previousPid: 4321, detail: expect.stringMatching(/left untouched: it is no longer controlled by this install/u),
+    });
+  });
+
+  it("re-checks ownership immediately before the stop: a takeover after preparation leaves the agent untouched", async () => {
+    const host = fakeAgentHost(ALPHA);
+    let owner: string | undefined;
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { verifyOwned: async () => owner });
+    const stage = cutover.deps.stageCandidate;
+    const result = await runApplyCutover({ ...cutover.deps, stageCandidate: async (agents) => {
+      owner = "it is no longer controlled by this install (controlled by a different mono-agent install)";
+      return await stage(agents);
+    } });
+    expect(result).toMatchObject({ ok: true, restarted: 0, skipped: 1 });
+    expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "skipped-changed", detail: expect.stringMatching(/another install|different mono-agent install/u) });
+  });
+
   it("stages and restarts with plugins resolved beside the candidate install, the same roots for both", async () => {
     const host = fakeAgentHost(ALPHA);
     const bases: string[] = [];
@@ -559,6 +601,18 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
         : undefined),
     }, ALPHA);
     expect(state).toMatchObject({ state: "running", pid: 4321, build: { version: EXPECTED.version, commit: TARGET, sourceState: "clean" } });
+  });
+});
+
+describe("apply cutover — console taken over during the build", () => {
+  it("leaves a console another install took over untouched (skipped-changed) and still restarts the agents", async () => {
+    const fleet = fakeFleet(plan(), { console: { state: "changed", detail: "it is no longer controlled by this install (controlled by a different mono-agent install)" } });
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toEqual({ ok: true, restarted: 3, notRunning: 1, onTarget: 0, skipped: 1 });
+    expect(fleet.events).not.toContain("replace console");
+    expect(fleet.journal().services.find((service) => service.id === "web")).toMatchObject({
+      state: "skipped-changed", detail: expect.stringMatching(/left untouched: it is no longer controlled by this install/u),
+    });
   });
 });
 

@@ -57,6 +57,16 @@ export interface PreparedAgentRestart {
   readonly label: string;
 }
 
+/**
+ * The agent is no longer the one the update planned: re-proved under its
+ * lifecycle lock after the build, another install took it over (its recovery
+ * helper names another controller CLI) or its ownership can no longer be
+ * proven. It is left untouched (`skipped-changed`).
+ */
+export interface ChangedAgent {
+  readonly changed: string;
+}
+
 /** Evidence from the existing lifecycle: the ready trace source it returned. */
 export type AgentRestartResult =
   | {
@@ -82,9 +92,10 @@ export interface ApplyCutoverDeps {
    * Reconstruct and validate one agent against the candidate; never stops
    * anything. `stopped`: the agent is not loaded because an earlier failed
    * update left it stopped (its on-disk definition is used). Returns a reason
-   * on refusal.
+   * on refusal (the cutover fails before any stop), or `{ changed }` when the
+   * agent changed owner since the plan (it alone is skipped, untouched).
    */
-  readonly prepareAgent: (label: string, options: { readonly stopped: boolean }) => Promise<PreparedAgentRestart | string>;
+  readonly prepareAgent: (label: string, options: { readonly stopped: boolean }) => Promise<PreparedAgentRestart | ChangedAgent | string>;
   /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
   readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
   /** The existing `mono-agent restart` lifecycle with the candidate CLI (graceful stop, rewrite, start, wait ready). */
@@ -93,8 +104,16 @@ export interface ApplyCutoverDeps {
   readonly workerPid: (label: string) => Promise<number | undefined>;
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
   readonly isAlive: (pid: number) => boolean;
-  /** The console: whether launchd has it loaded with a PID, and whether it already serves the target build. */
-  readonly inspectConsole: () => Promise<{ readonly state: "not-running" } | { readonly state: "running"; readonly onTarget: boolean } | { readonly state: "unknown"; readonly detail: string }>;
+  /**
+   * The console, read under its lifecycle lock: whether launchd has it loaded,
+   * whether it already serves the target build, or `changed` when it is no
+   * longer owned by this install (another install took it over after the plan).
+   */
+  readonly inspectConsole: () => Promise<
+    | { readonly state: "not-running" }
+    | { readonly state: "running"; readonly onTarget: boolean }
+    | { readonly state: "changed"; readonly detail: string }
+    | { readonly state: "unknown"; readonly detail: string }>;
   /** The Apply console replacement (records its own `web:*` phases and service entry). */
   readonly replaceConsole: () => Promise<WebReplacementOutcome>;
 }
@@ -161,7 +180,11 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     if (service.kind === "web-console") {
       const consoleState = await deps.inspectConsole();
       if (consoleState.state === "unknown") return await preflightFailure(deps, service, `the console's launchd state could not be read: ${consoleState.detail}`);
-      if (consoleState.state === "not-running") {
+      if (consoleState.state === "changed") {
+        skipped += 1;
+        await setState(deps, service, "skipped-changed", { detail: boundedDetail(`left untouched: ${consoleState.detail}`) });
+        note(`console: skipped (${consoleState.detail})`);
+      } else if (consoleState.state === "not-running") {
         notRunning += 1;
         await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
       } else if (consoleState.onTarget) {
@@ -187,20 +210,32 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     }
   }
 
-  // 2. Whole-cohort preflight before the first stop, then stage once.
+  // 2. Whole-cohort preflight before the first stop, then stage once. Each
+  //    agent is re-proved owned by this install under its lifecycle lock: one
+  //    another install took over during the build is skipped, untouched.
   const prepared = new Map<string, PreparedAgentRestart>();
-  for (const { service, stopped } of toRestart) {
+  const changed = new Set<string>();
+  for (const { service, stopped, previousPid } of toRestart) {
     if (service.kind !== "agent") continue;
-    let result: PreparedAgentRestart | string;
+    let result: PreparedAgentRestart | ChangedAgent | string;
     try {
       result = await deps.prepareAgent(service.label, { stopped: stopped === true });
     } catch (error) {
       result = errorText(error);
     }
     if (typeof result === "string") return await preflightFailure(deps, service, result);
+    if ("changed" in result) {
+      changed.add(service.label);
+      skipped += 1;
+      await setState(deps, service, "skipped-changed", { ...(previousPid === undefined ? {} : { previousPid }),
+        ...(stopped === true ? { wasRunning: true as const } : {}), detail: boundedDetail(`left untouched: ${result.changed}`) });
+      note(`${service.label}: skipped (${result.changed})`);
+      continue;
+    }
     prepared.set(service.label, result);
   }
-  if (toRestart.length > 0) {
+  const restartable = toRestart.filter(({ service }) => !changed.has(service.label));
+  if (restartable.length > 0) {
     let staged: string | undefined;
     try {
       staged = await deps.stageCandidate([...prepared.values()]);
@@ -209,11 +244,11 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     }
     if (staged !== undefined) return await preflightFailure(deps, undefined, `the target build could not be staged: ${staged}`);
   }
-  await deps.mutate((journal) => withApplyPhase(journal, "cutover:ready", at(), {}, `${String(toRestart.length)} to restart`));
+  await deps.mutate((journal) => withApplyPhase(journal, "cutover:ready", at(), {}, `${String(restartable.length)} to restart`));
 
   // 3. One service at a time; the first failure stops the sequence.
   let restarted = 0;
-  for (const { service, previousPid, previousStartId, stopped } of toRestart) {
+  for (const { service, previousPid, previousStartId, stopped } of restartable) {
     if (deps.signal?.aborted === true) {
       return await sequenceFailure(deps, undefined, "the updater was told to stop; the remaining services were not restarted", restarted);
     }

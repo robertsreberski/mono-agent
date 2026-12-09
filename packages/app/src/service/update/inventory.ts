@@ -342,6 +342,59 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   return { platform: "launchd", services, details };
 }
 
+/**
+ * Ownership of ONE agent or the console, by exactly the rules of the roster
+ * above (helper record / service record, loaded definitions agreeing with
+ * it, canonical controller CLI). The update cutover re-proves each service
+ * with it under that service's lifecycle lock, after the build: another
+ * install may have restarted (taken over) the service meanwhile.
+ */
+export async function assessServiceOwnership(
+  installCliPath: string,
+  input: Pick<UpdateInventoryDeps, "homeDir" | "uid" | "launchctl" | "readPlist" | "canonicalPath" | "webRecord" | "probeLauncher">,
+  label: string,
+): Promise<{ readonly ownership: UpdateServiceOwnership; readonly reason: string }> {
+  const readPlist = input.readPlist ?? readOwnerPrivateLaunchdPlist;
+  const canonicalPath = input.canonicalPath ?? realpath;
+  const launchAgentsDir = join(input.homeDir, "Library", "LaunchAgents");
+  let ownCli: string;
+  try {
+    ownCli = await canonicalPath(installCliPath);
+  } catch {
+    ownCli = installCliPath;
+  }
+  const deps: UpdateInventoryDeps = { ...input, platform: "darwin" };
+  if (label === WEB_LAUNCHD_LABEL) {
+    let record: WebRecordBinding | undefined;
+    try {
+      record = await input.webRecord?.();
+    } catch {
+      record = undefined;
+    }
+    const assessed = await assessWebConsole(record, await printState(deps, label), ownCli, canonicalPath, input.homeDir);
+    return { ownership: assessed.ownership, reason: assessed.reason };
+  }
+  const suffix = AGENT_LABEL.exec(label)?.[1];
+  if (suffix === undefined) return { ownership: "unknown", reason: "not a managed agent label" };
+  const helperLabel = `com.mono-agent-maintenance.${suffix}`;
+  const present = async (name: string): Promise<boolean> => {
+    try {
+      await readPlist(join(launchAgentsDir, `${name}.plist`));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const assessed = await assessAgent({
+    deps, readPlist, canonicalPath, ownCli, label, helperLabel,
+    main: await printState(deps, label),
+    helperPath: join(launchAgentsDir, `${helperLabel}.plist`),
+    hasMain: await present(label),
+    hasHelper: await present(helperLabel),
+  });
+  return { ownership: assessed.ownership, reason: assessed.reason };
+}
+
 function isManagedNamespaceLabel(label: string): boolean {
   return AGENT_LABEL.test(label) || HELPER_LABEL.test(label)
     || label === WEB_LAUNCHD_LABEL || label === WEB_MAINTENANCE_LAUNCHD_LABEL;

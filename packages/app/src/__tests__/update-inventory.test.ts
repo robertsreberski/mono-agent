@@ -15,7 +15,7 @@ import {
   WEB_LAUNCHD_LABEL,
 } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner, MaintenancePlistInput } from "../service/launchd/launchd.js";
-import { collectUpdateInventory, createLaunchctlPrinter, servingConsoleMatchesRecord } from "../service/update/inventory.js";
+import { assessServiceOwnership, collectUpdateInventory, createLaunchctlPrinter, servingConsoleMatchesRecord } from "../service/update/inventory.js";
 import { ensureManagedBackgroundRuntime } from "../service/managed-runtime/background-runtime.js";
 import * as maintenanceProof from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
 import * as boundedProcess from "../service/update/bounded-process.js";
@@ -235,6 +235,27 @@ describe("update inventory", () => {
     const failing: LaunchctlRunner = async () => ({ code: 5, stdout: "", stderr: "" });
     [service] = (await collectUpdateInventory(h.ownCli, { platform: "darwin", homeDir: h.home, uid: 501, launchctl: failing })).services;
     expect(service).toMatchObject({ ownership: "unknown", loaded: null, ownershipReason: expect.stringContaining("could not be read") });
+  });
+
+  it("re-proves one service's ownership by the roster's rules (the update cutover's post-build check)", async () => {
+    const h = host();
+    const atlas = h.addAgent("atlas");
+    h.load(atlas);
+    const deps = { homeDir: h.home, uid: 501, launchctl: h.launchctl };
+    expect(await assessServiceOwnership(h.ownCli, deps, atlas.label)).toMatchObject({ ownership: "owned" });
+    // Another install restarted it: its helper plist and loaded helper now name that install's CLI.
+    h.addAgent("atlas", { controllerCli: h.foreignCli });
+    h.load(atlas, { helperControllerCli: h.foreignCli });
+    expect(await assessServiceOwnership(h.ownCli, deps, atlas.label)).toMatchObject({ ownership: "managed-elsewhere" });
+    // A helper on disk that disagrees with the loaded one is not provably owned either.
+    h.load(atlas);
+    expect(await assessServiceOwnership(h.ownCli, deps, atlas.label)).toMatchObject({ ownership: "unknown", reason: expect.stringContaining("differs") });
+    // The console, from its service record.
+    writeFileSync(join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
+    const record = { host: "127.0.0.1", port: 5050, theme: "evergreen", runtimeCli: join(h.home, "runtime", "dist", "cli.js"), runtimeNode: "/usr/local/bin/node" };
+    expect(await assessServiceOwnership(h.ownCli, { ...deps, webRecord: async () => ({ ...record, controllerCli: h.ownCli }) }, WEB_LAUNCHD_LABEL)).toMatchObject({ ownership: "owned" });
+    expect(await assessServiceOwnership(h.ownCli, { ...deps, webRecord: async () => ({ ...record, controllerCli: h.foreignCli }) }, WEB_LAUNCHD_LABEL)).toMatchObject({ ownership: "managed-elsewhere" });
+    expect(h.launchctlCalls.every((args) => args[0] === "print")).toBe(true);
   });
 
   it("classifies the web console from its record and the exact loaded definition", async () => {

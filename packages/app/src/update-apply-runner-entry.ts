@@ -291,9 +291,10 @@ async function cutoverRun(input: {
     import("./service/update/apply-cutover-lifecycle.js"),
     import("./service/background/deps.js"),
   ]);
-  const [{ withWebLifecycleLock }, { managedWebPaths }] = await Promise.all([
+  const [{ withWebLifecycleLock }, { managedWebPaths }, { assessServiceOwnership, createLaunchctlPrinter }] = await Promise.all([
     import("./service/web/service.js"),
     import("./service/web/web-maintenance-paths.js"),
+    import("./service/update/inventory.js"),
   ]);
   const { plan, note } = input;
   const version = plan.targetVersion ?? await packageVersionAt(input.git, plan.checkoutPath, plan.targetCommit);
@@ -309,11 +310,24 @@ async function cutoverRun(input: {
   const background = defaultBackgroundDeps();
   const stage = memoiseManagedRuntime(background.ensureManagedRuntime);
   const sources = defaultInventorySources(input.homeDir, {}, input.uid);
+  // Ownership after the build, by the roster's own rules against the plan's
+  // controller CLI: another install may have restarted a service meanwhile.
+  const printer = createLaunchctlPrinter(undefined, input.signal);
+  const verifyOwned = async (label: string): Promise<string | undefined> => {
+    try {
+      const assessed = await assessServiceOwnership(plan.controllerCli, {
+        homeDir: input.homeDir, uid: input.uid, launchctl: printer, webRecord: async () => await readWebRecordBinding(input.homeDir),
+      }, label);
+      return assessed.ownership === "owned" ? undefined : `it is no longer controlled by this install (${assessed.reason})`;
+    } catch (error) {
+      return `its ownership could not be re-proved (${errorText(error)})`;
+    }
+  };
   const lifecycle = agentCutoverLifecycle({
     homeDir: input.homeDir, uid: input.uid, runner, candidateCli,
     backgroundDeps: { ...background, ensureManagedRuntime: stage },
     globalSources: async () => await sources.traceSources?.(),
-    processStartedAt, note,
+    processStartedAt, note, verifyOwned,
   });
   // What "the console the update planned" means: its launchd state, loaded arguments and service record.
   const consoleIdentity = async (): Promise<string> => {
@@ -325,7 +339,8 @@ async function cutoverRun(input: {
   const consoleDeps = await consoleReplacementDeps({
     paths: input.paths, operationId: plan.operationId, runner, uid: input.uid, homeDir: input.homeDir, note,
     expectedBuild: { ...expectedBuild, sourceState: "clean" }, currentCliPath: candidateCli, ensureManagedRuntime: stage,
-    verifyUnchanged: async () => (plannedConsole !== undefined && await consoleIdentity() === plannedConsole
+    // Immediately before the stop, under the web lifecycle lock: the same owner and the same evidence.
+    verifyUnchanged: async () => await verifyOwned(WEB_LAUNCHD_LABEL) ?? (plannedConsole !== undefined && await consoleIdentity() === plannedConsole
       ? undefined : "its loaded definition or service record changed since the update planned it"),
     lifecycleLockWaitMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS,
   });
@@ -344,6 +359,10 @@ async function cutoverRun(input: {
       }
       if (probe.state === "unknown") return { state: "unknown" as const, detail: probe.detail };
       if (probe.state === "absent") return { state: "not-running" as const };
+      // After the build, under the lock: still this install's console (re-proved
+      // against the plan's controller CLI), then the evidence the replacement compares.
+      const notOwned = await verifyOwned(WEB_LAUNCHD_LABEL);
+      if (notOwned !== undefined) return { state: "changed" as const, detail: notOwned };
       const binding = await readWebRecordBinding(input.homeDir);
       const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
         ? undefined : await fetchConsoleServedBuild(binding.host, binding.port);

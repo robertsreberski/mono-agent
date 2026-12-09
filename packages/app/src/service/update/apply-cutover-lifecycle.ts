@@ -24,7 +24,7 @@ import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
 import { resolveConfiguredManagedRuntimePackages } from "../managed-runtime/managed-runtime-packages.js";
 import type { ManagedBackgroundRuntime, ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import { ensureStartable } from "../start-preflight.js";
-import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState, PreparedAgentRestart } from "./apply-cutover.js";
+import type { AgentRestartResult, ApplyCutoverDeps, ChangedAgent, CutoverAgentState, PreparedAgentRestart } from "./apply-cutover.js";
 import type { RunningSource } from "./inventory.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 
@@ -47,9 +47,15 @@ import { readTrustedTraceSources } from "./trace-evidence.js";
  * Apply-only options passed to it (no behaviour change for other callers):
  * `preserveDefinitionsOnFailure` (a failed restart keeps both definitions and
  * the recovery helper, so the agent stays in the roster and a re-run finds
- * it) and `verifyUnchanged` (under the agent's lifecycle lock, before any
- * staging or stop: still loaded/stopped as planned, same loaded definition,
- * same plists — i.e. not restarted from another install meanwhile).
+ * it) and `verifyUnchanged` (under the agent's
+ * lifecycle lock, before any staging or stop: still owned by this install,
+ * still loaded/stopped as planned, same loaded definition, same plists).
+ *
+ * Ownership is re-proved AFTER the build, under the agent's lifecycle lock,
+ * when the restart is prepared (`verifyOwned`, the roster's own rules against
+ * the plan's controller CLI); the definition snapshot used for the restart is
+ * taken under the same lock, and both are checked again immediately before
+ * the stop. An agent another install took over during the build is skipped.
  *
  * Plugins (`additionalPackages`) resolve beside the CANDIDATE install, and the
  * same resolver feeds staging and restart, so both see the same roots.
@@ -151,6 +157,11 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   /** Real lifecycle deps whose `ensureManagedRuntime` is already memoised. */
   readonly backgroundDeps: BackgroundDeps;
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
+  /**
+   * Re-prove that this install (the plan's controller CLI) still owns the
+   * agent, by the roster's rules; a reason when it does not (or cannot be proven).
+   */
+  readonly verifyOwned: (label: string) => Promise<string | undefined>;
   readonly note?: (message: string) => void;
   /** Tests: replace the lifecycle call itself. */
   readonly ensureReady?: typeof ensureBackgroundReady;
@@ -219,21 +230,33 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         await release().catch(() => undefined);
       }
     },
-    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | string> => {
-      const info = await worker(label);
-      let definition: PlannedDefinition | undefined;
-      if (info.loaded) {
-        definition = info.definition;
-        if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
-      } else {
-        if (options.stopped !== true) return "it stopped after it was inspected";
-        // Left stopped by an earlier failed update: its on-disk definition is the planned one.
-        definition = await definitionOnDisk(plistPaths(label).main, label, input.homeDir);
-        if (definition === undefined) return "its stopped definition could not be read; restart it once with `mono-agent restart` from its folder";
+    // Under the agent's lifecycle lock: ownership re-proved against the plan's
+    // controller CLI, then the definition and the identity the restart compares.
+    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | ChangedAgent | string> => {
+      const release = await backgroundDeps.acquireLifecycleLock({ label, paths: launchdPathsFor(label, input.homeDir) },
+        { purpose: "lifecycle", waitTimeoutMs: lockWaitMs });
+      if (release === undefined) return "its lifecycle lock stayed held (a recovery pass or another lifecycle command is running)";
+      try {
+        const notOwned = await input.verifyOwned(label);
+        if (notOwned !== undefined) return { changed: notOwned };
+        const info = await worker(label);
+        let definition: PlannedDefinition | undefined;
+        if (info.loaded) {
+          definition = info.definition;
+          if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
+        } else {
+          if (options.stopped !== true) return "it stopped after it was inspected";
+          // Left stopped by an earlier failed update: its on-disk definition is the planned one.
+          definition = await definitionOnDisk(plistPaths(label).main, label, input.homeDir);
+          if (definition === undefined) return "its stopped definition could not be read; restart it once with `mono-agent restart` from its folder";
+        }
+        const identity = await identityOf(label);
+        const target = await (input.reconstructTarget ?? ((planned, from) => reconstructTarget(planned, from, input.candidateCli)))(label, definition);
+        if (typeof target === "string") return target;
+        return { label, target, identity };
+      } finally {
+        await release().catch(() => undefined);
       }
-      const target = await (input.reconstructTarget ?? ((planned, from) => reconstructTarget(planned, from, input.candidateCli)))(label, definition);
-      if (typeof target === "string") return target;
-      return { label, target, identity: await identityOf(label) };
     },
     stageCandidate: async (agents) => {
       // Exactly the inputs the lifecycle will ask for, so its own staging call is a memo hit:
@@ -266,9 +289,10 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       const result = await (input.ensureReady ?? ensureBackgroundReady)(agent.target, deps, undefined, {
         preserveDefinitionsOnFailure: true,
         lifecycleLockWaitMs: lockWaitMs,
+        // Immediately before the stop, under the same lock: the same owner and the same evidence.
         verifyUnchanged: async () => {
-          changed = await identityOf(agent.label) === agent.identity
-            ? undefined : "its loaded state, definition or owner changed since the update planned it";
+          changed = await input.verifyOwned(agent.label) ?? (await identityOf(agent.label) === agent.identity
+            ? undefined : "its loaded state, definition or owner changed since the update planned it");
           return changed;
         },
       });
