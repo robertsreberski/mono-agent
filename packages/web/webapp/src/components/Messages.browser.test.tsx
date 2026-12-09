@@ -576,8 +576,8 @@ describe("interrupted AskUser recovery in Chromium", () => {
       fireEvent.click(screen.getByRole("button", { name: "Activity" }));
       expect(await screen.findByText("Question interrupted")).toBeVisible();
       expect(screen.queryByText(/Question unavailable/)).toBeNull();
-      expect(screen.queryByText("Input needed")).toBeNull();
-      expect(document.querySelector(".ask-user-card .tool-status")).toBeNull();
+      expect(screen.queryByText("Input required")).toBeNull();
+      expect(screen.getByRole("region", { name: "Question from the agent" })).not.toHaveClass("is-pending");
       expect(screen.queryByRole("button", { name: "Submit answers" })).toBeNull();
       expect(pending).not.toHaveBeenCalled(); expect(ask).not.toHaveBeenCalled();
       await capture(`p6-question-interrupted-${label}-${width}x${height}`);

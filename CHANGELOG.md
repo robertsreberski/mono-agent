@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Make pending web console questions stand out as **Input required**, even when
+  Activity is collapsed. Show the agent’s context as readable Markdown and
+  make answers easier to enter on desktop and mobile.
+
 ## 0.29.1 — Settings reorganization and one signed macOS app (2026-12-09)
 
 - Fix the blank band below desktop Settings and keep the phone console from

@@ -13,9 +13,7 @@ import {
   useAuiState,
   useAui,
 } from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import {
-  type ComponentProps,
   type ReactNode,
   createContext,
   useCallback,
@@ -25,7 +23,6 @@ import {
   useRef,
   useState,
 } from "react";
-import remarkGfm from "remark-gfm";
 import { api } from "../api";
 import { useConsoleStore } from "../console-store";
 import { currentDataMode, useDataMode } from "../data-mode";
@@ -59,6 +56,8 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { Icon } from "./Icon";
+import { MessageMarkdown } from "./MessageMarkdown";
+import { AskUserCard, type AskUserAnsweredSummary, type AskUserCardState } from "./AskUserCard";
 import { shortDateTime } from "./time";
 import { MessageGallery } from "./ImageGallery";
 import { toolHistoryFailure } from "./tool-history";
@@ -159,42 +158,9 @@ function MessageActions({
   );
 }
 
-type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
-
-// The wrapper owns the horizontal scroll and the rounded border that
-// `border-collapse: collapse` defeats on the table itself, so the table keeps
-// `display: table` and real column widths.
-function MarkdownTable({ node: _node, ...props }: ComponentProps<"table"> & { readonly node?: unknown }) {
-  return (
-    <div className="markdown-table" tabIndex={0}>
-      <table {...props} />
-    </div>
-  );
-}
-
-// GFM autolinks make every bare URL clickable, and the console is installable as
-// a standalone PWA with no back affordance, so external targets open elsewhere.
-function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { readonly node?: unknown }) {
-  const external = href !== undefined && /^https?:/i.test(href);
-  return <a {...props} href={href} {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})} />;
-}
-
-// Both stay module-level so streaming re-renders reuse the same identities: the
-// primitive memoizes its component map on `components`, and react-markdown
-// rebuilds its processor from `remarkPlugins`.
-const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
-const MARKDOWN_COMPONENTS: MarkdownComponents = { a: MarkdownLink, table: MarkdownTable };
-
 function MarkdownText() {
   return (
-    <MarkdownTextPrimitive
-      className="markdown"
-      data-aui-quote-selectable
-      components={MARKDOWN_COMPONENTS}
-      remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-      defer
-      smooth
-    />
+    <MessageMarkdown data-aui-quote-selectable defer smooth />
   );
 }
 
@@ -226,10 +192,6 @@ function RunningText({ status }: EmptyMessagePartProps) {
     </span>
   );
 }
-
-type AskUserAnsweredSummary =
-  | { readonly kind: "single"; readonly text: string }
-  | { readonly kind: "multiple"; readonly lines: readonly string[] };
 
 function resolveWebAskAnswer(
   snapshot: AskSnapshot,
@@ -629,8 +591,6 @@ function AskUserTool({
   const lean = useDataMode() === "lean";
   const cardState = coordinator?.states[toolCallId];
   const snapshot = cardState?.snapshot;
-  const [selected, setSelected] = useState<Record<string, readonly string[]>>({});
-  const [custom, setCustom] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
   const input = typeof args === "object" && args !== null ? args as Record<string, unknown> : {};
@@ -652,20 +612,10 @@ function AskUserTool({
     });
   }, [expectedInteractionId, interrupted, registerAsk, settledWithoutAsking, status.type, toolCallId]);
 
-  const remaining = snapshot?.questions.slice(snapshot.activeQuestionIndex) ?? [];
-  const complete = remaining.length > 0 && remaining.every((question) => {
-    const count = (selected[question.id]?.length ?? 0) + ((custom[question.id]?.trim().length ?? 0) > 0 ? 1 : 0);
-    return question.multiSelect ? count > 0 : count === 1;
-  });
-  const submit = async () => {
-    if (!threadId || !snapshot || !complete) return;
+  const submit = async (answers: AskAnswer[]) => {
+    if (!threadId || !snapshot) return;
     setSubmitting(true);
     setError(undefined);
-    const answers: AskAnswer[] = remaining.map((question) => ({
-      questionId: question.id,
-      selectedOptionIds: selected[question.id] ?? [],
-      ...(custom[question.id]?.trim() ? { customReply: custom[question.id]!.trim() } : {}),
-    }));
     try {
       const response = await api.submitAsk(threadId, snapshot.interactionId, answers);
       if (!response.accepted) throw new Error(response.code === "invalid_answer" ? "Please complete every question." : "This question is no longer active.");
@@ -682,95 +632,12 @@ function AskUserTool({
     : snapshot === undefined
       ? durableTerminalStatus
       : undefined;
-  const answeredSummary = snapshot?.status === "answered" ? webAskAnsweredSummary(snapshot) : undefined;
-  return (
-    <section className="ask-user-card" aria-label="Question from the agent">
-      <div className={`ask-user-heading${interrupted ? " is-interrupted" : ""}`}>
-        {!interrupted && <span className={`tool-status${status.type === "running" ? " is-running" : ""}`} />}
-        <strong>{interrupted ? "Question interrupted" : "Input needed"}</strong>
-      </div>
-      {(snapshot?.message ?? (typeof input.message === "string" ? input.message : undefined)) && (
-        <div className="ask-user-context">{snapshot?.message ?? String(input.message)}</div>
-      )}
-      {interrupted ? null : snapshot === undefined ? terminalStatus !== undefined ? (
-        <p className="ask-user-complete" role="status">{terminalStatus === "answered" ? "Answers submitted." : `Question ${terminalStatus}.`}</p>
-      ) : cardState?.unavailable === true ? (
-        <p className="ask-user-complete">Question unavailable. It may have expired, been evicted, or the agent may be offline.</p>
-      ) : (
-        <p className="ask-user-loading">Preparing the questions…</p>
-      ) : terminalStatus !== undefined ? (
-        <div className="ask-user-complete" role="status">
-          <p>{terminalStatus === "answered" ? "Answers submitted." : `Question ${terminalStatus}.`}</p>
-          {answeredSummary?.kind === "single" ? (
-            <p className="ask-user-summary-line">{answeredSummary.text}</p>
-          ) : answeredSummary?.kind === "multiple" ? (
-            <ul className="ask-user-summary">
-              {answeredSummary.lines.map((line, index) => (
-                <li key={`${String(index)}:${line}`} className="ask-user-summary-line">{line}</li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : (
-        <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-          {snapshot.questions.map((question, questionIndex) => {
-            const prior = snapshot.answers.find((answer) => answer.questionId === question.id);
-            const isPrior = questionIndex < snapshot.activeQuestionIndex && prior !== undefined;
-            const selectedIds = isPrior ? prior.selectedOptionIds : selected[question.id] ?? [];
-            const customReply = isPrior ? prior.customReply ?? "" : custom[question.id] ?? "";
-            return (
-              <fieldset key={question.id} disabled={isPrior || submitting}>
-                <legend><span>{question.header}</span>{question.question}</legend>
-                <div className="ask-user-options">
-                  {question.options.map((option) => {
-                    const checked = selectedIds.includes(option.id);
-                    return (
-                      <label key={option.id} className={`ask-user-option${checked ? " is-selected" : ""}`}>
-                        <input
-                          type={question.multiSelect ? "checkbox" : "radio"}
-                          name={question.id}
-                          checked={checked}
-                          onChange={() => {
-                            setSelected((current) => ({
-                              ...current,
-                              [question.id]: question.multiSelect
-                                ? checked
-                                  ? (current[question.id] ?? []).filter((id) => id !== option.id)
-                                  : [...(current[question.id] ?? []), option.id]
-                                : [option.id],
-                            }));
-                            if (!question.multiSelect) setCustom((current) => ({ ...current, [question.id]: "" }));
-                          }}
-                        />
-                        <span><strong>{option.label}</strong><small>{option.description}</small></span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <label className="ask-user-other">
-                  <span>Custom reply</span>
-                  <textarea
-                    rows={2}
-                    value={customReply}
-                    placeholder="Type another answer…"
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setCustom((current) => ({ ...current, [question.id]: value }));
-                      if (!question.multiSelect && value.trim()) setSelected((current) => ({ ...current, [question.id]: [] }));
-                    }}
-                  />
-                </label>
-              </fieldset>
-            );
-          })}
-          {error && <p className="ask-user-error" role="alert">{error}</p>}
-          <button type="submit" className="ask-user-submit" disabled={!complete || submitting}>
-            {submitting ? "Submitting…" : snapshot.questions.length === 1 ? "Submit answer" : "Submit answers"}
-          </button>
-        </form>
-      )}
-    </section>
-  );
+  const state: AskUserCardState = interrupted ? { status: "interrupted" }
+    : terminalStatus === "answered" ? { status: "answered", summary: snapshot && webAskAnsweredSummary(snapshot) }
+    : terminalStatus !== undefined ? { status: terminalStatus }
+    : snapshot !== undefined ? { status: "pending", snapshot, submitting, error, onSubmit: (answers) => { void submit(answers); } }
+    : { status: cardState?.unavailable === true ? "unavailable" : "loading" };
+  return <AskUserCard state={state} message={snapshot?.message ?? (typeof input.message === "string" ? input.message : undefined)} />;
 }
 
 export function ToolFallback({
@@ -1400,10 +1267,20 @@ const activityStepCount = (content: readonly unknown[]): number => {
   return stepCount;
 };
 
+const isAskUserPart = (part: unknown): boolean => {
+  const value = asRecord(part);
+  return value.type === "tool-call" && value.toolName === "AskUser";
+};
+
+// A live question must stay reachable even if the user closed Activity earlier
+// in the turn. Once the turn settles, its card goes back into quiet history.
+const RUNNING_ACTIVITY_GROUP_BY: typeof ACTIVITY_GROUP_BY = (part, context) =>
+  isAskUserPart(part) ? [] : ACTIVITY_GROUP_BY(part, context);
+
 /** Index of the last part that belongs to an Activity band, or -1. */
-const lastActivityIndex = (content: readonly unknown[]): number => {
+const lastActivityIndex = (content: readonly unknown[], running: boolean): number => {
   for (let index = content.length - 1; index >= 0; index -= 1) {
-    if (isActivityContentPart(content[index])) return index;
+    if (isActivityContentPart(content[index]) && !(running && isAskUserPart(content[index]))) return index;
   }
   return -1;
 };
@@ -1439,11 +1316,11 @@ function AssistantParts() {
   // Each counts its own steps; the clock belongs to the band holding the turn's
   // last activity because earlier bands are finished and the window is the
   // turn's, not theirs.
-  const openBandIndex = lastActivityIndex(content);
+  const openBandIndex = lastActivityIndex(content, isMessageRunning);
   return (
     <>
       <MessagePrimitive.GroupedParts
-        groupBy={ACTIVITY_GROUP_BY}
+        groupBy={isMessageRunning ? RUNNING_ACTIVITY_GROUP_BY : ACTIVITY_GROUP_BY}
         indicator="no-text"
       >
         {({ part, children }) => {
@@ -1511,7 +1388,7 @@ function UserText() {
   const presentation = usePresentedUserText();
   if (!presentation?.captions.size) return <MarkdownText />;
   if (!presentation.text) return null;
-  return <MarkdownTextPrimitive className="markdown" data-aui-quote-selectable components={MARKDOWN_COMPONENTS} remarkPlugins={MARKDOWN_REMARK_PLUGINS} preprocess={() => presentation.text} />;
+  return <MessageMarkdown data-aui-quote-selectable preprocess={() => presentation.text} />;
 }
 const userParts = { ...parts, Text: UserText };
 
