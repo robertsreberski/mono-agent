@@ -10,7 +10,7 @@ import {
   runHostUpdateCheck,
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
-import { applyRetryLabels, buildFailureEffect, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
+import { applyRetryLabels, buildFailureEffect, buildFailureRecovery, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
 import { applyHasNothingToDo, forecastServices, runApplyPreflight } from "../../service/update/apply-preflight.js";
 import type {
@@ -21,7 +21,7 @@ import type { AdmissionResult } from "../../service/update/apply-updater.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
 import { readUpdatePolicy, updatePaths } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
-import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
+import type { BuildAttestation, HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
 
 export const UPDATE_USAGE = `Usage: mono-agent update [--agent <name>]... [--console] [--channel <stable|nightly>] [--json]
        mono-agent update status [--channel <stable|nightly>] [--json]
@@ -320,8 +320,24 @@ function displayLabel(label: string): string {
   return label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "");
 }
 
+/**
+ * The runner closure is materialized from the checkout's current build, so
+ * that build must be attested: after a failed build (invalid marker, a
+ * possibly half-written `dist`) an update refuses with the recovery
+ * instruction instead of running an updater built from it.
+ */
+export function runnerSourceRefusal(attestation: BuildAttestation, checkout: string): string | undefined {
+  if (attestation.state === "attested") return undefined;
+  const why = attestation.state === "unattested" && attestation.reason === "building"
+    ? "a build is running in the checkout" : "the checkout's build is not attested (a build or an earlier update did not finish)";
+  return `${why}; the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${checkout}, then \`mono-agent update\` again.`;
+}
+
 /** Materialize the runner closure from this install's attested build and admit the one-shot updater job. */
 async function submitUpdate(env: HostUpdateEnvironment, plan: ApplyPlan): Promise<AdmissionResult> {
+  const { readBuildAttestation } = await import("../../service/update/install.js");
+  const refusal = runnerSourceRefusal((await readBuildAttestation(plan.checkoutPath)).attestation, plan.checkoutPath);
+  if (refusal !== undefined) return { kind: "refused", reason: "submission-failed", detail: refusal };
   const [{ admitUpdaterJob }, { materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
     import("../../service/update/apply-updater.js"),
     import("../../service/update/apply-runner-launch.js"),
@@ -476,7 +492,7 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
   if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
   if (summary.state === "terminal" && summary.result === "failed" && summary.lastFailedStep !== undefined) {
     lines.push(`  ${buildFailureEffect(summary.lastFailedStep)}`);
-    lines.push("  Recover by running `mono-agent update` again (it rebuilds in place) or by running `pnpm install --frozen-lockfile && pnpm run build` in the checkout.");
+    lines.push(`  ${buildFailureRecovery(summary.lastFailedStep)}`);
   }
   if (summary.state === "submitting" || (summary.state === "terminal" && summary.result === "failed")) {
     lines.push("  runner log: ~/.mono-agent/updates/apply-runner.log");

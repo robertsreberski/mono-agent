@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildChildEnvironment, reproveApplyPlan, runApplyBuild, runPlannedApply } from "../service/update/apply-build.js";
 import type { ApplyBuildDeps, BuildCommandRunner } from "../service/update/apply-build.js";
 import { clearUpdateHold, readUpdateHoldRecord } from "../service/update/apply-hold.js";
-import { APPLY_JOURNAL_SCHEMA, buildFailureEffect, readApplyJournal, writeApplyJournal } from "../service/update/apply-journal.js";
+import { APPLY_JOURNAL_SCHEMA, buildFailureEffect, buildFailureRecovery, readApplyJournal, writeApplyJournal } from "../service/update/apply-journal.js";
+import { runnerSourceRefusal } from "../cli/commands/update-command.js";
 import { mutateApplyJournalLocked } from "../service/update/apply-updater.js";
 import { inspectMaintenanceSource } from "../service/update/maintenance-source.js";
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
@@ -171,6 +172,11 @@ describe("in-place build — nightly", () => {
     expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(target);
     expect((await readBuildAttestation(f.checkout)).attestation).toEqual({ state: "unattested", reason: "missing" });
     expect(existsSync(join(f.checkout, ".mono-agent-build.lock"))).toBe(false);
+    // The next `mono-agent update` would build its updater from this unattested checkout: it refuses with the recovery steps.
+    expect(runnerSourceRefusal((await readBuildAttestation(f.checkout)).attestation, f.checkout))
+      .toMatch(/not attested.*Run `pnpm install --frozen-lockfile && pnpm run build` in .*, then `mono-agent update` again\./u);
+    expect(buildFailureRecovery("install: pnpm install exited 1")).toContain("pnpm run build");
+    expect(buildFailureRecovery("drain: a recovery helper did not finish in time")).toBe("Run `mono-agent update` again.");
     // The terminal journal write clears the operation's hold (mutateApplyJournalLocked).
     await clearUpdateHold(updatePaths(f.home), "op-0123456789");
 
@@ -180,6 +186,7 @@ describe("in-place build — nightly", () => {
     const retry = deps(f, retryPlan, { calls: [] });
     expect(await runApplyBuild(retry)).toEqual({ ok: true, built: true });
     expect((await readBuildAttestation(f.checkout)).attestation).toMatchObject({ state: "attested", commit: target });
+    expect(runnerSourceRefusal((await readBuildAttestation(f.checkout)).attestation, f.checkout)).toBeUndefined();
   });
 
   it("fails a failed build and a marker for another commit", async () => {

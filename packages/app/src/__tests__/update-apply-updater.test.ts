@@ -696,6 +696,6 @@ describe("phase-2 plan in the journal", () => {
     });
     const text = renderApplyOperation(summarizeApplyJournal({ kind: "valid", journal: failed }));
     expect(text).toContain("invalid build marker; running services were not touched");
-    expect(text).toContain("running `mono-agent update` again");
+    expect(text).toContain("Run `pnpm install --frozen-lockfile && pnpm run build` in the checkout, then `mono-agent update` again.");
   });
 });

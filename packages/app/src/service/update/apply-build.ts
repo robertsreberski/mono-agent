@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { applyPaths, boundedDetail, buildFailureEffect, withApplyPhase } from "./apply-journal.js";
+import { applyPaths, boundedDetail, buildFailureEffect, buildFailureRecovery, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import { writeUpdateHold } from "./apply-hold.js";
 import type { ApplyPlan } from "./apply-plan.js";
@@ -26,7 +26,7 @@ import type { UpdatePaths } from "./policy.js";
  * run owns is always released. What the checkout is left as is true per step
  * (`buildFailureEffect`): untouched before the marker is invalidated, at the
  * reached commit with an invalid marker after. Nothing is rolled back in git;
- * recovery is to run apply again or build manually.
+ * recovery is to build manually (`buildFailureRecovery`) and update again.
  *
  * Outside the contract (documented, not defended): an owner who changes the
  * checkout by hand while an update they started is building. The re-proofs
@@ -246,7 +246,7 @@ export async function runPlannedApply(deps: ApplyBuildDeps): Promise<ApplyJourna
     return withApplyPhase(phased, "terminal", at, {
       state: "terminal",
       outcome: !result.ok
-        ? { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. ${buildFailureEffect(failedStep!)} Run the update again or build manually.`) }
+        ? { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. ${buildFailureEffect(failedStep!)} ${buildFailureRecovery(failedStep!)}`) }
         : cutover === undefined
           ? { result: "succeeded", at, detail: `${built}; no service restart was requested.` }
           : cutover.ok

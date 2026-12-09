@@ -352,6 +352,19 @@ export interface ApplyOperationSummary {
 const UNTOUCHED_BUILD_STEPS = new Set(["verify-plan", "hold", "drain", "lock"]);
 
 /**
+ * How to recover from a failed in-place build. Before the marker was
+ * invalidated the checkout is untouched and the update can simply run again;
+ * after it, the checkout must be built by hand first, because the next update
+ * materializes its runner from the checkout's attested build.
+ */
+export function buildFailureRecovery(failedStep: string): string {
+  const step = /^([a-z-]+):/u.exec(failedStep)?.[1] ?? "";
+  return UNTOUCHED_BUILD_STEPS.has(step)
+    ? "Run `mono-agent update` again."
+    : "Run `pnpm install --frozen-lockfile && pnpm run build` in the checkout, then `mono-agent update` again.";
+}
+
+/**
  * What a failed in-place build left behind, true per step (the `build:failed`
  * detail starts with `<step>:`). Shared by the runner's outcome and status.
  */
