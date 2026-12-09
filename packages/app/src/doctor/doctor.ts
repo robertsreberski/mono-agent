@@ -102,7 +102,7 @@ export async function validateMonoAgentFolder(
     if (configWarnings.length > 0) {
       sections.push({ id: "secret-placement", label: "Config warnings", status: "waiting", details: configWarnings });
     }
-    sections.push(runtimeSection(coreConfig));
+    sections.push(runtimeSection(coreConfig, options.hasDiscoveredRuntimeRoute));
     sections.push(await credentialsSection(
       coreConfig,
       options.env,

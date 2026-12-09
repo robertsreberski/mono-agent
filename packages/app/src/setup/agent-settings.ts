@@ -16,7 +16,7 @@ import {
 } from "@mono-agent/contracts";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { supportsPiContext1M } from "@mono-agent/turn/ai";
-import { modelReferenceKey } from "@mono-agent/turn/host/config";
+import { isAutodiscoverableProviderId, modelReferenceKey } from "@mono-agent/turn/host/config";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
 import { resolveAdvertisedModelEffort } from "../providers/model-effort-capabilities.js";
 import type { ProviderModelCatalog } from "../providers/provider-model-catalog.js";
@@ -117,20 +117,31 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const definitions = durable === undefined ? undefined : resolveConfiguredProviders(durable);
     const stale = durable === undefined || !equal(durable.providers, input.loaded.providers);
     const allowed = new Set(definitions?.entries.filter((p) => p.enabled !== false).map((p) => p.id));
+    const durableProviders = new Set<string>();
     const existing = [primaryRef(base), ...(rawFallbacks(base) ?? []).map((r) => record(r)?.model)];
     for (const raw of existing) {
       if (typeof raw !== "string") continue;
       const ref = reference(raw);
-      if (ref !== undefined && definitions?.byId.get(ref.provider)?.enabled !== false) allowed.add(ref.provider);
+      if (ref !== undefined && definitions?.byId.get(ref.provider)?.enabled !== false) {
+        allowed.add(ref.provider);
+        durableProviders.add(ref.provider);
+      }
     }
-    const eligible = input.catalog.listProviders().filter((p) => allowed.has(p.id) && p.source !== "discovered").map((p) => p.id);
+    const providers = input.catalog.listProviders();
+    const discovered = new Set(providers.filter((p) => p.source === "discovered" && durableProviders.has(p.id)).map((p) => p.id));
+    const eligible = providers.filter((p) => allowed.has(p.id) && (p.source !== "discovered" || discovered.has(p.id))).map((p) => p.id);
+    // Doctor's static resolver cannot know which zero-config routes startup
+    // discovered. Only reuse exact, non-embedding roster evidence for providers
+    // already in the durable chain. Never probe or expand the approved roster.
+    const hasDiscoveredRoute = (ref: NonNullable<ReturnType<typeof reference>>) => !stale && discovered.has(ref.provider)
+      && isAutodiscoverableProviderId(ref.provider) && input.catalog.lookup(ref) !== undefined && !input.catalog.isEmbeddingOnly(ref);
     const canonical = (ref: string) => {
       const parsed = reference(ref);
       if (parsed === undefined) return undefined;
       const found = definitions?.byId.get(parsed.provider)?.models?.find((m) => m.name === parsed.model || m.alias === parsed.model);
       return found === undefined ? modelReferenceKey(parsed) : `${parsed.provider}:${found.name}`;
     };
-    return { durable, definitions, stale, eligible, canonical };
+    return { durable, definitions, stale, eligible, canonical, hasDiscoveredRoute };
   }
   async function undoBase(base: Source) {
     const backupPath = `${path}.bak`;
@@ -196,7 +207,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         else patchLeaf(patch, base.json, id, value);
       }
       changed.add(id);
-      deferred.push(id);
+      if (edit.kind !== "unset") deferred.push(id);
     }
     if (changed.has("runtime.model") || changed.has("runtime.model.context1M")) {
       const old = primaryRaw(base.json);
@@ -212,6 +223,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (ref === undefined) { issue("invalid-value", field, row); return; }
       const replacement = current !== prior;
       if (replacement && scope.stale) { issue("catalog-stale", field, row); return; }
+      const matches = scope.definitions?.byId.get(ref.provider)?.models?.filter((row) => row.name === ref.model || row.alias === ref.model);
+      if (replacement && (matches?.length ?? 0) > 1) { issue("model-ambiguous", field, row); return; }
       if (replacement && (!scope.eligible.includes(ref.provider) || input.catalog.lookup(ref) === undefined || input.catalog.isEmbeddingOnly(ref))) {
         issue("model-unavailable", field, row); return;
       }
@@ -291,15 +304,18 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   };
   const checkHeld = async (base: Source, validatePath: string, json: SettingsJson, reviewed: Reviewed) => {
     if (!equal(plugins(base.json), plugins(json))) return blocked();
-    const evidence = await validate(json, validatePath).catch(blocked);
+    const evidence = await validate(json, validatePath, catalogScope(reviewed.intent.kind === "undo" ? json : base.json).hasDiscoveredRoute).catch(blocked);
     if (evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
   };
   const sanitized = async <T>(mode: "read" | "preview" | "save", work: () => Promise<T>): Promise<T> => {
     try { return await work(); }
     catch (error) {
-      if (error instanceof AgentSettingsError) throw error;
+      if (error instanceof AgentSettingsError) {
+        if (mode === "read" && error.code === "agent_settings_blocked") return fail("agent_settings_unavailable");
+        throw error;
+      }
       if (error instanceof SettingsJsonError && error.code === "config_conflict") return conflict();
-      if (error instanceof SettingsJsonError && error.code === "unsafe_config_write") return blocked();
+      if (error instanceof SettingsJsonError && error.code === "unsafe_config_write") return mode === "read" ? fail("agent_settings_unavailable") : blocked();
       return fail(mode === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable");
     }
   };
@@ -334,7 +350,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         let bytes: string | Buffer, dependencies: string;
         try {
           bytes = undo?.bytes ?? serialized(candidate);
-          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath));
+          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute));
         } catch { return refusal("candidate-invalid"); }
         if ((await source()).digest !== base.digest) return conflict();
         const expires = now() + RECEIPT_MS;

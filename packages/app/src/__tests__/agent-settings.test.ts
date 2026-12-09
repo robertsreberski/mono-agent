@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, link, symlink, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { recursive: true, force: true }))); });
 const model = "openai-codex:gpt-6.1-terra";
 const fallback = "openai-codex:gpt-6.1-sol";
-async function fixture(extra: Partial<MonoAgentConfigJson> = {}) {
+async function fixture(extra: Partial<MonoAgentConfigJson> = {}, discoveredModels?: NonNullable<Parameters<typeof buildProviderModelCatalog>[0]>["discoveredModels"]) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "settings-fixture-"))); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
   const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["Read"] }, ...extra };
@@ -21,7 +21,7 @@ async function fixture(extra: Partial<MonoAgentConfigJson> = {}) {
   await writeFile(configPath, bytes);
   await writeFile(join(cwd, "IDENTITY.md"), "# Atlas\n");
   const loaded = resolveJsonMonoAgentConfig({ cwd, json: config });
-  const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(loaded.runtime), providers: resolveConfiguredProviders(loaded).entries });
+  const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(loaded.runtime), providers: resolveConfiguredProviders(loaded).entries, ...(discoveredModels === undefined ? {} : { discoveredModels }) });
   let time = Date.now();
   const owners = { cwd, configPath, env: {}, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true, now: () => time, log: vi.fn() };
   const service = createAgentSettingsService(owners);
@@ -39,7 +39,7 @@ async function fixture(extra: Partial<MonoAgentConfigJson> = {}) {
 it("reviews default, explicit zero, fractional ratio, duration and None without writing; saves sparse values and restores exact bytes", async () => {
   const f = await fixture({ agent: { name: "Atlas" } });
   const first = parseAgentSettingsSnapshot(await f.service.read());
-  expect(first.fields.find(({ id }) => id === "runtime.compaction.maxInputTokens")?.hint.defaultLabel).toBe("400,000 tokens");
+  expect(first.fields.find(({ id }) => id === "runtime.compaction.maxInputTokens")?.hint).toMatchObject({ defaultLabel: "400,000 tokens", defaultValue: 400_000 });
   const plan = await f.edit([
     { kind: "unset", field: "agent.name" }, { kind: "set", field: "runtime.effort", value: "none" },
     { kind: "set", field: "runtime.retry.backoffMs", value: 0 }, { kind: "set", field: "runtime.compaction.triggerRatio", value: 0.88376 },
@@ -123,4 +123,50 @@ it("keeps oversized authored routes intact while independent fields remain edita
   expect(await f.edit([{ kind: "unset", field: "runtime.fallbacks" }])).toMatchObject({ kind: "blocked", issues: [{ code: "too-many-routes", field: "runtime.fallbacks" }] });
   await f.save(await f.edit([{ kind: "set", field: "agent.name", value: "Grove" }]));
   expect(JSON.parse(await readFile(f.configPath, "utf8")).runtime.fallbacks).toEqual(fallbacks);
+});
+
+it("refuses a name shared by another entry's alias without changing retained resolution", async () => {
+  const f = await fixture({ providers: { lab: { type: "openai_compat", baseUrl: "http://127.0.0.1:23456", models: [{ name: "alpha", alias: "beta" }, { name: "beta" }] } } });
+  const blocked = await f.edit([{ kind: "set", field: "runtime.model", value: "lab:beta" }]);
+  expect(blocked).toMatchObject({ kind: "blocked", issues: [{ code: "model-ambiguous", field: "runtime.model" }] });
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await f.edit([{ kind: "set", field: "runtime.model", value: "lab:alpha" }])).toMatchObject({ kind: "ready" });
+  const shared = await fixture({ providers: { lab: { type: "openai_compat", baseUrl: "http://127.0.0.1:23456", models: [{ name: "alpha", alias: "shared" }, { name: "beta", alias: "shared" }] } } });
+  expect(await shared.edit([{ kind: "set", field: "runtime.model", value: "lab:shared" }])).toMatchObject({ kind: "blocked", issues: [{ code: "model-ambiguous", field: "runtime.model" }] });
+});
+
+it("can unset an inapplicable authored timezone but cannot set a replacement while rollover is off", async () => {
+  const f = await fixture({ runtime: { model, session: { rollover: "none", rolloverTimezone: "Etc/UTC" } } });
+  expect(await f.edit([{ kind: "set", field: "runtime.session.rolloverTimezone", value: "America/Chicago" }])).toMatchObject({ kind: "blocked", issues: [{ code: "inapplicable" }] });
+  await f.save(await f.edit([{ kind: "unset", field: "runtime.session.rolloverTimezone" }]));
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).runtime.session).toEqual({ rollover: "none" });
+});
+
+it("reports unsafe sources as unavailable on read, without a save message", async () => {
+  const f = await fixture();
+  await chmod(f.cwd, 0o770);
+  await expect(f.service.read()).rejects.toMatchObject({ code: "agent_settings_unavailable", message: "Agent settings are unavailable. Refresh to try again." });
+  await chmod(f.cwd, 0o700);
+  await link(f.configPath, join(f.cwd, "hard-link.json"));
+  await expect(f.service.read()).rejects.toMatchObject({ code: "agent_settings_unavailable" });
+  await unlink(join(f.cwd, "hard-link.json"));
+  await expect(f.service.read()).resolves.toMatchObject({ version: 1 });
+  await symlink(f.cwd, join(f.cwd, "linked"));
+  const linked = createAgentSettingsService({ ...f.owners, configPath: join(f.cwd, "linked", "mono-agent.config.json") });
+  await expect(linked.read()).rejects.toMatchObject({ code: "agent_settings_unavailable" });
+});
+
+it("admits frozen zero-config models only on a discovered provider already in the durable chain", async () => {
+  const f = await fixture({ runtime: { model: "ollama:atlas" } }, [
+    { ref: "ollama:atlas", providerId: "ollama", label: "Atlas" },
+    { ref: "ollama:grove", providerId: "ollama", label: "Grove" },
+    { ref: "lmstudio:harbor", providerId: "lmstudio", label: "Harbor" },
+  ]);
+  expect(await f.service.read()).toMatchObject({ eligibleProviders: ["ollama"] });
+  expect(await f.edit([{ kind: "set", field: "runtime.model", value: "lmstudio:harbor" }])).toMatchObject({ kind: "blocked", issues: [{ code: "model-unavailable", field: "runtime.model" }] });
+  expect(await f.edit([{ kind: "set", field: "runtime.model", value: "ollama:missing" }])).toMatchObject({ kind: "blocked", issues: [{ code: "model-unavailable", field: "runtime.model" }] });
+  await f.save(await f.edit([{ kind: "set", field: "runtime.model", value: "ollama:grove" }]));
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).runtime.model).toBe("ollama:grove");
+  await f.save(await f.preview({ kind: "undo" }));
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
 });

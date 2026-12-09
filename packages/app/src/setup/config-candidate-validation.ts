@@ -14,12 +14,13 @@ export class InvalidConfigCandidate extends Error {}
 
 /** No live drivers, runtime starts or liveness probes. Legacy validation semantics remain opt-in by caller. */
 export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, provenance: RuntimeProvenanceSource, builtInChannelsOnly?: true) {
-  return async (candidate: SettingsJson, candidatePath: string): Promise<string> => {
+  return async (candidate: SettingsJson, candidatePath: string, hasDiscoveredRuntimeRoute?: ValidateMonoAgentFolderOptions["hasDiscoveredRuntimeRoute"]): Promise<string> => {
     const { drivers: _live, ...options } = input;
     const candidateInput = { ...options, configPath: candidatePath };
     const report = await validateMonoAgentFolder({
       ...candidateInput, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
       ...(builtInChannelsOnly ? { builtInChannelsOnly, durableConfigPath: input.configPath } : {}),
+      ...(hasDiscoveredRuntimeRoute === undefined ? {} : { hasDiscoveredRuntimeRoute }),
       verifiedRuntimeProvenanceDetail: input.verifiedRuntimeProvenanceDetail ?? await provenance(),
     });
     if (!report.structurallyValid) throw new InvalidConfigCandidate();

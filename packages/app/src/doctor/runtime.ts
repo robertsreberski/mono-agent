@@ -1,3 +1,4 @@
+import { isAutodiscoverableProviderId } from "@mono-agent/turn/host/config";
 import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
 import type { RuntimeModelReference } from "@mono-agent/turn/host/types";
 import {
@@ -19,7 +20,7 @@ export async function runtimeProvenanceSection(verifiedDetail?: string): Promise
   };
 }
 
-export function runtimeSection(config: MonoAgentConfig): ValidationSection {
+export function runtimeSection(config: MonoAgentConfig, hasDiscoveredRuntimeRoute?: (model: RuntimeModelReference) => boolean): ValidationSection {
   const details: string[] = [];
   let status: ValidationStatus = "ok";
   const routes = configuredRuntimeRouteChecks(config);
@@ -29,7 +30,9 @@ export function runtimeSection(config: MonoAgentConfig): ValidationSection {
         details.push(`${route.label} ${displayReferenceOf(route.model)}: 1M context enabled (catalog-inferred eligibility, not a subscription guarantee).`);
       }
       const support = describeMonoRuntimeSupport(route.model);
-      const resolutionIssue = piModelResolutionIssue(config, route.model);
+      const hasLocalDefinition = config.providers?.local?.some((provider) => provider.id === route.model.provider);
+      const startupDiscovery = !hasLocalDefinition && isAutodiscoverableProviderId(route.model.provider) && hasDiscoveredRuntimeRoute?.(route.model) === true;
+      const resolutionIssue = startupDiscovery ? undefined : piModelResolutionIssue(config, route.model);
       const effortWarning = runtimeRouteEffortWarning(config, route);
       if (resolutionIssue === undefined) {
         details.push(

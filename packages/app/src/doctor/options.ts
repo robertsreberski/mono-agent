@@ -29,6 +29,8 @@ export interface ValidateMonoAgentFolderOptions extends MonoAgentAppConfigInput 
   readonly drivers?: readonly ChannelDriver[];
   /** Validate only built-in drivers, never resolving plugin packages or using live drivers. */
   readonly builtInChannelsOnly?: true;
+  /** App-owned frozen evidence for exact zero-config routes, used only in settings preview/save. */
+  readonly hasDiscoveredRuntimeRoute?: (ref: import("@mono-agent/turn/host/types").RuntimeModelReference) => boolean;
   /** Durable identity for a content read from a different, private candidate path. */
   readonly durableConfigPath?: string;
   /** Optional sandbox engine override for deterministic validation tests. */

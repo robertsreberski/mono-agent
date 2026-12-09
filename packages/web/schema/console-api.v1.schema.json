@@ -2987,6 +2987,9 @@
         "defaultLabel": {
           "type": "string"
         },
+        "defaultValue": {
+          "type": "number"
+        },
         "unit": {
           "type": "string",
           "enum": [
@@ -3081,6 +3084,7 @@
         "too-many-routes",
         "catalog-stale",
         "model-unavailable",
+        "model-ambiguous",
         "duplicate-model",
         "effort-unsupported",
         "context-unsupported",

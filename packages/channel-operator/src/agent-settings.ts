@@ -71,6 +71,7 @@ export type AgentSettingsValue<K extends FieldIdV1 = FieldIdV1> =
 export interface AgentSettingsHint {
   readonly control: "text" | "checkbox" | "select" | "integer" | "duration" | "percent" | "model" | "routes";
   readonly defaultLabel: string;
+  readonly defaultValue?: number;
   readonly unit?: "ms" | "ratio" | "tokens" | "attempts" | "runs" | "turns";
   readonly min?: number;
   readonly max?: number;
@@ -113,7 +114,7 @@ export type AgentSettingsChange = { [K in FieldIdV1]: {
   readonly before: AgentSettingsValue<K>;
   readonly after: AgentSettingsValue<K>;
 } }[FieldIdV1];
-const issueCodes = ["invalid-value", "inapplicable", "unknown-row", "too-many-routes", "catalog-stale", "model-unavailable", "duplicate-model", "effort-unsupported", "context-unsupported", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed"] as const;
+const issueCodes = ["invalid-value", "inapplicable", "unknown-row", "too-many-routes", "catalog-stale", "model-unavailable", "model-ambiguous", "duplicate-model", "effort-unsupported", "context-unsupported", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed"] as const;
 const effectCodes = ["provider-changed", "long-context", "conversation-overrides-kept", "custom-route-removed", "trace-label-kept", "upkeep-ledger-reading", "upkeep-provider-changed", "continuity-disabled"] as const;
 export type AgentSettingsIssueCode = typeof issueCodes[number];
 export type AgentSettingsEffectCode = typeof effectCodes[number];
@@ -254,10 +255,16 @@ export function parseAgentSettingsSaveInput(value: unknown): AgentSettingsSaveIn
   return r.confirmed === true ? { ...envelope(r), receipt: token(r.receipt), confirmed: true } : invalid();
 }
 function hint(value: unknown): AgentSettingsHint {
-  const h = object(value, ["control", "unit", "defaultLabel", "min", "max", "zeroLabel", "nonzeroMin"]);
+  const h = object(value, ["control", "unit", "defaultLabel", "defaultValue", "min", "max", "zeroLabel", "nonzeroMin"]);
   choice(h.control, ["text", "checkbox", "select", "integer", "duration", "percent", "model", "routes"]);
   optional(h.unit, (raw) => choice(raw, ["ms", "ratio", "tokens", "attempts", "runs", "turns"]));
-  text(h.defaultLabel, 256); optional(h.min, num); optional(h.max, num); optional(h.nonzeroMin, num); optional(h.zeroLabel, (raw) => text(raw, 256));
+  text(h.defaultLabel, 256);
+  if (h.defaultValue !== undefined) {
+    if (h.control === "integer" || h.control === "duration") int(h.defaultValue, 0, Number.MAX_SAFE_INTEGER);
+    else if (h.control === "percent") num(h.defaultValue);
+    else return invalid();
+  }
+  optional(h.min, num); optional(h.max, num); optional(h.nonzeroMin, num); optional(h.zeroLabel, (raw) => text(raw, 256));
   return h as unknown as AgentSettingsHint;
 }
 export function parseAgentSettingsSnapshot(value: unknown): AgentSettingsSnapshot {

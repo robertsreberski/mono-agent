@@ -34,8 +34,8 @@ const timezone = (value: unknown) => {
 const bool = (value: unknown) => typeof value === "boolean" ? value : bad;
 const choices = (values: readonly string[]) => (value: unknown) => typeof value === "string" && values.includes(value) ? value : bad;
 export const parseRouteAttempts = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 10 ? n : bad;
-const integer = (defaultLabel: string, unit: NonNullable<AgentSettingsHint["unit"]>, min: number, max: number, loaded: ScalarEntry["loaded"], options: { when?: ScalarEntry["when"]; zeroLabel?: string; nonzeroMin?: number } = {}): ScalarEntry => ({
-  hint: { control: unit === "ms" ? "duration" : "integer", defaultLabel, unit, min, max, ...(options.nonzeroMin === undefined ? {} : { nonzeroMin: options.nonzeroMin }), ...(options.zeroLabel === undefined ? {} : { zeroLabel: options.zeroLabel }) },
+const integer = (defaultLabel: string, unit: NonNullable<AgentSettingsHint["unit"]>, min: number, max: number, loaded: ScalarEntry["loaded"], options: { when?: ScalarEntry["when"]; zeroLabel?: string; nonzeroMin?: number; defaultValue?: number } = {}): ScalarEntry => ({
+  hint: { control: unit === "ms" ? "duration" : "integer", defaultLabel, unit, min, max, ...(options.defaultValue === undefined ? {} : { defaultValue: options.defaultValue }), ...(options.nonzeroMin === undefined ? {} : { nonzeroMin: options.nonzeroMin }), ...(options.zeroLabel === undefined ? {} : { zeroLabel: options.zeroLabel }) },
   parse: (n) => typeof n === "number" && Number.isInteger(n) && n >= min && n <= max && (n === 0 || options.nonzeroMin === undefined || n >= options.nonzeroMin) ? n : bad,
   loaded, ...(options.when === undefined ? {} : { when: options.when }),
 });
@@ -62,7 +62,7 @@ export const agentSettingsRegistry = {
   "runtime.effort": select("Provider default", AGENT_SETTINGS_EFFORTS, (c) => c.runtime.effort),
   "runtime.fallbacks": { hint: { control: "routes", defaultLabel: "No fallbacks" }, effects: ["provider-changed", "long-context", "custom-route-removed"] },
   "runtime.session.mode": select("Continuous", ["continuous", "per-message"], (c) => rs(c).mode),
-  "runtime.session.idleTimeoutMs": integer("30 minutes", "ms", 1_000, 86_400_000, (c) => rs(c).idleTimeoutMs, { when: continuous }),
+  "runtime.session.idleTimeoutMs": integer("30 minutes", "ms", 1_000, 86_400_000, (c) => rs(c).idleTimeoutMs, { when: continuous, defaultValue: 1_800_000 }),
   "runtime.session.rollover": select("Off", ["none", "daily"], (c) => rs(c).rollover, continuous),
   "runtime.session.rolloverTimezone": { hint: { control: "text", defaultLabel: "Host-local time" }, parse: timezone, loaded: (c) => rs(c).rolloverTimezone, when: daily },
   "runtime.session.rolloverNotice": check("No stock notice unless enabled", (c) => rs(c).rolloverNotice, daily),
@@ -75,17 +75,17 @@ export const agentSettingsRegistry = {
   "runtime.session.continuity.upkeep.extractionModel": { hint: { control: "model", defaultLabel: "Effective primary model" }, parse: model, loaded: (c) => { const selected = cont(c)?.upkeep?.extractionModel; return selected === undefined ? undefined : modelReferenceKey(selected); }, when: upkeep, effects: ["upkeep-provider-changed", "custom-route-removed"] },
   "runtime.compaction.enabled": check("On", (c) => rc(c)?.enabled),
   "runtime.compaction.effort": select("Auto", ["auto", ...AGENT_SETTINGS_EFFORTS], (c) => rc(c)?.effort, compaction),
-  "runtime.compaction.triggerRatio": { hint: { control: "percent", unit: "ratio", defaultLabel: "90% (headroom may trigger sooner)", min: 0.2, max: 0.95 }, parse: (n) => typeof n === "number" && n >= 0.2 && n <= 0.95 ? n : bad, loaded: (c) => rc(c)?.triggerRatio, when: compaction },
-  "runtime.compaction.maxInputTokens": integer("400,000 tokens", "tokens", 0, 10_000_000, (c) => rc(c)?.maxInputTokens, { nonzeroMin: 32_000, zeroLabel: "No absolute ceiling; window-based compaction still applies", when: compaction }),
+  "runtime.compaction.triggerRatio": { hint: { control: "percent", unit: "ratio", defaultLabel: "90% (headroom may trigger sooner)", defaultValue: 0.9, min: 0.2, max: 0.95 }, parse: (n) => typeof n === "number" && n >= 0.2 && n <= 0.95 ? n : bad, loaded: (c) => rc(c)?.triggerRatio, when: compaction },
+  "runtime.compaction.maxInputTokens": integer("400,000 tokens", "tokens", 0, 10_000_000, (c) => rc(c)?.maxInputTokens, { nonzeroMin: 32_000, defaultValue: 400_000, zeroLabel: "No absolute ceiling; window-based compaction still applies", when: compaction }),
   "runtime.compaction.keepRecentTokens": integer("Adaptive", "tokens", 4_000, 200_000, (c) => rc(c)?.keepRecentTokens, { when: compaction }),
   "runtime.compaction.summaryMaxTokens": integer("Adaptive", "tokens", 1_000, 64_000, (c) => rc(c)?.summaryMaxTokens, { when: compaction }),
   "runtime.compaction.minSavingsTokens": integer("Adaptive", "tokens", 0, 500_000, (c) => rc(c)?.minSavingsTokens, { zeroLabel: "No positive savings threshold", when: compaction }),
   "runtime.compaction.fixedOverheadEnabled": check("On", (c) => rc(c)?.fixedOverheadEnabled, compaction),
   "runtime.compaction.contextWindowOverride": integer("Automatic", "tokens", 32_000, 10_000_000, (c) => rc(c)?.contextWindowOverride, { when: compaction }),
-  "runtime.compaction.failureCooldownMs": integer("15 minutes", "ms", 0, 86_400_000, (c) => rc(c)?.failureCooldownMs, { zeroLabel: "No cooldown", when: compaction }),
-  "runtime.retry.primaryAttempts": integer("2 attempts", "attempts", 1, 10, (c) => rr(c)?.primaryAttempts),
-  "runtime.retry.backoffMs": integer("1 second", "ms", 0, 60_000, (c) => rr(c)?.backoffMs, { zeroLabel: "No configured router wait" }),
-  "runtime.retry.maxBackoffMs": integer("15 seconds", "ms", 0, 300_000, (c) => rr(c)?.maxBackoffMs, { zeroLabel: "No configured router wait" }),
+  "runtime.compaction.failureCooldownMs": integer("15 minutes", "ms", 0, 86_400_000, (c) => rc(c)?.failureCooldownMs, { zeroLabel: "No cooldown", defaultValue: 900_000, when: compaction }),
+  "runtime.retry.primaryAttempts": integer("2 attempts", "attempts", 1, 10, (c) => rr(c)?.primaryAttempts, { defaultValue: 2 }),
+  "runtime.retry.backoffMs": integer("1 second", "ms", 0, 60_000, (c) => rr(c)?.backoffMs, { defaultValue: 1_000, zeroLabel: "No configured router wait" }),
+  "runtime.retry.maxBackoffMs": integer("15 seconds", "ms", 0, 300_000, (c) => rr(c)?.maxBackoffMs, { defaultValue: 15_000, zeroLabel: "No configured router wait" }),
   "runtime.maxTurns": integer("No configured cap", "turns", 0, 100, (c) => c.runtime.maxTurns, { zeroLabel: "No configured cap" }),
   "concurrency.maxConcurrentRuns": integer("Unbounded per channel", "runs", 1, 100_000, (c) => c.concurrency?.maxConcurrentRuns),
   "concurrency.maxPendingRuns": integer("Unbounded per channel", "runs", 1, 100_000, (c) => c.concurrency?.maxPendingRuns),
