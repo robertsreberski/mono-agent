@@ -4,7 +4,9 @@
 
 - Add **This browser** to Settings for local data mode, confirmed cache
   clearing, and device notification permission and testing. The Dashboard
-  footer and bell still work as shortcuts. These choices do not sync.
+  footer and bell still work as shortcuts. The palette’s data-mode and cache
+  commands open **Data & cache**; the footer still cycles modes. These choices
+  do not sync.
 
 - Find settings from the command palette by searching for sign-in, quota history,
   restart, build, theme, or updates. Navigate between Providers and Usage

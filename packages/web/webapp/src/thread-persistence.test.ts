@@ -875,7 +875,7 @@ describe("createThreadPersistence", () => {
     said.mockRestore();
     await expect(injected.save({ entries: [entry("alpha-thread")], snapshot: snapshot() }))
       .resolves.toBeUndefined();
-    await expect(injected.clearAll()).resolves.toBeUndefined();
+    await expect(injected.clearAll()).resolves.toEqual({ status: "nothing-persisted-in-this-environment" });
 
     // And through the accessor the browser actually uses, which is the one that
     // is missing on the platforms this is written for.
@@ -941,4 +941,10 @@ describe("stripCapabilityUrls", () => {
     expect(stripped.messages).toBe(messages);
     expect(stripped.stripped).toBe(false);
   });
+});
+
+
+it("does not claim to clear an inaccessible IndexedDB store", async () => {
+  const inaccessible = createThreadPersistence({ factory: () => { throw new DOMException("Example storage refusal", "SecurityError"); } });
+  expect(await inaccessible.clearAll()).toEqual({ status: "failed", retryable: false });
 });

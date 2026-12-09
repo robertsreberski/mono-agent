@@ -2,7 +2,7 @@
 // this file runs the persistence path as well: hydration before the first read,
 // and the debounced write-through behind it. Each case owns a fresh IndexedDB
 // factory, so even a previous case's late write cannot reach what it hydrates.
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { ThreadPrimitive } from "@assistant-ui/react";
 import { act, cleanup as cleanupDom, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
@@ -9020,6 +9020,39 @@ describe("ConsoleStoreProvider integration", () => {
         .toEqual([beta.id]);
     });
 
+
+    it("reports an aborted cache clear with seeded rows and allows retry", async () => {
+      await previousVisit({ entries: [entry(alpha, [kept("m1", "kept transcript")], 'W/"alpha-1"')], listing: [alpha], openedOn: alpha.id });
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap(agents, [alpha], undefined, { threadsSourceId: "alpha" }));
+      vi.mocked(api.threadIfChanged).mockResolvedValue(NOT_MODIFIED);
+      const store = openConsole();
+      await waitFor(() => expect(store.current.loading).toBe(false));
+      expect((await deviceStore.hydrate())?.threads.map(row => row.id)).toContain(alpha.id);
+      const clear = IDBObjectStore.prototype.clear;
+      const abort = vi.spyOn(IDBObjectStore.prototype, "clear").mockImplementationOnce(function (this: IDBObjectStore) {
+        const request = clear.call(this);
+        queueMicrotask(() => this.transaction.abort());
+        return request;
+      });
+      try {
+        await act(async () => { expect(await store.current.clearCachedData()).toEqual({ status: "failed", retryable: true }); });
+        expect(abort).toHaveBeenCalled();
+        expect((await deviceStore.hydrate())?.threads.map(row => row.id)).toContain(alpha.id);
+      } finally { abort.mockRestore(); }
+      await act(async () => { expect(await store.current.clearCachedData()).toEqual({ status: "cleared" }); });
+      expect((await deviceStore.hydrate())?.threads).toEqual([]);
+    });
+
+    it("reports an inaccessible persistent cache rather than claiming that seeded rows were cleared", async () => {
+      await previousVisit({ entries: [entry(alpha, [kept("m1", "kept transcript")], 'W/"alpha-1"')], listing: [alpha], openedOn: alpha.id });
+      const refuse = vi.spyOn(globalThis.indexedDB, "open").mockImplementation(() => { throw new DOMException("Example access refused", "SecurityError"); });
+      try {
+        const store = openConsole();
+        await waitFor(() => expect(refuse).toHaveBeenCalled());
+        await act(async () => { expect(await store.current.clearCachedData()).toEqual({ status: "failed", retryable: false }); });
+      } finally { refuse.mockRestore(); }
+      expect((await deviceStore.hydrate())?.threads.map(row => row.id)).toContain(alpha.id);
+    });
 
     it("gives back the pictures it is keeping for nobody, and none of the one on screen", async () => {
       const revokeObjectURL = vi.fn();

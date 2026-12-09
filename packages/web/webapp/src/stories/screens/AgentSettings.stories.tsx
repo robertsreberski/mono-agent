@@ -119,3 +119,15 @@ export const DarkBrowserData: Story = { ...BrowserData, globals: { scheme: "dark
 export const BrowserNotificationsDenied: Story = { args: { ...BrowserNotifications.args, notificationExample: "denied" } };
 export const BrowserNotificationsUnsupported: Story = { args: { ...PhoneBrowserNotifications.args, variant: "no-agent", notificationExample: "unsupported" }, globals: PhoneBrowserNotifications.globals };
 export const BrowserDataWithoutAgent: Story = { args: { ...BrowserData.args, variant: "no-agent" } };
+
+export const PhoneBrowserCacheFailure: Story = {
+  ...PhoneBrowserData,
+  args: { ...PhoneBrowserData.args, cacheFailure: true },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Clear cache…" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Clear cache" }));
+    await within(dialog).findByRole("alert");
+  },
+};
+export const BrowserNotificationsDegraded: Story = { args: { ...BrowserNotifications.args, notificationExample: "degraded" } };

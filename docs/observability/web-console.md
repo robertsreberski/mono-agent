@@ -956,7 +956,9 @@ Lean, or Full, or cycle the same preference from the Dashboard footer. Both
 show session data and the recent rate, prefixed `~` (and spoken as “estimated”)
 when any part is the console’s own estimate. The meter is neither persisted nor
 sent anywhere. **Clear cache…** asks before removing device copies; it does not
-remove server history or the open conversation. `Auto` reads the browser's Network
+remove server history or the open conversation. If the cache is inaccessible,
+the page says copies may remain; use this site’s browser settings to clear
+site data if a reload does not restore access. `Auto` reads the browser's Network
 Information API and resolves to Lean on a metered or save-data link; where there
 is no such API — Safari, and therefore every iPhone — it resolves to `Full`, and
 a home-screen install is offered Lean once. In Lean, pictures and MCP App
@@ -1308,7 +1310,9 @@ await fetch(`/api/v1/threads/${threadId}/turns`, {
 Use **Settings → This browser → Notifications**, or the bell in the Dashboard
 header, to opt into durable Web Push. Opening the page does not request
 permission or create a subscription; turning on notifications does. The page
-shows the browser’s permission and can queue a test for a connected subscription. The server notifies for a completed response (including a cron/webhook-created **CRON** or **WEBHOOK** thread), a blocking `AskUser` question, and failed, cancelled, or interrupted runs. An automation run answered explicitly to the web console (a `web:new` delivery) notifies through the same completed-response push on its durable Automations thread. Runs answered to Telegram or Slack stay visible in Automation history but do not also create a browser push. A test notification is queued immediately after registration. Notification clicks focus or open the exact same-origin conversation.
+shows the browser’s permission and can queue a test for a connected subscription.
+If background push is disconnected, use **Reconnect** or turn notifications off
+for this device. Test notifications are limited to one every ten seconds. The server notifies for a completed response (including a cron/webhook-created **CRON** or **WEBHOOK** thread), a blocking `AskUser` question, and failed, cancelled, or interrupted runs. An automation run answered explicitly to the web console (a `web:new` delivery) notifies through the same completed-response push on its durable Automations thread. Runs answered to Telegram or Slack stay visible in Automation history but do not also create a browser push. A test notification is queued immediately after registration. Notification clicks focus or open the exact same-origin conversation.
 
 The opt-in is stored per browser origin, so localhost, a LAN hostname, and a Tailscale HTTPS hostname have independent preferences and permissions. The browser keeps only the opaque server subscription id and a one-way digest of its endpoint, then reconciles its `PushManager` subscription with the server on load. A browser-reported subscription rotation is registered from the service worker even with no console window open and atomically retires the old endpoint; transient repair failures receive bounded in-event retries, and the page digest repairs rotations on the next load when that lifecycle event is unavailable or the retry window is exhausted. Application-server-key rotation unsubscribes and reconnects when browser permission allows it. Turning notifications off records the local opt-out first, retires the server subscription, and unsubscribes locally; an interrupted server deletion is retried on the next load, and an already-deleted record counts as complete cleanup. Browsers without a confirmed active push subscription keep the older hidden/unfocused response-notification path while the page is alive, avoiding a silent regression and disabling that fallback as soon as push is confirmed.
 

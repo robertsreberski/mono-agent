@@ -42,7 +42,7 @@ const storeMock = vi.hoisted(() => ({
   setShowArchived: vi.fn(),
   setShowOfflineAgents: vi.fn(),
   selectAgent: vi.fn(),
-  clearCachedData: vi.fn(async () => undefined),
+  clearCachedData: vi.fn(async (): Promise<import("./thread-persistence").CacheClearResult> => ({ status: "cleared" })),
   clearError: vi.fn(),
   retry: vi.fn(),
   retrySelection: vi.fn(),
@@ -1584,6 +1584,12 @@ it("opens This browser after the existing scopes and restores the phone director
   expect(within(directory).getByRole("button", { name: "Agent", expanded: true })).toBeVisible();
   expect(within(directory).getByRole("button", { name: /Console Shared by all agents/, expanded: false })).toBeVisible();
   const scope = within(directory).getByRole("button", { name: "This browser This device only", expanded: false });
+  for (const control of within(directory).getAllByRole("button").filter(button => button.classList.contains("settings-scope-toggle"))) {
+    const id = control.getAttribute("aria-controls");
+    expect(id).toMatch(/^\S+$/);
+    expect(document.getElementById(id!)).toHaveClass("settings-scope-body");
+  }
+  expect(directory.querySelectorAll(".settings-scope-toggle")).toHaveLength(3);
   const directoryIndex = position();
   expect(screen.queryByRole("button", { name: "Data & cache" })).toBeNull();
   fireEvent.click(scope);
@@ -1629,11 +1635,11 @@ it("changes data mode immediately and keeps the Settings choice and Dashboard fo
     fireEvent.click(screen.getByRole("radio", { name: "Lean" }));
     expect(readDataModeSetting()).toBe("lean");
     expect(localStorage.getItem(DATA_MODE_STORAGE_KEY)).toBe("lean");
-    expect(screen.getByText("Lean active")).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Lean" })).toBeChecked();
     expect(screen.getByRole("button", { name: /^Data Lean,/ })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /^Data Lean,/ }));
     expect(screen.getByRole("radio", { name: "Full" })).toBeChecked();
-    expect(screen.getByText("Full active")).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Data Full,/ })).toBeVisible();
   } finally { writeDataModeSetting("auto"); localStorage.removeItem(DATA_MODE_STORAGE_KEY); resetDataModeSession(); }
 });
 
@@ -1656,7 +1662,7 @@ it("requires confirmation to clear cached conversations and restores focus on ca
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(storeMock.clearCachedData).not.toHaveBeenCalled();
   expect(screen.getByRole("heading", { name: "Data & cache", level: 1 })).toBeVisible();
-  storeMock.clearCachedData.mockRejectedValueOnce(new Error("Example cache unavailable"));
+  storeMock.clearCachedData.mockResolvedValueOnce({ status: "failed", retryable: true });
   fireEvent.click(trigger);
   const confirm = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Clear cache" });
   fireEvent.click(confirm);
@@ -1746,8 +1752,9 @@ it.each(["failure", "test"] as const)("uses the real notification owner for enab
       expect(await screen.findByText("Granted", { exact: true })).toBeVisible();
       expect(register).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledExactlyOnceWith("fictional-subscription"); // Existing automatic test on enable.
+      send.mockRejectedValueOnce(new ApiError("Test cooldown", 429, "push_test_rate_limited"));
       fireEvent.click(test);
-      expect(await screen.findByText("Test notification queued for this device.")).toBeVisible();
+      expect(await screen.findByText("Wait 10 seconds before sending another test notification.")).toBeVisible();
       expect(send).toHaveBeenCalledTimes(2);
       send.mockRejectedValueOnce(new Error("Example test could not queue"));
       fireEvent.click(test);
@@ -1759,4 +1766,18 @@ it.each(["failure", "test"] as const)("uses the real notification owner for enab
       expect(test).toBeDisabled();
     }
   } finally { view.unmount(); storeMock.bootstrap = original; fixtureKeys.forEach(key => localStorage.removeItem(key)); worker.mockRestore(); register.mockRestore(); send.mockRestore(); remove.mockRestore(); vi.unstubAllGlobals(); }
+});
+
+
+it("does not report success when the cache is inaccessible and points to site data settings", async () => {
+  await page.viewport(390, 844);
+  window.history.replaceState(null, "", "/?settings=browser-data");
+  storeMock.clearCachedData.mockResolvedValueOnce({ status: "failed", retryable: false });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "Clear cache…" }));
+  const dialog = within(await screen.findByRole("alertdialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "Clear cache" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Copies may remain. Reload and retry, or clear this site’s data");
+  expect(dialog.getByRole("button", { name: "Clear cache" })).toBeDisabled();
+  expect(screen.queryByText("Cleared cached conversations from this browser.")).toBeNull();
 });

@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { useConsoleStore } from "../../console-store";
-import { useDataMode, useDataModeSetting, writeDataModeSetting } from "../../data-mode";
+import { dataModeLabel, useDataMode, useDataModeSetting, writeDataModeSetting } from "../../data-mode";
 import { dataUsageRatePerMinute, dataUsageSummary, useDataUsage } from "../../data-usage";
 import { useNotifications } from "../../notifications-context";
 
@@ -17,25 +17,26 @@ export function BrowserDataSection() {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ retryable: boolean } | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
 
   const clear = async () => {
     if (busy) return;
     setBusy(true);
-    setError("");
+    setFailure(null);
     setStatus("");
     try {
-      await clearCachedData();
+      const result = await clearCachedData();
+      if (result.status === "failed") { setFailure(result); return; }
       setConfirm(false);
-      setStatus("Cleared cached conversations from this browser.");
-    } catch { setError("Could not clear this browser’s cache. Try again."); }
+      setStatus(result.status === "cleared" ? "Cleared cached conversations from this browser." : "This browser doesn’t keep a conversation cache between visits.");
+    } catch { setFailure({ retryable: true }); }
     finally { setBusy(false); }
   };
 
   return <>
     <fieldset className="settings-field browser-data-field" aria-describedby={`${id}-mode-help`}>
-      <legend className="dashboard-section-label"><span>Data mode</span><span className="settings-chip">{dataModes[dataMode]} active</span></legend>
+      <legend className="dashboard-section-label"><span>Data mode</span>{setting === "auto" && <span className="settings-chip">{dataModeLabel(setting, dataMode)}</span>}</legend>
       <div className="wake-segmented browser-data-modes">
         {(Object.keys(dataModes) as (keyof typeof dataModes)[]).map(mode => <label key={mode} className={`wake-segment${setting === mode ? " is-selected" : ""}`}>
           <input type="radio" name={`${id}-data-mode`} value={mode} checked={setting === mode} onChange={() => writeDataModeSetting(mode)} />
@@ -51,17 +52,19 @@ export function BrowserDataSection() {
       </div>
       <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">Cached conversations</span><span className="settings-row-note">Copies kept by this browser for faster reopening.</span></span>
-        <AlertDialog.Root open={confirm} onOpenChange={next => { if (!busy) { setConfirm(next); setError(""); } }}>
+        <AlertDialog.Root open={confirm} onOpenChange={next => { if (!busy) { setConfirm(next); setFailure(null); } }}>
           <AlertDialog.Trigger className="settings-button">Clear cache…</AlertDialog.Trigger>
           <AlertDialog.Portal>
             <AlertDialog.Backdrop className="browser-cache-backdrop" />
             <AlertDialog.Popup className="browser-cache-confirm" initialFocus={cancel}>
               <AlertDialog.Title>Clear cached conversations?</AlertDialog.Title>
               <AlertDialog.Description>Remove copies kept by this browser. The open conversation stays visible. Server history and other devices are unchanged.</AlertDialog.Description>
-              {error && <p className="settings-notice" role="alert">{error}</p>}
+              {failure && <p className="settings-notice" role="alert">{failure.retryable
+                ? "Could not clear this browser’s cache. Copies may remain. Try again."
+                : "Could not access this browser’s cache. Copies may remain. Reload and retry, or clear this site’s data in your browser settings."}</p>}
               <div className="browser-cache-actions">
                 <AlertDialog.Close ref={cancel} className="settings-button" disabled={busy}>Cancel</AlertDialog.Close>
-                <button type="button" className="settings-button is-danger" disabled={busy} onClick={() => void clear()}>{busy ? "Clearing…" : "Clear cache"}</button>
+                <button type="button" className="settings-button is-danger" disabled={busy || failure?.retryable === false} onClick={() => void clear()}>{busy ? "Clearing…" : "Clear cache"}</button>
               </div>
             </AlertDialog.Popup>
           </AlertDialog.Portal>
@@ -75,15 +78,17 @@ export function BrowserDataSection() {
 const permissions = { granted: "Granted", denied: "Denied", default: "Not decided", unsupported: "Unsupported" } as const;
 
 export function BrowserNotificationsSection() {
-  const { preference, permission, canTest, busy, toggle, test } = useNotifications();
+  const { preference, permission, optedIn, canTest, cleanupPending, busy, toggle, reconnect, retryCleanup, test } = useNotifications();
   const id = useId();
   const [feedback, setFeedback] = useState("");
-  const enabled = permission === "granted" && preference === "enabled";
+  const enabled = permission === "granted" && optedIn;
   const disabled = permission === "denied" || permission === "unsupported";
   const guidance = permission === "denied" ? "Allow notifications in this site’s browser settings, then reopen the console."
     : permission === "unsupported" ? "Use a secure browser that supports notifications. On iPhone or iPad, open the console from the Home Screen."
     : permission === "default" ? "Your browser will ask for permission when you turn notifications on."
-    : preference === "degraded" ? "Background push isn’t connected. Turn on notifications to reconnect."
+    : preference === "degraded" ? enabled
+      ? "Background push isn’t connected. Reconnect it or turn notifications off."
+      : "Background push couldn’t connect. Turn on notifications to try again."
     : enabled && !canTest ? "Background push isn’t connected. Keep this page open for notifications."
     : "Get notified when a response is ready.";
   return <>
@@ -94,6 +99,14 @@ export function BrowserNotificationsSection() {
         <span className="settings-row-copy"><span className="settings-row-title" id={`${id}-push-title`}>Push notifications on this device</span><span className="settings-row-note" id={`${id}-push-help`}>{guidance}</span></span>
         <span aria-hidden="true" className="settings-switch" data-disabled={disabled || undefined} data-checked={enabled || undefined}><span className="settings-switch-thumb" /></span>
       </button>
+      {enabled && preference === "degraded" && <div className="settings-row">
+        <span className="settings-row-copy"><span className="settings-row-title">Background push</span><span className="settings-row-note">Not connected</span></span>
+        <button type="button" className="settings-button" disabled={busy} onClick={() => { setFeedback(""); void reconnect(setFeedback); }}>Reconnect</button>
+      </div>}
+      {!optedIn && cleanupPending && <div className="settings-row">
+        <span className="settings-row-copy"><span className="settings-row-title">Previous subscription</span><span className="settings-row-note">Notifications are off. Cleanup is incomplete.</span></span>
+        <button type="button" className="settings-button" disabled={busy} onClick={() => { setFeedback(""); void retryCleanup(setFeedback); }}>Retry cleanup</button>
+      </div>}
       <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">Permission</span><span className="settings-row-note">Controlled by this browser.</span></span>
         <span className="browser-settings-value">{permissions[permission]}</span>

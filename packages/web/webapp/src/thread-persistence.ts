@@ -158,6 +158,10 @@ export interface PersistableState {
   };
 }
 
+export type CacheClearResult =
+  | { readonly status: "cleared" | "nothing-persisted-in-this-environment" }
+  | { readonly status: "failed"; readonly retryable: boolean };
+
 export interface ThreadPersistence {
   /**
    * What this device has, or `null` when there is no store to read -- which is
@@ -165,7 +169,7 @@ export interface ThreadPersistence {
    */
   readonly hydrate: () => Promise<HydratedConsole | null>;
   readonly save: (state: PersistableState) => Promise<void>;
-  readonly clearAll: () => Promise<void>;
+  readonly clearAll: () => Promise<CacheClearResult>;
   /**
    * These entries ARE what is stored, so the next flush has nothing to write
    * for them.
@@ -563,6 +567,7 @@ export const createThreadPersistence = (
    * refused, a quota that is full, a database a newer build owns.
    */
   let disabled = false;
+  let noIndexedDb = false;
   let connection: Promise<IDBDatabase | null> | null = null;
   /**
    * Bumped every time the connection is let go -- by `close()`, by another tab
@@ -661,6 +666,7 @@ export const createThreadPersistence = (
       try {
         const factory = reachFactory();
         if (factory === undefined || factory === null) {
+          noIndexedDb = true;
           disable("this browser has no IndexedDB");
           answer(null);
           return;
@@ -967,9 +973,10 @@ export const createThreadPersistence = (
     },
 
     clearAll: async () => {
-      const heldGeneration = generation;
       const db = await open();
-      if (db === null) return;
+      if (db === null) return noIndexedDb
+        ? { status: "nothing-persisted-in-this-environment" }
+        : { status: "failed", retryable: !disabled };
       // BEFORE the transaction, not after it. A flush that starts while this
       // one is committing would otherwise skip every entry it believes is
       // already stored -- and this is about to delete exactly those rows.
@@ -985,9 +992,11 @@ export const createThreadPersistence = (
         transaction.objectStore(BUCKET_STORE).clear();
         transaction.objectStore(META_STORE).clear();
         await settled(transaction);
-      } catch (clearError) {
-        if (heldGeneration !== generation) return;
-        disable(`it could not be cleared (${String(clearError)})`);
+        return { status: "cleared" };
+      } catch {
+        // Unlike a background flush, this is a confirmed user action. Do not
+        // disable the store after a failed transaction; the user can retry it.
+        return { status: "failed", retryable: true };
       }
     },
   };

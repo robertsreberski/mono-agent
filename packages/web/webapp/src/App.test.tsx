@@ -39,7 +39,7 @@ const storeMock = vi.hoisted(() => ({
   setShowArchived: vi.fn(),
   setShowOfflineAgents: vi.fn(),
   selectAgent: vi.fn(),
-  clearCachedData: vi.fn(async () => undefined),
+  clearCachedData: vi.fn(async (): Promise<import("./thread-persistence").CacheClearResult> => ({ status: "cleared" })),
   clearError: vi.fn(),
   retry: vi.fn(),
   retrySelection: vi.fn(),
@@ -792,7 +792,7 @@ describe("App data mode", () => {
     expect(screen.getByText("~2 KiB")).toBeVisible();
     fireEvent.click(screen.getByRole("radio", { name: "Lean" }));
     expect(readDataModeSetting()).toBe("lean");
-    expect(screen.getByText("Lean active")).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Lean" })).toBeChecked();
   });
 
   it("offers Lean once to a home-screen install that cannot read the network", async () => {

@@ -100,11 +100,31 @@ const permissionGranted = (): boolean =>
 const browserPermission = (): NotificationPermission | "unsupported" =>
   pageNotificationsSupported() ? Notification.permission : "unsupported";
 
+const wantsNotifications = (): boolean => {
+  try { return localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) === "1"; }
+  catch { return false; }
+};
+export const PUSH_WORKER_READY_TIMEOUT_MS = 4_000;
+
+class WorkerNotReadyError extends Error {}
+
+async function readyServiceWorker(): Promise<ServiceWorkerRegistration> {
+  let timeout: number | undefined;
+  try {
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<never>((_, reject) => {
+        timeout = window.setTimeout(() => reject(new WorkerNotReadyError()), PUSH_WORKER_READY_TIMEOUT_MS);
+      }),
+    ]);
+  } finally { window.clearTimeout(timeout); }
+}
+
 const preference = (): NotificationPreference => {
   if (!pageNotificationsSupported()) return "unsupported";
   if (Notification.permission === "denied") return "denied";
   if (Notification.permission === "default") return "prompt";
-  return localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) === "1" ? "enabled" : "disabled";
+  return wantsNotifications() ? "enabled" : "disabled";
 };
 
 const dispatchNotice = (message: string): void => {
@@ -127,22 +147,26 @@ const openNotificationConversation = (
   }));
 };
 
-async function queuePushTest(id: string): Promise<boolean> {
-  try { await api.testPushSubscription(id); return true; }
-  catch { return false; }
+type PushConnection = "active" | "inactive" | "worker-not-ready";
+const testCooldown = "Wait 10 seconds before sending another test notification.";
+async function queuePushTest(id: string): Promise<"queued" | "cooldown" | "failed"> {
+  try { await api.testPushSubscription(id); return "queued"; }
+  catch (error) { return error instanceof ApiError && error.status === 429 ? "cooldown" : "failed"; }
 }
 
 export function NotificationsProvider({ children }: { readonly children: ReactNode }) {
   const store = useConsoleStore();
   const [currentPreference, setCurrentPreference] = useState<NotificationPreference>(preference);
   const [pushActive, setPushActive] = useState(false);
+  const [optedIn, setOptedIn] = useState(wantsNotifications);
+  const [cleanupPending, setCleanupPending] = useState(false);
   const [busy, setBusy] = useState(false);
   const pendingAction = useRef(false);
   const previousRuns = useRef<ReadonlyMap<string, RunSnapshot> | null>(null);
   const notifiedTurns = useRef(new Set<string>());
   const handledDeepLink = useRef<string | null>(null);
   const pendingThreadSelection = useRef<string | null>(null);
-  const reconciling = useRef(false);
+  const reconciling = useRef<Promise<PushConnection> | null>(null);
   /**
    * The three fields reconciliation actually reads, pulled out of the bootstrap
    * one by one.
@@ -158,101 +182,100 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
   const pushKeyFingerprint = push?.keyFingerprint;
   const pushServiceWorkerVersion = push?.serviceWorkerVersion;
 
-  const reconcile = useCallback(async (allowCreate: boolean) => {
-    if (
-      reconciling.current
-      || pushApplicationServerKey === undefined
-      || pushKeyFingerprint === undefined
-      || pushServiceWorkerVersion === undefined
-      || !pushSupported()
-    ) return;
+  const reconcile = useCallback((allowCreate: boolean): Promise<PushConnection> => {
+    if (reconciling.current) return reconciling.current;
+    if (pushApplicationServerKey === undefined || pushKeyFingerprint === undefined || pushServiceWorkerVersion === undefined || !pushSupported()) {
+      return Promise.resolve("inactive");
+    }
     const pushIdentity: PushBootstrap = {
       applicationServerKey: pushApplicationServerKey,
       keyFingerprint: pushKeyFingerprint,
       serviceWorkerVersion: pushServiceWorkerVersion,
     };
-    reconciling.current = true;
-    const wantsPush = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) === "1"
-      && permissionGranted();
-    try {
-      await finishPendingDeletion();
-      if (!wantsPush) {
-        setPushActive(false);
-        return;
-      }
-      const registration = await navigator.serviceWorker.ready;
-      const controlled = await assertServiceWorkerVersion(pushIdentity);
-      if (!controlled) {
-        setPushActive(false);
-        setCurrentPreference("degraded");
-        return;
-      }
-      let browserSubscription = await registration.pushManager.getSubscription();
-      let subscriptionId = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
-      const previousSubscriptionId = subscriptionId ?? undefined;
-      let serverSubscription: PushSubscriptionStatus | undefined;
-      if (subscriptionId) {
-        try {
-          serverSubscription = await api.pushSubscription(subscriptionId);
-        } catch (error) {
-          if (!isNotFound(error)) throw error;
+    const request = (async (): Promise<PushConnection> => {
+      try {
+        await finishPendingDeletion();
+        if (!wantsNotifications() || !permissionGranted()) {
+          setPushActive(false);
+          return "inactive";
         }
+        const registration = await readyServiceWorker();
+        const controlled = await assertServiceWorkerVersion(pushIdentity);
+        if (!controlled || !wantsNotifications() || !permissionGranted()) {
+          setPushActive(false);
+          if (wantsNotifications()) setCurrentPreference("degraded");
+          return "inactive";
+        }
+        let browserSubscription = await registration.pushManager.getSubscription();
+        let subscriptionId = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
+        const previousSubscriptionId = subscriptionId ?? undefined;
+        let serverSubscription: PushSubscriptionStatus | undefined;
+        if (subscriptionId) {
+          try {
+            serverSubscription = await api.pushSubscription(subscriptionId);
+          } catch (error) {
+            if (!isNotFound(error)) throw error;
+          }
+        }
+        let endpointDigest = browserSubscription === null
+          ? undefined
+          : await pushEndpointDigest(browserSubscription.endpoint);
+        const storedEndpointDigest = localStorage.getItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
+        const rotated = browserSubscription !== null
+          && storedEndpointDigest !== null
+          && endpointDigest !== storedEndpointDigest;
+        const keyChanged = serverSubscription !== undefined
+          && serverSubscription.keyFingerprint !== pushIdentity.keyFingerprint;
+        const currentEndpointInactive = serverSubscription !== undefined
+          && serverSubscription.state !== "active"
+          && !rotated;
+        if (browserSubscription && (keyChanged || currentEndpointInactive)) {
+          await browserSubscription.unsubscribe().catch(() => false);
+          browserSubscription = null;
+          serverSubscription = undefined;
+          endpointDigest = undefined;
+        }
+        if (!browserSubscription && allowCreate && wantsNotifications()) {
+          browserSubscription = await registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: applicationServerKey(pushIdentity.applicationServerKey),
+          });
+          endpointDigest = await pushEndpointDigest(browserSubscription.endpoint);
+        }
+        const registrationNeeded = browserSubscription !== null && (
+          serverSubscription === undefined
+          || subscriptionId === null
+          || rotated
+          || storedEndpointDigest === null
+          || serverSubscription.state !== "active"
+          || keyChanged
+        );
+        if (browserSubscription && registrationNeeded && wantsNotifications()) {
+          serverSubscription = await api.registerPushSubscription(browserSubscription, previousSubscriptionId);
+          subscriptionId = serverSubscription.id;
+          localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, subscriptionId);
+        }
+        if (browserSubscription && endpointDigest !== undefined) {
+          localStorage.setItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY, endpointDigest);
+        } else {
+          localStorage.removeItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
+        }
+        const configError = serverSubscription?.lastErrorCode === "push_service_401"
+          || serverSubscription?.lastErrorCode === "push_service_403";
+        const active = wantsNotifications() && permissionGranted() && Boolean(browserSubscription && serverSubscription?.state === "active" && !configError
+          && serverSubscription.keyFingerprint === pushIdentity.keyFingerprint);
+        setPushActive(active);
+        if (wantsNotifications()) setCurrentPreference(active ? "enabled" : "degraded");
+        return active ? "active" : "inactive";
+      } catch (error) {
+        setPushActive(false);
+        if (wantsNotifications()) setCurrentPreference("degraded");
+        return error instanceof WorkerNotReadyError ? "worker-not-ready" : "inactive";
       }
-      let endpointDigest = browserSubscription === null
-        ? undefined
-        : await pushEndpointDigest(browserSubscription.endpoint);
-      const storedEndpointDigest = localStorage.getItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
-      const rotated = browserSubscription !== null
-        && storedEndpointDigest !== null
-        && endpointDigest !== storedEndpointDigest;
-      const keyChanged = serverSubscription !== undefined
-        && serverSubscription.keyFingerprint !== pushIdentity.keyFingerprint;
-      const currentEndpointInactive = serverSubscription !== undefined
-        && serverSubscription.state !== "active"
-        && !rotated;
-      if (browserSubscription && (keyChanged || currentEndpointInactive)) {
-        await browserSubscription.unsubscribe().catch(() => false);
-        browserSubscription = null;
-        serverSubscription = undefined;
-        endpointDigest = undefined;
-      }
-      if (!browserSubscription && allowCreate) {
-        browserSubscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: applicationServerKey(pushIdentity.applicationServerKey),
-        });
-        endpointDigest = await pushEndpointDigest(browserSubscription.endpoint);
-      }
-      const registrationNeeded = browserSubscription !== null && (
-        serverSubscription === undefined
-        || subscriptionId === null
-        || rotated
-        || storedEndpointDigest === null
-        || serverSubscription.state !== "active"
-        || keyChanged
-      );
-      if (browserSubscription && registrationNeeded) {
-        serverSubscription = await api.registerPushSubscription(browserSubscription, previousSubscriptionId);
-        subscriptionId = serverSubscription.id;
-        localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, subscriptionId);
-      }
-      if (browserSubscription && endpointDigest !== undefined) {
-        localStorage.setItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY, endpointDigest);
-      } else {
-        localStorage.removeItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
-      }
-      const configError = serverSubscription?.lastErrorCode === "push_service_401"
-        || serverSubscription?.lastErrorCode === "push_service_403";
-      const active = Boolean(browserSubscription && serverSubscription?.state === "active" && !configError
-        && serverSubscription.keyFingerprint === pushIdentity.keyFingerprint);
-      setPushActive(active);
-      setCurrentPreference(active ? "enabled" : "degraded");
-    } catch {
-      setPushActive(false);
-      if (wantsPush) setCurrentPreference("degraded");
-    } finally {
-      reconciling.current = false;
-    }
+    })();
+    reconciling.current = request;
+    void request.finally(() => { if (reconciling.current === request) reconciling.current = null; });
+    return request;
   }, [pushApplicationServerKey, pushKeyFingerprint, pushServiceWorkerVersion]);
 
   // The bell and Settings are two entry points to the same operation owner.
@@ -265,70 +288,95 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
     finally { pendingAction.current = false; setBusy(false); }
   }, []);
 
-  const toggle = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(async () => {
+  const clearOptIn = useCallback(() => {
+    localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
+    setOptedIn(false);
+    setPushActive(false);
+  }, []);
+
+  const cleanSubscription = useCallback(async (report: NotificationFeedback) => {
+    // Do not race retirement with a previously admitted reconciliation.
+    await reconciling.current;
+    const id = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
+    if (id) localStorage.setItem(PUSH_PENDING_DELETE_STORAGE_KEY, id);
+    const retired = await finishPendingDeletion().then(() => true, () => false);
+    try {
+      if (pushSupported()) {
+        const registration = await readyServiceWorker();
+        const subscription = await registration.pushManager.getSubscription();
+        if (subscription && !await subscription.unsubscribe()) throw new Error("Push cleanup not confirmed");
+      }
+    } catch {
+      setCleanupPending(true);
+      report("Notifications are off on this device. The browser could not finish disconnecting. Try the cleanup again.");
+      return;
+    }
+    localStorage.removeItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
+    setCleanupPending(!retired);
+    if (!retired) report("Notifications are off on this device. The old subscription could not be retired. Try the cleanup again.");
+  }, []);
+
+  const connect = useCallback(async (report: NotificationFeedback) => {
     if (!pageNotificationsSupported()) {
       report("Push notifications require a secure browser context.");
       setCurrentPreference("unsupported");
       return;
     }
-    if (Notification.permission === "denied") {
-      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
-      setCurrentPreference("denied");
-      report("Notifications are blocked in this browser's site settings.");
-      return;
-    }
-    if (currentPreference === "enabled" && localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) === "1") {
-      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
-      setPushActive(false);
-      setCurrentPreference("disabled");
-      const id = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
-      if (id) {
-        localStorage.setItem(PUSH_PENDING_DELETE_STORAGE_KEY, id);
-        await finishPendingDeletion().catch(() => undefined);
-      }
-      if (pushSupported()) {
-        const registration = await navigator.serviceWorker.ready;
-        await (await registration.pushManager.getSubscription())?.unsubscribe().catch(() => false);
-      }
-      localStorage.removeItem(PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY);
-      return;
-    }
-    const permission = Notification.permission === "granted"
-      ? "granted"
-      : await Notification.requestPermission();
+    const permission = Notification.permission === "granted" ? "granted"
+      : Notification.permission === "denied" ? "denied" : await Notification.requestPermission();
     if (permission !== "granted") {
-      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
+      clearOptIn();
       setCurrentPreference(permission === "denied" ? "denied" : "prompt");
       if (permission === "denied") report("Notifications are blocked in this browser's site settings.");
       return;
     }
+    const wasOptedIn = wantsNotifications();
+    // Let an existing passive read finish before starting a user-owned attempt.
+    await reconciling.current;
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
     if (!pushSupported()) {
       setPushActive(false);
+      setOptedIn(true);
       setCurrentPreference("enabled");
       report("Background push is unavailable here. On iPhone or iPad, add the console to the Home Screen over HTTPS; until then the page must remain open.");
       return;
     }
-    await reconcile(true);
+    const result = await reconcile(true);
     const id = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
-    if (id) {
-      if (!await queuePushTest(id)) report("Push was connected, but the test notification could not be queued.");
-    } else {
-      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
-      setCurrentPreference("degraded");
-      report("Push could not be connected. Reload after the service worker finishes updating and try again.");
+    if (result === "active" && id) {
+      setOptedIn(true);
+      setCleanupPending(false);
+      const testResult = await queuePushTest(id);
+      if (testResult === "cooldown") report(testCooldown);
+      else if (testResult === "failed") report("Push was connected, but the test notification could not be queued.");
+      return;
     }
-  }, report), [currentPreference, reconcile, runAction]);
+    if (!wasOptedIn) clearOptIn();
+    setCurrentPreference(wasOptedIn ? "degraded" : "disabled");
+    report(result === "worker-not-ready"
+      ? "Push could not be connected because the service worker isn’t ready. Try again, or reload the console."
+      : "Push could not be connected. Try again, or reload the console after it finishes updating.");
+  }, [clearOptIn, reconcile]);
+
+  const toggle = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(async () => {
+    if (!wantsNotifications()) { await connect(report); return; }
+    clearOptIn();
+    setCurrentPreference(preference());
+    await cleanSubscription(report);
+  }, report), [clearOptIn, cleanSubscription, connect, runAction]);
+  const reconnect = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(() => connect(report), report), [connect, runAction]);
+  const retryCleanup = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(() => cleanSubscription(report), report), [cleanSubscription, runAction]);
 
   const permission = browserPermission();
-  const canTest = permission === "granted" && currentPreference === "enabled" && pushActive;
+  const canTest = permission === "granted" && optedIn && pushActive;
   const test = useCallback((report: NotificationFeedback = dispatchNotice) => runAction(async () => {
     const id = localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
-    if (!canTest || !permissionGranted() || !id) {
+    if (!canTest || !wantsNotifications() || !permissionGranted() || !id) {
       report("Connect background push on this device before sending a test.");
       return;
     }
-    report(await queuePushTest(id) ? "Test notification queued for this device." : "The test notification could not be queued. Try again.");
+    const result = await queuePushTest(id);
+    report(result === "queued" ? "Test notification queued for this device." : result === "cooldown" ? testCooldown : "The test notification could not be queued. Try again.");
   }, report), [canTest, runAction]);
 
   useEffect(() => {
@@ -407,7 +455,7 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
       notifiedTurns.current.add(arrival.turnId);
       if (
         pushActive ||
-        (currentPreference !== "enabled" && currentPreference !== "degraded") ||
+        !optedIn || !wantsNotifications() ||
         !permissionGranted() ||
         (document.visibilityState === "visible" && document.hasFocus())
       ) continue;
@@ -416,9 +464,11 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
       void (async () => {
         try {
           const detail = await api.thread(arrival.thread.id);
-          const registration = await navigator.serviceWorker.ready;
+          const registration = await readyServiceWorker();
+          if (!wantsNotifications() || !permissionGranted()) return;
           const tag = `mono-agent-turn-${arrival.turnId}`;
           if ((await registration.getNotifications({ tag })).length > 0) return;
+          if (!wantsNotifications() || !permissionGranted()) return;
           const target = new URL(window.location.href);
           target.searchParams.set("thread", arrival.thread.id);
           await registration.showNotification(
@@ -436,10 +486,10 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
         }
       })();
     }
-  }, [currentPreference, pushActive, store]);
+  }, [optedIn, pushActive, store]);
 
   return (
-    <NotificationsContext.Provider value={{ preference: currentPreference, permission, canTest, busy, toggle, test }}>
+    <NotificationsContext.Provider value={{ preference: currentPreference, permission, optedIn, canTest, cleanupPending, busy, toggle, reconnect, retryCleanup, test }}>
       {children}
     </NotificationsContext.Provider>
   );
@@ -447,19 +497,12 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
 
 export function NotificationBell() {
   const notifications = useNotifications();
-  const enabled = notifications.preference === "enabled";
-  const unavailable = notifications.preference === "unsupported";
-  const blocked = notifications.preference === "denied";
+  const enabled = notifications.optedIn && notifications.permission === "granted";
+  const unavailable = notifications.permission === "unsupported";
+  const blocked = notifications.permission === "denied";
   const degraded = notifications.preference === "degraded";
-  const label = enabled
-    ? "Disable push notifications"
-    : blocked
-      ? "Push notifications blocked"
-      : unavailable
-        ? "Push notifications unavailable"
-        : degraded
-          ? "Reconnect push notifications"
-          : "Enable push notifications";
+  const label = blocked ? "Push notifications blocked" : unavailable ? "Push notifications unavailable"
+    : degraded ? "Reconnect push notifications" : enabled ? "Disable push notifications" : "Enable push notifications";
   return (
     <button
       type="button"
@@ -469,7 +512,7 @@ export function NotificationBell() {
       aria-busy={notifications.busy || undefined}
       title={label}
       disabled={unavailable}
-      onClick={() => void notifications.toggle()}
+      onClick={() => void (degraded && !blocked ? notifications.reconnect() : notifications.toggle())}
     >
       <Icon name={blocked ? "bell-off" : "bell"} size={17} />
     </button>

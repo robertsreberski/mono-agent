@@ -47,6 +47,7 @@ import { aggregateSettingsBadges, providerSettingsBadge, settingsWarning, update
 
 const scopes = ["Agent", "Console", "This browser"] as const;
 type Scope = (typeof scopes)[number];
+const scopeKeys = { Agent: "agent", Console: "console", "This browser": "this-browser" } as const;
 const leaves = {
   "new-conversations": { scope: "Agent", title: "New conversations", summary: "The model and effort new conversations start with. Existing conversations keep theirs." },
   providers: { scope: "Agent", title: "Providers", summary: "Sign-in and subscription usage for this agent." },
@@ -270,14 +271,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     const badge = expanded[scope] ? undefined : aggregateSettingsBadges((isAgent ? [...agentItems, ...advancedItems] : scope === "Console" ? consoleItems : browserItems).map(item => badges[item]));
     return <li key={scope} className="settings-scope">
       <div className="dashboard-section-label settings-scope-head">
-        <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scope}`}
-          aria-describedby={badge ? `${id}-badge-${scope}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
+        <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scopeKeys[scope]}`}
+          aria-describedby={badge ? `${id}-badge-${scopeKeys[scope]}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
           <span className="dashboard-section-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>{scope}
           {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span>}
         </button>
-        {badge && <span id={`${id}-badge-${scope}`}><NavBadge badge={badge} /></span>}
+        {badge && <span id={`${id}-badge-${scopeKeys[scope]}`}><NavBadge badge={badge} /></span>}
       </div>
-      <div className="settings-scope-body" id={`${id}-${scope}`} hidden={!expanded[scope]}>
+      <div className="settings-scope-body" id={`${id}-${scopeKeys[scope]}`} hidden={!expanded[scope]}>
         {isAgent ? <>
           {(agent || selectableAgents.length > 0) && <div className="settings-agent-switch">
             <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />

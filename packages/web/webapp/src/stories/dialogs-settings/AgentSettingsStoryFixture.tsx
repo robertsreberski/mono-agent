@@ -13,8 +13,9 @@ const baseline = { ...storyStore };
 type Switcher = "active" | "switched" | "vanished";
 const draftUsers = new Map<string, number>();
 const fixtureSource = (variant: Variant) => `atlas-story-settings-${variant}`;
-function makeFixture(variant: Variant, switcher: Switcher | undefined, onPinFailure: () => void) {
+function makeFixture(variant: Variant, switcher: Switcher | undefined, cacheFailure: boolean | undefined, onPinFailure: () => void) {
   const fixture = { ...baseline };
+  if (cacheFailure) fixture.clearCachedData = async () => ({ status: "failed", retryable: true });
   Object.assign(fixture, { setAgentRunDefaults: variant === "saving" ? () => new Promise<void>(() => undefined) : variant === "save-error" ? async () => { throw new Error("Example save unavailable"); } : baseline.setAgentRunDefaults,
     setAgentPinned: variant === "pin-pending" ? () => new Promise<void>(() => undefined) : variant === "pin-failed" ? async () => { onPinFailure(); throw new Error("Example pin unavailable"); } : baseline.setAgentPinned,
     catalogByProvider: variant === "loading" ? {
@@ -55,12 +56,12 @@ function retainDraft(variant: Variant) {
   };
 }
 
-type PreviewProps = { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; readonly directLeaf?: boolean; readonly switcher?: Switcher; readonly notificationExample?: "enabled" | "denied" | "unsupported" };
+type PreviewProps = { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; readonly directLeaf?: boolean; readonly switcher?: Switcher; readonly notificationExample?: "enabled" | "denied" | "unsupported" | "degraded"; readonly cacheFailure?: boolean };
 export function Preview(props: PreviewProps) {
-  return <ScopedPreview key={`${props.variant}:${props.switcher ?? "none"}`} {...props} />;
+  return <ScopedPreview key={`${props.variant}:${props.switcher ?? "none"}:${String(props.cacheFailure)}`} {...props} />;
 }
 
-function ScopedPreview({ variant, section, layout, directLeaf = false, switcher, notificationExample }: PreviewProps) {
+function ScopedPreview({ variant, section, layout, directLeaf = false, switcher, notificationExample, cacheFailure }: PreviewProps) {
   const [fixture, setFixture] = useState<ReturnType<typeof makeFixture> | null>(null);
   const [pinError, setPinError] = useState(false);
   const [picked, setPicked] = useState<string>();
@@ -69,9 +70,9 @@ function ScopedPreview({ variant, section, layout, directLeaf = false, switcher,
   useEffect(() => { setNavigation({ initial: section, leaf: section }); }, [section]);
   useLayoutEffect(() => {
     const releaseDraft = retainDraft(variant);
-    setFixture(makeFixture(variant, switcher, () => setPinError(true)));
+    setFixture(makeFixture(variant, switcher, cacheFailure, () => setPinError(true)));
     return releaseDraft;
-  }, [variant, switcher]);
+  }, [variant, switcher, cacheFailure]);
   const sourceId = picked ?? (switcher === "switched" ? grove.sourceId : switcher === "vanished" ? "fern-former-source" : undefined);
   if (!fixture) return null;
   const content = <StoryStoreProvider value={fixture}>
@@ -83,13 +84,17 @@ function ScopedPreview({ variant, section, layout, directLeaf = false, switcher,
     </div>
   </StoryStoreProvider>;
   if (!notificationExample) return content;
-  const enabled = notificationExample === "enabled";
+  const optedIn = notificationExample === "enabled" || notificationExample === "degraded";
   const notifications: NotificationsValue = {
     preference: notificationExample,
-    permission: enabled ? "granted" : notificationExample,
-    canTest: enabled,
+    permission: notificationExample === "denied" || notificationExample === "unsupported" ? notificationExample : "granted",
+    optedIn,
+    canTest: notificationExample === "enabled",
+    cleanupPending: false,
     busy: false,
     toggle: async () => undefined,
+    reconnect: async report => { report?.("Example background push connection is unavailable."); },
+    retryCleanup: async () => undefined,
     test: async report => { report?.("Example test notification queued for this device."); },
   };
   return <NotificationsContext.Provider value={notifications}>{content}</NotificationsContext.Provider>;
