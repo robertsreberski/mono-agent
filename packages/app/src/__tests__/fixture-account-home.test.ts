@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   assertFixtureLaunchctlArguments,
+  isFixtureScopedServiceLabel,
   defaultFixtureAccountHomeProbe,
   FIXTURE_ACCOUNT_HOME_ENV,
   FIXTURE_ACCOUNT_HOME_MARKER_FILE,
@@ -217,6 +218,22 @@ describe("fixture launchctl guard", () => {
   }
   const goodProbe = plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef") } });
 
+  it("admits fixture agent labels (agent grammar, fixture segment) and never a real agent's label", () => {
+    const agentPlist = "/tmp/example-fixture/root/Library/LaunchAgents/com.mono-agent.fx0123456789abcdef-1a2b3c4d.plist";
+    const probe = plistProbe({ [agentPlist]: { text: plistText("com.mono-agent.fx0123456789abcdef-1a2b3c4d") } });
+    expect(isFixtureScopedServiceLabel("com.mono-agent.fx0123456789abcdef-1a2b3c4d", scope)).toBe(true);
+    expect(isFixtureScopedServiceLabel("com.mono-agent-maintenance.fx0123456789abcdef-1a2b3c4d", scope)).toBe(true);
+    for (const label of ["com.mono-agent.example-1a2b3c4d", "com.mono-agent.fx0123456789abcdee-1a2b3c4d", "com.mono-agent.fx0123456789abcdef-1a2b3c4d.x"]) {
+      expect(isFixtureScopedServiceLabel(label, scope)).toBe(false);
+    }
+    expect(() => assertFixtureLaunchctlArguments(["bootstrap", "gui/501", agentPlist], scope, probe)).not.toThrow();
+    expect(() => assertFixtureLaunchctlArguments(["bootout", "gui/501/com.mono-agent.fx0123456789abcdef-1a2b3c4d"], scope, probe)).not.toThrow();
+    expect(() => assertFixtureLaunchctlArguments(["bootout", "gui/501/com.mono-agent-maintenance.fx0123456789abcdef-1a2b3c4d"], scope, probe)).not.toThrow();
+    expect(() => assertFixtureLaunchctlArguments(["bootout", "gui/501/com.mono-agent.example-1a2b3c4d"], scope, probe)).toThrow();
+    const realAgent = plistProbe({ [agentPlist]: { text: plistText("com.mono-agent.example-1a2b3c4d") } });
+    expect(() => assertFixtureLaunchctlArguments(["bootstrap", "gui/501", agentPlist], scope, realAgent)).toThrow();
+  });
+
   it("pins its label list to the production constants", () => {
     expect([...FIXTURE_SCOPED_PRODUCTION_LABELS]).toEqual([
       PRODUCTION_WEB_LAUNCHD_LABEL,
@@ -342,6 +359,50 @@ describe.skipIf(process.platform === "win32")("fixture seam in a real child proc
     const production = run({ HOME: "/home/example" }, launcherScript);
     expect(production.status, production.stderr).toBe(0);
     expect(JSON.parse(production.stdout)).toMatchObject({ shared: "dev.mono-agent.launcher", name: "Mono Agent", console: "dev.mono-agent.tcc.console" });
+  });
+
+  it("derives fixture-scoped agent labels and addresses only fixture agent folders", async () => {
+    const home = await validFixture();
+    await mkdir(join(home, "agents", "alpha"), { recursive: true, mode: 0o700 });
+    const agentScript = `
+      const [launchd, target] = await Promise.all([
+        import(${JSON.stringify(distUrl("service/launchd/launchd.js"))}),
+        import(${JSON.stringify(distUrl("service/background/target.js"))}),
+      ]);
+      const resolveIn = async (cwd) => { try { return (await target.resolveInstanceTarget({ args: {}, env: {}, cwd, cliPath: "/opt/example/dist/cli.js" })).label; } catch (error) { return "refused: " + error.message; } };
+      process.stdout.write(JSON.stringify({
+        label: launchd.deriveLaunchdLabel(${JSON.stringify(join(home, "agents", "alpha", "mono-agent.config.json"))}),
+        inside: await resolveIn(${JSON.stringify(join(home, "agents", "alpha"))}),
+        outside: await resolveIn("/"),
+      }));`;
+    const result = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home }, agentScript);
+    expect(result.status, result.stderr).toBe(0);
+    const out = JSON.parse(result.stdout) as { label: string; inside: string; outside: string };
+    expect(out.label).toMatch(/^com\.mono-agent\.fx0123456789abcdef-[0-9a-f]{8}$/u);
+    expect(out.inside).toBe(out.label);
+    expect(out.outside).toMatch(/^refused: .*inside the fixture home/u);
+  });
+
+  it("reconciles only fixture-scoped loaded labels in the strict roster", async () => {
+    const home = await validFixture();
+    const inventoryScript = `
+      const { collectUpdateInventory } = await import(${JSON.stringify(distUrl("service/update/inventory.js"))});
+      const strict = async (loaded) => {
+        try {
+          await collectUpdateInventory("/opt/example/dist/cli.js", { platform: "darwin", homeDir: ${JSON.stringify(home)}, uid: 501, strict: true,
+            launchctl: async () => ({ code: 113, stdout: "", stderr: "Could not find service" }),
+            listDirectory: async () => [], listLoadedLabels: async () => loaded });
+          return "ok";
+        } catch (error) { return error.code ?? String(error); }
+      };
+      process.stdout.write(JSON.stringify({
+        realAgent: await strict(["com.mono-agent.example-1a2b3c4d", "com.mono-agent-web"]),
+        fixtureAgent: await strict(["com.mono-agent.fx0123456789abcdef-1a2b3c4d"]),
+      }));`;
+    const result = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home }, inventoryScript);
+    expect(result.status, result.stderr).toBe(0);
+    // The owner's real jobs are outside the fixture roster; a loaded fixture agent without its plist is refused.
+    expect(JSON.parse(result.stdout)).toEqual({ realAgent: "ok", fixtureAgent: "loaded-without-definition" });
   });
 
   it("refuses to load at all for an invalid fixture instead of falling back", async () => {

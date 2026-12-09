@@ -1,3 +1,4 @@
+import { activeFixtureAccountScope, isFixtureScopedServiceLabel } from "../../host/fixture-account-home.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
 import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
@@ -355,7 +356,11 @@ async function reconcileLoadedLabels(input: UpdateInventoryDeps, onDisk: readonl
     throw new StrictInventoryRefusal("listing-failed", "The loaded launchd jobs could not be listed.");
   }
   const present = new Set(onDisk);
-  const orphans = [...new Set(loaded.filter((label) => isManagedNamespaceLabel(label) && !present.has(label)))].sort();
+  // Under the internal fixture account home only fixture-scoped labels belong
+  // to this roster; the owner's real jobs are outside it by construction.
+  const scope = activeFixtureAccountScope();
+  const inRoster = (label: string): boolean => isManagedNamespaceLabel(label) && (scope === undefined || isFixtureScopedServiceLabel(label, scope));
+  const orphans = [...new Set(loaded.filter((label) => inRoster(label) && !present.has(label)))].sort();
   if (orphans.length > 0) {
     throw new StrictInventoryRefusal("loaded-without-definition",
       "Some mono-agent jobs are loaded in launchd but their LaunchAgent plist is missing; stop them (or restore their plists) first.",

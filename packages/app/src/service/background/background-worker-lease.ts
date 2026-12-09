@@ -1,3 +1,4 @@
+import { accountHomeDirectory } from "../../host/account-home.js";
 import { createHash, randomUUID } from "node:crypto";
 import { type Stats } from "node:fs";
 import {
@@ -6,7 +7,6 @@ import {
   mkdir,
   realpath,
 } from "node:fs/promises";
-import { userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 
@@ -163,7 +163,8 @@ async function canonicalLeaseConfigPath(configPath: string): Promise<string> {
 }
 
 function effectiveUserHome(): string {
-  const home = userInfo().homedir;
+  // The OS user's home, or the internal fixture account home when that seam is active.
+  const home = accountHomeDirectory();
   if (home.length === 0) {
     throw new Error("Cannot determine the effective OS user's home for the background worker lease.");
   }

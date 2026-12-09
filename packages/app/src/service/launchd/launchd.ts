@@ -14,6 +14,7 @@ import { accountHomeDirectory } from "../../host/account-home.js";
 import {
   activeFixtureAccountScope,
   assertFixtureLaunchctlArguments,
+  fixtureAgentLabelSegment,
   scopedFixedServiceLabel,
 } from "../../host/fixture-account-home.js";
 import {
@@ -196,6 +197,9 @@ export function deriveLaunchdLabel(configPath: string): string {
     .slice(0, MAX_FOLDER_SEGMENT)
     .replace(/-+$/gu, "");
   const hash = launcherConfigHash(resolved).slice(0, 8);
+  // Under the internal fixture account home every agent label is fixture-scoped
+  // (never a real agent's label); production labels are unchanged.
+  if (FIXTURE_SCOPE_AT_LOAD !== undefined) return `${LABEL_PREFIX}.${fixtureAgentLabelSegment(FIXTURE_SCOPE_AT_LOAD)}-${hash}`;
   return `${LABEL_PREFIX}.${folder.length === 0 ? "agent" : folder}-${hash}`;
 }
 

@@ -1,5 +1,5 @@
 import { lstat, realpath } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 
 import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
@@ -47,16 +47,17 @@ export function managedLaunchdLogMaintenanceEnvironment(
  * detached launcher can find the worker's manifest without any IPC.
  */
 export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): Promise<InstanceTarget> {
-  if (activeFixtureAccountScope() !== undefined) {
-    // Agent LaunchAgents, their scheduled helpers and worker leases are not yet
-    // fixture-scoped; refuse rather than address any real agent service.
-    throw new Error("Agent background services are not available under the internal fixture account home.");
-  }
+  const scope = activeFixtureAccountScope();
   const lexicalCwd = resolve(input.cwd);
   const [cwd, configPath] = await Promise.all([
     realpath(lexicalCwd),
     canonicalBackgroundConfigPath(lexicalCwd, input.args.configPath),
   ]);
+  if (scope !== undefined && (!strictlyInside(cwd, scope.home) || !strictlyInside(configPath, scope.home))) {
+    // A fixture process may only address fixture agents: their folder and
+    // config live inside the fixture home (and their labels are fixture-scoped).
+    throw new Error("Under the internal fixture account home, agent folders and configs must be inside the fixture home.");
+  }
   const configInput = { env: input.env, cwd, configPath };
   const [registryDir, staleAfterMs, globalDiscovery] = await Promise.all([
     resolveAppTraceRegistryDir(configInput),
@@ -82,6 +83,10 @@ export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): 
     configurationEnvironment: { ...input.env },
     environment: managedBackgroundEnvironment(input.env),
   };
+}
+
+function strictlyInside(child: string, parent: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
 }
 
 /**

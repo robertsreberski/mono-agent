@@ -187,9 +187,27 @@ function scopedLabels(scope: FixtureAccountScope): readonly string[] {
   return FIXTURE_SCOPED_PRODUCTION_LABELS.map((label) => scopedFixedServiceLabel(label, scope));
 }
 
+/**
+ * The agent label folder segment under a fixture: `fx<first 16 hex of the
+ * fixture id>`. Every fixture agent label is `com.mono-agent.fx<id16>-<hash8>`
+ * (helper: `com.mono-agent-maintenance.fx<id16>-<hash8>`), inside the agent
+ * label grammar, and can never equal a real agent's label, whose segment is
+ * its folder name and whose hash is of a config outside the fixture.
+ */
+export function fixtureAgentLabelSegment(scope: FixtureAccountScope): string {
+  return `fx${scope.fixtureId.slice(0, 16)}`;
+}
+
+/** A fixed fixture label (web, web maintenance, updater) or a fixture agent / agent-helper label. */
+export function isFixtureScopedServiceLabel(label: string, scope: FixtureAccountScope): boolean {
+  if (scopedLabels(scope).includes(label)) return true;
+  const segment = fixtureAgentLabelSegment(scope);
+  return new RegExp(`^com\\.mono-agent(?:-maintenance)?\\.${segment}-[0-9a-f]{8}$`, "u").test(label);
+}
+
 function fixtureServiceTarget(target: string | undefined, scope: FixtureAccountScope): boolean {
   const match = target === undefined ? null : /^gui\/\d+\/([A-Za-z0-9.-]+)$/u.exec(target);
-  return match?.[1] !== undefined && scopedLabels(scope).includes(match[1]);
+  return match?.[1] !== undefined && isFixtureScopedServiceLabel(match[1], scope);
 }
 
 export interface FixturePlistProbe {
@@ -222,7 +240,8 @@ function defaultFixturePlistProbe(): FixturePlistProbe {
 /**
  * A bootstrap plist is admissible only when it is a canonical (no symlink hop),
  * regular, single-link, owner-only file strictly inside the fixture whose one
- * `Label` is exactly one of the three scoped labels.
+ * `Label` is exactly one of the three scoped fixed labels or a fixture agent /
+ * agent-helper label.
  */
 function admissibleFixturePlist(path: string | undefined, scope: FixtureAccountScope, probe: FixturePlistProbe): boolean {
   if (path === undefined || !isAbsolute(path) || resolve(path) !== path || !isStrictlyInside(path, scope.home)) return false;
@@ -232,7 +251,7 @@ function admissibleFixturePlist(path: string | undefined, scope: FixtureAccountS
     if (details.isSymbolicLink() || !details.isFile() || details.nlink !== 1 || details.uid !== probe.getuid()
       || (details.mode & 0o077) !== 0 || details.size > MAX_PLIST_BYTES) return false;
     const labels = [...probe.read(path).matchAll(/<key>Label<\/key>\s*<string>([^<]*)<\/string>/gu)].map((match) => match[1]);
-    return labels.length === 1 && scopedLabels(scope).includes(labels[0]!);
+    return labels.length === 1 && isFixtureScopedServiceLabel(labels[0]!, scope);
   } catch {
     return false;
   }
