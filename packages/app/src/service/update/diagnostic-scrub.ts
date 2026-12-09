@@ -18,7 +18,9 @@ export function scrubCredentials(text: string): string {
   return text
     // Whole URLs: userinfo, path, query string and fragment can all carry credentials;
     // only the scheme and host survive.
-    .replace(/\b([a-z][a-z0-9+.-]*):\/\/(?:[^\s"'<>`@/]*@)?([^\s"'<>`/?#@]*)([^\s"'<>`]*)/giu,
+    // Userinfo `user:password@` runs to the LAST "@" before whitespace or a quote (a
+    // password may hold "/" or "@"); a bare `token@` has neither.
+    .replace(/\b([a-z][a-z0-9+.-]*):\/\/(?:[^\s"'<>`/@:]*:[^\s"'<>`]*@|[^\s"'<>`/@]*@)?([^\s"'<>`/?#@]*)([^\s"'<>`]*)/giu,
       (_match, scheme: string, host: string, rest: string) => `${scheme}://${host}${rest.length > 0 ? "/…" : ""}`)
     // scp-style remotes (user@host:path).
     .replace(/\b[\w.+-]+@[\w.-]+:[^\s"'<>`]+/gu, "<remote>")
