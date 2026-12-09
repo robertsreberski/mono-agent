@@ -6321,6 +6321,34 @@ describe("WebStore message sequence and part deltas", () => {
     } finally { reopened.close(); }
   });
 
+  it("reloads a routed turn's logical total from attempt receipts that carry the earlier attempts", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "run", attachmentIds: [] });
+    const update = (model: string, cumulativeUsd: number | null, knownCostUsd?: number, input = 10) => ({ kind: "event" as const,
+      event: { type: "usage_update" as const, model, cumulativeUsd, ...(knownCostUsd === undefined ? {} : { knownCostUsd }),
+        ...(cumulativeUsd === null ? {} : { tokens: { input, output: 2, cacheRead: 0, cacheCreation: 0 } }) } });
+    // The router's receipts for one logical turn: a $0.30 failed attempt on one
+    // route, then a backup whose receipts already include it, then the run's
+    // final logical receipt.
+    for (const frame of [update("atlas/standard", null, 0.3), update("atlas/standard", 0.3),
+      update("grove/fast", null, 0.7), update("grove/fast", 1, undefined, 20), update("grove/fast", 1, undefined, 20)]) {
+      store.applyStreamFrames(turn.turnId, [frame]);
+    }
+    store.completeTurn(turn.turnId, "done");
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const message = reopened.getThreadDetail(thread.id)!.messages.at(-1)!;
+      expect(messageUsageRollup(message).main).toMatchObject({ costUsd: 1, tokens: { input: 20 } });
+      expect((await reopened.threadUsage(thread.id)).total.costUsd).toBe(1);
+    } finally { reopened.close(); }
+  });
+
   it("reports an activity change only when the projection moved, never per text delta", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

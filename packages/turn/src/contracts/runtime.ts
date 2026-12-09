@@ -650,6 +650,14 @@ export type RuntimeResult = {
   structuredResultSource?: string | null;
   events?: Array<RuntimeEvent>;
   usage?: any;
+  /**
+   * Pi: present only when `usage` folds summary (compaction) requests in — the
+   * same receipt without them. The provider fallback router adds an earlier
+   * attempt's spend from it, so a summary is counted once and an attempt without
+   * any measured request of its own stays no observation. The router's own
+   * logical result omits it.
+   */
+  inferenceUsage?: any;
   durationMs?: number;
   numTurns?: number;
   model?: string;
