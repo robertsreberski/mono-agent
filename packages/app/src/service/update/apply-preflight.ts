@@ -401,6 +401,8 @@ export interface ServiceForecast {
  */
 export async function forecastServices(input: {
   readonly targetCommit: string;
+  /** Stable: the release version the target declares; a service on the commit but another version is not on target. */
+  readonly targetVersion?: string;
   readonly services: readonly ForecastInput[];
   readonly include?: (service: ForecastInput) => boolean;
   readonly retry?: readonly string[];
@@ -421,7 +423,9 @@ export async function forecastServices(input: {
     if (build === undefined) {
       build = await (service.kind === "web-console" ? input.consoleBuild?.() : input.agentBuild?.(service.label))?.catch(() => undefined);
     }
-    entry(build?.commit === input.targetCommit && build.sourceState === "clean" ? "on-target" : "will-restart");
+    // The same rule as the cutover's isTargetBuild: commit, clean source and (stable) version.
+    entry(build?.commit === input.targetCommit && build.sourceState === "clean"
+      && (input.targetVersion === undefined || build.version === input.targetVersion) ? "on-target" : "will-restart");
   }
   return out;
 }
@@ -434,6 +438,7 @@ async function restartForecast(plan: ApplyPlan, services: readonly ForecastInput
     : plan.selection.agents === "all" || plan.selection.agents.includes(label)));
   const forecast = await forecastServices({
     targetCommit: plan.targetCommit,
+    ...(plan.targetVersion === undefined ? {} : { targetVersion: plan.targetVersion }),
     services,
     include: (service) => service.ownership === "owned" && (selected.has(service.label) || retry.includes(service.label)),
     retry,
@@ -745,14 +750,42 @@ export async function defaultResolveTools(_checkout: string, pinned: string): Pr
   const gitCandidate = await resolveGitExecutable();
   const git = gitCandidate === undefined ? undefined : await realpath(gitCandidate).catch(() => undefined);
   if (node === undefined || git === undefined) return refusal("tool-unavailable", "Node or git could not be resolved to a trusted absolute path.");
-  for (const candidate of [join(dirname(process.execPath), "pnpm"), "/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"]) {
-    const resolved = await realpath(candidate).catch(() => undefined);
-    if (resolved === undefined || !await trustedExecutable(resolved)) continue;
-    const argv = await isNodeScript(resolved) ? [node, resolved] : [resolved];
-    const version = await pnpmVersion(argv, node);
+  const selected = await selectPinnedPnpm([join(dirname(process.execPath), "pnpm"), "/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"], pinned, node);
+  return "code" in selected ? selected : { node, pnpm: selected.argv, pnpmVersion: selected.version, git };
+}
+
+/**
+ * The first approved pnpm location whose version is exactly the pinned one.
+ * A location with another version does not stop the search (a stale pnpm next
+ * to Node must not hide an exact match in a system location); the mismatch is
+ * reported only when no location matches.
+ */
+export async function selectPinnedPnpm(
+  candidates: readonly string[],
+  pinned: string,
+  node: string,
+  probe: {
+    readonly resolve: (path: string) => Promise<string | undefined>;
+    readonly trusted: (path: string) => Promise<boolean>;
+    readonly isScript: (path: string) => Promise<boolean>;
+    readonly version: (argv: readonly string[], node: string) => Promise<string | undefined>;
+  } = {
+    resolve: async (path) => await realpath(path).catch(() => undefined),
+    trusted: trustedExecutable, isScript: isNodeScript, version: pnpmVersion,
+  },
+): Promise<{ readonly argv: readonly string[]; readonly version: string } | ApplyRefusal> {
+  const mismatched: string[] = [];
+  for (const candidate of candidates) {
+    const resolved = await probe.resolve(candidate);
+    if (resolved === undefined || !await probe.trusted(resolved)) continue;
+    const argv = await probe.isScript(resolved) ? [node, resolved] : [resolved];
+    const version = await probe.version(argv, node);
     if (version === undefined) continue;
-    if (version !== pinned) return refusal("pnpm-version-mismatch", `pnpm ${version} is installed but the target commit pins pnpm ${pinned}; install pnpm ${pinned} first.`);
-    return { node, pnpm: argv, pnpmVersion: version, git };
+    if (version === pinned) return { argv, version };
+    mismatched.push(version);
+  }
+  if (mismatched.length > 0) {
+    return refusal("pnpm-version-mismatch", `pnpm ${[...new Set(mismatched)].join(", ")} is installed but the target commit pins pnpm ${pinned}; install pnpm ${pinned} first.`);
   }
   return refusal("tool-unavailable", "pnpm was not found next to this Node or in /opt/homebrew/bin or /usr/local/bin.");
 }

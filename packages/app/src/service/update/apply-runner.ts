@@ -2,6 +2,7 @@ import { WEB_LAUNCHD_LABEL } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import type { WebReplacementApplyPolicy, WebReplacementStep } from "../web/service.js";
 import type { RunWebCommandOptions } from "../web/types.js";
+import { consoleProbeOrigin } from "../web/inspection.js";
 import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal.js";
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
@@ -267,7 +268,8 @@ export function definitionEnvironment(loaded: readonly string[], home: string): 
 /** GET `/api/v1/bootstrap` of the console on its recorded bind address; bounded, never follows redirects. */
 export async function fetchConsoleServedBuild(host: string, port: number): Promise<ServedConsoleBuild | undefined> {
   try {
-    const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
+    // The same probe address as the lifecycle's readiness check (wildcards → loopback, IPv6 bracketed once).
+    const response = await fetch(`${consoleProbeOrigin(host, port)}/api/v1/bootstrap`, {
       signal: AbortSignal.timeout(3_000),
       redirect: "error",
     });

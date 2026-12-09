@@ -12,7 +12,7 @@ vi.mock("../service/update/inventory.js", async (importOriginal) => {
   return { ...actual, collectUpdateInventory: vi.fn(async () => inventory.next!) };
 });
 
-const { applyHasNothingToDo, forecastServices, runApplyPreflight } = await import("../service/update/apply-preflight.js");
+const { applyHasNothingToDo, forecastServices, runApplyPreflight, selectPinnedPnpm } = await import("../service/update/apply-preflight.js");
 
 let fixture: UpdateFixture | undefined;
 afterEach(() => { fixture?.cleanup(); fixture = undefined; });
@@ -162,6 +162,30 @@ describe("apply preflight cohort", () => {
       ["foxtrot-0123abcd", "will-restart"],
       ["web", "will-restart"],
     ]);
+  });
+
+  it("keeps searching the approved pnpm locations past a version mismatch", async () => {
+    const versions: Record<string, string> = { "/opt/example/node-bin/pnpm": "10.0.0", "/opt/homebrew/bin/pnpm": "11.18.0", "/usr/local/bin/pnpm": "9.0.0" };
+    const probe = {
+      resolve: async (path: string) => path, trusted: async () => true, isScript: async () => false,
+      version: async (argv: readonly string[]) => versions[argv[0]!],
+    };
+    const candidates = Object.keys(versions);
+    expect(await selectPinnedPnpm(candidates, "11.18.0", "/opt/example/node", probe)).toEqual({ argv: ["/opt/homebrew/bin/pnpm"], version: "11.18.0" });
+    expect(await selectPinnedPnpm(candidates, "12.0.0", "/opt/example/node", probe)).toMatchObject({ code: "pnpm-version-mismatch", message: expect.stringContaining("10.0.0, 11.18.0, 9.0.0") });
+    expect(await selectPinnedPnpm([], "12.0.0", "/opt/example/node", probe)).toMatchObject({ code: "tool-unavailable" });
+  });
+
+  it("stable: a service on the target commit but another version is not on target (same rule as the cutover)", async () => {
+    const target = "c".repeat(40);
+    const services = [
+      { label: "com.mono-agent.alpha-0123abcd", kind: "agent", ownership: "owned", loaded: true, runningBuild: { state: "known", commit: target, sourceState: "clean", version: "0.29.0" } },
+      { label: "com.mono-agent.bravo-0123abcd", kind: "agent", ownership: "owned", loaded: true, runningBuild: { state: "known", commit: target, sourceState: "clean", version: "0.30.0" } },
+    ] as unknown as Parameters<typeof forecastServices>[0]["services"];
+    const forecast = await forecastServices({ targetCommit: target, targetVersion: "0.30.0", services });
+    expect(forecast.map((entry) => entry.forecast)).toEqual(["will-restart", "on-target"]);
+    // Nightly has no version to compare.
+    expect((await forecastServices({ targetCommit: target, services })).map((entry) => entry.forecast)).toEqual(["on-target", "on-target"]);
   });
 
   it("plans a retry of an agent an earlier failed update left stopped, and restarts it although it is not loaded", async () => {

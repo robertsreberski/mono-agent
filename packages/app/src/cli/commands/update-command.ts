@@ -213,8 +213,10 @@ async function statusForecast(report: HostUpdateReport, env: HostUpdateEnvironme
     const label = report.detail.services.find((entry) => entry.id === service.id)?.label;
     return label === undefined ? [] : [{ label, kind: service.kind, ownership: service.ownership, loaded: service.loaded, runningBuild: service.runningBuild }];
   });
+  const targetVersion = report.status.target?.channel === "stable" ? report.status.target.version : undefined;
   return await forecastServices({
     targetCommit, services, retry: applyRetryLabels(await readApplyJournal(updatePaths(env.homeDir))),
+    ...(targetVersion === undefined ? {} : { targetVersion }),
     ...(probes.agentBuild === undefined ? {} : { agentBuild: probes.agentBuild }),
     ...(probes.consoleBuild === undefined ? {} : { consoleBuild: probes.consoleBuild }),
   });

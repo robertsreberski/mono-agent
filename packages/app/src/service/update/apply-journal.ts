@@ -162,7 +162,8 @@ export function applyPaths(paths: UpdatePaths): ApplyPaths {
 }
 
 const OPERATION_ID = /^[A-Za-z0-9_-]{8,128}$/u;
-const COMMIT = /^[0-9a-f]{40}$/u;
+// SHA-1 or SHA-256 object names, exactly as the plan accepts them.
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 

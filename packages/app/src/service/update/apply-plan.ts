@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 
+import { isExactSemver } from "./semver.js";
 import { UPDATE_CHANNELS } from "./types.js";
 import type { UpdateChannel } from "./types.js";
 
@@ -97,7 +98,8 @@ export function selectedCutoverServices(plan: Pick<ApplyPlan, "cohort" | "select
   return [...ordered, ...web];
 }
 
-const COMMIT = /^[0-9a-f]{40,64}$/u;
+// SHA-1 or SHA-256 object names (the journal uses the same rule).
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/u;
 const IDENTITY = /^\d{1,20}:\d{1,20}$/u;
@@ -133,7 +135,7 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
   if (typeof value.targetCommit !== "string" || !COMMIT.test(value.targetCommit)
     || typeof value.currentCommit !== "string" || !COMMIT.test(value.currentCommit)) return "the plan commits are invalid";
   if ((value.channel === "stable") !== (value.targetVersion !== undefined)
-    || (value.targetVersion !== undefined && (typeof value.targetVersion !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(value.targetVersion)))) {
+    || (value.targetVersion !== undefined && !isExactSemver(value.targetVersion))) {
     return "the plan target version is invalid";
   }
   if (value.currentBranch !== "main" && value.currentBranch !== null) return "the plan branch is invalid";

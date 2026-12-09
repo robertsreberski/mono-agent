@@ -271,6 +271,10 @@ async function reconcileEndedUpdaterLocked(input: {
     if (!ended) {
       return { kind: "refused", reason: "pending-operation", detail: `operation ${current.journal.operationId} is ${current.journal.state}` };
     }
+    // Validate the hold BEFORE recording anything: a refusal leaves the
+    // unfinished operation exactly as it was.
+    const refusal = await holdRefusal(paths, current.journal.operationId);
+    if (refusal !== undefined) return refusal;
     const abandonedAt = input.now().toISOString();
     const abandoned = withApplyPhase(current.journal, "terminal", abandonedAt, {
       state: "terminal",
@@ -280,14 +284,9 @@ async function reconcileEndedUpdaterLocked(input: {
     current = { kind: "valid", journal: abandoned };
   }
   if (current.kind === "valid") {
-    const hold = await readUpdateHoldRecord(paths);
-    if (hold.kind === "unreadable") return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold is unreadable" };
-    if (hold.kind === "valid") {
-      if (hold.hold.operationId !== current.journal.operationId) {
-        return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold names another operation" };
-      }
-      await clearUpdateHold(paths, current.journal.operationId);
-    }
+    const refusal = await holdRefusal(paths, current.journal.operationId);
+    if (refusal !== undefined) return refusal;
+    if ((await readUpdateHoldRecord(paths)).kind === "valid") await clearUpdateHold(paths, current.journal.operationId);
   }
   if (probe.state === "loaded" && current.kind === "valid" && isProvenEnded(probe)) {
     // A previous terminal operation's job that launchd still lists but that
@@ -298,6 +297,16 @@ async function reconcileEndedUpdaterLocked(input: {
   }
   if (probe.state === "unknown") return { kind: "refused", reason: "job-state-unknown", detail: probe.detail };
   return { kind: "ok", probe };
+}
+
+/** A hold that is unreadable or names another operation refuses reconciliation. */
+async function holdRefusal(paths: UpdatePaths, operationId: string): Promise<ReconcileRefusal | undefined> {
+  const hold = await readUpdateHoldRecord(paths);
+  if (hold.kind === "unreadable") return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold is unreadable" };
+  if (hold.kind === "valid" && hold.hold.operationId !== operationId) {
+    return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold names another operation" };
+  }
+  return undefined;
 }
 
 /**

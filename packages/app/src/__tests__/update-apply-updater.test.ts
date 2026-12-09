@@ -249,6 +249,24 @@ describe("admission", () => {
     expect((await readUpdateHoldRecord(paths))).toMatchObject({ kind: "valid", hold: { operationId: "op-foreign-0001" } });
   });
 
+  it("refuses an ended updater's unfinished operation with a foreign or unreadable hold WITHOUT recording it abandoned", async () => {
+    for (const hold of ["foreign", "unreadable"] as const) {
+      const paths = await freshPaths();
+      await writeApplyJournal(paths, journal({
+        state: "running",
+        phases: [{ name: "submitting", at: AT.toISOString() }, { name: "running", at: AT.toISOString() }],
+        updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "example" },
+      }));
+      if (hold === "foreign") await writeUpdateHold(paths, { checkoutPath: "/home/example/checkout", operationId: "op-foreign-0001", createdAt: AT.toISOString() });
+      else await writeFile(paths.holdPath, "not json", { mode: 0o600 });
+      expect(await admission(paths, fakeLaunchctl({ print: () => ABSENT }).runner)).toMatchObject({ kind: "refused", reason: "hold-foreign" });
+      const read = await readApplyJournal(paths);
+      expect(read.kind === "valid" && read.journal.state).toBe("running");
+      expect(read.kind === "valid" && read.journal.outcome).toBeNull();
+      await rm(home!, { recursive: true, force: true });
+    }
+  });
+
   it("clears the operation's hold when its journal becomes terminal", async () => {
     const paths = await freshPaths();
     await writeApplyJournal(paths, journal({
@@ -643,6 +661,58 @@ describe("web console replacement", () => {
     }));
     expect(restarted).toBe(false);
     expect(result.outcome.ok).toBe(false);
+  });
+});
+
+describe("console probe address", () => {
+  it("probes a wildcard bind on loopback and brackets an IPv6 literal exactly once", async () => {
+    const { consoleProbeOrigin } = await import("../service/web/inspection.js");
+    expect(consoleProbeOrigin("127.0.0.1", 50_123)).toBe("http://127.0.0.1:50123");
+    expect(consoleProbeOrigin("0.0.0.0", 50_123)).toBe("http://127.0.0.1:50123");
+    expect(consoleProbeOrigin("::", 50_123)).toBe("http://127.0.0.1:50123");
+    expect(consoleProbeOrigin("[::]", 50_123)).toBe("http://127.0.0.1:50123");
+    expect(consoleProbeOrigin("::1", 50_123)).toBe("http://[::1]:50123");
+    expect(consoleProbeOrigin("[::1]", 50_123)).toBe("http://[::1]:50123");
+    expect(consoleProbeOrigin("192.0.2.10", 50_123)).toBe("http://192.0.2.10:50123");
+  });
+
+  it("fetches the served build from that address", async () => {
+    const { fetchConsoleServedBuild } = await import("../service/update/apply-runner.js");
+    const seen: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL) => {
+      seen.push(String(input));
+      return new Response(JSON.stringify({ console: { build: { version: "0.0.0-example", commit: "a".repeat(40), sourceState: "clean" } } }));
+    }) as typeof fetch;
+    try {
+      for (const host of ["0.0.0.0", "[::]", "[::1]"]) expect(await fetchConsoleServedBuild(host, 50_123)).toMatchObject({ commit: "a".repeat(40) });
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect(seen).toEqual([
+      "http://127.0.0.1:50123/api/v1/bootstrap", "http://127.0.0.1:50123/api/v1/bootstrap", "http://[::1]:50123/api/v1/bootstrap",
+    ]);
+  });
+});
+
+describe("plan and journal commit and version rules", () => {
+  it("accepts SHA-256 object names in both the plan and the journal, and rejects other lengths", async () => {
+    const { parseApplyPlan } = await import("../service/update/apply-plan.js");
+    const sha256 = { ...PLAN, targetCommit: "c".repeat(64), currentCommit: "d".repeat(64) };
+    expect(typeof parseApplyPlan(sha256)).toBe("object");
+    expect(parseApplyPlan({ ...PLAN, targetCommit: "c".repeat(50) })).toBe("the plan commits are invalid");
+    const record = journal({ plan: sha256, target: { channel: "nightly", commit: "c".repeat(64) } });
+    expect(typeof parseApplyJournal(record)).toBe("object");
+    expect(typeof parseApplyJournal({ ...record, target: { channel: "nightly", commit: "c".repeat(50) } })).toBe("string");
+  });
+
+  it("rejects a stable target version that is not exact SemVer", async () => {
+    const { parseApplyPlan } = await import("../service/update/apply-plan.js");
+    const stable = { ...PLAN, channel: "stable" as const, currentBranch: null };
+    expect(typeof parseApplyPlan({ ...stable, targetVersion: "1.2.3" })).toBe("object");
+    for (const version of ["01.2.3", "1.2.3-a..b", "1.2"]) {
+      expect(parseApplyPlan({ ...stable, targetVersion: version })).toBe("the plan target version is invalid");
+    }
   });
 });
 

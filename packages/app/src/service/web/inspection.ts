@@ -126,8 +126,17 @@ function decodeXml(value: string): string {
 }
 
 export function healthUrl(host: string, port: number): string {
+  return `${consoleProbeOrigin(host, port)}/healthz`;
+}
+
+/**
+ * Where a local probe reaches a console bound to `host`: a wildcard bind
+ * (`0.0.0.0`, `::`, `[::]`) is probed on loopback; any other address is used
+ * as recorded, IPv6 literals bracketed exactly once.
+ */
+export function consoleProbeOrigin(host: string, port: number): string {
   const checkHost = host === "0.0.0.0" || host === "::" || host === "[::]" ? "127.0.0.1" : urlHost(host);
-  return `http://${checkHost}:${String(port)}/healthz`;
+  return `http://${checkHost}:${String(port)}`;
 }
 
 export function requiredUid(): number {
