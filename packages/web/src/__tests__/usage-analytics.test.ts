@@ -61,6 +61,20 @@ describe("retained usage analytics", () => {
     const floor = aggregateUsageAnalytics("fictional-agent", query, [row([{ type: "subagent", costUsd: 0.25, usage: tokens(1) } as unknown as CostTelemetryPart], atlas)], query.to).topProjects[0]!;
     expect(floor.usage).toMatchObject({ costUsd: 0.25, costPartial: true });
     expect(floor.projectSummaryUsage).toMatchObject({ costUsd: null, knownCostUsd: 0.25 });
+    expect(floor.projectSummaryUsage).not.toHaveProperty("costPartial");
+  });
+  it("keeps a project whose range holds only a priced legacy non-assistant row", () => {
+    const atlas = { projectId: "atlas", projectName: "Atlas", threadId: "morgan" };
+    const analytics = aggregateUsageAnalytics("fictional-agent", query, [
+      row([observed(1)]), row([observed(0.75)], { ...atlas, role: "system" }),
+      // Unpriced non-assistant rows alone never produce a project row.
+      row([], { projectId: "quiet", projectName: "Quiet", threadId: "riley", role: "user" }),
+    ], query.to);
+    const project = analytics.topProjects.find(entry => entry.projectId === "atlas");
+    expect(project).toMatchObject({ name: "Atlas", projectSummaryUsage: { costUsd: 0.75 } });
+    expect(project?.usage).toEqual({});
+    expect(analytics.topProjects.map(entry => entry.projectId)).toEqual(["seeds", "atlas"]);
+    expect(analytics.coverage.projects).toBe(2);
   });
   it("keeps isolated upkeep pending and clamps partial edge buckets without changing totals", () => {
     const pending = row([upkeep(dispatch)]);

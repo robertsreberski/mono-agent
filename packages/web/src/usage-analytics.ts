@@ -107,13 +107,15 @@ export function aggregateUsageAnalytics(sourceId: string, input: WebUsageAnalyti
   }).sort((a, b) => priced(b.usage) - priced(a.usage) || a.threadId.localeCompare(b.threadId));
   // The project-summary basis: current active members folded with the same
   // per-conversation ledger as the project page (jobs once, upkeep per thread).
+  // Seeded from every project row, so a project whose range holds only priced
+  // legacy non-assistant rows still has its basis even with no `usage`.
   for (const row of rows) if (row.projectId && !row.archived) {
-    const project = projects.get(row.projectId);
-    if (project) project.comparable.push(row);
+    const project = projects.get(row.projectId) ?? { name: row.projectName ?? "Project", usage: [], comparable: [] };
+    project.comparable.push(row); projects.set(row.projectId, project);
   }
   const projectRows = [...projects].map(([projectId, project]) => ({ projectId, name: project.name,
     usage: sumUsageSlices(project.usage), projectSummaryUsage: projectSummaryCost(sumScopedThreadUsage(project.comparable)) }))
-    .filter(row => hasUsage(row.usage)).sort((a, b) => priced(b.usage) - priced(a.usage) || a.projectId.localeCompare(b.projectId));
+    .filter(row => hasUsage(row.usage) || hasUsage(row.projectSummaryUsage)).sort((a, b) => priced(b.usage) - priced(a.usage) || a.projectId.localeCompare(b.projectId));
   return {
     schema: "mono-agent.usage-analytics.v1", sourceId, ...range, computedAt, attribution: "message-created-at", scope: "retained-conversations", total,
     buckets: [...buckets.values()].map(bucket => {

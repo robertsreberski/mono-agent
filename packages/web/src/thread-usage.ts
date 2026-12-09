@@ -94,7 +94,8 @@ export function sumScopedThreadUsage(messages: readonly ScopedUsageMessage[]): M
  */
 export function projectSummaryCost(slice: MessageUsageSlice): MessageUsageSlice {
   if (typeof slice.costUsd !== "number" || !slice.costPartial) return slice;
-  return { ...slice, costUsd: null, knownCostUsd: slice.costUsd };
+  const { costPartial: _costPartial, ...summary } = slice;
+  return { ...summary, costUsd: null, knownCostUsd: slice.costUsd };
 }
 
 function deriveThreadUsage(rollups: readonly MessageUsageRollup[], computedAt: string, settledAssistantTurns: number | undefined, includeUnpriced: boolean): WebThreadUsage {

@@ -326,6 +326,8 @@ describe("project month ledger", () => {
     const absent = [message("morgan", [{ ...subagent(0.25), usage: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0 } }])];
     expect(threadTotal(absent)).toMatchObject({ costUsd: 0.25, costPartial: true });
     expect(project(absent)).toMatchObject({ costUsd: null, knownCostUsd: 0.25 });
+    // The summary has no partial flag: the unknown total and its floor replace it.
+    expect(project(absent)).not.toHaveProperty("costPartial");
     // An old under-reported aggregate is a floor; an over-reported one stays exact.
     expect(project([message("morgan", [priced(0.1), subagent(0.25)])])).toMatchObject({ costUsd: null, knownCostUsd: 0.25 });
     expect(cost(project([message("morgan", [priced(1), subagent(0.25)])]))).toEqual({ costUsd: 1 });
