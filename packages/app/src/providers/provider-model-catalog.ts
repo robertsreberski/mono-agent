@@ -119,7 +119,9 @@ interface ProviderModelCatalogInput {
   readonly listBuiltinModels?: (providerId: string) => readonly PiBuiltinModelSnapshot[];
 }
 
-interface ProviderModelCatalog {
+export interface ProviderModelCatalog {
+  /** Exact membership in the frozen, bounded selection roster, independent of paging. */
+  lookup(ref: RuntimeModelReference): TuiCatalogModel | undefined;
   /** Whether native local metadata proves this route cannot generate chat. */
   isEmbeddingOnly(ref: RuntimeModelReference): boolean;
   /** Eager, frozen, deterministic provider list. Never throws. */
@@ -596,8 +598,16 @@ export function buildProviderModelCatalog(
     };
   };
 
+  const roster = new Map<string, TuiCatalogModel>([...byProviderId.values()].flatMap(({ models }) =>
+    models.map((model) => [`${model.provider}:${model.id}`, model] as const)));
   return {
     isEmbeddingOnly,
+    lookup: (ref) => {
+      const definition = configuredById.get(ref.provider);
+      if (definition?.enabled === false || isEmbeddingOnly(ref)) return undefined;
+      const model = definition?.models?.find((row) => row.name === ref.model || row.alias === ref.model);
+      return roster.get(`${ref.provider}:${model?.name ?? ref.model}`);
+    },
     listProviders: () => frozenProviders,
 
     listModels(providerId, options = {}) {

@@ -1,0 +1,73 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SettingsJson } from "@mono-agent/contracts";
+import { loadCronAdapterConfig, validateCronExpression } from "@mono-agent/trigger-cron";
+import { loadAppCoreConfig } from "../composition/app-config.js";
+import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import type { ValidateMonoAgentFolderOptions } from "../doctor/options.js";
+import type { RuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
+
+export class InvalidConfigCandidate extends Error {}
+
+/** No live drivers, runtime starts or liveness probes. Legacy validation semantics remain opt-in by caller. */
+export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, provenance: RuntimeProvenanceSource, builtInChannelsOnly?: true) {
+  return async (candidate: SettingsJson, candidatePath: string): Promise<string> => {
+    const { drivers: _live, ...options } = input;
+    const candidateInput = { ...options, configPath: candidatePath };
+    const report = await validateMonoAgentFolder({
+      ...candidateInput, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
+      ...(builtInChannelsOnly ? { builtInChannelsOnly, durableConfigPath: input.configPath } : {}),
+      verifiedRuntimeProvenanceDetail: input.verifiedRuntimeProvenanceDetail ?? await provenance(),
+    });
+    if (!report.structurallyValid) throw new InvalidConfigCandidate();
+    const cron = await loadCronAdapterConfig({ env: input.env, json: candidate, cwd: input.cwd });
+    if (cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) throw new InvalidConfigCandidate();
+    if (!builtInChannelsOnly) return "";
+    // Dependencies that can change the candidate's meaning without changing its
+    // bytes: effective config/path resolution, job definitions and policy inputs.
+    const config = await loadAppCoreConfig(candidateInput, { warnOnDuplicateConfig: false, warnOnDeprecatedConfig: false });
+    const hash = createHash("sha256").update(JSON.stringify([config, cron]));
+    for (const path of [config.context.identityPath, config.context.soulPath, config.tools.mcpConfigPath,
+      ...(config.subagents?.definitions?.map((row) => row.promptPath) ?? [])]) {
+      if (path === undefined) continue;
+      hash.update(JSON.stringify(path));
+      let file;
+      try { file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") { hash.update(":missing:"); continue; }
+        throw new InvalidConfigCandidate();
+      }
+      try {
+        const before = await file.stat();
+        if (!before.isFile() || before.size > 4 * 1024 * 1024) throw new InvalidConfigCandidate();
+        const digest = createHash("sha256");
+        let count = 0;
+        const buffer = Buffer.alloc(32768);
+        while (count < before.size) {
+          const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, before.size - count), count);
+          if (bytesRead === 0) break;
+          count += bytesRead;
+          digest.update(buffer.subarray(0, bytesRead));
+        }
+        const after = await file.stat();
+        if (count !== before.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new InvalidConfigCandidate();
+        hash.update(digest.digest());
+      } finally { await file.close(); }
+    }
+    return hash.digest("hex");
+  };
+}
+
+/** Preview never stages bytes or changes ignore entries in the agent folder. */
+export async function withConfigCandidate<T>(bytes: string | Buffer, run: (path: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "mono-agent-settings-"));
+  try {
+    const path = join(dir, "candidate.json");
+    const file = await open(path, "wx", 0o600);
+    try { await file.writeFile(bytes); } finally { await file.close(); }
+    return await run(path);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}

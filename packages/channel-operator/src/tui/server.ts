@@ -1,3 +1,5 @@
+import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
+import { AGENT_SETTINGS_CLAIM, type AgentSettingsService } from "../agent-settings.js";
 import { manualCompactionDiagnostic } from "@mono-agent/contracts";
 import { registerCredentialRoutes } from "./credential-routes.js";
 import type { CredentialSetupService } from "../credential-setup.js";
@@ -307,6 +309,7 @@ export interface TuiAdapterOptions {
   readonly cron?: CronOperatorService;
   readonly capabilitySetup?: CapabilitySetupService;
   readonly capabilityActions?: CapabilityActionsService;
+  readonly agentSettings?: AgentSettingsService;
   readonly credentialSetup?: CredentialSetupService;
   /** Private app-owned v1 fence; deliberately not an AgentResponder contract. */
   readonly processJobWakeAdmission?: {
@@ -501,6 +504,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                   }),
             restart: restartSupport,
             ...(options.credentialSetup === undefined ? {} : { credentialSetup: { version: 1, save: true } }),
+            ...(options.agentSettings === undefined ? {} : { agentSettings: AGENT_SETTINGS_CLAIM }),
             ...(options.capabilityActions === undefined ? {} : { capabilityActions: { version: 1, preview: true, save: true } }),
             ...(options.capabilitySetup === undefined ? {} : {
               capabilitySetup: { version: 1, read: true, propose: false, apply: false },
@@ -520,7 +524,8 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                   },
                 }),
           },
-          ...(build === undefined ? {} : { build, startedAt }),
+          ...(build === undefined ? {} : { build }),
+          ...(build === undefined && options.agentSettings === undefined ? {} : { startedAt }),
           ...(info?.label === undefined ? {} : { label: info.label }),
           ...(info?.model === undefined ? {} : { model: info.model }),
           ...(info?.effort === undefined ? {} : { effort: info.effort }),
@@ -540,6 +545,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
 
   registerCredentialRoutes(app, basePath, options.credentialSetup);
 
+  registerAgentSettingsRoutes(app, basePath, options.agentSettings);
   app.use(`${basePath}/v1/capability-actions`, (_req, res, next) => { res.setHeader("Cache-Control", "private, no-store, max-age=0"); next(); });
   for (const operation of ["read", "preview", "save"] as const) {
     const handler = (req: Request, res: Response): void => {

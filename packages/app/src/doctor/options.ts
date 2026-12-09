@@ -27,6 +27,10 @@ type CodexWebSearchProbe = (options: {
 
 export interface ValidateMonoAgentFolderOptions extends MonoAgentAppConfigInput {
   readonly drivers?: readonly ChannelDriver[];
+  /** Validate only built-in drivers, never resolving plugin packages or using live drivers. */
+  readonly builtInChannelsOnly?: true;
+  /** Durable identity for a content read from a different, private candidate path. */
+  readonly durableConfigPath?: string;
   /** Optional sandbox engine override for deterministic validation tests. */
   readonly sandboxEngine?: SandboxEngine;
   /**
