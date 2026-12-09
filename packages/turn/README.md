@@ -2034,23 +2034,32 @@ turn's budget. Public TypeScript consumers must handle nullable cost totals.
 
 A routed logical run keeps the spend of every attempt that actually ran. The
 fallback router records one finalized inference receipt per executed attempt,
-in execution order (same-model retries included, never keyed by model name):
+by execution ordinal (same-model retries included, never keyed by model name):
 the attempt's own requests plus the synchronous children it settled, without
 summary requests (a Pi attempt reports that receipt as `inferenceUsage`
-whenever its `usage` folds summaries in). Every `cost_accumulated` receipt of a
-later attempt, provisional or final, and the logical result's `usage` add the
-earlier attempts, so a latest-wins reader always sees the logical run's total:
-a $0.30 failed attempt then a $0.70 success reports `$1.00`, and a cancellation
-during the backup keeps the first attempt's spend in its provisional receipt.
-Summary requests stay deduplicated by request id across attempts and are added
-once, including to a later attempt's provisional receipts. A route skipped
-before dispatch (capability, resolver or context-window preflight) and an
-attempt without any observation add nothing; an earlier explicit unknown keeps
-the logical total unknown with its priced part in `knownCostUsd`. A
-synchronous child is counted in the attempt that ran it: the router never
-starts another attempt after one that ran a tool, so a child is never added
-twice. Billing token counters become logical-run cumulative too, while a final
-receipt's `contextTokens` stays the current attempt's own work. Attribution is
+whenever its `usage` folds summaries in). An attempt whose result carries no
+cost of its own, because it threw or a cancelled provider returned without
+usage, is settled from the latest receipt it streamed as an explicit unknown
+that keeps everything it priced as known; a "so far" amount is never certified
+as exact. Once an earlier attempt contributed, every `cost_accumulated`
+receipt of a later attempt, provisional or final, is published as the earlier
+attempts plus that receipt's inference part plus every summary request seen so
+far, deduplicated by request id. Each Pi receipt records which summaries it
+folds in, so no receipt drops a summary or adds one twice, including between
+Pi's inference-only and summary-inclusive finals. The logical result's `usage`
+adds the same parts, so a latest-wins reader always sees the logical run's
+total: a $0.30 failed attempt then a $0.70 success reports `$1.00`, and a
+cancellation during the backup keeps the first attempt's spend. A route
+skipped before dispatch (capability, resolver or context-window preflight)
+and an attempt without any observation add nothing; an earlier explicit
+unknown keeps the logical total unknown with its priced part in
+`knownCostUsd`. A synchronous child is counted in the attempt that ran it: the
+router never starts another attempt after one that ran a tool, so a child is
+never added twice. A receipt that carried token counters gets logical-run
+billing totals; a cost-only receipt stays cost-only. A final receipt's
+`contextTokens` stays the current attempt's own work, and the router's final
+logical receipt carries the answering attempt's last explicit `contextTokens`,
+so occupancy readers never count an earlier attempt. Attribution is
 inclusive: the logical total is reported under the model that ran last, the
 way a run's total already includes children on other models; no per-model
 split is kept. When another attempt contributed, the router streams one final
@@ -2058,7 +2067,10 @@ logical receipt after the last attempt. A run with a single contributing
 attempt takes the unchanged path, so its numbers and events are as before.
 The logical receipts reach the router's `onEvent` sink (and so the recorder,
 the conversation responder and the web console); runtime observers attached to
-each attempt's runtime still see that attempt's own receipts.
+each attempt's runtime still see that attempt's own receipts. A resolver
+runtime must settle its events before its `run()` returns: a receipt that
+arrives after the next attempt began is still published with its own
+attempt's earlier total.
 
 Host `coldContext({ maxTokens, reason, primaryAttempt })` is an asynchronous,
 fail-open cold-seed hook. `primaryAttempt: false` forbids buying upkeep on a

@@ -19,6 +19,7 @@ import { createConversationHarness, createConversationResponder } from "../index
 const tempDirs: string[] = [];
 const PRIMARY = { provider: "faux", model: "fictional-primary", reference: "faux:fictional-primary" };
 const BACKUP = { provider: "faux", model: "fictional-backup", reference: "faux:fictional-backup" };
+const THIRD = { provider: "faux", model: "fictional-third", reference: "faux:fictional-third" };
 const CONFIGURED = { sdk: "pi", ...PRIMARY, reference: `pi:${PRIMARY.reference}` } as const;
 
 afterEach(async () => {
@@ -41,13 +42,13 @@ const usage = (cost: number | null, known?: number) => ({ input_tokens: 10, outp
 type Attempt = (options: RuntimeRunOptions) => Promise<Record<string, unknown>>;
 
 /** The router over one scripted fake runtime per attempt. */
-function routedRuntime(attempts: Attempt[]) {
+function routedRuntime(attempts: Attempt[], chain = [PRIMARY, BACKUP]) {
   let index = 0;
   const runtime = {
     configureTools() {},
     run: async (_prompt: string, options: RuntimeRunOptions) => attempts[index++]!(options),
   };
-  return createRouterRuntime({ chain: [PRIMARY, BACKUP], resolveAttempt: () => ({ runtime: runtime as never }) });
+  return createRouterRuntime({ chain, retry: { backoffMs: 0 }, resolveAttempt: () => ({ runtime: runtime as never }) });
 }
 
 /** Attempt 1 spends $0.30 and fails with a retryable provider error. */
@@ -133,5 +134,52 @@ describe("routed turn cost receipts", () => {
     expect(settled.failure?.kind).toBe("cancelled");
     const receipts = forwarded.filter((event) => event.type === "cost_accumulated");
     expect(receipts.at(-1)).toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.5 });
+  });
+
+  it("keeps a thrown attempt's streamed spend as unknown in the result, the stream and the recorded summary", async () => {
+    const dir = await fixtureDir();
+    const forwarded: Array<Record<string, unknown>> = [];
+    const harness = createConversationHarness({
+      identityPath: join(dir, "IDENTITY.md"),
+      model: CONFIGURED,
+      recorderFactory: (input) => createJsonlRunRecorder({ ...input, artifactDir: join(dir, "artifacts") }),
+      runtime: routedRuntime([failedPrimary, async (options) => {
+        options.onEvent?.(provisional(BACKUP.reference, 0.2));
+        throw new Error("Connection error.");
+      }, async (options) => {
+        options.onEvent?.(receipt(THIRD.reference, 0.7));
+        return { text: "done", error: null, failureKind: null, cancelled: false, model: THIRD.reference, events: [], usage: usage(0.7) };
+      }], [PRIMARY, BACKUP, THIRD]) as never,
+    });
+    const settled = await harness.run({ conversationId: "routed:3", userMessage: "Synthetic task", abortSignal: new AbortController().signal,
+      onEvent: (event) => forwarded.push(event as Record<string, unknown>) });
+    const summary = settled.metadata.summary as RunSummary;
+    expect(summary.usage).toMatchObject({ cost_usd: null });
+    expect((summary.usage as { known_cost_usd?: number }).known_cost_usd).toBeCloseTo(1.2, 12);
+    const last = forwarded.filter((event) => event.type === "cost_accumulated").at(-1)!;
+    expect(last.cumulativeUsd).toBeNull();
+    expect(last.knownCostUsd).toBeCloseTo(1.2, 12);
+  });
+
+  it("keeps a cancelled attempt's streamed spend as unknown when the summary is sealed after it returns", async () => {
+    const dir = await fixtureDir();
+    const controller = new AbortController();
+    const harness = createConversationHarness({
+      identityPath: join(dir, "IDENTITY.md"),
+      model: CONFIGURED,
+      recorderFactory: (input) => createJsonlRunRecorder({ ...input, artifactDir: join(dir, "artifacts") }),
+      runtime: routedRuntime([failedPrimary, async (options) => {
+        options.onEvent?.(provisional(BACKUP.reference, 0.2));
+        // The provider stops on its own and settles without a usage object, so
+        // the summary is sealed from the returned result, after attempt 2.
+        return { text: null, cancelled: true, model: BACKUP.reference, events: [] } as unknown as RuntimeResult;
+      }]) as never,
+    });
+    const settled = await harness.run({ conversationId: "routed:4", userMessage: "Synthetic task", abortSignal: controller.signal });
+    expect(controller.signal.aborted).toBe(false);
+    const summary = settled.metadata.summary as RunSummary;
+    expect(summary).toMatchObject({ status: "cancelled", usage: { cost_usd: null, known_cost_usd: 0.5 } });
+    const onDisk = JSON.parse(await readFile(summary.artifactPaths[1]!, "utf8")) as RunSummary;
+    expect(onDisk.usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5 });
   });
 });

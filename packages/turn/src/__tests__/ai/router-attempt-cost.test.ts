@@ -17,10 +17,10 @@ type Router = { run(system: string, options?: RunOptions): Promise<Record<string
 const { createRouterRuntime } = await import("../../runtime/router.js") as unknown as {
   createRouterRuntime(options: Record<string, unknown>): Router;
 };
-const { withCompactionUsage, createCompactionUsage } = await import("../../telemetry/compaction-usage.js");
+const { withCompactionUsage, createCompactionUsage, compactionCostEvent, provisionalCompactionRelay, withReceiptParts } = await import("../../telemetry/compaction-usage.js");
 const { createAgentTool, subagentUsageForRun } = await import("../../tools/delegation/agent-tool.js");
 const { withSubagentUsage } = await import("../../execution/pi/result-builder.js");
-const { addAttemptReceipts, withPriorAttemptsEvent, attemptInferenceReceipt, receiptFromUsage } = await import("../../telemetry/attempt-usage.js");
+const { addAttemptReceipts, withLogicalTotal, attemptInferenceReceipt, receiptFromUsage } = await import("../../telemetry/attempt-usage.js") as any;
 
 const ref = (provider: string, model: string): RuntimeModelRef => ({ provider, model, reference: `${provider}:${model}` });
 const PRIMARY = ref("faux", "fictional-primary");
@@ -260,18 +260,16 @@ describe("attempt receipt arithmetic", () => {
   });
 
   it("never certifies a provisional total and keeps a final receipt's own context tokens", () => {
-    const prior = receipt(0.3);
-    expect(withPriorAttemptsEvent({ type: "cost_accumulated", provisional: true, cumulativeUsd: null, tokens: { input: 5, output: 1 } }, prior))
-      .toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.3, tokens: { input: 6, output: 2 } });
-    const finalEvent = withPriorAttemptsEvent({ type: "cost_accumulated", cumulativeUsd: 0.2, tokens: { input: 5, output: 1 } }, prior);
-    expect(finalEvent).toMatchObject({ cumulativeUsd: 0.5, contextTokens: 6, tokens: { input: 6, output: 2 } });
-    // A receipt without any cost observation adopts the earlier attempts' total.
-    expect(withPriorAttemptsEvent({ type: "cost_accumulated", tokens: { input: 0, output: 0 } }, prior)).toMatchObject({ cumulativeUsd: 0.3 });
-    // Other events and an empty prior pass through untouched.
+    const total = receipt(0.5);
+    expect(withLogicalTotal({ type: "cost_accumulated", provisional: true, cumulativeUsd: null, tokens: { input: 5, output: 1 } }, total))
+      .toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.5, tokens: { input: 1, output: 1 } });
+    const finalEvent = withLogicalTotal({ type: "cost_accumulated", cumulativeUsd: 0.2, tokens: { input: 5, output: 1 } }, total);
+    expect(finalEvent).toMatchObject({ cumulativeUsd: 0.5, contextTokens: 6, tokens: { input: 1, output: 1 } });
+    // A cost-only receipt stays cost-only: no token sample, no occupancy.
+    const costOnly = withLogicalTotal({ type: "cost_accumulated", cumulativeUsd: 0.2 }, total);
+    expect(costOnly).toEqual({ type: "cost_accumulated", cumulativeUsd: 0.5 });
     const other = { type: "tool_use", cumulativeUsd: 1 };
-    expect(withPriorAttemptsEvent(other, prior)).toBe(other);
-    const unchanged = { type: "cost_accumulated", cumulativeUsd: 0.2 };
-    expect(withPriorAttemptsEvent(unchanged, { cost: undefined, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe(unchanged);
+    expect(withLogicalTotal(other, total)).toBe(other);
   });
 
   it("subtracts a runtime's included summary slice when it reports no separate receipt", () => {
@@ -279,5 +277,107 @@ describe("attempt receipt arithmetic", () => {
     expect(attemptInferenceReceipt({ usage: folded })).toMatchObject({ cost: 0.30000000000000004, input: 10, output: 2 });
     expect(attemptInferenceReceipt({ usage: folded, inferenceUsage: {} })).toMatchObject({ cost: undefined, input: 0 });
     expect(receiptFromUsage({ cost_usd: 2, cost_partial: true })).toMatchObject({ cost: null, knownCostUsd: 2 });
+  });
+});
+
+describe("router attempt accounting: evidence, summaries and occupancy", () => {
+  const THIRD = ref("faux", "fictional-third");
+  const value = (event: Event) => Math.round((event.cumulativeUsd ?? event.knownCostUsd) * 1e9) / 1e9;
+  const SUMMARY = { requestId: "fictional-summary:1", model: PRIMARY.reference, status: "succeeded", input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costUsd: 1.25 };
+  const summaryEvent = { type: "context_compaction", trigger: "threshold", status: "succeeded", accounting: { requests: [SUMMARY] } };
+
+  /**
+   * One attempt shaped like the Pi bridge: its relay folds settled summaries
+   * into "so far" receipts, then the inference-only final receipt, then (with
+   * summaries) the summary-inclusive final receipt and `inferenceUsage`.
+   */
+  function piAttempt(model: RuntimeModelRef, steps: Array<"summary" | number>, own: number, { failed = false, resultOnly = [] as typeof SUMMARY[] } = {}): AttemptScript {
+    return { result: (options) => {
+      const collector = createCompactionUsage();
+      const relay = provisionalCompactionRelay(collector, options.onEvent, model.reference);
+      for (const step of steps) relay(step === "summary" ? summaryEvent : provisional(model, step));
+      relay(final(model, own));
+      collector.add(resultOnly);
+      const inference = usage(own);
+      const result: Record<string, any> = withCompactionUsage({ ...(failed ? retryableFailure(model, own) : success(model, own)), usage: inference }, collector);
+      if (result.usage.compaction) {
+        result.inferenceUsage = inference;
+        options.onEvent?.(withReceiptParts(compactionCostEvent(result), { inference: receiptFromUsage(inference), summaries: [...result.usage.compaction.requests] }));
+      }
+      return result;
+    } };
+  }
+
+  it("settles a thrown attempt from the receipt it streamed: unknown, with its known spend kept", async () => {
+    const { result, receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [provisional(BACKUP, 0.2)], result: () => { throw new Error("Connection error."); } },
+      { events: [provisional(THIRD, 0.4), final(THIRD, 0.7)], result: success(THIRD, 0.7) },
+    ], { chain: [PRIMARY, BACKUP, THIRD] });
+    expect(result.text).toBe("done");
+    expect(result.usage).toMatchObject({ cost_usd: null });
+    expect(result.usage.known_cost_usd).toBeCloseTo(1.2, 12);
+    expect(receipts.map(value)).toEqual([0.3, 0.5, 0.9, 1.2, 1.2]);
+    expect(receipts.slice(3).map((event) => event.cumulativeUsd)).toEqual([null, null]);
+  });
+
+  it("settles an attempt that returned without usage from the receipt it streamed", async () => {
+    const { result, receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [provisional(BACKUP, 0.2)], result: { text: null, error: "Connection error.", failureKind: "provider_unavailable", cancelled: false, events: [] } },
+      { events: [final(THIRD, 0.7)], result: success(THIRD, 0.7) },
+    ], { chain: [PRIMARY, BACKUP, THIRD] });
+    expect(result.usage).toMatchObject({ cost_usd: null });
+    expect(result.usage.known_cost_usd).toBeCloseTo(1.2, 12);
+    expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: null });
+    expect(receipts.at(-1)!.knownCostUsd).toBeCloseTo(1.2, 12);
+  });
+
+  it("never certifies a cancelled attempt's so-far amount as exact", async () => {
+    const controller = new AbortController();
+    const { result, receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [provisional(BACKUP, 0.2)], during: () => controller.abort(), result: { text: null, cancelled: true, events: [] } },
+    ], { options: { abortSignal: controller.signal } });
+    expect(result.cancelled).toBe(true);
+    expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5 });
+    expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 0.5 });
+  });
+
+  it("keeps every summary in every receipt of a later attempt, including between its two finals", async () => {
+    const { result, receipts } = await runRouted([
+      piAttempt(PRIMARY, ["summary", 0.1], 0.3, { failed: true }),
+      // The backup reports the same summary request again: still counted once.
+      piAttempt(BACKUP, ["summary", 0.2], 0.5),
+    ]);
+    // Attempt 1 as Pi reported it; attempt 2 never drops the summary, so a
+    // seal between its inference-only and summary-inclusive finals reads $2.05.
+    expect(receipts.map(value)).toEqual([1.25, 1.35, 0.3, 1.55, 1.55, 1.75, 2.05, 2.05, 2.05]);
+    expect(receipts.map((event) => event.provisional === true)).toEqual([true, true, false, false, true, true, false, false, false]);
+    expect(result.usage.cost_usd).toBeCloseTo(2.05, 12);
+    expect(result.usage.compaction.requests).toHaveLength(1);
+  });
+
+  it("adds a summary once when the later attempt includes it only in its result", async () => {
+    const { result, receipts } = await runRouted([
+      piAttempt(PRIMARY, ["summary", 0.1], 0.3, { failed: true }),
+      piAttempt(BACKUP, [0.2], 0.5, { resultOnly: [SUMMARY] }),
+    ]);
+    expect(receipts.map(value)).toEqual([1.25, 1.35, 0.3, 1.55, 1.75, 2.05, 2.05, 2.05]);
+    expect(result.usage.cost_usd).toBeCloseTo(2.05, 12);
+  });
+
+  it("never gives a cost-only receipt a token sample and keeps the answering attempt's own occupancy", async () => {
+    // What an occupancy reader (the ACP bridge) takes from a usage_update.
+    const occupancy = (event: Event) => event.tokens === undefined ? undefined
+      : event.contextTokens ?? event.tokens.input + event.tokens.cacheReadTokens + event.tokens.cacheCreationTokens + event.tokens.output;
+    const costOnly = { type: "cost_accumulated", sdk: "pi", model: BACKUP.reference, provisional: true, cumulativeUsd: null, knownCostUsd: 0.2 };
+    const { receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3, { tokens: tokens(90, 10) })], result: retryableFailure(PRIMARY, 0.3, { usage: usage(0.3, { input_tokens: 90, output_tokens: 10 }) }) },
+      { events: [costOnly, final(BACKUP, 0.7, { contextTokens: 12 })], result: success(BACKUP, 0.7, { usage: usage(0.7, { input_tokens: 90, output_tokens: 10 }) }) },
+    ]);
+    expect(receipts[1]).toEqual({ ...costOnly, knownCostUsd: 0.5 });
+    expect(receipts.slice(1).map(occupancy)).toEqual([undefined, 12, 12]);
+    expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: 1, contextTokens: 12, tokens: { input: 180, output: 20 } });
   });
 });

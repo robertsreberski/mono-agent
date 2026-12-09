@@ -346,7 +346,8 @@ function splitUserContent(content: any) {
   return { text: texts.join("\n"), images };
 }
 
-import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, provisionalCompactionRelay } from "../../telemetry/compaction-usage.js";
+import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, provisionalCompactionRelay, withReceiptParts } from "../../telemetry/compaction-usage.js";
+import { receiptFromUsage } from "../../telemetry/attempt-usage.js";
 
 export function generateEngineTurnResponse(systemPrompt: any, options?: {}): Promise<any>;
 export async function generateEngineTurnResponse(systemPrompt: string, options: PiOptions = {}) {
@@ -385,7 +386,8 @@ async function executePiNativeResponse(systemPrompt: string, options: PiOptions 
       }
     }
     if (result.usage?.compaction) {
-      const event = compactionCostEvent(result);
+      const event = withReceiptParts(compactionCostEvent(result), {
+        inference: receiptFromUsage(result.inferenceUsage), summaries: [...(result.usage.compaction.requests ?? [])] });
       options.onEvent?.(event);
       result.events = [...(result.events || []), event];
     }

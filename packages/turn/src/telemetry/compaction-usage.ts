@@ -142,6 +142,44 @@ export function withProvisionalCompaction<T extends { provisional?: unknown; cum
       cacheReadTokens: add(tokens.cacheReadTokens, slice.cache_read_tokens), cacheCreationTokens: add(tokens.cacheCreationTokens, slice.cache_write_tokens) } } as unknown as T;
 }
 
+/** One receipt's inference part: `cost` undefined = no observation, null = explicit unknown. */
+export type ReceiptInference = { cost: number | null | undefined; knownCostUsd?: number; input: number; output: number; cacheRead: number; cacheWrite: number };
+/** What one `cost_accumulated` receipt contains: its inference part and the summary requests folded in. */
+export type ReceiptParts = { inference: ReceiptInference; summaries: CompactionRequest[] };
+
+// Non-enumerable and symbol-keyed: never serialized, compared or forwarded.
+const RECEIPT_PARTS = Symbol("mono-agent.cost-receipt-parts");
+
+/**
+ * Record, on the receipt object itself, which summary requests it includes and
+ * what it reports without them. A router adding attempts reads it to publish
+ * the inference part plus the deduplicated summaries of the whole logical run,
+ * instead of guessing which summaries a given receipt already contains.
+ */
+export function withReceiptParts<T extends object>(event: T, parts: ReceiptParts): T {
+  if (event !== null && typeof event === "object" && Object.isExtensible(event)) {
+    Object.defineProperty(event, RECEIPT_PARTS, { value: parts, enumerable: false, configurable: true });
+  }
+  return event;
+}
+
+export function receiptParts(event: unknown): ReceiptParts | undefined {
+  if (event === null || typeof event !== "object") return undefined;
+  const parts = (event as Record<symbol, unknown>)[RECEIPT_PARTS] as ReceiptParts | undefined;
+  return parts && typeof parts === "object" && parts.inference && Array.isArray(parts.summaries) ? parts : undefined;
+}
+
+/** A `cost_accumulated` event's own figures as an inference receipt. */
+export function eventInference(event: { cumulativeUsd?: unknown; knownCostUsd?: unknown; tokens?: unknown } | null | undefined): ReceiptInference {
+  const tokens = event?.tokens !== null && typeof event?.tokens === "object" ? event.tokens as Record<string, unknown> : {};
+  const count = (value: unknown) => finite(value) ? value : 0;
+  const cost = event?.cumulativeUsd === null ? null : finite(event?.cumulativeUsd) ? event.cumulativeUsd : undefined;
+  return { cost, ...(cost === null && finite(event?.knownCostUsd) ? { knownCostUsd: event.knownCostUsd } : {}),
+    input: count(tokens.input), output: count(tokens.output), cacheRead: count(tokens.cacheReadTokens), cacheWrite: count(tokens.cacheCreationTokens) };
+}
+
+const NO_INFERENCE: ReceiptInference = { cost: undefined, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
 /**
  * The run's live event sink with summary spend folded into its "so far"
  * receipts. Each provisional receipt is forwarded with the summaries observed
@@ -160,24 +198,28 @@ export function provisionalCompactionRelay(collector: ReturnType<typeof createCo
     if (!slice?.requests.some((row) => row.providerInvoked !== false)) return undefined;
     return JSON.stringify([slice.input_tokens, slice.output_tokens, slice.cache_read_tokens, slice.cache_write_tokens, slice.cost_usd, slice.known_cost_usd ?? null]);
   };
+  const summaries = () => [...(collector.slice()?.requests ?? [])];
   return (event: any) => {
     collector.observe(event);
     if (event?.type === "cost_accumulated") {
       if (event.provisional === true) {
         base = event;
         folded = evidence();
-        sink?.(withProvisionalCompaction(event, collector));
+        sink?.(withReceiptParts(withProvisionalCompaction(event, collector), { inference: eventInference(event), summaries: summaries() }));
         return;
       }
       settled = true;
+      // A final receipt from the run itself folds no summary in.
+      if (!receiptParts(event)) withReceiptParts(event, { inference: eventInference(event), summaries: [] });
     }
     sink?.(event);
     if (settled || event?.type !== "context_compaction") return;
     const now = evidence();
     if (now === undefined || now === folded) return;
     folded = now;
-    sink?.(withProvisionalCompaction(base ?? { type: "cost_accumulated", sdk: "pi", model, provisional: true, cumulativeUsd: null,
-      tokens: { input: 0, output: 0, cacheReadTokens: 0, cacheCreationTokens: 0 } }, collector));
+    sink?.(withReceiptParts(withProvisionalCompaction(base ?? { type: "cost_accumulated", sdk: "pi", model, provisional: true, cumulativeUsd: null,
+      tokens: { input: 0, output: 0, cacheReadTokens: 0, cacheCreationTokens: 0 } }, collector),
+    { inference: base ? eventInference(base) : { ...NO_INFERENCE }, summaries: summaries() }));
   };
 }
 

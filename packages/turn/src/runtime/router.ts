@@ -56,7 +56,7 @@ import { snapshotNativeDispatchOptions, prepareNativeDispatchBinding } from "../
 import { randomUUID } from "node:crypto";
 import { createRuntime } from "./create-runtime.js";
 import { createCompactionUsage, withCompactionUsage, compactionCostEvent } from "../telemetry/compaction-usage.js";
-import { createAttemptLedger, hasAttemptObservation, attemptInferenceReceipt, withPriorAttemptsUsage, logicalCostEvent } from "../telemetry/attempt-usage.js";
+import { createAttemptLedger, hasAttemptObservation, attemptInferenceReceipt, addAttemptReceipts, usageWithTotal, logicalCostEvent } from "../telemetry/attempt-usage.js";
 import { fallbackContextFit } from "./context-fit.js";
 import { resolvePiRuntimeModel } from "../providers/pi/models.js";
 import { isProviderLocalToolSchemaFailure, isProviderAuthFailureText, retryableProviderFailureInfo } from "../telemetry/failure.js";
@@ -82,6 +82,13 @@ const RESOLVER_PROTECTED_OPTION_KEYS = new Set([
   "webSearchState",
   "outputSchema", "liveInput", "toolEnvironment", "persistArtifact",
 ]);
+
+/** Execution ordinal of the attempt a loop result came from; stripped before run() returns. */
+const ATTEMPT_ORDINAL: unique symbol = Symbol("mono-agent.router-attempt-ordinal");
+
+function withAttemptOrdinal(result: RuntimeAttemptResult, ordinal: number): RuntimeAttemptResult {
+  return { ...result, [ATTEMPT_ORDINAL]: ordinal } as RuntimeAttemptResult;
+}
 
 class ResolverProtectedOptionError extends Error {
   constructor(key: string) {
@@ -425,8 +432,9 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
           for (const event of result.events || []) compactionUsage.observe(event);
           result = normalizeAttemptResult(result, sessionEligibleAttempt);
           // Executed attempts only, in execution order: a skipped route never
-          // reaches this point and adds nothing.
-          attemptLedger.settle(result);
+          // reaches this point and adds nothing. The ordinal rides on the result
+          // (and every copy of it) so the logical fold knows which attempt it is.
+          result = withAttemptOrdinal(result, attemptLedger.settle(result));
           if (Array.isArray(result.events) && result.events.some(isToolActivityEvent)) attemptEffects.tool = true;
           if (isDispatchProgress(result.dispatchProgress)) {
             if (result.dispatchProgress.toolAdmitted) attemptEffects.tool = true;
@@ -631,8 +639,8 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
       } }, compactionUsage, attemptLedger);
       // Spend of every other executed attempt, which the returned attempt's
       // receipt does not contain. Nothing there keeps the single-attempt path.
-      const otherAttempts = attemptLedger.othersThan(result.usage);
-      const { inferenceUsage, ...returned } = result;
+      const { [ATTEMPT_ORDINAL]: ordinal, inferenceUsage, ...returned } = result as RuntimeAttemptResult & { [ATTEMPT_ORDINAL]?: number };
+      const otherAttempts = attemptLedger.othersThan(ordinal);
       if (!hasAttemptObservation(otherAttempts)) {
         result = withCompactionUsage(returned, compactionUsage);
         if (result.usage?.compaction) {
@@ -641,11 +649,14 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
           result.events = [...(result.events || []), event];
         }
       } else {
-        // The returned attempt's receipt without its own summary requests when
-        // it reported one, so the deduplicated summaries are added once.
+        // Every attempt's inference spend (the returned one as settled, or as
+        // its result reports it when no executed attempt is returned), then the
+        // deduplicated summaries once.
+        const returnedAttempt = attemptLedger.attempt(ordinal);
+        const total = addAttemptReceipts(otherAttempts, returnedAttempt?.receipt ?? attemptInferenceReceipt({ usage: returned.usage, inferenceUsage }));
         const ownUsage = inferenceUsage !== null && typeof inferenceUsage === "object" ? inferenceUsage : returned.usage;
-        result = withCompactionUsage({ ...returned, usage: withPriorAttemptsUsage(ownUsage, otherAttempts) }, compactionUsage);
-        const event = logicalCostEvent(result, attemptInferenceReceipt({ usage: returned.usage, inferenceUsage }));
+        result = withCompactionUsage({ ...returned, usage: usageWithTotal(ownUsage, total) }, compactionUsage);
+        const event = logicalCostEvent(result, returnedAttempt);
         if (event) {
           options.onEvent?.(event);
           result.events = [...(result.events || []), event];
