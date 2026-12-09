@@ -5,7 +5,7 @@ import { loadHostUpdate, resetHostUpdateState } from "./host-update";
 import { type ProviderCatalogState } from "./console-store";
 import { api, ApiError } from "./api";
 import { capabilityActions, capabilitySnapshot, credentialSnapshot } from "./test/capability-fixtures";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { discardSettingsDraft, setSettingsDraft } from "./settings-drafts";
@@ -916,10 +916,14 @@ it("keeps a capability fragment source-bound when the source changes before the 
   storeMock.agents = [atlas, grove] as never;
   storeMock.selectedAgent = atlas as never;
   window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities#capability-peers");
-  let release!: (report: typeof capabilitySnapshot) => void;
-  const setup = vi.spyOn(api, "capabilitySetup")
-    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
-    .mockResolvedValue(capabilitySnapshot);
+  let releaseStale!: (report: typeof capabilitySnapshot) => void;
+  let releaseReturn!: (report: typeof capabilitySnapshot) => void;
+  const stale = new Promise<typeof capabilitySnapshot>(resolve => { releaseStale = resolve; });
+  const returnToAtlas = new Promise<typeof capabilitySnapshot>(resolve => { releaseReturn = resolve; });
+  let atlasReads = 0;
+  const setup = vi.spyOn(api, "capabilitySetup").mockImplementation(source => source === "atlas"
+    ? (++atlasReads === 1 ? stale : returnToAtlas)
+    : Promise.resolve(capabilitySnapshot));
   try {
     render(<App />);
     expect(await screen.findByText(/Reading capability status/)).toBeVisible();
@@ -927,11 +931,20 @@ it("keeps a capability fragment source-bound when the source changes before the 
     await chooseSettingsAgent("Grove, online");
     await screen.findByRole("heading", { name: "Identity & models" });
     expect(setup).toHaveBeenNthCalledWith(2, "grove", expect.any(AbortSignal));
-    release(capabilitySnapshot);
+    const grovePicker = screen.getByRole("button", { name: "Settings agent: Grove, online" });
+    await waitFor(() => expect(grovePicker).toHaveFocus());
+    expect(setup.mock.calls[0]?.[1]?.aborted).toBe(true);
+    // Settle the abandoned response and flush its React updates before checking
+    // that it can neither load the wrong report nor steal the active focus.
+    const staleTime = "2026-01-10T12:00:00Z";
+    await act(async () => { releaseStale({ ...capabilitySnapshot, observedAt: staleTime }); await stale; });
+    expect(document.querySelector(".capability-report-status time")).toHaveAttribute("datetime", capabilitySnapshot.observedAt);
     expect(capabilityNode("peers").open).toBe(false);
-    expect(capabilityNode("peers").querySelector("summary")).not.toHaveFocus();
-    expect(screen.getByRole("button", { name: "Settings agent: Grove, online" })).toHaveFocus();
+    expect(grovePicker).toHaveFocus();
     await chooseSettingsAgent("Atlas, online");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Settings agent: Atlas, online" })).toHaveFocus());
+    expect(setup).toHaveBeenNthCalledWith(3, "atlas", expect.any(AbortSignal));
+    await act(async () => { releaseReturn(capabilitySnapshot); await returnToAtlas; });
     await waitFor(() => expect(capabilityNode("peers")?.querySelector("summary")).toHaveFocus());
   } finally { setup.mockRestore(); }
 });
@@ -956,12 +969,56 @@ it.each(["direct leaf", "directory child"] as const)("opens Dashboard Automation
     await userEvent.click(within(cron).getByRole("button", { name: "Open Automations" }));
     await waitFor(() => expect(position()).toBe(dashboardPosition));
     expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "dashboard" });
-    expect(storeMock.setNavigationDestination).toHaveBeenCalledExactlyOnceWith("automations");
+    await waitFor(() => expect(storeMock.setNavigationDestination).toHaveBeenCalledExactlyOnceWith("automations"));
     expect(screen.queryByRole("heading", { name: "Capabilities", level: 1 })).toBeNull();
     expect(screen.queryByRole("button", { name: "Back to dashboard" })).toBeNull();
     expect(dashboard).not.toHaveAttribute("inert");
     expect(dashboard).toHaveFocus();
   } finally { setup.mockRestore(); }
+});
+
+it("lands on Dashboard Automations when the conversation was opened from Usage analytics", async () => {
+  const { usageAnalyticsFixture } = await import("./test/usage-analytics-fixtures");
+  await page.viewport(390, 844);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true, cron: { read: true, actions: false } });
+  storeMock.selectedAgent = atlas as never;
+  storeMock.agents = [atlas] as never;
+  const usage = vi.spyOn(api, "usageAnalytics").mockResolvedValue({ ...usageAnalyticsFixture().data, sourceId: "atlas" });
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  const destination: { current: "chats" | "automations" } = { current: "chats" };
+  storeMock.setNavigationDestination.mockImplementation((value: "chats" | "automations") => { destination.current = value; });
+  // Match the store's independent popstate listener, deliberately registered
+  // after App's listener so setting the tab inline during pop would lose it.
+  const resetTabOnPop = () => { destination.current = "chats"; };
+  try {
+    render(<App />);
+    window.addEventListener("popstate", resetTabOnPop);
+    const dashboard = screen.getByRole("navigation", { name: "Dashboard" });
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Usage analytics" }));
+    const usagePosition = position();
+    fireEvent.click(await screen.findByRole("link", { name: "Garden planning" }));
+    expect(screen.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
+    expect(position()).toBe(usagePosition + 1);
+    window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
+    const cron = await expandCapability("cron");
+    await userEvent.click(within(cron).getByRole("button", { name: "Open Automations" }));
+    await waitFor(() => {
+      expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "dashboard" });
+      expect(destination.current).toBe("automations");
+      expect(dashboard).toHaveFocus();
+    });
+    expect(screen.queryByRole("heading", { name: "Usage analytics", level: 1 })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to dashboard" })).toBeNull();
+    expect(dashboard).not.toHaveAttribute("inert");
+    window.history.back();
+    await screen.findByRole("heading", { name: "Usage analytics", level: 1 });
+    expect(position()).toBe(usagePosition);
+  } finally {
+    window.removeEventListener("popstate", resetTabOnPop);
+    storeMock.setNavigationDestination.mockReset();
+    usage.mockRestore(); setup.mockRestore();
+  }
 });
 
 async function chooseSettingsAgent(name: string) {

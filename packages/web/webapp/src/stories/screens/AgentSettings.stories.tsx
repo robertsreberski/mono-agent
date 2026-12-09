@@ -33,7 +33,8 @@ export const CapabilitiesManualSetup: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByRole("heading", { name: "Tools & web", level: 2 });
-    await userEvent.click(canvas.getByText("Tools & web", { selector: ".cap-group-title" }));
+    const tools = canvas.getByText("Tools & web", { selector: ".cap-group-title" });
+    if (!tools.closest("details")?.open) await userEvent.click(tools);
     const sandbox = canvas.getByText("Sandbox", { selector: ".cap-node-title" }).closest("details")!;
     await userEvent.click(sandbox.querySelector("summary")!);
     await userEvent.click(within(sandbox).getByText("Manual setup"));

@@ -32,6 +32,21 @@ describe("Capabilities section", () => {
     expect(capabilityNode("web-search").querySelector("summary")).toHaveTextContent("Not reported");
     expect(api.capabilitySetup).toHaveBeenCalledTimes(1);
   });
+  it("carries a core config error into every row backed by the tools report", async () => {
+    vi.spyOn(api, "capabilitySetup").mockResolvedValue({ ...capabilitySnapshot, cards: capabilitySnapshot.cards.map(card => card.id === "tools"
+      ? { ...card, status: "error", evidence: [{ id: "core", status: "error" }, { id: "tools", status: "ok" }, { id: "mcp", status: "waiting" }, { id: "computer-use", status: "waiting" }] }
+      : card) });
+    render(<CapabilitiesSection agent={agent("atlas", { supportsCapabilitySetup: true })} />);
+    await screen.findByRole("heading", { name: "Tools & web" });
+    expect(capabilityGroup("tools-web").querySelector("summary")).toHaveTextContent("3 needs attention");
+    for (const id of ["built-in-tools", "mcp", "desktop-control"]) {
+      const row = await expandCapability(id);
+      expect(row.querySelector("summary")).toHaveTextContent("Needs attention");
+      fireEvent.click(within(row).getByText("Manual setup"));
+      expect(within(row).getByText(/Checks: core: error/)).toBeVisible();
+    }
+    expect(capabilityNode("web-search").querySelector("summary")).toHaveTextContent("Not reported");
+  });
   it("only shows reported field values, not config defaults or conversation overrides", async () => {
     vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
     render(<CapabilitiesSection agent={agent("atlas", { supportsCapabilitySetup: true, defaultModel: "atlas/standard", defaultEffort: "none",

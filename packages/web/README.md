@@ -146,9 +146,10 @@ converted into validation statuses.
 Six groups of expandable capability rows show purpose, reported status and
 read-only facts. Missing evidence is **Not reported**, not **Disabled**.
 Terminal-owned fields link to short **Manual setup** instructions; memory tier
-choices inspect recipes only. Separate Enable actions preview and confirm Save for eligible Memory Lite
-and controls for valid existing cron jobs; they never accept arbitrary patches,
-paths, commands or credentials. The agent owns the durable write and private
+choices inspect recipes, including their requirements and qualitative usage
+and cost. Separate Enable actions preview and confirm Save for eligible Memory
+Lite and controls for valid existing cron jobs. They never accept arbitrary
+patches, paths, commands or credentials. The agent owns the durable write and private
 backup. Managed agents reuse Restart confirmation/tracking and fresh startup
 verification; foreground/embedded saves remain pending until next start. Restart
 failure never automatically rolls back. Older agents retain manual guidance.

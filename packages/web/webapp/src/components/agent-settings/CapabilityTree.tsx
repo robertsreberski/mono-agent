@@ -179,10 +179,9 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
                 </Disclosure>
               </Fragment>;
             })}
-            {group.id === "host-storage" && preflight && <details className="cap-preflight">
-              <summary>Host preflight (optional)</summary>
+            {group.id === "host-storage" && preflight && <Disclosure id="capability-host-preflight" className="cap-preflight" summary="Host preflight (optional)" open={expansion["capability-host-preflight"] ?? false} onOpen={onOpen}>
               <ul>{preflight.checks.map(check => <li key={check.id}>{check.id}: {check.status}</li>)}</ul>
-            </details>}
+            </Disclosure>}
           </div>
         </Disclosure>
       </Fragment>;

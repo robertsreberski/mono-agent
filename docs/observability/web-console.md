@@ -370,8 +370,8 @@ request dispatch, on failure and on navigation; no credentials enter web storage
 conversation history or retry queues. Browser/request memory still necessarily
 exists. A confirmed dotenv save with a failed config write shows **Saved; config
 pending** and offers **Retry configuration only**, without re-entering credentials.
-If the agent reports configuration pending, the capability and its group flag
-**Needs attention**, even on a new visit. This is not a restart prompt.
+If the agent reports configuration pending, the capability, its group, and the
+Settings directory flag **Needs attention**, even on a new visit. This is not a restart prompt.
 An uncertain dotenv outcome is different: inspect actual status and durable files
 before another explicit replacement; there is no automatic replay. The warning
 survives generation-driven card remounts. An explicit status refresh adds current

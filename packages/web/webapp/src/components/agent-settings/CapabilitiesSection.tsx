@@ -12,6 +12,7 @@ function subagentsAction(snapshot: WebCapabilityActionsSnapshot) {
   return snapshot.actions.find(action => action.id === "subagents-enable");
 }
 
+type PendingCredentialReport = { readonly identity: string; readonly cards: ReadonlySet<string> };
 type CredentialEntry = { identity: string; notice: CredentialNotice | null; saveRevision: number };
 const noSaves: Record<string, CapabilitySavedState> = {};
 const noCredentials: Record<string, CredentialEntry> = {};
@@ -38,15 +39,23 @@ export function useCapabilitySession() {
   const [credentialsBySource, setCredentialsBySource] = useState<ReadonlyMap<string, Record<string, CredentialEntry>>>(() => new Map());
   const [errorsBySource, setErrorsBySource] = useState<ReadonlyMap<string, ReadErrors>>(() => new Map());
   const [expansionBySource, setExpansionBySource] = useState<ReadonlyMap<string, CapabilityExpansion>>(() => new Map());
-  return { expansionBySource, setExpansionBySource, savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource, errorsBySource, setErrorsBySource };
+  const [pendingCredentialsBySource, setPendingCredentialsBySource] = useState<ReadonlyMap<string, PendingCredentialReport>>(() => new Map());
+  return { pendingCredentialsBySource, setPendingCredentialsBySource, expansionBySource, setExpansionBySource, savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource, errorsBySource, setErrorsBySource };
 }
 
 export function capabilityNeedsAttention(agent: AgentSummary, session: ReturnType<typeof useCapabilitySession>): boolean {
+  const identity = capabilityIdentity(agent);
   const evidence = session.errorsBySource.get(agent.sourceId);
-  return (agent.status === "online" && agent.supportsCapabilitySetup === true && evidence?.identity === capabilityIdentity(agent) &&
-    (evidence.setup === true || agent.supportsCapabilityActions === true && evidence.actions === true)) ||
+  const credentials = Object.values(session.credentialsBySource.get(agent.sourceId) ?? {});
+  const pending = session.pendingCredentialsBySource.get(agent.sourceId);
+  const canRead = agent.status === "online" && agent.supportsCapabilitySetup === true;
+  return (canRead && evidence?.identity === identity && (evidence.setup === true || agent.supportsCapabilityActions === true && evidence.actions === true)) ||
+    (canRead && agent.supportsCredentialSetup === true && (
+      (pending?.identity === identity && pending.cards.size > 0) ||
+      credentials.some(entry => entry.identity === identity && entry.notice?.outcome === "saved-config-pending")
+    )) ||
     Object.values(session.savedBySource.get(agent.sourceId) ?? {}).some(value => value.uncertain) ||
-    Object.values(session.credentialsBySource.get(agent.sourceId) ?? {}).some(entry => entry.notice?.outcome === "unknown" && !entry.notice.inFlight);
+    credentials.some(entry => entry.notice?.outcome === "unknown" && !entry.notice.inFlight);
 }
 
 type CapabilityLinkRenderer = (leaf: CapabilityLink, label: string) => ReactNode;
@@ -66,16 +75,20 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const saved = session.savedBySource.get(agent.sourceId) ?? noSaves;
   const setSaved = (update: (prior: Record<string, CapabilitySavedState>) => Record<string, CapabilitySavedState>) =>
     session.setSavedBySource(prior => new Map(prior).set(agent.sourceId, update(prior.get(agent.sourceId) ?? noSaves)));
-  const [reportedConfigPending, setReportedConfigPending] = useState<{ identity: string; cards: ReadonlySet<string> }>();
+  const reportedConfigPending = session.pendingCredentialsBySource.get(agent.sourceId);
   const recordConfigPending = (card: string, pending: boolean) => {
     if (currentIdentity.current !== identity) return;
-    setReportedConfigPending(previous => {
-      const sameProcess = previous?.identity === identity ? previous : undefined;
+    session.setPendingCredentialsBySource(previous => {
+      const entry = previous.get(agent.sourceId);
+      const sameProcess = entry?.identity === identity ? entry : undefined;
       if ((sameProcess?.cards.has(card) ?? false) === pending) return previous;
       const cards = new Set(sameProcess?.cards);
       if (pending) cards.add(card);
       else cards.delete(card);
-      return { identity, cards };
+      const next = new Map(previous);
+      if (cards.size > 0) next.set(agent.sourceId, { identity, cards });
+      else next.delete(agent.sourceId);
+      return next;
     });
   };
   const credentialNotices = session.credentialsBySource.get(agent.sourceId) ?? noCredentials;

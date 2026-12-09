@@ -22,7 +22,7 @@ console appearance.
 - **Config.** Edit `mono-agent.config.json` (and `.env` for secrets), run `mono-agent validate`, then restart the agent. In Capabilities, expand a row marked **Terminal** and open **Manual setup** for a short guide and a link to the relevant documentation.
 - **CLI or always on.** A few features are a command (`mono-agent sandbox setup`, `mono-agent auth login`) or need no setup at all.
 
-Every console save changes the config file, not the running agent. The card says **Saved; applies on next start** until you restart: use **Restart to apply…** for a background agent, or stop and start a foreground agent yourself. See the [tutorial's step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page) for the full flow.
+Every console save changes the config file, not the running agent. The row says **Saved; applies on next start** until you restart: use **Restart to apply…** for a background agent, or stop and start a foreground agent yourself. See the [tutorial's step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page) for the full flow.
 
 ## Feature by feature
 
@@ -42,8 +42,8 @@ Every console save changes the config file, not the running agent. The card says
 | --- | --- | --- | --- |
 | Built-in tools | Read and edit files, run commands, background jobs | On by default (allow-all). **Config:** narrow with `tools.allowedTools` / `tools.disallowedTools`. | [Tool policy](/tools/policy/) |
 | MCP servers | Extra tools from MCP servers you prepare | **Config:** `tools.mcpConfigPath` pointing to an `mcp.json` | [MCP](/tools/mcp/) |
-| Web research | `WebSearch` and `WebFetch` | **Config:** `tools.web.*`. **Console: credentials** for an already-selected provider: **Parallel search key**, **Parallel fetch key**, **Hosted Ollama search key** (on the MCP / tools card). | [Web research](/tools/web-research/) |
-| Subagents | Delegate focused work to configured subagents | **Console: Enable subagents…** on the **Subagents** card, once a `subagents` block exists. **Config:** `subagents.enabled` plus `Agent` in a restrictive `tools.allowedTools`. | [Subagents](/runtime/tools-and-guards/#subagents-agent) |
+| Web research | `WebSearch` and `WebFetch` | **Config:** `tools.web.*`. **Console: credentials** for an already-selected provider: **Parallel search key**, **Parallel fetch key**, **Hosted Ollama search key** (in the **Web search** and **Web fetch** rows). | [Web research](/tools/web-research/) |
+| Subagents | Delegate focused work to configured subagents | **Console: Enable subagents…** on the **Subagents** row, once a `subagents` block exists. **Config:** `subagents.enabled` plus `Agent` in a restrictive `tools.allowedTools`. | [Subagents](/runtime/tools-and-guards/#subagents-agent) |
 | Sandbox | Commands confined by a filesystem and network policy | **Config:** the `sandbox` block (the `init` wizard asks about it). **CLI:** `mono-agent sandbox setup` installs the runtime on macOS. | [Sandbox](/tools/sandbox/) |
 | Skills | Reusable `SKILL.md` instructions loaded into context | **Config:** `context.skillsRoot`, `context.selectedSkills` | [Selected skills](/context/skills/) |
 
@@ -51,16 +51,16 @@ Every console save changes the config file, not the running agent. The card says
 
 | Feature | What the agent gets | How to turn it on | Learn more |
 | --- | --- | --- | --- |
-| Memory Lite | Local full-text recall across conversations | **Console: Enable Memory Lite…** on the **Memory** card, for an agent with no memory configured. **Config:** `memory.mode: "lite"`, or `mono-agent init --memory lite` on a new folder. | [Memory](/memory/#enable-lite-from-the-console) |
+| Memory Lite | Local full-text recall across conversations | **Console: Enable Memory Lite…** on the **Memory** row, for an agent with no memory configured. **Config:** `memory.mode: "lite"`, or `mono-agent init --memory lite` on a new folder. | [Memory](/memory/#enable-lite-from-the-console) |
 | Memory Journal and BuJo | Semantic recall with embeddings; BuJo adds model-guided capture and consolidation | **Config:** `memory.mode: "journal"` or `"bujo"` with an embeddings block, or `init --memory journal` / `--memory bujo`. **Console: credentials** for a prepared hosted embeddings key (**Journal / BuJo embeddings key**). | [Memory tiers](/memory/#memory-tiers), [Embeddings](/memory/embeddings/) |
 
 ### Channels and automation
 
 | Feature | What the agent gets | How to turn it on | Learn more |
 | --- | --- | --- | --- |
-| Telegram | Chat with the agent through a Telegram bot | **Console: credentials** on the **Telegram** card: bot token plus allowed chat IDs. Saving turns `telegram` on. **Config:** `telegram.enabled` plus the token in `.env`. | [Telegram](/channels/telegram/) |
-| Slack | A Socket-Mode Slack bot scoped to allowed channels | **Console: credentials** on the **Slack** card: bot and app tokens plus allowed channel IDs. **Config:** `slack.enabled` plus tokens in `.env`. | [Slack](/channels/slack/) |
-| OpenAI-compatible API | An OpenAI-style endpoint other tools can call | **Console: credentials** on the **OpenAI-compatible API** card: the client bearer that callers must send. **Config:** `openaiApi.enabled`. | [OpenAI-compatible API](/channels/openai-api/) |
+| Telegram | Chat with the agent through a Telegram bot | **Console: credentials** on the **Telegram** row: bot token plus allowed chat IDs. Saving turns `telegram` on. **Config:** `telegram.enabled` plus the token in `.env`. | [Telegram](/channels/telegram/) |
+| Slack | A Socket-Mode Slack bot scoped to allowed channels | **Console: credentials** on the **Slack** row: bot and app tokens plus allowed channel IDs. **Config:** `slack.enabled` plus tokens in `.env`. | [Slack](/channels/slack/) |
+| OpenAI-compatible API | An OpenAI-style endpoint other tools can call | **Console: credentials** on the **OpenAI-compatible API** row: the client bearer that callers must send. **Config:** `openaiApi.enabled`. | [OpenAI-compatible API](/channels/openai-api/) |
 | Webhook | A loopback HTTP endpoint for scripts | **Config:** `webhook.enabled`, or `mono-agent init --with webhook` | [Webhook](/channels/webhook/) |
 | Scheduled jobs (cron) | Run the agent on a schedule | **Config:** a `cron` block with jobs. Then **Console: Enable cron controls…** turns on the console's **Run now** and **Enable/Disable** job actions for existing valid jobs. It never creates or enables jobs or schedules. | [Cron](/channels/cron/#enable-operator-controls-from-the-console) |
 | A2A provider | Expose the agent to other agents over A2A | **Config:** install and configure the `@mono-agent/channel-a2a` plugin. **Console: credentials** for the **A2A provider bearer**. Saving never installs or enables the plugin. | [A2A](/channels/a2a/) |
@@ -73,21 +73,21 @@ Every console save changes the config file, not the running agent. The card says
 | Built-in tracing and run evidence | Local records of every run for diagnostics | Always on. Inspect with `mono-agent runs list` and `mono-agent runs show <run-id>`. | [Run artifacts & traces](/observability/artifacts-and-traces/) |
 | Live checks | Provider, embedding, and channel readiness | **CLI:** `mono-agent validate`. The Capabilities page shows local configuration checks only. | [Setup reference](/getting-started/quickstart/#2-validate-cli) |
 
-## Credential cards
+## Credential fields
 
-![The Telegram, Slack and OpenAI-compatible API cards with write-only credential fields, allowed-ID fields, and a Confirm Save credentials button.](../assets/getting-started/capabilities-credentials.png)
+![An earlier console view showing write-only credential fields for Telegram, Slack and the OpenAI-compatible API.](../assets/getting-started/capabilities-credentials.png)
 
 *Synthetic example. Credential fields are always empty; status shows only "set" or "not set".*
 
-Credential fields are write-only. Values are saved only to the agent's owner-only `.env` file and never shown again, and status shows only whether a value is set. A blank field keeps the saved value. **Confirm Save credentials** checks local prerequisites, then writes `.env` and the config. Telegram and Slack need an allowlist (or an explicit allow-all setting you made yourself); the console never sets allow-all. No vendor calls are made, and nothing is active until the next start. Model-provider sign-in is not on these cards: use `mono-agent auth login` or **Settings → Agent → Providers**.
+Credential fields are write-only. Values are saved only to the agent's owner-only `.env` file and never shown again, and status shows only whether a value is set. A blank field keeps the saved value. **Confirm Save credentials** checks local prerequisites, then writes `.env` and the config. Telegram and Slack need an allowlist (or an explicit allow-all setting you made yourself); the console never sets allow-all. No vendor calls are made, and nothing is active until the next start. Model-provider sign-in is not on these rows: use `mono-agent auth login` or **Settings → Agent → Providers**.
 
-If the `.env` save succeeds but the config write does not, the card shows **Saved; config pending** with **Retry configuration only**, so you do not have to enter the secret again. The [web console guide](/observability/web-console/#discover-optional-capabilities) covers every credential state, environment-name rule, and refusal.
+If the `.env` save succeeds but the config write does not, the row shows **Saved; config pending** with **Retry configuration only**, so you do not have to enter the secret again. The [web console guide](/observability/web-console/#discover-optional-capabilities) covers every credential state, environment-name rule, and refusal.
 
 ## Undo a console save
 
-![The Configuration recovery panel at the top of Capabilities offering Undo last console save, above the Subagents card with Enable subagents.](../assets/getting-started/capabilities-undo.png)
+![An earlier console view showing Configuration recovery with Undo last console save and the separate Enable subagents action.](../assets/getting-started/capabilities-undo.png)
 
-After a console save, the **Configuration recovery** panel offers **Undo last console save…**. Undo restores the exact previous file, including its formatting, and then restart applies it. There is one level of undo: a second Undo is refused, and any manual edit after the save makes Undo unavailable instead of guessing. Undo never deletes `.env` credentials or memory data, so credential cards can still show "set" afterwards.
+After a console save, the **Configuration recovery** panel offers **Undo last console save…**. Undo restores the exact previous file, including its formatting, and then restart applies it. There is one level of undo: a second Undo is refused, and any manual edit after the save makes Undo unavailable instead of guessing. Undo never deletes `.env` credentials or memory data, so credential rows can still show "set" afterwards.
 
 ## Not in the console
 

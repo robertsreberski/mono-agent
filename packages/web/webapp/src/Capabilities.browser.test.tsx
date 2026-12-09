@@ -448,7 +448,7 @@ for (const width of [390, 1440]) it(`reports saved-not-active after a new start 
 });
 
 it("uses native keyboard disclosure and tab order for every group, row and retained action", async () => {
-  vi.mocked(api.capabilitySetup).mockResolvedValue(treeReviewSnapshot);
+  vi.mocked(api.capabilitySetup).mockResolvedValue({ ...treeReviewSnapshot, hostPreflight: { schemaVersion: 1, operation: "host-preflight", checks: [{ id: "local-storage", status: "ok" }] } });
   vi.mocked(api.capabilityActions).mockResolvedValue({ ...undoableActions, actions: undoableActions.actions.map(action =>
     action.id === "memory-lite" || action.id === "cron-controls" ? { ...action, available: true, active: false, reason: "eligible" } : action) });
   vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
@@ -472,6 +472,14 @@ it("uses native keyboard disclosure and tab order for every group, row and retai
       expect(row.open).toBe(true);
     }
   }
+  const hostPreflight = document.querySelector<HTMLDetailsElement>(".cap-preflight")!;
+  const preflightSummary = hostPreflight.querySelector("summary")!;
+  expect(getComputedStyle(preflightSummary).listStyleType).toBe("none");
+  expect(preflightSummary.querySelectorAll("svg")).toHaveLength(1);
+  preflightSummary.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(hostPreflight.open).toBe(true);
+  expect(within(hostPreflight).getByText("local-storage: ok")).toBeVisible();
   const focusNext = async (id: string, label: string) => {
     const row = capabilityNode(id);
     row.querySelector("summary")!.focus();
@@ -489,13 +497,10 @@ it("uses native keyboard disclosure and tab order for every group, row and retai
 });
 
 it("rolls up configuration-only retry from a save and from the agent on the next visit", async () => {
-  vi.mocked(api.capabilitySetup).mockResolvedValue(capabilitySnapshot);
+  vi.mocked(api.capabilitySetup).mockResolvedValue({ ...capabilitySnapshot, cards: capabilitySnapshot.cards.filter(card => card.status !== "error") });
   const pendingReport = { ...credentialSnapshot, cards: credentialSnapshot.cards.map(card => card.id === "telegram" ? { ...card, configPending: true } : card) };
   const credentials = vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
-  const save = vi.spyOn(api, "saveCredentials").mockImplementation(async () => {
-    credentials.mockResolvedValue(pendingReport);
-    return { card: "telegram", process: pendingReport.process, outcome: "saved-config-pending" };
-  });
+  const save = vi.spyOn(api, "saveCredentials").mockResolvedValue({ card: "telegram", process: pendingReport.process, outcome: "saved-config-pending" });
   const retry = vi.spyOn(api, "retryCredentialConfig").mockImplementation(async () => {
     credentials.mockResolvedValue(credentialSnapshot);
     return { card: "telegram", process: pendingReport.process, outcome: "saved" };
@@ -503,6 +508,7 @@ it("rolls up configuration-only retry from a save and from the agent on the next
   await page.viewport(1440, 900);
   render(<Preview width={1440} credentials />);
   const telegram = await expandCapability("telegram");
+  expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
   await userEvent.type(await within(telegram).findByLabelText("Bot credential"), "fictional-atlas-key");
   await userEvent.click(within(telegram).getByRole("button", { name: "Confirm Save credentials" }));
   await within(telegram).findByText("Saved; config pending.");
@@ -518,14 +524,22 @@ it("rolls up configuration-only retry from a save and from the agent on the next
     expect(row.querySelector("summary")).not.toHaveTextContent("Restart pending");
   };
   expectPendingSummary();
+  expect(await screen.findByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "New conversations" }));
+  expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
   cleanup();
+  // There is no retained notice on this visit. Only the fresh agent report
+  // can set the row, group and Settings workspace badge.
+  credentials.mockResolvedValue(pendingReport);
   render(<Preview width={1440} credentials />);
   await screen.findByRole("heading", { name: "Channels & automation" });
   await waitFor(expectPendingSummary);
+  expect(await screen.findByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
   const fresh = await expandCapability("telegram");
   await userEvent.click(await within(fresh).findByRole("button", { name: "Retry configuration only" }));
   await waitFor(() => expect(fresh.querySelector("summary")).toHaveTextContent("Restart pending"));
   expect(capabilityGroup("channels-automation").querySelector("summary")).not.toHaveTextContent("needs attention");
+  expect(await screen.findByRole("button", { name: "Capabilities" })).toBeVisible();
   expect(retry).toHaveBeenCalledTimes(1);
   expect(retry.mock.calls[0]?.[1]).not.toHaveProperty("fields");
   expect(save).toHaveBeenCalledTimes(1);

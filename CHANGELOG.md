@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Group agent Capabilities into expandable Settings rows. Show what the agent
-  reports, flag what needs attention, and tuck terminal setup behind each row
-  while keeping the existing Enable, credential, and Undo controls.
+  reports, flag what needs attention, and tuck terminal setup behind the rows
+  that need it while keeping the existing Enable, credential, and Undo controls.
 
 - Make pending web console questions stand out as **Input required**, even when
   Activity is collapsed. Highlight conversations awaiting an answer in Running,

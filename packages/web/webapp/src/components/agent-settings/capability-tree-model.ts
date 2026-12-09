@@ -116,8 +116,9 @@ export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySet
   return inventory.map(group => ({ ...group, nodes: group.nodes.map((spec): CapabilityNode => {
     const card = spec.cardId ? cards.get(spec.cardId) : undefined;
     const subagents = spec.id === "subagents" ? actions?.actions.find(item => item.id === "subagents-enable") : undefined;
-    // The tools card is composite: an MCP error doesn't disable built-in tools.
-    const checks = spec.evidenceId ? card?.evidence.filter(item => item.id === spec.evidenceId || (spec.id === "built-in-tools" && item.id === "core")) : card?.evidence;
+    // A subcheck failure belongs to its own row; core config failure applies
+    // to every row backed by this composite report.
+    const checks = spec.evidenceId ? card?.evidence.filter(item => item.id === spec.evidenceId || item.id === "core") : card?.evidence;
     const status = spec.evidenceId ? (checks?.some(item => item.status === "error") ? "error" : checks?.find(item => item.id === spec.evidenceId)?.status) : card?.status;
     const state = subagents ? (subagents.active ? "active" : subagentsStatus(subagents) === "error" ? "attention" : subagents.reason === "already-configured" ? "configured" : "disabled")
       : spec.id === "model-routes" && model ? "configured"
