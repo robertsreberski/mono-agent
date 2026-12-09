@@ -18,8 +18,10 @@ restart** if it can prove that exact target is down. This authority applies to
 loopback, widened, and shared managed Consoles: anyone who can reach the Console
 has the same operator authority. Exact-origin checks protect browser request
 integrity; they do not authenticate an owner. Recovery requires a fresh
-confirmation and matching config, backup, runtime and supervisor evidence. It
-never retries or rolls back automatically. The terminal fallback is
+confirmation, matching config and backup, and supervisor evidence that the
+worker is down. Console recovery verifies the loaded runtime; terminal restore
+after an unload checks the retained startup inputs instead. Recovery never
+retries or rolls back automatically. The terminal fallback is
 `mono-agent restore-settings --config <path>`; it requires TTY confirmation and
 can restore a verified backup after `mono-agent stop` without starting the
 agent. After restoring, the owner can explicitly run `mono-agent start --config

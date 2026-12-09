@@ -133,5 +133,6 @@ it("retains a lost compound response across Console reopen without discovery and
     retained = stopped;
     expect(await (await fetch(`${base()}/agent-settings/operations/${operation.id}`, { headers: headers() })).json()).toEqual(stopped);
     expect(write).toHaveBeenCalledOnce();
+    expect(bare).not.toHaveBeenCalled();
   } finally { await web.stop(); }
 });

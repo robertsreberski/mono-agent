@@ -61,6 +61,7 @@ export async function withLaunchdMaintenanceControllerLock(
   target: BackgroundLifecycleTarget,
   deps: LaunchdMaintenanceGateDependencies,
   operation: (ownership: LaunchdMaintenanceLifecycleLease) => Promise<number>,
+  verifyEntrypoint?: () => Promise<void>,
 ): Promise<number> {
   const helperLabel = deriveLaunchdMaintenanceLabel(target.label);
   const helperPid = deps.currentPid();
@@ -76,6 +77,9 @@ export async function withLaunchdMaintenanceControllerLock(
   }
 
   const outcome = await withManagedSettingsLifecycle(target, async (held) => {
+    // Losing helpers never pay for attestation, but a winner must verify its
+    // own running entrypoint before writing a reconnect or importing recovery.
+    await verifyEntrypoint?.();
     // Inspect only after authenticating the helper and crossing the real
     // per-agent gate. A matching ready worker clears the hold even if no
     // browser ever opened Settings. Failure to attest never clears it.
@@ -83,6 +87,7 @@ export async function withLaunchdMaintenanceControllerLock(
       if (await hasManagedSettingsOperation(target)) {
         const { managedSettingsMaintenanceHeld, readManagedSettingsOperation } = await import("./managed-settings-operation.js");
         if (managedSettingsMaintenanceHeld(await readManagedSettingsOperation(target))) {
+          if (verifyEntrypoint === undefined) return 0;
           const { attestManagedSettingsReady } = await import("./managed-settings-reconnect.js");
           if (!await attestManagedSettingsReady({ held, runner: deps.runner, uid: deps.getuid(),
             ...(deps.loadReadySources === undefined ? {} : { loadSources: deps.loadReadySources }),

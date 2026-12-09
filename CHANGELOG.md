@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix `mono-agent restore-settings --config <path>` argument handling and keep
+  competing restart requests out while Undo is preparing. Keep recovery status
+  tied to the latest reviewed change.
+
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
 

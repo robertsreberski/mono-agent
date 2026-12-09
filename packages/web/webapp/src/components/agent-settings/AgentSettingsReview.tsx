@@ -154,11 +154,11 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, compound,
                 </div>
               </div>)}</section>;
             })}
-            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.{canRestart && ` If ${label} does not come back after a restart, nothing is undone for you; the console offers Undo & restart.`}</p>
+            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.</p>
           </>)}
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
-          {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start.</>
+          {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
             : <><strong>Applies on next start.</strong> {decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>

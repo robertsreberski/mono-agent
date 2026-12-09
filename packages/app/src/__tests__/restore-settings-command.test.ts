@@ -47,3 +47,9 @@ it("directs the owner to the CLI path that actually starts a stopped managed job
   expect(f.terminal.output).toHaveBeenCalledWith(`Restored · Start not requested. Run: mono-agent start --config '/fictional/owner'"'"'s config.json'\n`);
   expect(parseCliArgs(["start", "--config", "fixture.json"])).toMatchObject({ command: "start", configPath: "fixture.json", foreground: false });
 });
+
+it("parses the guarded recovery command's explicit config path", () => {
+  expect(parseCliArgs(["restore-settings", "--config", "/fictional/owner config.json"])).toMatchObject({
+    command: "restore-settings", configPath: "/fictional/owner config.json",
+  });
+});

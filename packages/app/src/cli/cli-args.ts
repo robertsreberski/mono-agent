@@ -1017,7 +1017,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     throw new Error("--json is only supported for `mono-agent sandbox status`, not setup or check.");
   }
   assertFlagCommand(configPath !== undefined, "--config", cmd, [
-    "init", "validate", "auth", "config", "start", "restart", "stop", "status", "logs",
+    "init", "validate", "auth", "config", "start", "restart", "restore-settings", "stop", "status", "logs",
     "runs", "memory", "continuations", "jobs", INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
   ]);
   assertFlagCommand(envFile !== undefined, "--env-file", cmd, [

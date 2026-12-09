@@ -42,7 +42,7 @@ export async function inspectManagedSettingsTarget(input: {
       ...(definition.envFile === undefined ? {} : { envFile: definition.envFile }),
       environment: managedLaunchdLogMaintenanceEnvironment(definition.environment), calendarMinute: launchdMaintenanceCalendarMinute(target.label),
     }))) throw refusal();
-  const capabilities = await readManagedRuntimeUpdateCapabilities({ currentEntrypointPath: entry, launchProof, signal });
+  const capabilities = await readManagedRuntimeUpdateCapabilities({ currentEntrypointPath: entry, launchProof, signal, controllerCliPath: controller });
   // Older pinned helpers cannot protect this operation from unattended replacement.
   if (!capabilities.includes("managed-settings-operation-1")) throw refusal();
   return { definitionDigest: digest(definition), runtimeDigest: digest(launchProof), helperDigest: digest([plist, cwd, args]) };

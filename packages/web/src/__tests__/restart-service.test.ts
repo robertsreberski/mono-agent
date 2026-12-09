@@ -522,7 +522,9 @@ it("fences ProposeRestart during a settings restart, then reconciles it from dis
 });
 
 it("releases only the Web reservation at hold expiry if retained app evidence is unreadable", async () => {
-  const s = await scenario({ managedSettings: stubController(async () => { throw new Error("fixture unreadable"); }) });
+  const controller = stubController(async () => { throw new Error("fixture unreadable"); });
+  const abandonSave = vi.spyOn(controller, "abandonSave");
+  const s = await scenario({ managedSettings: controller });
   try {
     const row = retain(s);
     await expect(s.service.requestAgentRestart("agent-one")).rejects.toMatchObject({ code: "restart_in_progress" });
@@ -531,5 +533,36 @@ it("releases only the Web reservation at hold expiry if retained app evidence is
     await s.service.refreshAgents();
     expect(s.service.store.restartOperation(row.id)).toMatchObject({ outcome: "not_confirmed", uncertain: true });
     expect(s.restartCalls).toBe(0);
+    expect(abandonSave).not.toHaveBeenCalled();
   } finally { await s.service.stop(); }
+});
+
+
+it.each([false, true])("fences discovery and competing restarts before Undo claims its row (settled parent: %s)", async (settled) => {
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  let claimId: string | undefined;
+  const controller = stubController(async () => null);
+  controller.restore = async (_source, _parent, id, _receipt, reserve) => {
+    await pause;
+    if (!reserve?.()) return { status: "unavailable", reason: "busy" };
+    claimId = id;
+    return { status: "available" };
+  };
+  const s = await scenario({ managedSettings: controller });
+  const parent = retain(s);
+  if (settled) s.service.store.updateRestartOperation(parent.id, { outcome: "not_confirmed" });
+  const undo = s.service.managedSettingsRestore("agent-one", parent.id, "fictional-receipt");
+  try {
+    await s.service.refreshAgents();
+    if (!settled) expect(s.service.store.activeRestartOperation("agent-one")?.id).toBe(parent.id);
+    await expect(s.service.requestAgentRestart("agent-one")).rejects.toMatchObject({ code: "restart_in_progress" });
+    expect(s.restartCalls).toBe(0);
+    await expect(s.service.managedSettingsRestore("agent-one", parent.id, "another-receipt")).resolves.toMatchObject({ result: { status: "unavailable", reason: "busy" } });
+    release();
+    await expect(undo).resolves.toMatchObject({ result: { status: "available" } });
+    expect(s.service.store.restartOperation(claimId!)).toMatchObject({ kind: "settings-undo-restart", parentOperationId: parent.id });
+    await expect(s.service.requestAgentRestart("agent-one")).resolves.toMatchObject({ stage: "restarting" });
+    expect(s.restartCalls).toBe(1);
+  } finally { release(); await undo.catch(() => undefined); await s.service.stop(); }
 });

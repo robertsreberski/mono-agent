@@ -33,6 +33,7 @@ export function useManagedSettingsOwner(source: string | undefined) {
   const [values, setValues] = useState<ReadonlyMap<string, ManagedSettingsStatus>>(new Map());
   const [pending, setPending] = useState<string>();
   const inFlight = useRef(false);
+  const requestOrder = useRef(new Map<string, number>());
   const retained = source === undefined ? undefined : values.get(source);
   const [, nextDeadlineTick] = useState(0);
   const now = Date.now();
@@ -44,25 +45,38 @@ export function useManagedSettingsOwner(source: string | undefined) {
     ...retained, ...(reconnect === undefined ? {} : { reconnect }),
     ...(retained.restore === undefined ? {} : { restore: { ...retained.restore, ...(restoreReconnect === undefined ? {} : { reconnect: restoreReconnect }) } }),
   };
-  const waitingDeadline = Math.min(
-    reconnect === "waiting" ? Date.parse(retained!.waitingUntil!) : Infinity,
-    restoreReconnect === "waiting" ? Date.parse(retained!.restore!.waitingUntil!) : Infinity,
-  );
+  const currentReconnect = status?.restore === undefined ? status?.reconnect : status.restore.reconnect;
+  const deadline = retained?.restore === undefined ? retained?.waitingUntil : retained.restore.waitingUntil;
+  const waitingDeadline = currentReconnect === "waiting" && deadline !== undefined ? Date.parse(deadline) : Infinity;
   useEffect(() => {
     if (!Number.isFinite(waitingDeadline)) return;
     const timer = window.setTimeout(() => nextDeadlineTick((last) => last + 1), Math.max(1, waitingDeadline - Date.now() + 1));
     return () => window.clearTimeout(timer);
   }, [waitingDeadline]);
+  const nextRequest = useCallback((key: string) => {
+    const next = (requestOrder.current.get(key) ?? 0) + 1;
+    requestOrder.current.set(key, next);
+    return next;
+  }, []);
   const remember = useCallback((key: string, next: ManagedSettingsStatus | null) => {
-    if (next === null) return;
-    setValues((prior) => JSON.stringify(prior.get(key)) === JSON.stringify(next) ? prior : new Map(prior).set(key, next));
+    setValues((prior) => {
+      if (next === null) {
+        if (!prior.has(key)) return prior;
+        const map = new Map(prior); map.delete(key); return map;
+      }
+      return JSON.stringify(prior.get(key)) === JSON.stringify(next) ? prior : new Map(prior).set(key, next);
+    });
   }, []);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     if (source !== undefined) {
-      try { const next = await api.managedSettingsStatus(source, signal); if (!signal?.aborted) remember(source, next); } catch { /* Retain the last evidence; never dispatch to refresh it. */ }
+      const request = nextRequest(source);
+      try {
+        const next = await api.managedSettingsStatus(source, signal);
+        if (!signal?.aborted && request === requestOrder.current.get(source)) remember(source, next);
+      } catch { /* Retain the last evidence; never dispatch to refresh it. */ }
     }
-  }, [source, remember]);
-  const waiting = pending === source && source !== undefined || status?.reconnect === "waiting" || status?.restore?.reconnect === "waiting";
+  }, [source, nextRequest, remember]);
+  const waiting = pending === source && source !== undefined || currentReconnect === "waiting";
   useEffect(() => {
     const abort = new AbortController();
     void refresh(abort.signal);
@@ -72,9 +86,9 @@ export function useManagedSettingsOwner(source: string | undefined) {
   const save = useCallback(async (input: SettingsSaveRequest) => {
     if (source === undefined || inFlight.current) return null;
     inFlight.current = true; setPending(source);
-    try { const next = await api.saveAndRestartSettings(source, input); remember(source, next); if (next !== null) requestAnimationFrame(() => document.getElementById("managed-settings-title")?.focus()); return next; }
+    try { const next = await api.saveAndRestartSettings(source, input); if (next !== null) { nextRequest(source); remember(source, next); } if (next !== null) requestAnimationFrame(() => document.getElementById("managed-settings-title")?.focus()); return next; }
     finally { inFlight.current = false; setPending(undefined); void refresh(); }
-  }, [source, remember, refresh]);
+  }, [source, nextRequest, remember, refresh]);
   const preview = useCallback(async (id: string) => {
     if (source === undefined) return { status: "unavailable", reason: "controller_unavailable" } as const;
     return await api.previewRestoreSettings(source, id);
@@ -82,17 +96,17 @@ export function useManagedSettingsOwner(source: string | undefined) {
   const restore = useCallback(async (id: string, receipt: string) => {
     if (source === undefined || inFlight.current) return { status: "unavailable", reason: "busy" } as const;
     inFlight.current = true; setPending(source);
-    try { const next = await api.restoreAndRestartSettings(source, id, receipt); remember(source, next.operation); return next.result; }
+    try { const next = await api.restoreAndRestartSettings(source, id, receipt); if (next.operation !== null) { nextRequest(source); remember(source, next.operation); } return next.result; }
     finally { inFlight.current = false; setPending(undefined); void refresh(); }
-  }, [source, remember, refresh]);
-  return { status, waiting, pending: source !== undefined && pending === source, save, refresh, preview, restore };
+  }, [source, nextRequest, remember, refresh]);
+  return { status, currentReconnect, waiting, pending: source !== undefined && pending === source, save, refresh, preview, restore };
 }
 
 export function ManagedSettingsStatusGroup({ owner, label, compact = false, offline = false }: { readonly owner: ReturnType<typeof useManagedSettingsOwner>; readonly label: string; readonly compact?: boolean; readonly offline?: boolean }) {
   const { status, pending, preview, restore, refresh } = owner;
   const [review, setReview] = useState<{ id: string; result: SettingsRestoreReview }>();
   const [loading, setLoading] = useState(false);
-  const [refusal, setRefusal] = useState<SettingsRecovery>();
+  const [refusal, setRefusal] = useState<{ id: string; result: SettingsRecovery }>();
   const [dismissed, setDismissed] = useState<string>();
   const titleRef = useRef<HTMLHeadingElement>(null);
   if (status === undefined) return null;
@@ -124,17 +138,18 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
           : reconnect === "not_running" && savedTime !== undefined ? status.restart === "accepted"
             ? `Saved and restarted at ${savedTime}. ${label} has not started since. Nothing has been undone.`
             : `Saved at ${savedTime}. Restart was not confirmed and ${label} is not running. Nothing has been undone.` : undefined;
-  const issue = refusal?.status === "unavailable" ? refusal : status.recovery.status === "unavailable" ? status.recovery : undefined;
+  const rejected = refusal?.id === status.id ? refusal.result : undefined;
+  const issue = rejected?.status === "unavailable" ? rejected : status.recovery.status === "unavailable" ? status.recovery : undefined;
   const open = async () => {
     setLoading(true); setRefusal(undefined);
     try { setReview({ id: status.id, result: await preview(status.id) }); }
-    catch { setRefusal({ status: "unavailable", reason: "controller_unavailable" }); }
+    catch { setRefusal({ id: status.id, result: { status: "unavailable", reason: "controller_unavailable" } }); }
     finally { setLoading(false); }
   };
   const confirm = async () => {
     if (review?.id !== status.id || review.result.status !== "ready") return;
-    try { setRefusal(await restore(status.id, review.result.receipt)); }
-    catch { setRefusal({ status: "unavailable", reason: "controller_unavailable" }); }
+    try { setRefusal({ id: status.id, result: await restore(status.id, review.result.receipt) }); }
+    catch { setRefusal({ id: status.id, result: { status: "unavailable", reason: "controller_unavailable" } }); }
     finally { setReview(undefined); requestAnimationFrame(() => titleRef.current?.focus()); }
   };
   return <section className="settings-group managed-settings-status" aria-busy={reconnect === "waiting" || pending} aria-labelledby="managed-settings-title">

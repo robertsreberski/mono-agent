@@ -184,6 +184,10 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   async function status(sourceId: string, id?: string): Promise<ManagedSettingsStatus | null> {
     const record = await lookup(sourceId, id);
     if (record === undefined) return null;
+    // Keep historical operation reads, but don't label a newer file as loaded
+    // based on an older verified Save & restart (for example after Save only).
+    if (id === undefined && "save" in record && record.restore === undefined && record.reconnected?.operationId === record.operationId
+      && (await readSettingsJson(record.binding.configPath).catch(() => undefined))?.version !== record.save.configDigest) return null;
     let restore: ManagedSettingsStatus["restore"];
     const priorRestore = record.restore;
     let reconnect: SettingsReconnect | undefined;

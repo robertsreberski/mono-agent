@@ -223,10 +223,22 @@ it.each(["worker", "helper"] as const)("records ready evidence through %s withou
     finally { await unlock?.(); }
     expect(await confirm()).toBe(true);
   } else {
-    expect(await withLaunchdMaintenanceControllerLock(f.target, {
+    const gate = {
       runner: f.runner, getuid: () => 501, currentPid: () => 4999, isAlive: () => true,
       acquireLifecycleLock: acquireFilesystemLifecycleLock, stderr: vi.fn(), loadReadySources: f.loadSources,
-    }, dispatch)).toBe(0);
+    };
+    await expect(withLaunchdMaintenanceControllerLock(f.target, gate, dispatch, async () => {
+      throw new Error("fixture entrypoint proof refused");
+    })).rejects.toThrow("fixture entrypoint proof refused");
+    expect(await f.read()).not.toHaveProperty("reconnected");
+    expect(managedSettingsMaintenanceHeld(await f.read())).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    await expect(withLaunchdMaintenanceControllerLock(f.target, gate, dispatch)).resolves.toBe(0);
+    expect(await f.read()).not.toHaveProperty("reconnected");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await withLaunchdMaintenanceControllerLock(f.target, gate, dispatch, async () => {
+      expect(await f.read()).not.toHaveProperty("reconnected");
+    })).toBe(0);
     expect(dispatch).toHaveBeenCalledOnce();
   }
   expect(await f.read()).toMatchObject({ reconnected: { operationId: f.id } });
@@ -278,6 +290,13 @@ it("attests an explicit CLI restart under its own lifecycle lock before supersed
   });
   try {
     const args = parseCliArgs(["restart", "--config", f.path]);
+    const operationPath = join(f.anchor.managedRoot, "managed-settings-operations", `${f.anchor.label}.json`);
+    const valid = await readFile(operationPath);
+    await writeFile(operationPath, "fixture unreadable state");
+    expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" }, "darwin")).toBe(1);
+    expect(restart).not.toHaveBeenCalled();
+    expect(await readFile(operationPath, "utf8")).toBe("fixture unreadable state");
+    await writeFile(operationPath, valid);
     expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" }, "darwin")).toBe(0);
     expect(restart).toHaveBeenCalledOnce();
     expect(await f.read()).toMatchObject({ reconnected: { operationId: f.id }, holdSuperseded: true });
@@ -321,4 +340,15 @@ it("refuses a config edit after the real unloaded restore preflight, through the
   expect(await readFile(f.path, "utf8")).toBe(edited);
   expect(await readFile(`${f.path}.bak`)).toEqual(backup);
   expect(await f.controller.status(f.sourceId)).toMatchObject({ recovery: { status: "unavailable", reason: "config_changed" } });
+});
+
+
+it("does not show an older verified save as current after a later file-only write", async () => {
+  const f = await setup();
+  f.advance(1_000);
+  f.ready(2720, (await f.capture()).snapshot);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ id: f.id, reconnect: "verified" });
+  await writeFile(f.path, `${await readFile(f.path, "utf8")}\n`);
+  expect(await f.controller.status(f.sourceId)).toBeNull();
+  expect(await f.controller.status(f.sourceId, f.id)).toMatchObject({ id: f.id, reconnect: "verified" });
 });

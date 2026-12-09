@@ -246,6 +246,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setReview(undefined);
       setIssues([]);
       if (compound === undefined) setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
+      else setCompletion(prior => prior?.source === source ? undefined : prior);
       setSettled((previous) => previous + 1);
       if (compound === undefined || sameOwner(source, generation)) await load();
     } catch (error) {

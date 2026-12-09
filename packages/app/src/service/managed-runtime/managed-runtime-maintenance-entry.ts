@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import process from "node:process";
 
@@ -40,9 +40,9 @@ export async function verifyManagedRuntimeMaintenanceEntrypoint(input: Maintenan
 
 /** Read only the declaration in the exact entry bytes authenticated by a loaded helper's proof. */
 export async function readManagedRuntimeUpdateCapabilities(
-  input: MaintenanceEntrypointProof & { readonly signal?: AbortSignal },
+  input: MaintenanceEntrypointProof & { readonly signal?: AbortSignal; readonly controllerCliPath?: string },
 ): Promise<readonly string[]> {
-  const entry = await readVerifiedMaintenanceEntrypoint(input, input.signal);
+  const entry = await readVerifiedMaintenanceEntrypoint(input, input.signal, input.controllerCliPath);
   input.signal?.throwIfAborted();
   const declarations = [...entry.toString("utf8").matchAll(/^\/\/ mono-agent-runtime-update-capabilities: (.*)$/gmu)];
   if (declarations.length === 0) return [];
@@ -54,7 +54,7 @@ export async function readManagedRuntimeUpdateCapabilities(
   return list.split(" ");
 }
 
-async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointProof, signal?: AbortSignal): Promise<Buffer> {
+async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointProof, signal?: AbortSignal, controllerCliPath?: string): Promise<Buffer> {
   signal?.throwIfAborted();
   const proof = decodeManagedRuntimeLaunchProof(input.launchProof);
   const entryPath = resolve(input.currentEntrypointPath);
@@ -112,6 +112,28 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
   }
 
   const cliPath = join(packageRoot, "dist", "cli.js");
+  if (controllerCliPath !== undefined && controllerCliPath !== cliPath) {
+    // The marker is authenticated by the loaded worker's proof. Its finalized
+    // reuse-proof digest binds the original app-owned package source rather
+    // than letting observed helper argv choose a new controller source.
+    const sourcePath = join(dirname(installRoot), ".reuse-proofs", `${segments[2]}.json`);
+    const sourceDir = await lstat(dirname(sourcePath), { bigint: true });
+    if (!sourceDir.isDirectory() || sourceDir.isSymbolicLink() || !currentUserOwns(sourceDir) || (sourceDir.mode & 0o077n) !== 0n) {
+      throw new Error("The managed runtime source proof directory is unsafe.");
+    }
+    const source = await readStableFile(sourcePath, MAX_CLOSURE_MANIFEST_BYTES, true, signal);
+    if (marker.reuseProofSha256 !== sha256(source.bytes)) {
+      throw new Error("The managed maintenance controller does not match the pinned runtime source.");
+    }
+    const value: unknown = JSON.parse(source.bytes.toString("utf8"));
+    if (!isRecord(value)
+      || value.schema !== "mono-agent.managed-runtime-reuse-proof.v1" || typeof value.packageSource !== "string"
+      || !isAbsolute(value.packageSource) || resolve(value.packageSource) !== value.packageSource
+      || controllerCliPath !== join(value.packageSource, "dist", "cli.js")
+      || !(await lstat(controllerCliPath)).isFile() || await realpath(controllerCliPath) !== controllerCliPath) {
+      throw new Error("The managed maintenance controller does not match the pinned runtime source.");
+    }
+  }
   const manifestPath = join(installRoot, ".mono-agent-closure.json");
   const [cliInitial, manifestInitial] = await Promise.all([
     readStableFile(cliPath, MAX_ENTRY_BYTES, false, signal),

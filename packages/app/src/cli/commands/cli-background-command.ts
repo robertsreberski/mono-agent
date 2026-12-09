@@ -717,7 +717,12 @@ export async function runBackgroundCommand(
   // The explicit owner may supersede a retained hold, but only after its
   // lifecycle command succeeds under the very same per-label ownership.
   const result = await withManagedSettingsLifecycle(target, async (held) => {
-    const record = await readManagedSettingsOperation(target).catch(() => undefined);
+    let record;
+    try { record = await readManagedSettingsOperation(target); }
+    catch {
+      process.stderr.write(ui.errorLine("Retained settings recovery state could not be verified. No LaunchAgent changes were made."));
+      return 1;
+    }
     const owned: BackgroundDeps = { ...deps, acquireLifecycleLock: async (candidate, options) => {
       if (candidate.label !== target.label || options?.purpose === "shared-launchd-logs") return await deps.acquireLifecycleLock(candidate, options);
       assertManagedSettingsLifecycle(held, candidate);

@@ -1128,3 +1128,23 @@ describe("capability setup reads", () => {
     }));
   });
 });
+
+
+it("sends both managed settings mutations with a bounded signal without AbortSignal.timeout", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+  Object.defineProperty(AbortSignal, "timeout", { configurable: true, value: undefined });
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json(null));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    await api.saveAndRestartSettings("fixture", { version: 1, revision: "fixture", expiresAt: "2026-03-01T10:00:00Z", process: { pid: 7, startedAt: "2026-03-01T09:00:00Z" }, receipt: "fixture", confirmed: true });
+    await api.restoreAndRestartSettings("fixture", "operation", "fixture");
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method, init.signal?.aborted])).toEqual([
+      ["/api/v1/agents/fixture/agent-settings/save-and-restart", "POST", false],
+      ["/api/v1/agents/fixture/agent-settings/operations/operation/restore", "POST", false],
+    ]);
+  } finally {
+    if (descriptor !== undefined) Object.defineProperty(AbortSignal, "timeout", descriptor);
+    else Reflect.deleteProperty(AbortSignal, "timeout");
+    vi.unstubAllGlobals();
+  }
+});

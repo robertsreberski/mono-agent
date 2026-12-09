@@ -886,7 +886,7 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
     restore: { id: "fixture-restore", kind: "restored", restoredAt: savedAt, start: "accepted", reconnect: "not_running" },
   } }));
   const renderSheet = async () => {
-    render(<Preview width={width} editable />);
+    render(<Preview width={width} editable managed />);
     await waitFor(() => expect(capabilityNode("identity")).toBeTruthy());
     const identity = await expandCapability("identity");
     fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: "Grove Research" } });
@@ -896,6 +896,7 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
   let sheet = await renderSheet();
   const button = await within(sheet).findByRole("button", { name: "Save & restart" });
   expect(button).toHaveClass("is-primary");
+  expect(within(sheet).getByText(/if Atlas does not come back after Save & restart/i)).toHaveAttribute("id", "cap-restart-cost");
   expect(within(sheet).getByRole("button", { name: "Save only" })).not.toHaveClass("is-primary");
   await capture("01-review-eligible");
   await userEvent.click(button);
@@ -911,18 +912,19 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
   }
   cleanup();
   status = { ...base, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } };
-  render(<Preview width={width} editable />);
+  render(<Preview width={width} editable managed />);
   expect(await screen.findByText("Running the saved settings", { exact: true })).toBeVisible();
   await capture("03b-verified");
   cleanup(); available = false; status = null;
   sheet = await renderSheet();
   await within(sheet).findByText(/The console can restart agents only on macOS for now/);
+  expect(within(sheet).queryByText(/the console offers Undo & restart/i)).toBeNull();
   expect(within(sheet).queryByRole("button", { name: "Save & restart" })).toBeNull();
   await checkPrimaryHover(within(sheet).getByRole("button", { name: "Save only" }));
   await capture("02-save-only");
   cleanup();
   status = { ...base, reconnect: "not_running", recovery: { status: "available" } };
-  render(<Preview width={width} editable offline />);
+  render(<Preview width={width} editable managed offline />);
   await userEvent.click(await screen.findByRole("button", { name: "Undo & restart…" }));
   const recovery = await screen.findByRole("dialog", { name: "Undo & restart Atlas" });
   expect(restore).not.toHaveBeenCalled();
@@ -988,4 +990,26 @@ it("credential restart-to-apply uses the same restart conflict without replaying
   await screen.findByText(/Restart failed:.*settings change already owns this restart/);
   expect(request).toHaveBeenCalledTimes(1);
   expect(save).toHaveBeenCalledTimes(1);
+});
+
+
+it("removes a previously verified banner after Save only without claiming it restarted", async () => {
+  await page.viewport(1440, 900);
+  const backend = createSettingsFixture();
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_id, input) => backend.preview(input));
+  vi.spyOn(api, "managedSettingsStatus").mockResolvedValue({ id: "previous", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 },
+    restart: "accepted", reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } });
+  vi.spyOn(api, "managedSettingsEligibility").mockResolvedValue({ available: true });
+  const save = vi.spyOn(api, "saveAgentSettings").mockImplementation(async (_id, input) => backend.save(input));
+  const restart = vi.spyOn(api, "saveAndRestartSettings");
+  render(<Preview width={1440} editable managed />);
+  expect(await screen.findByText("Running the saved settings", { exact: true })).toBeVisible();
+  const identity = await expandCapability("identity");
+  fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: "Grove Research" } });
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Save only" }));
+  await waitFor(() => expect(screen.queryByText("Running the saved settings", { exact: true })).toBeNull());
+  expect(save).toHaveBeenCalledOnce();
+  expect(restart).not.toHaveBeenCalled();
 });

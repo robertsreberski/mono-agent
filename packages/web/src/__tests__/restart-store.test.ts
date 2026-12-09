@@ -129,7 +129,12 @@ it("adds 45's kind and parent columns to a schema-44 database without losing res
     expect(reopened.activeRestartOperation("one")?.id).toBe(op.id);
     expect(reopened.restartProposalBinding(turn.assistantMessageId, "fixture-part")).toMatchObject({ operationId: op.id, sourceId: "one" });
     const db = new DatabaseSync(database);
-    try { expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]); } finally { db.close(); }
+    try {
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.prepare("PRAGMA foreign_key_list(restart_operations)").all()).toContainEqual(
+        expect.objectContaining({ table: "restart_operations", from: "parent_operation_id", to: "id" }),
+      );
+    } finally { db.close(); }
   } finally { reopened.close(); }
 });
 

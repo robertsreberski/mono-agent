@@ -117,6 +117,12 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     ? store.selectedAgent : store.agents?.find(item => item.sourceId === target) ?? null;
   const localEditor = useAgentSettingsEditor(agent, section === "capabilities" && settingsEditor === undefined, target);
   const editor = settingsEditor ?? localEditor;
+  // Refresh after a confirmed file-only write. The latest status endpoint
+  // suppresses verified history for a superseded config; the operation remains
+  // accessible by ID. Hide the stale banner during that refresh as well.
+  const refreshCompound = compound.refresh;
+  const fileOnlyWrite = editor.complete?.kind === "saved" || editor.complete?.kind === "undone";
+  useEffect(() => { if (fileOnlyWrite) void refreshCompound(); }, [fileOnlyWrite, editor.settled, refreshCompound]);
   const settingsCatalog = useSettingsCatalog(agent, editor, section === "capabilities" && editor.snapshot !== undefined);
   const candidates = store.agents ?? [];
   const selectableAgents = agent && !candidates.some(item => item.sourceId === agent.sourceId) ? [agent, ...candidates] : candidates;
@@ -186,7 +192,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   }, [draftOwner, savedModel, savedEffort, savedContext]);
   const providerBadge = providerSettingsBadge(agent, provider?.statusRead === "ready" ? provider.status : null);
   const updatesBadge = updateSettingsBadge(useHostUpdate());
-  const settingsReconnect = compound.status?.restore?.reconnect ?? compound.status?.reconnect;
+  const settingsReconnect = compound.currentReconnect;
   const compoundNotice = compound.waiting || (compound.status !== undefined && settingsReconnect !== "verified");
   const settingsBadge: SettingsBadge | undefined = compound.waiting ? { text: "Restarting", tone: "accent" }
     : compound.status !== undefined && settingsReconnect !== "verified" ? settingsWarning("Needs attention") : undefined;
@@ -362,7 +368,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {agent && section === "providers" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="usage" onNavigate={navigate}>View usage history</RelatedSettingsLink>}
           {agent && section === "usage" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="providers" onNavigate={navigate}>Manage provider access</RelatedSettingsLink>}
           {registered?.scope === "Agent" && !agent && compound.status === undefined && <p className="settings-notice">{unavailable}</p>}
-          {(section === "capabilities" || section === "agent") && compound.status !== undefined &&
+          {(section === "capabilities" || section === "agent") && compound.status !== undefined && !(fileOnlyWrite && settingsReconnect === "verified") &&
             <ManagedSettingsStatusGroup key={`managed-settings:${target}`} owner={compound} label={agent?.label ?? "The agent"} compact={section === "capabilities"} offline={agent?.status !== "online"} />}
           {registered?.scope === "Agent" && agent?.status === "offline" && !compound.waiting && (!(section === "capabilities" || section === "agent") || !compoundNotice) && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
           {section === null && <div className="settings-group">

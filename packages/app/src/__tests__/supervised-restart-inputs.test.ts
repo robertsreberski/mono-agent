@@ -12,7 +12,7 @@ import { createSupervisedRestartLatch } from "../service/restart/supervised-rest
 import { systemdUnitName } from "../service/systemd/systemd.js";
 import { resolveApprovedBackgroundSnapshot } from "../service/background/approved-background-snapshot.js";
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
-import { buildLaunchdMaintenanceProgramArguments, deriveLaunchdMaintenanceLabel, launchdMaintenanceEntrypointPathForCli, launchdPathsFor, deriveLaunchdLabel, parseLaunchdManagedWorkerDefinition } from "../service/launchd/launchd.js";
+import { buildLaunchdMaintenanceProgramArguments, deriveLaunchdMaintenanceLabel, launchdMaintenanceEntrypointPathForCli, launchdPathsFor, launchdMaintenanceCalendarMinute, deriveLaunchdLabel, parseLaunchdManagedWorkerDefinition } from "../service/launchd/launchd.js";
 import { workerApprovalBinding } from "../cli/commands/cli-background-command.js";
 import { materializeBackgroundRuntimeInputs } from "../service/background/background-snapshot.js";
 import type { ParsedCliArgs } from "../cli/cli-args.js";
@@ -249,7 +249,7 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
   const helperArgv = buildLaunchdMaintenanceProgramArguments({
     label: helperLabel, nodePath: "/node", cliPath: launchdMaintenanceEntrypointPathForCli("/runtime/dist/cli.js"), configPath, cwd: root,
     controllerCliPath: "/controller/cli.js", agentCwd: dir, agentPath: env.PATH,
-    expectedManagedRuntimeLaunch: args.expectedManagedRuntimeLaunch!, environment: managedLaunchdLogMaintenanceEnvironment(env), calendarMinute: 0,
+    expectedManagedRuntimeLaunch: args.expectedManagedRuntimeLaunch!, environment: managedLaunchdLogMaintenanceEnvironment(env), calendarMinute: launchdMaintenanceCalendarMinute(label),
   });
   const helper = [`\tprogram = /usr/bin/env`, "\targuments = {", ...helperArgv.map((part) => `\t\t${part}`), "\t}",
     `\tpath = ${resolve(target.paths.launchAgentsDir, `${helperLabel}.plist`)}`, `\tworking directory = ${root}`].join("\n");
