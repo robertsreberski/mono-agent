@@ -99,6 +99,17 @@ describe("createThreadPersistence", () => {
     expect(restored?.buckets[0]?.threads[0]?.compaction).toBeUndefined();
   });
 
+  it("does not restore awaiting input or cache validators for that live projection", async () => {
+    const active = thread("alpha-thread", "alpha", { runState: { status: "running" }, awaitingInput: true });
+    const writer = createThreadPersistence();
+    await writer.save({ entries: [entry(active.id, { thread: active, etag: 'W/"live-ask"' })], snapshot: snapshot(),
+      bucket: { key: "alpha\0active", threads: [active], nextCursor: null } });
+    const restored = await createThreadPersistence().hydrate();
+    expect(restored?.threads[0]?.thread.awaitingInput).toBeUndefined();
+    expect(restored?.threads[0]?.etag).toBeUndefined();
+    expect(restored?.buckets[0]?.threads[0]?.awaitingInput).toBeUndefined();
+  });
+
   it("takes over a database a previous build wrote at version 1", async () => {
     // The upgrade is the one path no other case exercises: every other test
     // starts from an empty database and creates version 2 outright. A phone

@@ -3,6 +3,7 @@ import { costAmount, knownCostAmount } from "../../../../src/cost-wire.js";
 import { formatUsageCost, formatUsd } from "../../usage";
 import { Fragment, useId } from "react";
 import { Icon } from "../Icon";
+import { INPUT_REQUIRED, threadAwaitingInput } from "../../thread-presentation";
 import type { AgentSummary, CatalogModel, ProjectSummary, ThreadSummary } from "../../types";
 import { resolveThreadRoute } from "../route-label";
 import { ProjectTag } from "../project/ProjectTag";
@@ -33,6 +34,7 @@ function RunningCard({
 }) {
   const activityId = useId();
   const pending = runningCardPending(thread);
+  const awaitingInput = threadAwaitingInput(thread);
   const activity = thread.runState.status === "running" ? thread.runState.activity : undefined;
   const knownCost = costAmount(activity, "cumulativeUsd") === null ? knownCostAmount(activity) : undefined;
   // The card's OWN agent, never the selected one: fleet rows span agents.
@@ -44,11 +46,9 @@ function RunningCard({
   return (
     <button
       type="button"
-      className="running-card"
+      className={`running-card${awaitingInput ? " is-awaiting-input" : ""}`}
       aria-describedby={activity?.upkeep ? `${activityId}-status ${activityId}-upkeep` : undefined}
-      aria-label={project === undefined
-        ? `Open ${thread.title} on ${agent.label}`
-        : `Open ${thread.title} on ${agent.label}, in project ${project.name}`}
+      aria-label={`Open ${thread.title} on ${agent.label}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
       onClick={() => onOpen(thread)}
     >
       <span className="running-card-agent" aria-hidden="true">{agentInitials(agent.label)}</span>
@@ -59,6 +59,7 @@ function RunningCard({
             <ProjectTag name={project.name} color={project.color} />
           )}
           <span className={`running-card-status${pending ? " is-pending" : ""}`}>
+            {awaitingInput && <Icon className="input-required-icon" name="alert" size={12} />}
             {runningCardStatus(thread)}
           </span>
           <RouteBadge

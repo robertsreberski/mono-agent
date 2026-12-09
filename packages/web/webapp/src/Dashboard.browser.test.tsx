@@ -66,6 +66,7 @@ import { resetHostUpdateState } from "./host-update";
 import { availableNightly, view as hostUpdateView } from "./test/host-update-fixtures";
 
 class SyntheticEventSource {
+  static current: SyntheticEventSource | undefined;
   readonly url: string;
   readyState = 1;
   onopen: ((event: Event) => void) | null = null;
@@ -74,6 +75,7 @@ class SyntheticEventSource {
 
   constructor(url: string) {
     this.url = url;
+    SyntheticEventSource.current = this;
   }
 
   addEventListener(): void {}
@@ -172,6 +174,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  SyntheticEventSource.current = undefined;
   document.documentElement.classList.remove("keyboard-viewport");
   document.documentElement.style.removeProperty("--app-viewport-height");
   document.documentElement.style.removeProperty("--app-viewport-top");
@@ -183,6 +186,56 @@ afterEach(async () => {
   await persistence.clearAll();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
+});
+
+describe("pending input in Running and Recent", () => {
+  it.each([
+    [1280, 800, "desktop", "light"], [1280, 800, "desktop", "dark"],
+    [390, 844, "mobile", "light"], [390, 844, "mobile", "dark"],
+  ] as const)("sets and clears the highlight at %ix%i (%s, %s)", async (width, height, size, scheme) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme(scheme);
+    const review = thread("trail-map", "alpha", { title: "Trail map rollout", runState: { status: "running", id: "map-run" },
+      updatedAt: new Date(Date.now() - 3 * 60_000).toISOString() });
+    const working = thread("plant-catalog", "alpha", { title: "Organize the plant catalog", runState: { status: "running", id: "catalog-run" },
+      updatedAt: new Date(Date.now() - 2 * 60_000).toISOString() });
+    const active = (map: ThreadSummary) => ({ threads: [working, map], total: 2, truncated: false, runningCounts: { alpha: 2 } });
+    let current = review;
+    const listed = () => [working, current, alphaThread];
+    vi.mocked(api.bootstrap).mockImplementation(async () => ({
+      ...bootstrap(agents, listed(), alphaThread.id, { threadsSourceId: "alpha" }),
+      activeThreads: active(current),
+    }));
+    vi.mocked(api.threads).mockImplementation(async () => ({ threads: listed() }));
+    vi.mocked(api.thread).mockImplementation(async (id) => detail(listed().find((row) => row.id === id) ?? alphaThread, "The garden notes are ready."));
+    vi.mocked(api.activeThreads).mockImplementation(async () => active(current));
+    openConsole();
+    await screen.findByRole("button", { name: "Open Trail map rollout on Alpha" });
+    const publish = (next: ThreadSummary) => {
+      current = next;
+      SyntheticEventSource.current!.onmessage!(new MessageEvent("threads.changed", { data: JSON.stringify({
+        version: 1, type: "threads.changed", at: new Date().toISOString(), threadId: next.id, payload: { thread: next },
+      }) }));
+    };
+    publish({ ...review, awaitingInput: true });
+    const card = await screen.findByRole("button", { name: "Open Trail map rollout on Alpha, Input required" });
+    const row = screen.getByRole("button", { name: "Open Trail map rollout, Input required" });
+    expect(row.closest(".thread-item")).toHaveClass("is-awaiting-input");
+    expect(card).toHaveClass("is-awaiting-input");
+    expect(within(row).getByText("Input required")).toBeVisible();
+    expect(within(card).getByText("Input required")).toBeVisible();
+    const ordinary = screen.getByRole("button", { name: "Open Organize the plant catalog on Alpha" });
+    expect(ordinary).toHaveTextContent("Working…");
+    expect(card.getBoundingClientRect().top).toBeLessThan(ordinary.getBoundingClientRect().top);
+    expect(screen.getByRole("heading", { name: "Running, 2" })).toBeVisible();
+    const shots = import.meta.env.VITE_ASK_USER_LIST_SHOTS as string | undefined;
+    if (shots && matchMedia("(pointer: fine)").matches) {
+      await page.screenshot({ path: `${shots}/list-${size}-${scheme}-${width}x${height}.png` });
+    }
+    publish(review);
+    expect(await screen.findByRole("button", { name: "Open Trail map rollout" })).toHaveTextContent("Working…");
+    expect(await screen.findByRole("button", { name: "Open Trail map rollout on Alpha" })).toHaveTextContent("Working…");
+  });
 });
 
 describe("the dashboard as the desktop column", () => {

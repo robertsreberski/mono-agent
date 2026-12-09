@@ -425,6 +425,8 @@ export interface WebWakeSchedule {
 export interface WebThread {
   /** Transient service-owned operation; not part of the stored thread or revision. */
   readonly compaction?: { readonly status: "running"; readonly trigger: "manual"; readonly startedAt: string };
+  /** A verified pending AskUser for the running turn. Live projection only; not stored. */
+  readonly awaitingInput?: true;
   readonly wakeSchedule?: Pick<WebWakeSchedule, "state" | "revision" | "nextFireAt"> & { readonly kind: WebWakeScheduleDefinition["kind"]; readonly compactFirst?: boolean };
   readonly id: string;
   readonly sourceId: string;

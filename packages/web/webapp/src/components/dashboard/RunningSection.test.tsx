@@ -135,6 +135,17 @@ describe("RunningSection", () => {
     expect(quiet.querySelector(".running-card-status")).toHaveClass("is-pending");
   });
 
+  it("counts a pending question as running and draws an accessible warning, not a working label", () => {
+    const waiting = { ...working, id: "map-review", title: "Trail map review", awaitingInput: true as const };
+    renderSection({ groups: [{ agent: alpha, threads: [waiting, working] }] });
+    expect(screen.getByRole("heading", { name: "Running, 2" })).toBeVisible();
+    const attention = screen.getByRole("button", { name: "Open Trail map review on Alpha, Input required" });
+    expect(attention).toHaveClass("is-awaiting-input");
+    expect(within(attention).getByText("Input required")).toBeVisible();
+    expect(attention).not.toHaveTextContent("Working…");
+    expect(screen.getByRole("button", { name: "Open Alpha work on Alpha" })).toHaveTextContent("Working…");
+  });
+
   it("says which agent a card belongs to, what it is doing, and for how long", () => {
     renderSection();
 

@@ -71,12 +71,18 @@ export function threadJobSummaries(thread: ThreadSummary): readonly string[] {
   });
 }
 
+export const INPUT_REQUIRED = "Input required";
+
+/** A background job or an old tool call is not a verified pending AskUser. */
+export const threadAwaitingInput = (thread: ThreadSummary): boolean =>
+  thread.runState.status === "running" && thread.awaitingInput === true;
+
 /** The sidebar's text and activity indicator must describe the same work. */
 export function threadPresentation(thread: ThreadSummary): { readonly text: string; readonly active: boolean } {
   const { runState } = thread;
   const jobs = threadJobSummaries(thread);
   if (runState.status === "running") {
-    return { text: ["Working…", ...jobs].join(" · "), active: true };
+    return { text: [threadAwaitingInput(thread) ? INPUT_REQUIRED : "Working…", ...jobs].join(" · "), active: true };
   }
 
   const { terminal, jobIsLatest, error } = classifyOutcome(thread);

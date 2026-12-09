@@ -1,0 +1,35 @@
+import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
+import type { ComponentProps } from "react";
+import remarkGfm from "remark-gfm";
+
+type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
+
+// The wrapper owns the horizontal scroll and the rounded border that
+// `border-collapse: collapse` defeats on the table itself, so the table keeps
+// `display: table` and real column widths.
+function MarkdownTable({ node: _node, ...props }: ComponentProps<"table"> & { readonly node?: unknown }) {
+  return (
+    <div className="markdown-table" tabIndex={0}>
+      <table {...props} />
+    </div>
+  );
+}
+
+// GFM autolinks make every bare URL clickable, and the console is installable as
+// a standalone PWA with no back affordance, so external targets open elsewhere.
+function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { readonly node?: unknown }) {
+  const external = href !== undefined && /^https?:/i.test(href);
+  return <a {...props} href={href} {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})} />;
+}
+
+// Both stay module-level so streaming re-renders reuse the same identities: the
+// primitive memoizes its component map on `components`, and react-markdown
+// rebuilds its processor from `remarkPlugins`.
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
+const MARKDOWN_COMPONENTS: MarkdownComponents = { a: MarkdownLink, table: MarkdownTable };
+
+export function MessageMarkdown({ className = "markdown", ...props }: Omit<
+  ComponentProps<typeof MarkdownTextPrimitive>, "components" | "remarkPlugins"
+>) {
+  return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS} remarkPlugins={MARKDOWN_REMARK_PLUGINS} />;
+}

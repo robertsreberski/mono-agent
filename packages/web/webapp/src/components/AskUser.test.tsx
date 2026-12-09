@@ -114,7 +114,7 @@ describe("AskUser web form", () => {
     expect(within(old!).queryByRole("button", { name: "Submit answers" })).not.toBeInTheDocument();
     expect(within(old!).getByText("Question interrupted")).toBeVisible();
     expect(within(old!).queryByText(/Question unavailable/)).not.toBeInTheDocument();
-    expect(old!.querySelector(".tool-status")).toBeNull();
+    expect(old).not.toHaveClass("is-pending");
     fireEvent.click(within(active!).getByRole("radio", { name: /Send/ }));
     fireEvent.click(within(active!).getByRole("checkbox", { name: /Owner/ }));
     fireEvent.click(within(active!).getByRole("button", { name: "Submit answers" }));
@@ -122,18 +122,75 @@ describe("AskUser web form", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["recorded-result", "running", "non-error"])("leaves the %s AskUser heading unchanged", (kind) => {
+  it.each(["recorded-result", "running", "non-error"])("does not flag the %s AskUser card before a pending snapshot arrives", (kind) => {
     vi.spyOn(api, "pendingAsk").mockResolvedValue(undefined);
     vi.spyOn(api, "ask").mockResolvedValue(undefined);
-    const { container } = render(<AskReconciliationProvider>
+    render(<AskReconciliationProvider>
       <ToolFallback type="tool-call" toolName="AskUser" toolCallId="fictional-unaffected" args={{}} argsText="{}"
         result={kind === "recorded-result" ? "Fictional terminal result." : undefined} isError={kind !== "non-error"}
         status={kind === "running" ? { type: "running" } : { type: "incomplete", reason: "other" }}
         addResult={vi.fn()} resume={vi.fn()} respondToApproval={vi.fn()} />
     </AskReconciliationProvider>);
-    expect(screen.getByText("Input needed")).toBeVisible();
-    expect(container.querySelector(".tool-status")).not.toBeNull();
+    const card = screen.getByRole("region", { name: "Question from the agent" });
+    expect(within(card).getByRole("heading", { name: kind === "running" ? "Preparing the questions…" : "Question unavailable" })).toBeVisible();
+    expect(card).not.toHaveClass("is-pending");
     expect(screen.queryByText("Question interrupted")).not.toBeInTheDocument();
+  });
+
+  it("announces the pending snapshot and renders its message as safe Markdown", async () => {
+    const formatted = { ...snapshot, message: [
+      "Review the **fictional cache** plan.",
+      "- Read the old entry\n- Write the new key",
+      "1. Run the tests\n2. Compare the output",
+      "`cache:v2`",
+      "```text\ncache:v1 → cache:v2\n```",
+      '<span data-fictional-raw-html>Raw HTML</span>',
+      '![Example map](https://example.test/fictional-map.png)',
+    ].join("\n\n") };
+    vi.spyOn(api, "pendingAsk").mockResolvedValue(formatted);
+    vi.spyOn(api, "ask").mockResolvedValue(formatted);
+    render(askUserTool());
+
+    const card = screen.getByRole("region", { name: "Question from the agent" });
+    const announcement = within(card).getByRole("status");
+    expect(await within(announcement).findByRole("heading", { name: "Input required" })).toBeVisible();
+    expect(card).toHaveClass("is-pending");
+    expect(card.querySelector(".ask-user-context p strong")).toHaveTextContent("fictional cache");
+    expect(card.querySelectorAll(".ask-user-context ul li")).toHaveLength(2);
+    expect(card.querySelectorAll(".ask-user-context ol li")).toHaveLength(2);
+    expect(card.querySelector(".ask-user-context p code")).toHaveTextContent("cache:v2");
+    expect(card.querySelector(".ask-user-context pre code")).toHaveTextContent("cache:v1 → cache:v2");
+    expect(card.querySelector("[data-fictional-raw-html]")).toBeNull();
+    expect(within(card).queryByRole("img")).not.toBeInTheDocument();
+    expect(within(card).queryByText(snapshot.message!)).not.toBeInTheDocument();
+  });
+
+  it("keeps earlier answers disabled and switches between a single option and custom reply", async () => {
+    const inProgress: AskSnapshot = {
+      ...snapshot,
+      questions: [snapshot.questions[0]!, { ...snapshot.questions[1]!, multiSelect: false }],
+      answers: [{ questionId: "q0", selectedOptionIds: ["q0o0"] }],
+      activeQuestionIndex: 1,
+    };
+    vi.spyOn(api, "pendingAsk").mockResolvedValue(inProgress);
+    vi.spyOn(api, "ask").mockResolvedValue(inProgress);
+    const submit = vi.spyOn(api, "submitAsk").mockResolvedValue({ accepted: true, snapshot: { ...inProgress, status: "answered" } });
+    render(askUserTool());
+
+    const prior = await screen.findByRole("radio", { name: /Send/ });
+    expect(prior).toBeDisabled();
+    expect(prior).toBeChecked();
+    const choice = screen.getByRole("radio", { name: /Deadline/ });
+    const reply = screen.getAllByRole("textbox", { name: "Custom reply" })[1]!;
+    fireEvent.click(choice);
+    fireEvent.change(reply, { target: { value: "Review in the morning" } });
+    expect(choice).not.toBeChecked();
+    fireEvent.click(choice);
+    expect(reply).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Submit answers" }));
+    await screen.findByRole("heading", { name: "Answers submitted." });
+    expect(submit).toHaveBeenCalledWith("thread-1", snapshot.interactionId, [{ questionId: "q1", selectedOptionIds: ["q1o1"] }]);
+    expect(screen.getByRole("region", { name: "Question from the agent" })).not.toHaveClass("is-pending");
   });
 
   it("does not locally expire a pending snapshot whose expiry is explicitly null", async () => {

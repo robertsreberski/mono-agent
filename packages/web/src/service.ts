@@ -577,8 +577,19 @@ interface AgentConnection {
 }
 
 interface AskWatch {
+  readonly toolCallId: string;
   readonly controller: AbortController;
   readonly promise: Promise<void>;
+  /** A submit can finish while the discovery response is still on the wire. */
+  answeredInteractionId?: string;
+}
+
+interface AwaitingInput {
+  readonly turnId: string;
+  readonly toolCallId: string;
+  readonly interactionId: string;
+  readonly expiresAt: number | null;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 type WebRichReplyPart =
@@ -691,6 +702,7 @@ export class WebService {
   private readonly pushAckKey = randomBytes(32);
   private readonly replyAccessKey: Buffer;
   private readonly askWatches = new Map<string, AskWatch>();
+  private readonly awaitingInput = new Map<string, AwaitingInput>();
   private connections = new Map<string, AgentConnection>();
   /** Preserve the process binding of in-flight turn clients across discovery replacement. */
   private readonly clientProcessGeneration = new WeakMap<OperatorClient, string>();
@@ -1597,8 +1609,20 @@ export class WebService {
       throw new WebConsoleError("ask_user_unavailable", "This agent does not support interactive questions.", 409);
     }
     const conversationId = this.store.cronConversationIdForThread(thread.id) ?? `web:${thread.id}`;
+    const turnId = thread.runState.id;
     const result = await connection.client.submitAsk(conversationId, interactionId, answers);
-    if (result.accepted) this.store.staleWebPushEvent(`ask:${interactionId}`, "answered");
+    if (result.accepted) {
+      this.store.staleWebPushEvent(`ask:${interactionId}`, "answered");
+      // An accepted partial answer is still waiting for the remaining answers.
+      if (result.snapshot?.status !== "pending") {
+        const watch = turnId === undefined ? undefined : this.askWatches.get(turnId);
+        if (watch !== undefined) watch.answeredInteractionId = interactionId;
+        const waiting = this.awaitingInput.get(thread.id);
+        if (waiting?.interactionId === interactionId && waiting.turnId === turnId) {
+          this.clearAwaitingInput(thread.id, waiting);
+        }
+      }
+    }
     return result;
   }
 
@@ -2722,6 +2746,7 @@ export class WebService {
     if (stored === undefined) throw new WebConsoleError("no_active_turn", "This conversation has no active turn.", 409);
     this.consoleToolTurns.delete(stored.id);
     this.store.recordCancelOrigin(stored.id, origin);
+    this.retireTurnAsk(threadId, stored.id, true);
     const reason = createChannelUserCancelReason("Web");
     const liveInputs = [...this.activeLiveInputs.entries()]
       .filter(([, input]) => input.threadId === threadId);
@@ -2869,6 +2894,7 @@ export class WebService {
     this.refreshController?.abort(new Error("Web service is stopping."));
     const askWatches = [...this.askWatches.values()];
     for (const watch of askWatches) watch.controller.abort(new Error("Web service is stopping."));
+    for (const [threadId, waiting] of this.awaitingInput) this.clearAwaitingInput(threadId, waiting, false);
     const active = [...this.activeTurns.values()];
     const activeLiveInputs = [...this.activeLiveInputs.entries()];
     const activeNotifications = [...this.activeNotifications.values()];
@@ -3078,6 +3104,9 @@ export class WebService {
       this.announcePushEvent(`turn:${started.turnId}:terminal`);
     } finally {
       this.consoleToolTurns.delete(started.turnId);
+      // The terminal summary above already removes the projection (by run id
+      // and status). Drop the timer and any in-flight discovery here as well.
+      this.retireTurnAsk(started.thread.id, started.turnId, false);
       releaseAttachmentBudget?.();
       coalescer.close();
     }
@@ -4399,8 +4428,15 @@ export class WebService {
 
   private projectThread(thread: WebThread): WebThread {
     const startedAt = this.manualCompactionStartedAt.get(thread.id);
-    return startedAt === undefined ? thread : {
-      ...thread, compaction: { status: "running", trigger: "manual", startedAt },
+    const waiting = this.awaitingInput.get(thread.id);
+    const needsInput = thread.runState.status === "running" && waiting !== undefined
+      && thread.runState.id === waiting.turnId
+      && (waiting.expiresAt === null || waiting.expiresAt > this.currentDate().getTime());
+    if (startedAt === undefined && !needsInput) return thread;
+    return {
+      ...thread,
+      ...(startedAt === undefined ? {} : { compaction: { status: "running", trigger: "manual", startedAt } }),
+      ...(needsInput ? { awaitingInput: true } : {}),
     };
   }
 
@@ -4584,16 +4620,62 @@ export class WebService {
   }
 
   private observeAskUserFrame(threadId: string, turnId: string, frame: AgentStreamWireFrame): void {
-    if (this.stopped || frame.kind !== "event" || frame.event.type !== "tool_call_started"
-      || !isAskUserToolName(frame.event.name)) return;
-    const key = `${threadId}\0${turnId}`;
-    if (this.askWatches.has(key)) return;
+    if (this.stopped || frame.kind !== "event") return;
+    const { event } = frame;
+    const watch = this.askWatches.get(turnId);
+    const waiting = this.awaitingInput.get(threadId);
+    if (event.type === "tool_call_completed") {
+      if (watch?.toolCallId === event.id) watch.controller.abort();
+      if (waiting?.turnId === turnId && waiting.toolCallId === event.id) this.clearAwaitingInput(threadId, waiting);
+      return;
+    }
+    if (event.type !== "tool_call_started" || !isAskUserToolName(event.name)
+      || (watch !== undefined && !watch.controller.signal.aborted)
+      || (waiting?.turnId === turnId && waiting.toolCallId === event.id)
+      || this.store.turnCancelOrigin(turnId) !== undefined) return;
     const controller = new AbortController();
-    let promise: Promise<void>;
-    promise = this.watchForPendingAsk(threadId, turnId, controller.signal).finally(() => {
-      if (this.askWatches.get(key)?.promise === promise) this.askWatches.delete(key);
+    const promise = this.watchForPendingAsk(threadId, turnId, event.id, controller.signal).finally(() => {
+      if (this.askWatches.get(turnId)?.promise === promise) this.askWatches.delete(turnId);
     });
-    this.askWatches.set(key, { controller, promise });
+    this.askWatches.set(turnId, { controller, promise, toolCallId: event.id });
+  }
+
+  private retireTurnAsk(threadId: string, turnId: string, emit: boolean): void {
+    this.askWatches.get(turnId)?.controller.abort();
+    const waiting = this.awaitingInput.get(threadId);
+    if (waiting?.turnId === turnId) this.clearAwaitingInput(threadId, waiting, emit);
+  }
+
+  private clearAwaitingInput(threadId: string, waiting: AwaitingInput, emit = true): void {
+    if (this.awaitingInput.get(threadId) !== waiting) return;
+    if (waiting.timer !== undefined) clearTimeout(waiting.timer);
+    this.awaitingInput.delete(threadId);
+    if (emit) this.emitStoredThread(threadId, ["thread.changed", "threads.changed"]);
+  }
+
+  private setAwaitingInput(threadId: string, turnId: string, toolCallId: string, snapshot: ChannelAskSnapshot): void {
+    const prior = this.awaitingInput.get(threadId);
+    // The operator serves one pending ask per conversation. A second call
+    // must not take ownership of the same interaction from the first.
+    if (prior?.turnId === turnId && prior.interactionId === snapshot.interactionId) return;
+    if (prior !== undefined) this.clearAwaitingInput(threadId, prior, false);
+    const waiting: AwaitingInput = {
+      turnId, toolCallId, interactionId: snapshot.interactionId,
+      expiresAt: snapshot.expiresAt === null ? null : Date.parse(snapshot.expiresAt),
+    };
+    this.awaitingInput.set(threadId, waiting);
+    const expire = () => {
+      if (this.awaitingInput.get(threadId) !== waiting || waiting.expiresAt === null) return;
+      const remaining = waiting.expiresAt - this.currentDate().getTime();
+      if (remaining <= 0) this.clearAwaitingInput(threadId, waiting);
+      else {
+        // Node clamps delays beyond the signed 32-bit limit to one ms.
+        waiting.timer = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+        waiting.timer.unref();
+      }
+    };
+    expire();
+    if (this.awaitingInput.get(threadId) === waiting) this.emitStoredThread(threadId, ["thread.changed", "threads.changed"]);
   }
 
   private observeConversationTitleFrame(threadId: string, turnId: string, frame: AgentStreamWireFrame): void {
@@ -4614,7 +4696,7 @@ export class WebService {
     }
   }
 
-  private async watchForPendingAsk(threadId: string, turnId: string, signal: AbortSignal): Promise<void> {
+  private async watchForPendingAsk(threadId: string, turnId: string, toolCallId: string, signal: AbortSignal): Promise<void> {
     const deadline = Date.now() + ASK_DISCOVERY_TIMEOUT_MS;
     let delayMs = 100;
     while (!this.stopped && !signal.aborted && Date.now() < deadline) {
@@ -4629,7 +4711,9 @@ export class WebService {
           );
           if (snapshot !== undefined) {
             if (isFuturePendingAsk(snapshot, this.currentDate())) {
-              if (this.stopped || signal.aborted) return;
+              if (this.stopped || signal.aborted || this.store.activeTurn(threadId)?.id !== turnId) return;
+              if (this.askWatches.get(turnId)?.answeredInteractionId === snapshot.interactionId) return;
+              this.setAwaitingInput(threadId, turnId, toolCallId, snapshot);
               this.enqueueAskPush(threadId, snapshot);
             }
             return;

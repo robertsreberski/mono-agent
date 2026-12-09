@@ -3171,6 +3171,120 @@ describe("WebService", () => {
     await service.stop();
   });
 
+  describe("pending AskUser in conversation summaries", () => {
+    async function startQuestion(expiresAt: string | null = null, holdDiscovery = false) {
+      const snapshot = {
+        interactionId: "fictional-map-ask",
+        message: "Review the fictional trail map.",
+        questions: [{ id: "rollout", header: "Preview", question: "Review the preview?", options: [], multiSelect: false }],
+        answers: [], activeQuestionIndex: 0, status: "pending",
+        createdAt: "2000-01-01T00:00:00Z", expiresAt,
+      };
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      const send = (frame: object) => stream.enqueue(new TextEncoder().encode(`${JSON.stringify(frame)}\n`));
+      const operator = operatorFetch({ supportsAskUser: true, pendingAsk: snapshot,
+        turns: () => new ReadableStream<Uint8Array>({ start(controller) {
+          stream = controller;
+          send({ kind: "event", event: { type: "tool_call_started", id: "map-tool", name: "AskUser" } });
+        } }),
+      });
+      let releaseDiscovery!: () => void;
+      const discoveryGate = new Promise<void>((resolve) => { releaseDiscovery = resolve; });
+      let noteDiscovery!: () => void;
+      const discovered = new Promise<void>((resolve) => { noteDiscovery = resolve; });
+      const service = await createService({ fetchImpl: (async (input, init) => {
+        if (String(input).endsWith("/ask") && init?.method !== "POST") {
+          noteDiscovery();
+          if (holdDiscovery) await discoveryGate;
+        }
+        return operator(input, init);
+      }) as typeof fetch });
+      const events: WebEvent[] = [];
+      const thread = service.createThread("agent-one");
+      service.subscribe((event) => { if (event.threadId === thread.id) events.push(event); });
+      await service.startTurn(thread.id, { text: "Review a map" });
+      await discovered;
+      const marked = (event: WebEvent) => (event.payload as { thread?: { awaitingInput?: true } } | undefined)?.thread?.awaitingInput === true;
+      return { service, thread, events, snapshot, send, releaseDiscovery, marked,
+        finish: () => { send({ kind: "finish", finalText: "The map is ready." }); stream.close(); },
+        waiting: () => service.thread(thread.id).thread.awaitingInput,
+      };
+    }
+
+    it("projects the pending flag to list, detail and events without storing it, then clears on submit", async () => {
+      const { service, thread, events, snapshot, finish, waiting, marked } = await startQuestion();
+      try {
+        await waitFor(() => waiting() === true);
+        expect(service.threadsPage({ sourceId: thread.sourceId, archived: false }).threads.find((row) => row.id === thread.id)?.awaitingInput).toBe(true);
+        expect(service.activeThreads()).toMatchObject({ runningCounts: { [thread.sourceId]: 1 }, threads: [{ id: thread.id, awaitingInput: true }] });
+        expect(await service.bootstrap()).toMatchObject({ activeThreads: { threads: [{ id: thread.id, awaitingInput: true }] } });
+        expect(service.store.getThread(thread.id)).not.toHaveProperty("awaitingInput");
+        expect(events.filter(marked).map((event) => event.type)).toEqual(["thread.changed", "threads.changed"]);
+        expect(JSON.stringify(events.filter(marked))).not.toContain(snapshot.message);
+        await expect(service.submitAsk(thread.id, snapshot.interactionId, [])).resolves.toMatchObject({ accepted: true });
+        expect(service.thread(thread.id).thread.runState.status).toBe("running");
+        expect(waiting()).toBeUndefined();
+        expect(events.filter((event) => event.type === "threads.changed").at(-1)).not.toMatchObject({ payload: { thread: { awaitingInput: true } } });
+      } finally { finish(); await service.stop(); }
+    });
+
+    it.each(["tool completion", "tool failure", "turn settlement", "cancellation"] as const)("clears on %s", async (ending) => {
+      const { service, thread, events, marked, send, finish, waiting } = await startQuestion();
+      let finished = false;
+      try {
+        await waitFor(() => waiting() === true);
+        if (ending === "turn settlement") {
+          finish(); finished = true;
+        } else if (ending === "cancellation") {
+          await service.cancelTurn(thread.id);
+        } else {
+          send({ kind: "event", event: { type: "tool_call_completed", id: "unrelated-tool" } });
+          send({ kind: "event", event: { type: "tool_call_completed", id: "map-tool", isError: ending === "tool failure" } });
+        }
+        await waitFor(() => waiting() === undefined);
+        const last = events.filter((event) => event.type === "threads.changed").at(-1)!;
+        expect(marked(last)).toBe(false);
+        expect(service.activeThreads().threads.some((row) => row.awaitingInput)).toBe(false);
+      } finally { if (!finished) finish(); await service.stop(); }
+    });
+
+    it("clears when the snapshot reaches its deadline, without a new stream frame", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      try {
+        const { service, events, marked, finish, waiting } = await startQuestion(expiresAt);
+        try {
+          await vi.waitFor(() => expect(waiting()).toBe(true));
+          await vi.advanceTimersByTimeAsync(Date.parse(expiresAt) - Date.now());
+          expect(waiting()).toBeUndefined();
+          expect(marked(events.filter((event) => event.type === "threads.changed").at(-1)!)).toBe(false);
+        } finally { finish(); await service.stop(); }
+      } finally { vi.useRealTimers(); }
+    });
+
+    it.each(["expired", "submitted during discovery", "tool completed during discovery"] as const)("never publishes a stale flag when %s", async (scenario) => {
+      const { service, thread, events, marked, snapshot, send, releaseDiscovery, finish, waiting } = await startQuestion(
+        scenario === "expired" ? "2000-01-01T00:01:00Z" : null, true,
+      );
+      const push = vi.spyOn(service.store, "enqueueWebPushEvent");
+      try {
+        if (scenario === "submitted during discovery") await service.submitAsk(thread.id, snapshot.interactionId, []);
+        if (scenario === "tool completed during discovery") {
+          send({ kind: "event", event: { type: "tool_call_completed", id: "map-tool" } });
+          await waitFor(() => service.thread(thread.id).thread.runState.activity?.phase === "working");
+        }
+        releaseDiscovery();
+        // A subsequent frame gives the held discovery a chance to resolve and
+        // the stream to continue without first closing the answer window.
+        send({ kind: "event", event: { type: "assistant_thought", text: "Checking the map." } });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(waiting()).toBeUndefined();
+        expect(events.some(marked)).toBe(false);
+        expect(push).not.toHaveBeenCalled();
+      } finally { releaseDiscovery(); finish(); await service.stop(); }
+    });
+  });
+
   it("announces suppressible terminal and AskUser push events without exposing Ask options", async () => {
     const pendingAsk = {
       interactionId: "ask-1",

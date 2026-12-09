@@ -8761,6 +8761,11 @@
           "additionalProperties": false,
           "description": "Transient service-owned operation; not part of the stored thread or revision."
         },
+        "awaitingInput": {
+          "type": "boolean",
+          "const": true,
+          "description": "A verified pending AskUser for the running turn. Live projection only; not stored."
+        },
         "wakeSchedule": {
           "type": "object",
           "additionalProperties": false,
