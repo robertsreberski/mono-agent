@@ -1,10 +1,34 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../Icon";
 import { capabilityGroups, stateLabel, type CapabilityField, type CapabilityLink, type CapabilityNode, type CapabilityState } from "./capability-tree-model";
 import type { AgentSummary, WebCapabilitySetupSnapshot } from "../../types";
 import "./capability-tree.css";
 
 export type CapabilityExpansion = { readonly [id: string]: boolean | undefined };
+type CapabilityFragment = { readonly id: string; readonly sourceId: string; readonly revealed?: true };
+
+/** Bind on entry at the Settings owner, before the capability report is ready. */
+export function useCapabilityFragment(active: boolean, sourceId: string | undefined) {
+  const [fragment, setFragment] = useState<CapabilityFragment>();
+  useLayoutEffect(() => {
+    const bind = () => {
+      const id = window.location.hash.slice(1);
+      setFragment(current => {
+        if (current?.id === id) return current;
+        return active && sourceId && id.startsWith("capability-") ? { id, sourceId } : undefined;
+      });
+    };
+    bind();
+    window.addEventListener("hashchange", bind);
+    return () => window.removeEventListener("hashchange", bind);
+  }, [active, sourceId]);
+  return {
+    fragment: fragment && fragment.sourceId === sourceId && !fragment.revealed ? fragment : undefined,
+    onReveal: (request: CapabilityFragment) => setFragment(current => current === request ? { ...current, revealed: true } : current),
+  };
+}
+
+export type CapabilityAnchor = ReturnType<typeof useCapabilityFragment>;
 const emptyExpansion: CapabilityExpansion = {};
 const links: Record<CapabilityLink, string> = {
   providers: "Providers", "new-conversations": "New conversations", console: "Console", "browser-data": "This browser", automations: "Automations",
@@ -90,76 +114,78 @@ function Field({ field, control }: { readonly field: CapabilityField; readonly c
   </div>;
 }
 
-export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOpen, control, link, preflight, revealedFragment }: {
+export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOpen, control, link, preflight, anchor }: {
   readonly agent: AgentSummary; readonly groups: ReturnType<typeof capabilityGroups>; readonly expansion?: CapabilityExpansion | undefined;
   readonly onOpen: (id: string, open: boolean) => void; readonly control: (node: CapabilityNode, field: CapabilityField) => ReactNode;
-  readonly link?: ((leaf: CapabilityLink, label: string) => ReactNode) | undefined; readonly preflight: WebCapabilitySetupSnapshot["hostPreflight"]; readonly revealedFragment: RefObject<string | null>;
+  readonly link?: ((leaf: CapabilityLink, label: string) => ReactNode) | undefined; readonly preflight: WebCapabilitySetupSnapshot["hostPreflight"]; readonly anchor?: CapabilityAnchor | undefined;
 }) {
   const treeRef = useRef<HTMLDivElement>(null);
-  const fragmentTarget = useRef<HTMLDetailsElement | null>(null);
+  const fragment = anchor?.fragment;
   const setOpen = useRef(onOpen); setOpen.current = onOpen;
-  // A fragment on the existing Capabilities handoff opens its ancestors after
-  // the report arrives. Never parse an arbitrary selector or change the source.
+  const onReveal = useRef(anchor?.onReveal); onReveal.current = anchor?.onReveal;
+  const fragmentTarget = useRef<{ row: HTMLDetailsElement; request: CapabilityFragment } | null>(null);
   useEffect(() => {
-    const reveal = () => {
-      fragmentTarget.current = null;
-      const target = window.location.hash.slice(1);
-      if (target === revealedFragment.current) return;
-      revealedFragment.current = null;
-      const row = Array.from(treeRef.current?.querySelectorAll<HTMLDetailsElement>(".cap-node") ?? []).find(item => item.id === target);
-      const group = row?.closest<HTMLDetailsElement>(".cap-group");
-      if (!row || !group) return;
-      revealedFragment.current = target;
-      fragmentTarget.current = row;
-      setOpen.current(group.id, true);
-      setOpen.current(row.id, true);
-    };
-    reveal();
-    window.addEventListener("hashchange", reveal);
-    return () => window.removeEventListener("hashchange", reveal);
-  }, [agent.sourceId, revealedFragment]);
-  useEffect(() => {
-    const row = fragmentTarget.current;
-    if (!row?.open || !row.closest<HTMLDetailsElement>(".cap-group")?.open) return;
     fragmentTarget.current = null;
-    row.querySelector("summary")?.focus();
-  }, [expansion]);
+    if (!fragment || fragment.sourceId !== agent.sourceId) return;
+    // Do not turn the fragment into an arbitrary selector.
+    const row = Array.from(treeRef.current?.querySelectorAll<HTMLDetailsElement>(".cap-node") ?? []).find(item => item.id === fragment.id);
+    const group = row?.closest<HTMLDetailsElement>(".cap-group");
+    if (!row || !group) return;
+    fragmentTarget.current = { row, request: fragment };
+    setOpen.current(group.id, true);
+    setOpen.current(row.id, true);
+  }, [agent.sourceId, fragment]);
+  useEffect(() => {
+    const target = fragmentTarget.current;
+    if (!target?.row.open || !target.row.closest<HTMLDetailsElement>(".cap-group")?.open) return;
+    fragmentTarget.current = null;
+    target.row.querySelector("summary")?.focus();
+    onReveal.current?.(target.request);
+  }, [expansion, fragment]);
 
+  // Keep headings available to assistive navigation without embedding them
+  // inside the native disclosure button or duplicating the visual title.
   return <div className="cap-tree" ref={treeRef}>
     {groups.map(group => {
       const id = `capability-group-${group.id}`;
       const attention = group.nodes.filter(node => node.state === "attention").length;
       const pending = group.nodes.some(node => node.state === "pending");
       const rollup = attention > 0 ? `${attention} needs attention` : pending ? stateLabel.pending : null;
-      return <Disclosure key={id} id={id} className="cap-group" open={expansion[id] ?? (group.id === "identity-models" || rollup !== null)} onOpen={onOpen} summary={<>
-        <h2>{group.label}</h2><span className="cap-count">{group.nodes.length}</span>
-        {rollup && <span className="cap-rollup settings-nav-badge is-warning">{rollup}</span>}
-      </>}>
-        <div className="cap-nodes">
-          {group.nodes.map(node => {
-            const id = `capability-${node.id}`;
-            const open = expansion[id] ?? false;
-            const next = node.next && <p className="settings-row-note cap-next"><strong>Next:</strong> {node.next}</p>;
-            return <Disclosure key={id} id={id} className="cap-node" open={open} onOpen={onOpen} summary={<>
-              <div className="cap-node-copy"><h3>{node.label}</h3>
-                {!open && node.state === "attention" && next ? next : <p className="settings-row-note" title={node.purpose}>{node.purpose}</p>}
-              </div>
-              <State state={node.state} />
-            </>}>
-              <div className="cap-body">
-                {next}
-                {node.fields.map(field => <Field key={field.id} field={field} control={control(node, field)} />)}
-                {node.links && <div className="cap-links">{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
-                {node.guide && <ManualSetup key={agent.generation ?? "unknown"} node={node} open={expansion[`${id}-manual`] ?? false} onOpen={onOpen} />}
-              </div>
-            </Disclosure>;
-          })}
-          {group.id === "host-storage" && preflight && <details className="cap-preflight">
-            <summary>Host preflight (optional)</summary>
-            <ul>{preflight.checks.map(check => <li key={check.id}>{check.id}: {check.status}</li>)}</ul>
-          </details>}
-        </div>
-      </Disclosure>;
+      return <Fragment key={id}>
+        <h2 className="sr-only">{group.label}</h2>
+        <Disclosure id={id} className="cap-group" open={expansion[id] ?? (group.id === "identity-models" || rollup !== null)} onOpen={onOpen} summary={<>
+          <span className="cap-group-title">{group.label}</span><span className="cap-count">{group.nodes.length}</span>
+          {rollup && <span className="cap-rollup settings-nav-badge is-warning">{rollup}</span>}
+        </>}>
+          <div className="cap-nodes">
+            {group.nodes.map(node => {
+              const id = `capability-${node.id}`;
+              const open = expansion[id] ?? false;
+              const next = node.next && <span className="settings-row-note cap-next"><strong>Next:</strong> {node.next}</span>;
+              return <Fragment key={id}>
+                <h3 className="sr-only">{node.label}</h3>
+                <Disclosure id={id} className="cap-node" open={open} onOpen={onOpen} summary={<>
+                  <span className="cap-node-copy"><span className="cap-node-title">{node.label}</span>
+                    {!open && node.state === "attention" && next ? next : <span className="settings-row-note" title={node.purpose}>{node.purpose}</span>}
+                  </span>
+                  <State state={node.state} />
+                </>}>
+                  <div className="cap-body">
+                    {next}
+                    {node.fields.map(field => <Field key={field.id} field={field} control={control(node, field)} />)}
+                    {node.links && <div className="cap-links">{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
+                    {node.guide && <ManualSetup key={agent.generation ?? "unknown"} node={node} open={expansion[`${id}-manual`] ?? false} onOpen={onOpen} />}
+                  </div>
+                </Disclosure>
+              </Fragment>;
+            })}
+            {group.id === "host-storage" && preflight && <details className="cap-preflight">
+              <summary>Host preflight (optional)</summary>
+              <ul>{preflight.checks.map(check => <li key={check.id}>{check.id}: {check.status}</li>)}</ul>
+            </details>}
+          </div>
+        </Disclosure>
+      </Fragment>;
     })}
   </div>;
 }

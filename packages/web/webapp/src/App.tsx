@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useCapabilityFragment } from "./components/agent-settings/CapabilityTree";
 import { AgentSettingsScreen } from "./components/agent-settings/AgentSettingsScreen";
 import { isSettingsSection, mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry, replaceMobileHistoryEntry, routeWriteState, type MobileScreen, type SettingsLeaf } from "./mobile-history";
 import { closeSettingsHistory, consoleHandoffTarget, navigateSettingsHistory, parseSettingsParam, pushSettingsEntries, stripSettingsParam } from "./settings-navigation";
@@ -408,6 +409,7 @@ export function App() {
     openProjectById,
     retry,
     setConversationVisible,
+    setNavigationDestination,
     selectThread,
     selectedAgent,
   } = useConsoleStore();
@@ -422,6 +424,7 @@ export function App() {
     return requested === undefined ? null : { section: requested, ...(sourceId === undefined ? {} : { sourceId }) };
   });
   const settingsOpen = settings !== null;
+  const capabilityAnchor = useCapabilityFragment(settings?.section === "capabilities", settings?.sourceId ?? selectedAgent?.sourceId);
   const [tagSettings, setTagSettings] = useState<TagSettingsState | null>(null);
   const tagSettingsRef = useRef<HTMLElement>(null);
   const closeTagSettings = useCallback(() => setTagSettings(null), []);
@@ -496,6 +499,18 @@ export function App() {
     closeSettingsHistory();
     restoreSettingsFocus();
   }, [restoreSettingsFocus]);
+  const openSettingsAutomations = useCallback(() => {
+    setNavigationDestination("automations");
+    if (!isMobileViewport() || screen !== "conversation") {
+      closeAgentSettings();
+      return;
+    }
+    // Settings is pushed above the conversation. Pop both the owned Settings
+    // depth and the conversation so the history owner reveals the Dashboard.
+    const owned = ownedSettingsEntry();
+    if (owned !== null) window.history.go(-(owned.depth + 1));
+    else { setSettings(null); showDashboard(); }
+  }, [closeAgentSettings, screen, setNavigationDestination, showDashboard]);
   const backAgentSettings = useCallback(() => {
     if (ownedSettingsEntry()?.directoryChild === true) window.history.back();
     else closeAgentSettings();
@@ -1048,7 +1063,7 @@ export function App() {
             onNavigate={section => navigateSettings(section, "internal")} onSelectAgent={selectSettingsAgent}
             directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
             {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
-            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />
+            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} />
         </div>
       )}
       <TagSettingsSheet sheet={tagSettings} onClose={closeTagSettings} dialogRef={tagSettingsRef} />

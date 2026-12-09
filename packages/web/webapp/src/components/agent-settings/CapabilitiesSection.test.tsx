@@ -44,6 +44,15 @@ describe("Capabilities section", () => {
     const sessions = await expandCapability("sessions");
     expect(sessions.querySelector('[data-slot="rollover-notice"]')).toHaveTextContent("Not reported");
   });
+  it("distinguishes a configured primary model from an active route, and does not infer effort", async () => {
+    vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+    render(<CapabilitiesSection agent={agent("atlas", { supportsCapabilitySetup: true, defaultModel: "atlas/standard" })} />);
+    const routes = await expandCapability("model-routes");
+    expect(routes.querySelector("summary")).toHaveTextContent("Configured");
+    expect(routes.querySelector("summary")).not.toHaveTextContent("Active now");
+    expect(routes.querySelector('[data-slot="primary-effort"]')).toHaveTextContent("Not reported");
+    expect(within(routes).queryByText("Provider default")).toBeNull();
+  });
   it("bounds terminal instructions to three steps and one example, and keeps tier inspection read-only", async () => {
     vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
     render(<CapabilitiesSection agent={agent("atlas", { supportsCapabilitySetup: true })} />);

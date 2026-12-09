@@ -1,7 +1,7 @@
 import { CredentialControls, CREDENTIAL_SAVE_UNCERTAIN, type CredentialNotice } from "./CredentialControls";
 import type { ReactNode } from "react";
 import { Icon } from "../Icon";
-import { CapabilityTree, Terminal, type CapabilityExpansion } from "./CapabilityTree";
+import { CapabilityTree, Terminal, type CapabilityExpansion, type CapabilityAnchor } from "./CapabilityTree";
 import { capabilityGroups, subagentsStatus, type CapabilityAction, type CapabilityLink, type CapabilityNode } from "./capability-tree-model";
 import { CapabilityActionControls, CAPABILITY_SAVE_UNCERTAIN, type CapabilityRestartState, type CapabilitySavedState } from "./CapabilityActionControls";
 import { useEffect, useRef, useState } from "react";
@@ -38,8 +38,7 @@ export function useCapabilitySession() {
   const [credentialsBySource, setCredentialsBySource] = useState<ReadonlyMap<string, Record<string, CredentialEntry>>>(() => new Map());
   const [errorsBySource, setErrorsBySource] = useState<ReadonlyMap<string, ReadErrors>>(() => new Map());
   const [expansionBySource, setExpansionBySource] = useState<ReadonlyMap<string, CapabilityExpansion>>(() => new Map());
-  const revealedFragment = useRef<string | null>(null);
-  return { revealedFragment, expansionBySource, setExpansionBySource, savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource, errorsBySource, setErrorsBySource };
+  return { expansionBySource, setExpansionBySource, savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource, errorsBySource, setErrorsBySource };
 }
 
 export function capabilityNeedsAttention(agent: AgentSummary, session: ReturnType<typeof useCapabilitySession>): boolean {
@@ -51,12 +50,12 @@ export function capabilityNeedsAttention(agent: AgentSummary, session: ReturnTyp
 }
 
 type CapabilityLinkRenderer = (leaf: CapabilityLink, label: string) => ReactNode;
-export function CapabilitiesSection({ session, ...props }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session?: ReturnType<typeof useCapabilitySession>; readonly link?: CapabilityLinkRenderer }) {
+export function CapabilitiesSection({ session, ...props }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session?: ReturnType<typeof useCapabilitySession>; readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined }) {
   const ownSession = useCapabilitySession();
   return <CapabilityContent {...props} session={session ?? ownSession} />;
 }
 
-function CapabilityContent({ agent, restart = null, active = true, session, link }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session: ReturnType<typeof useCapabilitySession>; readonly link?: CapabilityLinkRenderer }) {
+function CapabilityContent({ agent, restart = null, active = true, session, link, anchor }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session: ReturnType<typeof useCapabilitySession>; readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined }) {
   const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
@@ -67,6 +66,18 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const saved = session.savedBySource.get(agent.sourceId) ?? noSaves;
   const setSaved = (update: (prior: Record<string, CapabilitySavedState>) => Record<string, CapabilitySavedState>) =>
     session.setSavedBySource(prior => new Map(prior).set(agent.sourceId, update(prior.get(agent.sourceId) ?? noSaves)));
+  const [reportedConfigPending, setReportedConfigPending] = useState<{ identity: string; cards: ReadonlySet<string> }>();
+  const recordConfigPending = (card: string, pending: boolean) => {
+    if (currentIdentity.current !== identity) return;
+    setReportedConfigPending(previous => {
+      const sameProcess = previous?.identity === identity ? previous : undefined;
+      if ((sameProcess?.cards.has(card) ?? false) === pending) return previous;
+      const cards = new Set(sameProcess?.cards);
+      if (pending) cards.add(card);
+      else cards.delete(card);
+      return { identity, cards };
+    });
+  };
   const credentialNotices = session.credentialsBySource.get(agent.sourceId) ?? noCredentials;
   const credentialWarning = Object.values(credentialNotices).some(value => value.notice?.outcome === "unknown") ? <p role="alert">{CREDENTIAL_SAVE_UNCERTAIN}</p> : null;
   const credentialNotice = (card: string) => {
@@ -133,12 +144,20 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const renderAction = (action: CapabilityAction) => actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={refresh}
     saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity}
     setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />;
+  const toolsReported = snapshot.cards.some(card => card.id === "tools");
+  const showsCredentials = (node: CapabilityNode) => agent.supportsCredentialSetup === true &&
+    Boolean(node.card || (node.id === "web-search" || node.id === "web-fetch") && toolsReported);
   const groups = capabilityGroups(agent, snapshot, actionSnapshot).map(group => ({ ...group, nodes: group.nodes.map((node): CapabilityNode => {
     const action = actionSnapshot?.actions.find(item => node.fields.some(field => field.disposition === "action" && field.value === item.id));
     const outcome = action && saved[action.id];
-    const notices = node.fields.flatMap(field => field.disposition === "credential" ? [credentialNotice(field.value)] : []);
+    const credentialFields = node.fields.filter(field => field.disposition === "credential");
+    const notices = credentialFields.map(field => credentialNotice(field.value));
     if (outcome?.uncertain || notices.some(notice => notice?.outcome === "unknown" && !notice.inFlight)) {
       return { ...node, state: "attention", next: "Inspect the last save before retrying." };
+    }
+    if (showsCredentials(node) && (notices.some(notice => notice?.outcome === "saved-config-pending") ||
+      (reportedConfigPending?.identity === identity && credentialFields.some(field => reportedConfigPending.cards.has(field.value))))) {
+      return { ...node, state: "attention", next: "Retry configuration only." };
     }
     if (node.state !== "attention" && (notices.some(notice => notice?.outcome === "saved") ||
       (action && actionSnapshot && outcome && !outcome.configuredOnly && outcome.startedAt === actionSnapshot.process.startedAt))) {
@@ -163,16 +182,16 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some(value => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}
-    <CapabilityTree agent={agent} groups={groups} expansion={session.expansionBySource.get(agent.sourceId)} onOpen={setOpen} link={link} preflight={snapshot.hostPreflight} revealedFragment={session.revealedFragment}
+    <CapabilityTree agent={agent} groups={groups} expansion={session.expansionBySource.get(agent.sourceId)} onOpen={setOpen} link={link} preflight={snapshot.hostPreflight} anchor={anchor}
       control={(node, field) => {
         if (field.disposition === "action") {
           const action = actionSnapshot?.actions.find(item => item.id === field.value);
           return action ? renderAction(action) : null;
         }
-        if (field.disposition !== "credential" || agent.supportsCredentialSetup !== true ||
-          !(node.card || (node.id === "web-search" || node.id === "web-fetch") && snapshot.cards.some(card => card.id === "tools"))) return null;
+        if (field.disposition !== "credential" || !showsCredentials(node)) return null;
         const card = field.value;
-        return <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0} setNotice={(value, settled) => retainCredentialNotice(card, value, settled)} />;
+        return <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0}
+          onReportedConfigPending={(pending) => recordConfigPending(card, pending)} setNotice={(value, settled) => retainCredentialNotice(card, value, settled)} />;
       }} />
     {undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">
       <h2 id="capability-recovery">Configuration recovery</h2>

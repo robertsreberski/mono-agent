@@ -1,5 +1,6 @@
 import "../settings/settings-workspace.css";
 import { consoleHandoffTarget } from "../../settings-navigation";
+import type { CapabilityAnchor } from "./CapabilityTree";
 import { CapabilitiesSection, capabilityNeedsAttention, useCapabilitySession } from "./CapabilitiesSection";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
@@ -89,7 +90,7 @@ function RelatedSettingsLink({ sourceId, leaf, children, onNavigate }: {
 
 export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNotice,
   onNavigate = ignoreNavigation, onBack = onClose, directLeaf = false, sourceId, onOpenConversation = ignoreNavigation,
-  onOpenProject = ignoreNavigation, onSelectAgent }: {
+  onOpenProject = ignoreNavigation, onOpenAutomations, capabilityAnchor, onSelectAgent }: {
   readonly section: SettingsLeaf | null;
   readonly intent?: number;
   readonly layout: "split" | "stacked";
@@ -102,6 +103,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   readonly onSelectAgent?: (sourceId: string) => void;
   readonly onOpenConversation?: (id: string) => void;
   readonly onOpenProject?: (id: string) => void;
+  readonly onOpenAutomations?: () => void;
+  readonly capabilityAnchor?: CapabilityAnchor;
 }) {
   const store = useConsoleStore();
   const target = sourceId ?? store.selectedAgent?.sourceId;
@@ -355,9 +358,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
           {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
-          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart}
-            link={(leaf, label) => leaf === "automations" ? (agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
-              ? <button className="settings-button" type="button" onClick={() => { store.setNavigationDestination("automations"); onClose(); }}>Open Automations</button>
+          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor}
+            link={(leaf, label) => leaf === "automations" ? (onOpenAutomations && agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
+              ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
               : <span className="settings-row-note">For live job controls, open Automations from this agent’s dashboard.</span>)
               : <RelatedSettingsLink sourceId={agent.sourceId} leaf={leaf} onNavigate={navigate}>{label}</RelatedSettingsLink>} />}
           {section === "agent-about" && agent && <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />}

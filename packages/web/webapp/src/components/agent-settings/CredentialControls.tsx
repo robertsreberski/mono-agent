@@ -17,7 +17,7 @@ const prerequisites = {
   "invalid-destination": "The configured credential environment name is invalid or reserved. Resolve it in the owner terminal.",
   keyless: "This local/keyless embedding service stays keyless. No credential entry is offered.",
 } as const;
-export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision }: { readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number }) {
+export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending }: { readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
   const [report, setReport] = useState<{ identity: string; snapshot: WebCredentialSnapshot } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -29,6 +29,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
   const manualRefresh = useRef(false);
   const noticeRef = useRef(notice); noticeRef.current = notice;
   const publishRef = useRef(setNotice); publishRef.current = setNotice;
+  const reportPendingRef = useRef(onReportedConfigPending); reportPendingRef.current = onReportedConfigPending;
   const identity = `${agent.sourceId}:${agent.generation}`;
   const snapshot = report?.identity === identity ? report.snapshot : null;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; form.current?.reset(); }; }, []);
@@ -39,6 +40,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     void api.credentials(agent.sourceId, controller.signal).then((result) => { if (!controller.signal.aborted) {
       setReport({ identity, snapshot: result });
       const fresh = result.cards.find((item) => item.id === card);
+      reportPendingRef.current?.(fresh?.configPending === true);
       if (noticeRef.current?.outcome === "unknown" && reconcile && fresh) publishRef.current({ outcome: "unknown", reconciliation: fresh.fields.map((field) => `${fieldLabel(card, field.id)}: ${field.state === "set" ? "set" : "not set"}`).join(" · ") });
       else if (fresh?.configReady && !fresh.configPending && noticeRef.current?.outcome === "saved-config-pending") publishRef.current({ outcome: "saved" });
     } }).catch(() => { if (!controller.signal.aborted) setReadError(true); })

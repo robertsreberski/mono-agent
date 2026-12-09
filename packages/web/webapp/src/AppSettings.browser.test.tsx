@@ -10,7 +10,7 @@ import { page, userEvent } from "@vitest/browser/context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { discardSettingsDraft, setSettingsDraft } from "./settings-drafts";
 import { agent } from "./test/fixtures";
-import { routeWriteState } from "./mobile-history";
+import { mobileHistoryEntry, routeWriteState } from "./mobile-history";
 import "./styles.css";
 const storeMock = vi.hoisted(() => ({
   loading: false,
@@ -49,6 +49,7 @@ const storeMock = vi.hoisted(() => ({
   retrySelection: vi.fn(),
   hasServerSnapshot: true,
   setConversationVisible: vi.fn(),
+  setNavigationDestination: vi.fn(),
 }));
 
 vi.mock("./console-store", () => ({
@@ -113,6 +114,7 @@ beforeEach(() => {
   storeMock.setAgentPinned.mockReset();
   storeMock.setAgentRunDefaults.mockReset();
   storeMock.createThread.mockClear();
+  storeMock.setNavigationDestination.mockClear();
   storeMock.selectAgent.mockClear();
   storeMock.setConversationVisible.mockClear();
   latestRestart.mockClear();
@@ -907,6 +909,61 @@ it("keeps qualified phone Capabilities on a vanished source until the user picks
 });
 
 
+it("keeps a capability fragment source-bound when the source changes before the first report", async () => {
+  await page.viewport(390, 844);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true });
+  const grove = agent("grove", { label: "Grove", supportsCapabilitySetup: true });
+  storeMock.agents = [atlas, grove] as never;
+  storeMock.selectedAgent = atlas as never;
+  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities#capability-peers");
+  let release!: (report: typeof capabilitySnapshot) => void;
+  const setup = vi.spyOn(api, "capabilitySetup")
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValue(capabilitySnapshot);
+  try {
+    render(<App />);
+    expect(await screen.findByText(/Reading capability status/)).toBeVisible();
+    expect(setup).toHaveBeenNthCalledWith(1, "atlas", expect.any(AbortSignal));
+    await chooseSettingsAgent("Grove, online");
+    await screen.findByRole("heading", { name: "Identity & models" });
+    expect(setup).toHaveBeenNthCalledWith(2, "grove", expect.any(AbortSignal));
+    release(capabilitySnapshot);
+    expect(capabilityNode("peers").open).toBe(false);
+    expect(capabilityNode("peers").querySelector("summary")).not.toHaveFocus();
+    expect(screen.getByRole("button", { name: "Settings agent: Grove, online" })).toHaveFocus();
+    await chooseSettingsAgent("Atlas, online");
+    await waitFor(() => expect(capabilityNode("peers")?.querySelector("summary")).toHaveFocus());
+  } finally { setup.mockRestore(); }
+});
+
+it.each(["direct leaf", "directory child"] as const)("opens Dashboard Automations from a phone conversation through a %s", async entry => {
+  await page.viewport(390, 844);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true, cron: { read: true, actions: false } });
+  storeMock.selectedAgent = atlas as never;
+  storeMock.agents = [atlas] as never;
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  try {
+    render(<App />);
+    const dashboard = screen.getByRole("navigation", { name: "Dashboard" });
+    const dashboardPosition = position();
+    fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
+    expect(screen.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
+    expect(dashboard).toHaveAttribute("inert");
+    window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: entry === "direct leaf" ? "capabilities" : null } }));
+    if (entry === "directory child") fireEvent.click(await screen.findByRole("button", { name: "Capabilities" }));
+    expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "settings", depth: entry === "direct leaf" ? 1 : 2 });
+    const cron = await expandCapability("cron");
+    await userEvent.click(within(cron).getByRole("button", { name: "Open Automations" }));
+    await waitFor(() => expect(position()).toBe(dashboardPosition));
+    expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "dashboard" });
+    expect(storeMock.setNavigationDestination).toHaveBeenCalledExactlyOnceWith("automations");
+    expect(screen.queryByRole("heading", { name: "Capabilities", level: 1 })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to dashboard" })).toBeNull();
+    expect(dashboard).not.toHaveAttribute("inert");
+    expect(dashboard).toHaveFocus();
+  } finally { setup.mockRestore(); }
+});
+
 async function chooseSettingsAgent(name: string) {
   const trigger = screen.getByRole("button", { name: /^Settings agent:/ });
   if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
@@ -1436,13 +1493,15 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     const capabilities = within(pageTitle.closest(".settings-page") as HTMLElement);
     const setupTitle = await capabilities.findByRole("heading", { name: "Identity & models", level: 2 });
     const memory = await expandCapability("memory");
-    const memoryTitle = within(memory).getByRole("heading", { name: "Memory", level: 3 });
+    const memoryTitle = capabilities.getByRole("heading", { name: "Memory", level: 3 });
+    const groupLabel = capabilities.getByText("Identity & models", { selector: ".cap-group-title" });
+    const nodeLabel = within(memory).getByText("Memory", { selector: ".cap-node-title" });
     expect(pageTitle.compareDocumentPosition(setupTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(setupTitle.compareDocumentPosition(memoryTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(getComputedStyle(pageTitle).fontSize).toBe(width <= 900 ? "16px" : "14px");
-    expect(getComputedStyle(setupTitle).fontSize).toBe("10px");
-    expect(getComputedStyle(setupTitle).textTransform).toBe("uppercase");
-    expect(getComputedStyle(memoryTitle).fontSize).toBe(width <= 900 ? "13px" : "12px");
+    expect(getComputedStyle(groupLabel).fontSize).toBe("10px");
+    expect(getComputedStyle(groupLabel).textTransform).toBe("uppercase");
+    expect(getComputedStyle(nodeLabel).fontSize).toBe(width <= 900 ? "13px" : "12px");
     fireEvent.click(within(memory).getByText("Manual setup"));
     overflow();
     if (width <= 900) {

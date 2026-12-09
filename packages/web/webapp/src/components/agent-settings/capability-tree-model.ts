@@ -108,8 +108,8 @@ export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySet
   const values: Record<string, ReportedField> = {
     "identity.display-name": { value: agent.label, provenance: "Agent display label" },
     ...(model ? {
-      "model-routes.primary-model": { value: modelLabel ?? model, modelRef: model, provenance: "Loaded model" },
-      "model-routes.primary-effort": { value: agent.defaultEffort ?? "Provider default", provenance: "Loaded model defaults" },
+      "model-routes.primary-model": { value: modelLabel ?? model, modelRef: model, provenance: "Agent default" },
+      ...(agent.defaultEffort === undefined ? {} : { "model-routes.primary-effort": { value: agent.defaultEffort, provenance: "Agent default" } }),
     } : {}),
     ...(tier ? { "memory.tier": { value: tier, provenance: snapshot.observation === "loaded-snapshot" ? "Startup snapshot" : "Saved configuration" } } : {}),
   };
@@ -120,7 +120,7 @@ export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySet
     const checks = spec.evidenceId ? card?.evidence.filter(item => item.id === spec.evidenceId || (spec.id === "built-in-tools" && item.id === "core")) : card?.evidence;
     const status = spec.evidenceId ? (checks?.some(item => item.status === "error") ? "error" : checks?.find(item => item.id === spec.evidenceId)?.status) : card?.status;
     const state = subagents ? (subagents.active ? "active" : subagentsStatus(subagents) === "error" ? "attention" : subagents.reason === "already-configured" ? "configured" : "disabled")
-      : spec.id === "model-routes" && model ? "active"
+      : spec.id === "model-routes" && model ? "configured"
       : status ? checkState[status] : "unreported";
     const next = state === "attention" ? "Run mono-agent validate."
       : state === "waiting" ? "Check the prerequisites under Manual setup." : undefined;

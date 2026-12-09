@@ -21,8 +21,9 @@ export const CapabilitiesMemory: Story = {
   ...CapabilitiesDesktop,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click((await canvas.findByRole("heading", { name: "Memory & context" })).closest("summary")!);
-    await userEvent.click((await canvas.findByRole("heading", { name: "Memory" })).closest("summary")!);
+    await canvas.findByRole("heading", { name: "Memory & context", level: 2 });
+    await userEvent.click(canvas.getByText("Memory & context", { selector: ".cap-group-title" }));
+    await userEvent.click(canvas.getByText("Memory", { selector: ".cap-node-title" }));
     await canvas.findByRole("button", { name: "Enable Memory Lite…" });
     await canvas.findByLabelText("Journal / BuJo embeddings key");
   },
@@ -31,8 +32,9 @@ export const CapabilitiesManualSetup: Story = {
   ...CapabilitiesDesktop,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click((await canvas.findByRole("heading", { name: "Tools & web" })).closest("summary")!);
-    const sandbox = (await canvas.findByRole("heading", { name: "Sandbox" })).closest("details")!;
+    await canvas.findByRole("heading", { name: "Tools & web", level: 2 });
+    await userEvent.click(canvas.getByText("Tools & web", { selector: ".cap-group-title" }));
+    const sandbox = canvas.getByText("Sandbox", { selector: ".cap-node-title" }).closest("details")!;
     await userEvent.click(sandbox.querySelector("summary")!);
     await userEvent.click(within(sandbox).getByText("Manual setup"));
   },

@@ -56,7 +56,7 @@ async function settleAndReveal(width: number) {
   scroller.scrollTop = 0;
   await waitFor(() => {
     const content = within(scroller);
-    const target = content.queryByRole("heading", { name: "Identity & models" })
+    const target = capabilityGroup("identity-models")?.querySelector("summary")
       ?? content.getByText(/connection is degraded|doesn't report capabilities/);
     const viewport = scroller.getBoundingClientRect();
     const rect = target.getBoundingClientRect();
@@ -70,6 +70,7 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     render(<Preview width={width} />);
     await settleAndReveal(width);
     expect(screen.getByRole("heading", { name: "Capabilities", level: 1 })).toBeVisible();
+    expect(screen.getAllByText("What Atlas can do and how it is configured.")).toHaveLength(1);
     expect(width === 390 ? screen.getByRole("button", { name: "Settings agent: Atlas, online" }) : screen.getByText("Agent · Atlas")).toBeVisible();
     expect(screen.getByRole("button", { name: width === 390 ? "Back to settings" : "Close settings" })).toBeVisible();
     expect(document.querySelectorAll(".cap-group")).toHaveLength(6);
@@ -454,7 +455,10 @@ it("uses native keyboard disclosure and tab order for every group, row and retai
   await page.viewport(1440, 900);
   render(<Preview width={1440} credentials />);
   await screen.findByRole("heading", { name: "Identity & models" });
+  expect(document.querySelector(".cap-tree summary :is(h2,h3,div,p)")).toBeNull();
+  expect(document.querySelector(".cap-tree [role=tree]")).toBeNull();
   for (const group of document.querySelectorAll<HTMLDetailsElement>(".cap-group")) {
+    expect(group.previousElementSibling?.tagName).toBe("H2");
     const summary = group.querySelector("summary")!;
     summary.focus();
     if (group.open) await userEvent.keyboard("{Enter}");
@@ -462,6 +466,7 @@ it("uses native keyboard disclosure and tab order for every group, row and retai
     await userEvent.keyboard(" ");
     expect(group.open).toBe(true);
     for (const row of group.querySelectorAll<HTMLDetailsElement>(".cap-node")) {
+      expect(row.previousElementSibling?.tagName).toBe("H3");
       row.querySelector("summary")!.focus();
       await userEvent.keyboard("{Enter}");
       expect(row.open).toBe(true);
@@ -483,6 +488,49 @@ it("uses native keyboard disclosure and tab order for every group, row and retai
   expect(within(recovery).getByRole("button", { name: "Undo last console save…" })).toBeVisible();
 });
 
+it("rolls up configuration-only retry from a save and from the agent on the next visit", async () => {
+  vi.mocked(api.capabilitySetup).mockResolvedValue(capabilitySnapshot);
+  const pendingReport = { ...credentialSnapshot, cards: credentialSnapshot.cards.map(card => card.id === "telegram" ? { ...card, configPending: true } : card) };
+  const credentials = vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
+  const save = vi.spyOn(api, "saveCredentials").mockImplementation(async () => {
+    credentials.mockResolvedValue(pendingReport);
+    return { card: "telegram", process: pendingReport.process, outcome: "saved-config-pending" };
+  });
+  const retry = vi.spyOn(api, "retryCredentialConfig").mockImplementation(async () => {
+    credentials.mockResolvedValue(credentialSnapshot);
+    return { card: "telegram", process: pendingReport.process, outcome: "saved" };
+  });
+  await page.viewport(1440, 900);
+  render(<Preview width={1440} credentials />);
+  const telegram = await expandCapability("telegram");
+  await userEvent.type(await within(telegram).findByLabelText("Bot credential"), "fictional-atlas-key");
+  await userEvent.click(within(telegram).getByRole("button", { name: "Confirm Save credentials" }));
+  await within(telegram).findByText("Saved; config pending.");
+  await userEvent.click(telegram.querySelector("summary")!);
+  const expectPendingSummary = () => {
+    const group = capabilityGroup("channels-automation");
+    const row = capabilityNode("telegram");
+    expect(group.open).toBe(true);
+    expect(group.querySelector("summary")).toHaveTextContent("1 needs attention");
+    expect(row.open).toBe(false);
+    expect(row.querySelector("summary")).toHaveTextContent("Retry configuration only.");
+    expect(row.querySelector("summary")).toHaveTextContent("Needs attention");
+    expect(row.querySelector("summary")).not.toHaveTextContent("Restart pending");
+  };
+  expectPendingSummary();
+  cleanup();
+  render(<Preview width={1440} credentials />);
+  await screen.findByRole("heading", { name: "Channels & automation" });
+  await waitFor(expectPendingSummary);
+  const fresh = await expandCapability("telegram");
+  await userEvent.click(await within(fresh).findByRole("button", { name: "Retry configuration only" }));
+  await waitFor(() => expect(fresh.querySelector("summary")).toHaveTextContent("Restart pending"));
+  expect(capabilityGroup("channels-automation").querySelector("summary")).not.toHaveTextContent("needs attention");
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(retry.mock.calls[0]?.[1]).not.toHaveProperty("fields");
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
 it("keeps native expansion for the visit but not after closing Settings", async () => {
   await page.viewport(1440, 900);
   render(<Preview width={1440} />);
@@ -490,8 +538,8 @@ it("keeps native expansion for the visit but not after closing Settings", async 
   await userEvent.click(within(memory).getByText("Manual setup"));
   await userEvent.click(screen.getByRole("button", { name: "Providers" }));
   await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
-  const summary = await screen.findByRole("heading", { name: "Memory" });
-  expect(summary.closest("details")).toHaveAttribute("open");
+  await screen.findByRole("heading", { name: "Memory", level: 3 });
+  expect(capabilityNode("memory")).toHaveAttribute("open");
   expect(capabilityNode("memory").querySelector(".cap-manual")).toHaveAttribute("open");
   cleanup();
   render(<Preview width={1440} />);
