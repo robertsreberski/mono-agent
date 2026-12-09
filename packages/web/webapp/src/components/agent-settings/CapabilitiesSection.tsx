@@ -228,27 +228,28 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some((value) => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}
     <h2 className="settings-section-title capability-section-title">Setup &amp; readiness</h2>
-    {actionSnapshot && (() => {
-      const undo = actionSnapshot.actions.find((item) => item.id === "config-undo");
-      if (undo === undefined || (undo.reason === "undo-unavailable" && saved[undo.id] == null)) return null;
-      return <article className="capability-card" aria-labelledby="capability-recovery">
-        <div className="capability-heading"><h3 id="capability-recovery">Configuration recovery</h3></div>
-        <p className="capability-purpose">One-level Undo of the last console save.{undo.available ? " A console save is on record and Undo is available." : ""}</p>
-        <CapabilityActionControls agent={agent} action={undo} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[undo.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [undo.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />
-      </article>;
-    })()}
-    {actionSnapshot && (() => {
-      const subagents = subagentsAction(actionSnapshot);
-      if (subagents === undefined) return null;
-      const status = subagentsStatus(subagents);
-      return <article className="capability-card" aria-labelledby="capability-subagents">
-        <div className="capability-heading"><h3 id="capability-subagents">Subagents</h3><span className={`capability-status is-${status}`}><span aria-hidden="true">{statusIcon[status]}</span> {status === "ok" ? "Enabled" : statusLabel[status]}</span></div>
-        <p className="capability-purpose">Let the agent delegate to its configured subagents. Enable turns on delegation and, only for a restrictive explicit allowlist, adds the Agent tool. Omitted or allow-all policy, deny rules and profiles are never changed.</p>
-        <CapabilityActionControls agent={agent} action={subagents} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[subagents.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [subagents.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />
-        <details className="capability-details"><summary>Details & manual setup</summary>
-          <h4>Manual config</h4>
-          <p>Back up <code>mono-agent.config.json</code> first. Set <code>subagents.enabled</code> to <code>true</code> and, only for a restrictive explicit allowlist, add <code>Agent</code>. An omitted or <code>"*"</code> policy needs no change. Never remove deny rules. Run <code>mono-agent validate</code>, then restart.</p>
-          <pre aria-label="JSON configuration example"><code>{`{
+    <div className="capability-grid">
+      {actionSnapshot && (() => {
+        const undo = actionSnapshot.actions.find((item) => item.id === "config-undo");
+        if (undo === undefined || (undo.reason === "undo-unavailable" && saved[undo.id] == null)) return null;
+        return <article className="capability-card" aria-labelledby="capability-recovery">
+          <div className="capability-heading"><h3 id="capability-recovery">Configuration recovery</h3></div>
+          <p className="capability-purpose">One-level Undo of the last console save.{undo.available ? " A console save is on record and Undo is available." : ""}</p>
+          <CapabilityActionControls agent={agent} action={undo} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[undo.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [undo.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />
+        </article>;
+      })()}
+      {actionSnapshot && (() => {
+        const subagents = subagentsAction(actionSnapshot);
+        if (subagents === undefined) return null;
+        const status = subagentsStatus(subagents);
+        return <article className="capability-card" aria-labelledby="capability-subagents">
+          <div className="capability-heading"><h3 id="capability-subagents">Subagents</h3><span className={`capability-status is-${status}`}><span aria-hidden="true">{statusIcon[status]}</span> {status === "ok" ? "Enabled" : statusLabel[status]}</span></div>
+          <p className="capability-purpose">Let the agent delegate to its configured subagents. Enable turns on delegation and, only for a restrictive explicit allowlist, adds the Agent tool. Omitted or allow-all policy, deny rules and profiles are never changed.</p>
+          <CapabilityActionControls agent={agent} action={subagents} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[subagents.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [subagents.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />
+          <details className="capability-details"><summary>Details & manual setup</summary>
+            <h4>Manual config</h4>
+            <p>Back up <code>mono-agent.config.json</code> first. Set <code>subagents.enabled</code> to <code>true</code> and, only for a restrictive explicit allowlist, add <code>Agent</code>. An omitted or <code>"*"</code> policy needs no change. Never remove deny rules. Run <code>mono-agent validate</code>, then restart.</p>
+            <pre aria-label="JSON configuration example"><code>{`{
   "subagents": {
     "enabled": true
   },
@@ -256,17 +257,18 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     "allowedTools": ["Read", "Glob", "Grep", "Agent"]
   }
 }`}</code></pre>
-        </details>
-      </article>;
-    })()}
-    <div className="capability-grid">{snapshot.cards.map((card) => {
-      const action = actionSnapshot?.actions.find((item) => item.id === (card.id === "memory" ? "memory-lite" : card.id === "channel:cron" ? "cron-controls" : ""));
-      const actionNext = action?.active ? "Inspect readiness evidence below."
-        : action?.reason === "already-configured" || (action?.available && saved[action.id] && !saved[action.id]?.uncertain) ? "Check saved settings and activation below; saving does not restart the agent."
-        : action?.available ? "Review and Save below, or use manual setup. Saving does not activate the feature." : undefined;
-      const credentialCards = credentialCardsFor[card.id] ?? [];
-      return <CapabilityCard key={`${agent.sourceId}:${card.id}`} card={card} actionNext={actionNext}>{action && actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />}{agent.supportsCredentialSetup === true && credentialCards.map((credentialCard) => <CredentialControls key={credentialCard} agent={agent} card={credentialCard} restart={restart} notice={credentialNotice(credentialCard)} saveRevision={credentialNotices[credentialCard]?.saveRevision ?? 0} setNotice={(value, settled) => retainCredentialNotice(credentialCard, value, settled)} />)}</CapabilityCard>;
-    })}</div>
+          </details>
+        </article>;
+      })()}
+      {snapshot.cards.map((card) => {
+        const action = actionSnapshot?.actions.find((item) => item.id === (card.id === "memory" ? "memory-lite" : card.id === "channel:cron" ? "cron-controls" : ""));
+        const actionNext = action?.active ? "Inspect readiness evidence below."
+          : action?.reason === "already-configured" || (action?.available && saved[action.id] && !saved[action.id]?.uncertain) ? "Check saved settings and activation below; saving does not restart the agent."
+          : action?.available ? "Review and Save below, or use manual setup. Saving does not activate the feature." : undefined;
+        const credentialCards = credentialCardsFor[card.id] ?? [];
+        return <CapabilityCard key={`${agent.sourceId}:${card.id}`} card={card} actionNext={actionNext}>{action && actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />}{agent.supportsCredentialSetup === true && credentialCards.map((credentialCard) => <CredentialControls key={credentialCard} agent={agent} card={credentialCard} restart={restart} notice={credentialNotice(credentialCard)} saveRevision={credentialNotices[credentialCard]?.saveRevision ?? 0} setNotice={(value, settled) => retainCredentialNotice(credentialCard, value, settled)} />)}</CapabilityCard>;
+      })}
+    </div>
     {snapshot.hostPreflight && <details><summary>Host preflight (optional)</summary><ul>{snapshot.hostPreflight.checks.map((check) => <li key={check.id}>{check.id}: {check.status}</li>)}</ul></details>}
   </>;
 }
