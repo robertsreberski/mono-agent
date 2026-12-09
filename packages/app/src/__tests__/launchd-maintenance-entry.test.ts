@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -31,7 +31,9 @@ afterEach(async () => {
 describe("launchd maintenance lightweight entry", () => {
   it("keeps the source-guard declaration in the built executable", async () => {
     const entry = await readFile(new URL("../../dist/launchd-maintenance-entry.js", import.meta.url), "utf8");
-    expect(entry).toMatch(/^\/\/ mono-agent-runtime-update-capabilities: source-guard-1$/mu);
+    const declarations = [...entry.matchAll(/^\/\/ mono-agent-runtime-update-capabilities: (.*)$/gmu)];
+    expect(declarations).toHaveLength(1);
+    expect(declarations[0]?.[1]?.split(" ")).toEqual(expect.arrayContaining(["source-guard-1", "managed-settings-operation-1"]));
   });
 
   it("uses the exact web marker and private argv before its dispersed heavy import", async () => {
@@ -240,7 +242,7 @@ describe("launchd maintenance lightweight entry", () => {
   }, 10_000);
 
   it("bounds one real winning entry lifecycle and releases its per-agent lease", async () => {
-    const root = await mkdtemp(join(tmpdir(), "mono-agent-entry-winner-"));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-entry-winner-")));
     roots.push(root);
     const home = join(root, "home");
     await mkdir(home, { mode: 0o700 });
@@ -281,7 +283,7 @@ describe("launchd maintenance lightweight entry", () => {
   }, 10_000);
 
   it("disperses three real agent processes while proving every entry reaches recovery", async () => {
-    const root = await mkdtemp(join(tmpdir(), "mono-agent-entry-fleet-"));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-entry-fleet-")));
     roots.push(root);
     const home = join(root, "home");
     await mkdir(home, { mode: 0o700 });

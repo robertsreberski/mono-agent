@@ -1,7 +1,7 @@
 import type { BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { lstat, open, opendir, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, open, opendir, rename, rm } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AGENT_SETTINGS_FIELD_IDS, isAgentSettingsOperationId } from "@mono-agent/channel-operator";
 import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
@@ -12,6 +12,7 @@ import { decodeBackgroundSnapshot } from "../background/background-snapshot.js";
 import type { BackgroundLifecycleTarget } from "./launchd-lifecycle-lock.js";
 import { deriveLaunchdLabel, launchdPathsFor } from "./launchd.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "./launchd-private-files.js";
+import { managedSettingsLocations as locations, managedSettingsDirectoryVersions as directoryVersions } from "./managed-settings-operation-paths.js";
 import { managedSettingsLifecycleTarget } from "./managed-settings-lifecycle.js";
 
 const SCHEMA = "managed-settings-operation.v1";
@@ -98,25 +99,6 @@ function decode(value: unknown, label: string): ManagedSettingsOperation {
     || ("dispatch" in result && (Date.parse(result.dispatch.waitingUntil) !== Date.parse(result.dispatch.startedAt) + WAITING_MS
       || result.dispatch.startedAt < result.save.savedAt))) throw unavailable();
   return result;
-}
-
-function locations(target: BackgroundLifecycleTarget) {
-  if (!/^com\.mono-agent\.[a-z0-9-]+$/u.test(target.label)) throw unavailable();
-  const root = resolve(dirname(target.paths.logDir));
-  const directory = join(root, "managed-settings-operations");
-  return { root, directory, file: join(directory, `${target.label}.json`) };
-}
-
-async function directoryVersions({ root, directory }: ReturnType<typeof locations>) {
-  const versions = [];
-  for (const path of [root, directory]) {
-    const info = await lstat(path, { bigint: true }).catch((error: unknown) => { if (!missing(error)) throw error; });
-    if (info === undefined) return undefined;
-    if (!info.isDirectory() || (info.mode & 0o077n) !== 0n || (process.getuid !== undefined && info.uid !== BigInt(process.getuid()))
-      || await realpath(path) !== path) throw unavailable();
-    versions.push([info.dev, info.ino]);
-  }
-  return versions;
 }
 
 async function inspect(target: BackgroundLifecycleTarget) {

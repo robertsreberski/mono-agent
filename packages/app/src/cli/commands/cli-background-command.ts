@@ -721,6 +721,13 @@ export async function runBackgroundCommand(
     const code = command === "start" ? await startBackground(target, owned) : command === "stop" ? await stopBackground(target, owned)
       : args.clearSessions === true ? await runForceRestart(target, owned, controllerEnvironment) : await restartBackground(target, owned);
     if (code === 0 && record !== undefined) {
+      if (command !== "stop" && target.expectedSnapshot !== undefined) {
+        // The ready worker cannot take this lock while the explicit lifecycle
+        // command waits for it. Attest before superseding the maintenance hold.
+        await attestManagedSettingsReady({ held, runner: makeLaunchctlRunner(1_200), uid: deps.getuid(), ownerApprovedSnapshot: target.expectedSnapshot,
+          loadSources: async () => (await deps.listTraceSources({ registryDir: target.registryDir })).sources,
+        }).catch(() => undefined);
+      }
       await managedSettingsOperationWriter.supersede(held, record.operationId).catch(() => {
         process.stderr.write(ui.hint("The retained settings recovery hold could not be updated."));
       });

@@ -6893,7 +6893,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2089-2115-1344545-2063-2116-1344545-1950-2116-1344545-1914-2117-1344545-0-2807>": {
+    "Extract<SettingsRecovery,structure-1344545-2131-2157-1344545-2105-2158-1344545-1992-2158-1344545-1956-2159-1344545-0-2849>": {
       "type": "object",
       "properties": {
         "status": {
@@ -6909,7 +6909,9 @@
             "worker_running",
             "down_unverified",
             "target_changed",
+            "owner_restore_only",
             "config_changed",
+            "restore_not_done",
             "backup_missing",
             "backup_invalid",
             "backup_changed",
@@ -9251,7 +9253,9 @@
                 "worker_running",
                 "down_unverified",
                 "target_changed",
+                "owner_restore_only",
                 "config_changed",
+                "restore_not_done",
                 "backup_missing",
                 "backup_invalid",
                 "backup_changed",
@@ -9309,7 +9313,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2089-2115-1344545-2063-2116-1344545-1950-2116-1344545-1914-2117-1344545-0-2807%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2131-2157-1344545-2105-2158-1344545-1992-2158-1344545-1956-2159-1344545-0-2849%3E"
         }
       ]
     },

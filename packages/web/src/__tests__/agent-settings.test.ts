@@ -125,6 +125,13 @@ it("retains a lost compound response across Console reopen without discovery and
     online = false;
     web = await open();
     expect(await (await fetch(`${base()}/agent-settings/operations/${operation.id}`, { headers: headers() })).json()).toEqual(operation);
+    if (retained === null) throw new Error("Expected the fixture operation to be retained");
+    const stopped: import("../managed-settings.js").ManagedSettingsStatus = {
+      ...(retained as import("../managed-settings.js").ManagedSettingsStatus), reconnect: "not_confirmed",
+      recovery: { status: "unavailable", reason: "owner_restore_only" },
+    };
+    retained = stopped;
+    expect(await (await fetch(`${base()}/agent-settings/operations/${operation.id}`, { headers: headers() })).json()).toEqual(stopped);
     expect(write).toHaveBeenCalledOnce();
   } finally { await web.stop(); }
 });

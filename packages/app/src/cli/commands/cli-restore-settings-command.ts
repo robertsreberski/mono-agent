@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import type { SettingsRecovery } from "@mono-agent/web";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
+import { shellQuote } from "../../service/web/presentation.js";
 import { createManagedSettingsController } from "../../service/launchd/managed-settings-controller.js";
 
 interface RestoreSettingsTerminal {
@@ -20,6 +21,8 @@ const reasonCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["r
   worker_running: "The agent or another process still owns this configuration. Stop the worker and check again.",
   down_unverified: "The console could not prove the worker stopped.",
   target_changed: "The managed service or its startup inputs no longer match the retained operation.",
+  owner_restore_only: "The managed service is unloaded. Check recovery in the owner terminal.",
+  restore_not_done: "The config file was not replaced. Review again before restoring.",
   config_changed: "The config file no longer matches the saved revision.",
   backup_missing: "The one-level backup is missing.",
   backup_invalid: "The backup could not be verified.",
@@ -66,7 +69,7 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
   if (!confirmed) { terminal.output("Restore cancelled. Nothing was changed.\n"); return 1; }
   const result = await controller.restoreForOwner(candidate.sourceId, candidate.id, randomUUID(), review.receipt);
   if (result.status === "available") {
-    terminal.output("Restored · Start not requested. Run mono-agent start --config <path> when ready.\n");
+    terminal.output(`Restored · Start not requested. Run: mono-agent start --config ${shellQuote(candidate.configPath)}\n`);
     return 0;
   }
   terminal.error(`${reasonCopy[result.reason]} ${result.reason === "controller_unavailable"

@@ -17,6 +17,15 @@ import { withLaunchdMaintenanceControllerLock } from "../service/launchd/launchd
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
 
+import { runBackgroundCommand } from "../cli/commands/cli-background-command.js";
+import { runRestoreSettings } from "../cli/commands/cli-restore-settings-command.js";
+import { parseCliArgs } from "../cli/cli-args.js";
+import * as launchd from "../service/launchd/launchd.js";
+import * as preflight from "../service/start-preflight.js";
+import * as background from "../service/background/background.js";
+import * as depsModule from "../service/background/deps.js";
+import * as snapshots from "../service/background/background-snapshot.js";
+
 const state = vi.hoisted(() => ({ home: "", refuseRename: "" }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
@@ -46,8 +55,9 @@ async function setup() {
   const originalSnapshot = (await capture()).snapshot;
   const anchor = { label, managedRoot, configPath: path, encodedSnapshot: encodeBackgroundSnapshot(originalSnapshot), launchProof: "fixture-proof" };
   const cli = "/runtime/dist/cli.js";
-  const workerArgs = buildLaunchdProgramArguments({ label, cwd: home, nodePath: "/node", cliPath: cli, configPath: path, expectedBackgroundSnapshot: anchor.encodedSnapshot,
+  const buildWorkerArgs = (snapshot: string) => buildLaunchdProgramArguments({ label, cwd: home, nodePath: "/node", cliPath: cli, configPath: path, expectedBackgroundSnapshot: snapshot,
     expectedManagedRuntimeLaunch: anchor.launchProof, environment: { ...env, MONO_AGENT_MANAGED_WORKER: "1" }, stdoutPath: paths.stdoutPath, stderrPath: paths.stderrPath });
+  let workerArgs = buildWorkerArgs(anchor.encodedSnapshot);
   const helperArgs = buildLaunchdMaintenanceProgramArguments({ label: helperLabel, cwd: managedRoot, nodePath: "/node", cliPath: launchdMaintenanceEntrypointPathForCli(cli),
     controllerCliPath: "/controller/cli.js", configPath: path, agentCwd: home, agentPath: env.PATH, expectedManagedRuntimeLaunch: anchor.launchProof,
     environment: managedLaunchdLogMaintenanceEnvironment(env), calendarMinute: 0 });
@@ -55,6 +65,7 @@ async function setup() {
     ...args.map((value) => `\t\t${value}`), "\t}", ""].join("\n");
   let pid: number | undefined = 3141;
   let unloaded = false;
+  let unloadedCode = 113;
   let clock = Date.now();
   const startedAt = new Date(clock - 1_000).toISOString();
   const sourceId = "fixture-source";
@@ -64,7 +75,7 @@ async function setup() {
     metadata: { lifecycle: { startupCompleted: true }, backgroundSnapshot: originalSnapshot },
   }];
   const runner = vi.fn(async (args: readonly string[]) => unloaded && args[0] === "print"
-    ? { code: 113, stdout: "", stderr: "not loaded" }
+    ? { code: unloadedCode, stdout: "", stderr: unloadedCode === 113 ? "not loaded" : "could not inspect job" }
     : ({ code: 0, stderr: "", stdout: args[0] !== "print" ? "" : args[1]?.endsWith(`/${helperLabel}`)
     ? format(helperArgs, managedRoot, resolve(paths.launchAgentsDir, `${helperLabel}.plist`)) + "\tpid = 4999\n"
     : format(workerArgs, home, paths.plistPath) + `\tstdout path = ${paths.stdoutPath}\n\tstderr path = ${paths.stderrPath}\n\tsemaphores = {\n\t\tsuccessful exit => 0\n\t}\n`
@@ -100,11 +111,13 @@ async function setup() {
         await managedSettingsOperationWriter.supersede(held, id);
       });
     },
+    setUnloadedCode: (code: number) => { unloadedCode = code; },
+    republishWorker: (snapshot: typeof originalSnapshot) => { workerArgs = buildWorkerArgs(encodeBackgroundSnapshot(snapshot)); },
     advance: (ms: number) => { clock += ms; },
     observe: (next: number | undefined) => { pid = next; sources = []; },
-    ready: (next: number, snapshot: typeof originalSnapshot, started = clock) => {
+    ready: (next: number, snapshot: typeof originalSnapshot, started: number | string = clock) => {
       pid = next;
-      sources = [{ schema: "agent-runtime.trace-source.v1", sourceId, label: "Harbor", pid, startedAt: new Date(started).toISOString(), status: "running", health: "running",
+      sources = [{ schema: "agent-runtime.trace-source.v1", sourceId, label: "Harbor", pid, startedAt: typeof started === "string" ? started : new Date(started).toISOString(), status: "running", health: "running",
         configPath: path, artifactDir: join(home, "artifacts"), updatedAt: new Date(clock).toISOString(), warnings: [], metadata: { lifecycle: { startupCompleted: true }, backgroundSnapshot: snapshot },
       }];
     },
@@ -177,6 +190,7 @@ it("clears only the maintenance hold on terminal stop and restores with the job 
   expect(stopped).toMatchObject({ holdSuperseded: true, phase: "dispatch_started" });
   expect(managedSettingsMaintenanceHeld(stopped)).toBe(false);
   expect(await f.controller.previewRestore(f.sourceId, f.id)).toEqual({ status: "unavailable", reason: "hold_expired" });
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "owner_restore_only" } });
   const candidate = await f.controller.previewOwnerRestore(f.path);
   if (candidate?.review.status !== "ready") throw new Error("Expected restore-only review after terminal stop");
   await expect(f.controller.restoreForOwner(candidate.sourceId, candidate.id, "owner-after-stop", candidate.review.receipt)).resolves.toEqual({ status: "available" });
@@ -224,7 +238,7 @@ it("retains recovery for a fresh confirmation after a definite pre-rename restor
   const first = await f.controller.previewRestore(f.sourceId, f.id);
   if (first.status !== "ready") throw new Error("Expected recovery review");
   state.refuseRename = f.path;
-  try { expect(await f.controller.restore(f.sourceId, f.id, "restore-1", first.receipt)).toEqual({ status: "unavailable", reason: "config_changed" }); }
+  try { expect(await f.controller.restore(f.sourceId, f.id, "restore-1", first.receipt)).toEqual({ status: "unavailable", reason: "restore_not_done" }); }
   finally { state.refuseRename = ""; }
   expect(await f.read()).toMatchObject({ restore: { phase: "restore_not_done" } });
   expect(await f.controller.status(f.sourceId)).toMatchObject({ save: { kind: "committed" }, restore: { kind: "not_done" }, recovery: { status: "available" } });
@@ -233,4 +247,79 @@ it("retains recovery for a fresh confirmation after a definite pre-rename restor
   if (again.status !== "ready") throw new Error("Expected new recovery review");
   expect(await f.controller.restore(f.sourceId, f.id, "restore-2", again.receipt)).toEqual({ status: "available" });
   expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+
+function ownerTerminal(controller: Awaited<ReturnType<typeof setup>>["controller"]) {
+  return { platform: "darwin" as const, interactive: true, controller: () => controller,
+    output: vi.fn(), error: vi.fn(), confirm: vi.fn(async () => "restore") };
+}
+
+it("attests an explicit CLI restart under its own lifecycle lock before superseding recovery", async () => {
+  const f = await setup();
+  const { snapshot } = await f.capture();
+  const defaults = depsModule.defaultBackgroundDeps();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(f.home);
+  const checks = vi.spyOn(preflight, "ensureStartable").mockResolvedValue({ ok: true });
+  const capture = vi.spyOn(snapshots, "captureBackgroundSnapshot").mockResolvedValue(snapshot);
+  const runner = vi.spyOn(launchd, "makeLaunchctlRunner").mockReturnValue(f.runner);
+  const deps = vi.spyOn(depsModule, "defaultBackgroundDeps").mockReturnValue({ ...defaults,
+    runner: f.runner, getuid: () => 501, listTraceSources: async () => ({ sources: [...await f.loadSources()], registryDir: f.home, warnings: [] }),
+  });
+  const restart = vi.spyOn(background, "restartBackground").mockImplementation(async () => {
+    expect(await acquireFilesystemLifecycleLock(f.target)).toBeUndefined();
+    // Republish the argv, as the real explicit restart can. The ready trace
+    // uses a valid offset that sorts before the dispatch despite starting later.
+    f.republishWorker(snapshot);
+    f.ready(2720, snapshot, new Date(Date.now() - 3_600_000 + 5_000).toISOString().replace("Z", "-01:00"));
+    return 0;
+  });
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+  try {
+    const args = parseCliArgs(["restart", "--config", f.path]);
+    expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" })).toBe(0);
+    expect(restart).toHaveBeenCalledOnce();
+    expect(await f.read()).toMatchObject({ reconnected: { operationId: f.id }, holdSuperseded: true });
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    cwd.mockRestore(); checks.mockRestore(); capture.mockRestore(); deps.mockRestore(); restart.mockRestore(); runner.mockRestore();
+  }
+  await f.stop();
+  expect((await f.controller.previewOwnerRestore(f.path))?.review).toEqual({ status: "unavailable", reason: "already_used" });
+  const terminal = ownerTerminal(f.controller);
+  expect(await runRestoreSettings(f.path, terminal)).toBe(1);
+  expect(terminal.confirm).not.toHaveBeenCalled();
+  expect(terminal.error).toHaveBeenCalledWith(expect.stringContaining("the agent loaded the saved settings"));
+});
+
+it("refuses an unloaded restore while another worker still holds the real lease", async () => {
+  const f = await setup(); await f.stop();
+  const lease = await acquireBackgroundWorkerLease(f.path, { homeDir: f.home });
+  if (lease === undefined) throw new Error("Expected worker lease");
+  const saved = await readFile(f.path);
+  try {
+    expect((await f.controller.previewOwnerRestore(f.path))?.review).toEqual({ status: "unavailable", reason: "worker_running" });
+    expect(await readFile(f.path)).toEqual(saved);
+  } finally { await lease.release(); }
+});
+
+it("refuses an ambiguous non-113 launchctl failure, without offering terminal recovery", async () => {
+  const f = await setup(); await f.stop(); f.setUnloadedCode(5);
+  expect((await f.controller.previewOwnerRestore(f.path))?.review).toEqual({ status: "unavailable", reason: "target_changed" });
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ recovery: { status: "unavailable", reason: "target_changed" } });
+});
+
+it("refuses a config edit after the real unloaded restore preflight, through the CLI", async () => {
+  const f = await setup(); await f.stop();
+  const terminal = ownerTerminal(f.controller);
+  const edited = `${await readFile(f.path, "utf8")}\n`;
+  const backup = await readFile(`${f.path}.bak`);
+  terminal.confirm.mockImplementation(async () => { await writeFile(f.path, edited); return "restore"; });
+  expect(await runRestoreSettings(f.path, terminal)).toBe(1);
+  expect(terminal.confirm).toHaveBeenCalledOnce();
+  expect(terminal.error).toHaveBeenCalledWith("The config file no longer matches the saved revision. No start was requested.\n");
+  expect(await readFile(f.path, "utf8")).toBe(edited);
+  expect(await readFile(`${f.path}.bak`)).toEqual(backup);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ recovery: { status: "unavailable", reason: "config_changed" } });
 });

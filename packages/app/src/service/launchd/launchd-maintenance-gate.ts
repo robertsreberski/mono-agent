@@ -13,6 +13,7 @@ import type {
   BackgroundLifecycleTarget,
   BackgroundLockAcquireOptions,
 } from "./launchd-lifecycle-lock.js";
+import { hasManagedSettingsOperation } from "./managed-settings-operation-paths.js";
 import { withManagedSettingsLifecycle } from "./managed-settings-lifecycle.js";
 import type { TraceSourceListItem } from "@mono-agent/observability";
 import { maintenanceErrorMessage } from "../background/background-lifecycle-utils.js";
@@ -41,7 +42,7 @@ export interface LaunchdMaintenanceGateDependencies {
 
 export function defaultLaunchdMaintenanceGateDependencies(): LaunchdMaintenanceGateDependencies {
   return {
-    runner: makeLaunchctlRunner(),
+    runner: makeLaunchctlRunner(1_200),
     getuid: () => process.getuid?.() ?? 0,
     currentPid: () => process.pid,
     isAlive: processIsAlive,
@@ -79,12 +80,14 @@ export async function withLaunchdMaintenanceControllerLock(
     // per-agent gate. A matching ready worker clears the hold even if no
     // browser ever opened Settings. Failure to attest never clears it.
     try {
-      const { managedSettingsMaintenanceHeld, readManagedSettingsOperation } = await import("./managed-settings-operation.js");
-      if (managedSettingsMaintenanceHeld(await readManagedSettingsOperation(target))) {
-        const { attestManagedSettingsReady } = await import("./managed-settings-reconnect.js");
-        if (!await attestManagedSettingsReady({ held, runner: deps.runner, uid: deps.getuid(),
-          ...(deps.loadReadySources === undefined ? {} : { loadSources: deps.loadReadySources }),
-        }).catch(() => false)) return 0;
+      if (await hasManagedSettingsOperation(target)) {
+        const { managedSettingsMaintenanceHeld, readManagedSettingsOperation } = await import("./managed-settings-operation.js");
+        if (managedSettingsMaintenanceHeld(await readManagedSettingsOperation(target))) {
+          const { attestManagedSettingsReady } = await import("./managed-settings-reconnect.js");
+          if (!await attestManagedSettingsReady({ held, runner: deps.runner, uid: deps.getuid(),
+            ...(deps.loadReadySources === undefined ? {} : { loadSources: deps.loadReadySources }),
+          }).catch(() => false)) return 0;
+        }
       }
     } catch {
       safeStderr(deps, ui.errorLine("Scheduled maintenance deferred: managed settings state is unavailable."));

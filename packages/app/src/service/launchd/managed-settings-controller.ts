@@ -67,7 +67,7 @@ interface ControllerOptions {
 
 /** No paths, snapshots or digests cross the Console port. */
 export function createManagedSettingsController(options: ControllerOptions): WebManagedSettingsController & {
-  previewOwnerRestore(configPath: string): Promise<{ id: string; sourceId: string; review: SettingsRestoreReview } | undefined>;
+  previewOwnerRestore(configPath: string): Promise<{ id: string; sourceId: string; configPath: string; review: SettingsRestoreReview } | undefined>;
   restoreForOwner(sourceId: string, id: string, restoreId: string, receipt: string): Promise<SettingsRecovery>;
 } {
   const home = options.home ?? accountHomeDirectory();
@@ -92,6 +92,16 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     if (matching.length > 1) throw new Error("Ambiguous retained settings target.");
     return matching[0];
   };
+
+  async function definitelyUnloaded(label: string): Promise<boolean> {
+    const info = await launchdWorkerInfo(runner, label, uid, { home }).catch(() => undefined);
+    return info?.loaded === false;
+  }
+
+  async function canonicalBinding(record: ManagedSettingsOperation): Promise<boolean> {
+    return await realpath(record.binding.configPath).catch(() => undefined) === record.binding.configPath
+      && await realpath(record.binding.cwd).catch(() => undefined) === record.binding.cwd;
+  }
 
   async function observe(label: string, signal = AbortSignal.timeout(4_000)) {
     const t = target(label);
@@ -201,7 +211,18 @@ export function createManagedSettingsController(options: ControllerOptions): Web
               reconnect = "verified";
             }).catch(() => undefined);
           } else if (positivelyDown(record, current)) reconnect = "not_running";
-        } else if (recovery.status === "available") recovery = NO_RECOVERY("target_changed");
+        } else if (recovery.status === "available") {
+          recovery = NO_RECOVERY("target_changed");
+          // After a successful owner stop the Console cannot start this job.
+          // Offer a terminal *check*, not authorization: the terminal repeats
+          // the proofs and must also acquire the publication barrier and lease.
+          if (current === undefined && record.holdSuperseded && !isAlive(record.binding.process.pid)
+            && await definitelyUnloaded(record.label) && await canonicalBinding(record)) {
+            reconnect = "not_confirmed";
+            const bytes = await restoreInputs(record).catch(() => NO_RECOVERY("backup_invalid"));
+            recovery = "status" in bytes ? bytes : NO_RECOVERY("owner_restore_only");
+          }
+        }
       }
       if (recovery.status === "available") {
         if (reconnect === "verified") recovery = NO_RECOVERY("already_used");
@@ -260,8 +281,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     return await withManagedSettingsLifecycle(target(record.label), async (held) => {
       const current = await readManagedSettingsOperation(target(record.label));
       if (current === undefined || current.operationId !== record.operationId
-        || await realpath(current.binding.configPath).catch(() => undefined) !== current.binding.configPath
-        || await realpath(current.binding.cwd).catch(() => undefined) !== current.binding.cwd) return NO_RECOVERY("target_changed");
+        || !await canonicalBinding(current)) return NO_RECOVERY("target_changed");
       const reason = downReason(current);
       if (reason !== undefined) return reason;
       if (!owner && !managedSettingsMaintenanceHeld(current, now())) return NO_RECOVERY("hold_expired");
@@ -287,8 +307,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
           if (!owner) return NO_RECOVERY("target_changed");
           // Owner restore is file-only. A failed look at a live or ambiguous
           // job is not bootout evidence; require a definitive unloaded result.
-          const info = await launchdWorkerInfo(runner, current.label, uid, { home }).catch(() => undefined);
-          if (info?.loaded !== false) return NO_RECOVERY("target_changed");
+          if (!await definitelyUnloaded(current.label)) return NO_RECOVERY("target_changed");
         } else if (!matches(observed, current)) return NO_RECOVERY("target_changed");
         // A live PID in the cached job can be parked at the barrier. A live
         // original incarnation or a positively ready replacement cannot be recovered.
@@ -371,8 +390,9 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         } catch (error) {
           // These contract refusals, unlike a generic I/O/lock cleanup error,
           // are only produced before the restore rename has landed.
-          if (error instanceof SettingsJsonError && error.code === "config_conflict") refusal ??= NO_RECOVERY("config_changed");
-          if (error instanceof SettingsJsonError && error.code === "unsafe_config_write") refusal ??= NO_RECOVERY("prior_invalid");
+          if (error instanceof SettingsJsonError && (error.code === "config_conflict" || error.code === "unsafe_config_write")) {
+            refusal ??= NO_RECOVERY("restore_not_done");
+          }
           if (refusal !== undefined && checkpointed) {
             try { await managedSettingsOperationWriter.checkpointRestore(held, id, { phase: "restore_not_done", operationId: nextId }); }
             catch { return unavailable(); }
@@ -431,7 +451,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       const canonical = await realpath(resolve(path));
       const record = await readManagedSettingsOperation(target(deriveLaunchdLabel(canonical)));
       if (record === undefined || record.binding.configPath !== canonical) return undefined;
-      return { id: record.operationId, sourceId: record.binding.sourceId, review: await preview(record, true) };
+      return { id: record.operationId, sourceId: record.binding.sourceId, configPath: canonical, review: await preview(record, true) };
     },
     restoreForOwner: (sourceId, id, restoreId, receipt) => execute(sourceId, id, restoreId, receipt, true),
   };

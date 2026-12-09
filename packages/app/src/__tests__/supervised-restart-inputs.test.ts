@@ -18,6 +18,7 @@ import { materializeBackgroundRuntimeInputs } from "../service/background/backgr
 import type { ParsedCliArgs } from "../cli/cli-args.js";
 
 import * as launchd from "../service/launchd/launchd.js";
+import * as snapshotKey from "../service/background/background-snapshot-key.js";
 import * as workerLease from "../service/background/background-worker-lease.js";
 import * as appController from "../host/app-controller.js";
 import * as appEntry from "../host/app.js";
@@ -317,6 +318,10 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
 
 it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped worker startup protocol only for managed macOS (%s)", async (mode) => {
   const args = { ...await approved(), foreground: true, configPath };
+  // Verify the real key on the host before simulating a Darwin worker on Linux.
+  // The protocol test must not make GNU ls perform a macOS ACL check.
+  const key = await snapshotKey.loadBackgroundSnapshotKey(configPath);
+  const loadKey = vi.spyOn(snapshotKey, "loadBackgroundSnapshotKey").mockResolvedValue(key);
   const guard = new Error("fixture stopped at app startup");
   await mkdir(join(dir, ".mono-agent", "locks"), { mode: 0o700 });
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -341,6 +346,6 @@ it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped wor
     }
   } finally {
     Object.defineProperty(process, "platform", platform);
-    cwd.mockRestore(); launcher.mockRestore(); lease.mockRestore(); verified.mockRestore(); foreground.mockRestore();
+    cwd.mockRestore(); launcher.mockRestore(); lease.mockRestore(); verified.mockRestore(); foreground.mockRestore(); loadKey.mockRestore();
   }
 });

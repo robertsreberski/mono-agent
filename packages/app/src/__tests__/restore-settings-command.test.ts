@@ -8,7 +8,7 @@ function fixture() {
     previewOwnerRestore: vi.fn<ReturnType<typeof createManagedSettingsController>["previewOwnerRestore"]>(),
     restoreForOwner: vi.fn(async (): Promise<import("@mono-agent/web").SettingsRecovery> => ({ status: "available" })),
   };
-  controller.previewOwnerRestore.mockResolvedValue({ id: "save-fixture", sourceId: "source-fixture", review: {
+  controller.previewOwnerRestore.mockResolvedValue({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/owner's config.json", review: {
     status: "ready", receipt: "fictional-recovery-receipt", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
   } });
   const terminal = { platform: "darwin" as const, interactive: true, output: vi.fn(), error: vi.fn(), confirm: vi.fn(async () => "restore"), controller: vi.fn(() => controller) };
@@ -29,18 +29,21 @@ it("requires the exact confirmation and reports a specific guarded refusal", asy
   expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
   expect(f.terminal.confirm).toHaveBeenCalledWith("Type restore to confirm: ");
   expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
-  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "fixture", sourceId: "fixture", review: { status: "unavailable", reason: "backup_changed" } });
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "fixture", sourceId: "fixture", configPath: "/fictional/config.json", review: { status: "unavailable", reason: "backup_changed" } });
   expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
   expect(f.terminal.error).toHaveBeenCalledWith("The backup changed after the save. Nothing was changed.\n");
   f.controller.restoreForOwner.mockResolvedValueOnce({ status: "unavailable", reason: "config_changed" });
   expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
   expect(f.terminal.error).toHaveBeenCalledWith("The config file no longer matches the saved revision. No start was requested.\n");
+  f.controller.restoreForOwner.mockResolvedValueOnce({ status: "unavailable", reason: "restore_not_done" });
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  expect(f.terminal.error).toHaveBeenCalledWith("The config file was not replaced. Review again before restoring. No start was requested.\n");
 });
 
 it("directs the owner to the CLI path that actually starts a stopped managed job", async () => {
   const f = fixture();
   expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(0);
   expect(f.controller.restoreForOwner).toHaveBeenCalledExactlyOnceWith("source-fixture", "save-fixture", expect.any(String), "fictional-recovery-receipt");
-  expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("mono-agent start --config <path>"));
+  expect(f.terminal.output).toHaveBeenCalledWith(`Restored · Start not requested. Run: mono-agent start --config '/fictional/owner'"'"'s config.json'\n`);
   expect(parseCliArgs(["start", "--config", "fixture.json"])).toMatchObject({ command: "start", configPath: "fixture.json", foreground: false });
 });

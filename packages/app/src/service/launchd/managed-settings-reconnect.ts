@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
-import { backgroundSnapshotFromMetadata, type BackgroundSnapshot } from "../background/background-snapshot.js";
+import { backgroundSnapshotFromMetadata, decodeBackgroundSnapshot, sameBackgroundSnapshot, type BackgroundSnapshot } from "../background/background-snapshot.js";
 import { launchdWorkerInfo } from "./launchd-worker.js";
 import type { LaunchctlRunner } from "./launchd.js";
 import { managedSettingsLifecycleTarget } from "./managed-settings-lifecycle.js";
@@ -26,25 +26,28 @@ export function managedSettingsReadyTrace(source: TraceSourceListItem | undefine
 
 /** Undo may resume a process parked at the barrier before the restore was published. */
 export function managedSettingsReconnectId(record: ManagedSettingsOperation, ready: ReadyIncarnation): string | undefined {
+  const startedAt = Date.parse(ready.startedAt);
   if ((record.phase !== "restart_accepted" && record.phase !== "dispatch_started") || record.reconnected !== undefined
     || ready.sourceId !== record.binding.sourceId || ready.snapshot.configPath !== record.binding.configPath
-    || (ready.pid === record.binding.process.pid && ready.startedAt === record.binding.process.startedAt)
-    || !Number.isFinite(Date.parse(ready.startedAt))) return undefined;
+    || (ready.pid === record.binding.process.pid && startedAt === Date.parse(record.binding.process.startedAt))
+    || !Number.isFinite(startedAt)) return undefined;
   const restore = record.restore;
   if (restore !== undefined && restore.phase !== "restore_not_done") {
     return (restore.phase === "start_dispatched" || restore.phase === "start_accepted")
       && ready.snapshot.configFingerprint === restore.expectedConfigFingerprint ? restore.operationId : undefined;
   }
-  return ready.startedAt >= record.dispatch.startedAt && ready.snapshot.configFingerprint === record.save.expectedConfigFingerprint
+  return startedAt >= Date.parse(record.dispatch.startedAt) && ready.snapshot.configFingerprint === record.save.expectedConfigFingerprint
     ? record.operationId : undefined;
 }
 
-/** Worker and authenticated helper paths. No work is dispatched, and lifecycle is already owned. */
+/** Ready witness only. No work is dispatched, and lifecycle is already owned. */
 export async function attestManagedSettingsReady(input: {
   readonly held: object;
   readonly runner: LaunchctlRunner;
   readonly uid: number;
   readonly ready?: ReadyIncarnation;
+  /** Only the explicit owner command that just approved and started this job may supply this. */
+  readonly ownerApprovedSnapshot?: BackgroundSnapshot;
   readonly loadSources?: () => Promise<readonly TraceSourceListItem[]>;
 }): Promise<boolean> {
   const target = managedSettingsLifecycleTarget(input.held);
@@ -58,9 +61,18 @@ export async function attestManagedSettingsReady(input: {
   const home = dirname(dirname(target.paths.logDir));
   const worker = await launchdWorkerInfo(input.runner, target.label, input.uid, { home });
   if (!worker.loaded || worker.relaunchOnFailure !== true || worker.workerPid !== ready.pid || worker.definition === undefined) return false;
+  if (worker.definition.configPath !== record.binding.configPath || worker.definition.cwd !== record.binding.cwd) return false;
   const identity = await inspectManagedSettingsTarget({ target, definition: worker.definition, runner: input.runner, uid: input.uid, signal: AbortSignal.timeout(3_000) });
   if (identity.definitionDigest !== record.binding.definitionDigest || identity.runtimeDigest !== record.binding.runtimeDigest
-    || identity.helperDigest !== record.binding.helperDigest) return false;
+    || identity.helperDigest !== record.binding.helperDigest) {
+    // Explicit start/restart may republish the loaded job with newly approved
+    // argv/runtime. The owner command still holds the lifecycle lock, and the
+    // new loaded definition and its ready worker must both prove that exact
+    // snapshot in addition to the retained operation's fingerprint check.
+    const approved = input.ownerApprovedSnapshot;
+    if (approved === undefined || !sameBackgroundSnapshot(ready.snapshot, approved)
+      || !sameBackgroundSnapshot(decodeBackgroundSnapshot(worker.definition.expectedBackgroundSnapshot), approved)) return false;
+  }
   await managedSettingsOperationWriter.attest(input.held, record.operationId, reconnectId);
   return true;
 }

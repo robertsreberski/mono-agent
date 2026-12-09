@@ -17,7 +17,8 @@ export function eligibilityCopy(reason: Extract<SettingsEligibility, { available
 const recoveryCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["reason"], string> = {
   no_confirmed_save: "The save was not confirmed.", restart_not_attempted: "No restart was requested.", restart_refused: "The agent refused the restart.",
   worker_running: "The agent is still running.", down_unverified: "The console can't confirm the agent is down.",
-  target_changed: "The background service changed.", config_changed: "The config file changed after the save.",
+  target_changed: "The background service changed.", owner_restore_only: "The background service is unloaded.",
+  restore_not_done: "The config file was not replaced. Review again before restoring.", config_changed: "The config file changed after the save.",
   backup_missing: "The one-level backup is missing.", backup_invalid: "The backup can't be verified.", backup_changed: "The backup changed after the save.",
   prior_invalid: "The earlier settings can't be verified.", hold_expired: "The console recovery window expired.",
   review_expired: "This recovery review expired. Check again.", already_used: "This recovery slot is no longer available.",
@@ -117,7 +118,7 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
   </div>;
   const savedTime = status.save.kind === "committed" ? time(status.save.savedAt) : undefined;
   const detail = restoring?.kind === "unknown" ? "The config file may be either version. Nothing is retried."
-    : restoring?.kind === "not_done" ? "The config file was not replaced. Review again before trying to restore it."
+    : restoring?.kind === "not_done" ? recoveryCopy.restore_not_done
       : reconnect === "waiting" ? "You can leave this page while the console checks."
         : reconnect === "not_running" && savedTime !== undefined && restored ? `The config file is as it was before the ${savedTime} save. Undo is used up, and the console will not try anything else.`
           : reconnect === "not_running" && savedTime !== undefined ? status.restart === "accepted"
@@ -149,7 +150,8 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
       <div className="settings-row"><dt>Reconnect</dt><dd data-state={reconnect}>{reconnect === undefined ? "Not started" : reconnect === "waiting" ? `Waiting for ${label}…` : reconnect === "verified" && restored ? "Running the restored settings" : reconnectText[reconnect]}</dd></div></dl>
     {(available || maybeDown) ? <div className="settings-row"><span className="settings-row-copy"><span className="settings-row-title">Undo the last save and start {label}</span>
       <span className="settings-row-note">Restores the config file from before the {savedTime} save, then starts {label} once.</span></span><button className="settings-button" type="button" disabled={loading || pending} onClick={() => void open()}>{loading ? "Checking…" : available ? "Undo & restart…" : "Check recovery"}</button></div>
-      : issue && !(restoring !== undefined && issue.reason === "already_used") && reconnect !== "waiting" && reconnect !== "verified" && <div className="settings-row">{recoveryCopy[issue.reason]}</div>}
+      : issue && !(restoring !== undefined && issue.reason === "already_used") && !(restoring?.kind === "not_done" && issue.reason === "restore_not_done") && reconnect !== "waiting" && reconnect !== "verified" && <div className="settings-row">{recoveryCopy[issue.reason]}</div>}
+    {issue?.reason === "owner_restore_only" && <div className="settings-row"><span>Check recovery from the owner terminal with <code>mono-agent restore-settings --config &lt;path&gt;</code>. Use the agent’s config path. This command does not start the agent.</span></div>}
     {reconnect === "not_running" && issue?.reason === "hold_expired" && <div className="settings-row"><span>The owner terminal can recheck recovery with <code>mono-agent restore-settings --config &lt;path&gt;</code>, including after <code>mono-agent stop</code>.</span></div>}
     {reconnect === "not_running" && !available && <div className="settings-row"><div className="settings-row-copy">
       <span className="settings-row-title">{restored ? `Start ${label} from the owner terminal` : `Check ${label} from the owner terminal`}</span>

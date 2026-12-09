@@ -1,7 +1,7 @@
 import type { AgentSettingsProcess, AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 
 export const SETTINGS_ELIGIBILITY_REASONS = ["platform_unsupported", "not_managed", "protocol_unavailable", "target_unverified", "pending_settings", "controller_unavailable", "busy"] as const;
-export const SETTINGS_RECOVERY_REASONS = ["no_confirmed_save", "restart_not_attempted", "restart_refused", "worker_running", "down_unverified", "target_changed", "config_changed", "backup_missing", "backup_invalid", "backup_changed", "prior_invalid", "hold_expired", "review_expired", "already_used", "controller_unavailable", "busy"] as const;
+export const SETTINGS_RECOVERY_REASONS = ["no_confirmed_save", "restart_not_attempted", "restart_refused", "worker_running", "down_unverified", "target_changed", "owner_restore_only", "config_changed", "restore_not_done", "backup_missing", "backup_invalid", "backup_changed", "prior_invalid", "hold_expired", "review_expired", "already_used", "controller_unavailable", "busy"] as const;
 export type SettingsEligibility = { readonly available: true } | { readonly available: false; readonly reason: typeof SETTINGS_ELIGIBILITY_REASONS[number] };
 export type SettingsRecovery = { readonly status: "available" } | { readonly status: "unavailable"; readonly reason: typeof SETTINGS_RECOVERY_REASONS[number] };
 export type SettingsRestartDisposition = "not_requested" | "accepted" | "refused" | "unknown";

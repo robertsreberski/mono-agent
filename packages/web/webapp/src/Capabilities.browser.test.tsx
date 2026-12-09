@@ -857,10 +857,11 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
   await commands.emulateColorScheme(dark ? "dark" : "light");
   await commands.emulateReducedMotion("reduce");
   const shots = import.meta.env.VITE_B1B_BUILT_SHOTS as string | undefined;
+  const onlyNewCopy = import.meta.env.VITE_B1B_FOLLOWUP_SHOTS === "1";
   if (shots) await commands.prepareCapabilityScreenshots(true);
   const capture = async (state: string) => {
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
-    if (shots && (!dark || state === "01-review-eligible") && ((width === 390) === matchMedia("(pointer: coarse)").matches)) await page.screenshot({ path: `${shots}/${width}-${dark ? "dark" : "light"}-${state}.png` });
+    if (shots && (!onlyNewCopy || state === "08b-owner-terminal-restore" || state === "09b-restore-not-done") && (!dark || state === "01-review-eligible") && ((width === 390) === matchMedia("(pointer: coarse)").matches)) await page.screenshot({ path: `${shots}/${width}-${dark ? "dark" : "light"}-${state}.png` });
   };
   const checkPrimaryHover = async (control: HTMLElement) => {
     if (!matchMedia("(hover: hover)").matches) return;
@@ -945,6 +946,13 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
   expect(screen.getByText("The backup changed after the save.")).toBeVisible();
   await additional("09-restore-not-confirmed", { ...base, reconnect: "not_running", recovery: { status: "unavailable", reason: "already_used" },
     restore: { id: "fixture-restore", kind: "unknown", start: "not_requested" } }, "Restore not confirmed", true);
+  await additional("08b-owner-terminal-restore", { ...base, reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "owner_restore_only" } }, "Reconnect was not confirmed for Atlas", true);
+  expect(screen.getByText("mono-agent restore-settings --config <path>")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Undo & restart/ })).toBeNull();
+  await additional("09b-restore-not-done", { ...base, reconnect: "not_running", recovery: { status: "available" },
+    restore: { id: "fixture-restore", kind: "not_done", start: "not_requested" } }, "Nothing was restored", true);
+  expect(screen.getByText("The config file was not replaced. Review again before restoring.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Undo & restart…" })).toBeVisible();
   await additional("10-restart-status", { ...base, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } }, "Atlas is running the saved settings", false, true);
   expect(screen.getByRole("heading", { name: "Restart & status" })).toBeVisible();
 });
