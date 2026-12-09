@@ -56,7 +56,7 @@ function retainDraft(variant: Variant) {
   };
 }
 
-type PreviewProps = { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; readonly directLeaf?: boolean; readonly switcher?: Switcher; readonly notificationExample?: "enabled" | "denied" | "unsupported" | "degraded"; readonly cacheFailure?: boolean };
+type PreviewProps = { readonly variant: Variant; readonly section: SettingsLeaf | null; readonly layout: "split" | "stacked"; readonly directLeaf?: boolean; readonly switcher?: Switcher; readonly notificationExample?: "enabled" | "denied" | "revoked" | "unsupported" | "degraded"; readonly cacheFailure?: boolean };
 export function Preview(props: PreviewProps) {
   return <ScopedPreview key={`${props.variant}:${props.switcher ?? "none"}:${String(props.cacheFailure)}`} {...props} />;
 }
@@ -84,15 +84,17 @@ function ScopedPreview({ variant, section, layout, directLeaf = false, switcher,
     </div>
   </StoryStoreProvider>;
   if (!notificationExample) return content;
-  const optedIn = notificationExample === "enabled" || notificationExample === "degraded";
+  const optedIn = notificationExample === "enabled" || notificationExample === "degraded" || notificationExample === "revoked";
+  const preference = notificationExample === "revoked" ? "denied" : notificationExample;
   const notifications: NotificationsValue = {
-    preference: notificationExample,
-    permission: notificationExample === "denied" || notificationExample === "unsupported" ? notificationExample : "granted",
+    preference,
+    permission: preference === "denied" || preference === "unsupported" ? preference : "granted",
     optedIn,
+    enabled: optedIn,
     canTest: notificationExample === "enabled",
     cleanupPending: false,
     busy: false,
-    toggle: async () => undefined,
+    setEnabled: async () => undefined,
     reconnect: async report => { report?.("Example background push connection is unavailable."); },
     retryCleanup: async () => undefined,
     test: async report => { report?.("Example test notification queued for this device."); },

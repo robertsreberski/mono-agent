@@ -117,6 +117,7 @@ export const PhoneBrowserClearCache: Story = {
 };
 export const DarkBrowserData: Story = { ...BrowserData, globals: { scheme: "dark" } };
 export const BrowserNotificationsDenied: Story = { args: { ...BrowserNotifications.args, notificationExample: "denied" } };
+export const BrowserNotificationsRevoked: Story = { args: { ...BrowserNotifications.args, notificationExample: "revoked" } };
 export const BrowserNotificationsUnsupported: Story = { args: { ...PhoneBrowserNotifications.args, variant: "no-agent", notificationExample: "unsupported" }, globals: PhoneBrowserNotifications.globals };
 export const BrowserDataWithoutAgent: Story = { args: { ...BrowserData.args, variant: "no-agent" } };
 

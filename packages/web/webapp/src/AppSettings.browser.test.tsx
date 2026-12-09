@@ -1651,6 +1651,7 @@ it("requires confirmation to clear cached conversations and restores focus on ca
   const trigger = screen.getByRole("button", { name: "Clear cache…" });
   fireEvent.click(trigger);
   const dialog = await screen.findByRole("alertdialog", { name: "Clear cached conversations?" });
+  expect(dialog).toHaveAccessibleDescription(/Close other console tabs first/);
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus());
   const dialogIndex = position();
   fireEvent.touchStart(dialog, { touches: [new Touch({ identifier: 1, target: dialog, clientX: 20, clientY: 400 })] });
@@ -1667,9 +1668,9 @@ it("requires confirmation to clear cached conversations and restores focus on ca
   const confirm = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Clear cache" });
   fireEvent.click(confirm);
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not clear this browser’s cache.");
-  expect(screen.queryByText("Cleared cached conversations from this browser.")).toBeNull();
+  expect(screen.queryByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeNull();
   fireEvent.click(confirm);
-  expect(await screen.findByText("Cleared cached conversations from this browser.")).toBeVisible();
+  expect(await screen.findByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeVisible();
   await waitFor(() => expect(trigger).toHaveFocus());
   expect(storeMock.clearCachedData).toHaveBeenCalledTimes(2);
 });
@@ -1779,5 +1780,5 @@ it("does not report success when the cache is inaccessible and points to site da
   fireEvent.click(dialog.getByRole("button", { name: "Clear cache" }));
   expect(await dialog.findByRole("alert")).toHaveTextContent("Copies may remain. Reload and retry, or clear this site’s data");
   expect(dialog.getByRole("button", { name: "Clear cache" })).toBeDisabled();
-  expect(screen.queryByText("Cleared cached conversations from this browser.")).toBeNull();
+  expect(screen.queryByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeNull();
 });

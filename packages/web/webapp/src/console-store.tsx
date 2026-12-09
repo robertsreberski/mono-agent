@@ -421,8 +421,9 @@ interface ConsoleStoreValue {
    */
   readonly transcriptMovedAt: (threadId: string) => number;
   /**
-   * Forget everything this browser is keeping on the device, and everything it
-   * is keeping in memory except the conversation on screen.
+   * Clear this tab’s in-memory cache except the conversation on screen, even
+   * if the persistent clear fails. Resolves to the device store's
+   * {@link CacheClearResult}; other tabs can still save their in-memory copies.
    */
   readonly clearCachedData: () => Promise<CacheClearResult>;
   /**
@@ -5623,13 +5624,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [publishDetail]);
 
   /**
-   * "Clear cached data": forget what this browser is keeping, everywhere.
-   *
-   * The device store is emptied, and so is the cache -- except the conversation
-   * on screen, because the operator asked for what is KEPT to go, not for the
-   * transcript in front of them to be replaced by a spinner and bought again.
-   * `clear` is deliberately not a content change, so nothing is written back
-   * the moment this returns; ordinary use fills the device again from here.
+   * Drop this tab's cache and attempt to empty the shared device store. Keep
+   * the transcript on screen rather than making the operator fetch it again.
+   * This tab cancels its pending writes; ordinary use and other tabs can save
+   * to the device store again.
    */
   const clearCachedData = useCallback(async (): Promise<CacheClearResult> => {
     // Pictures the retention window is holding for nobody are cached data like

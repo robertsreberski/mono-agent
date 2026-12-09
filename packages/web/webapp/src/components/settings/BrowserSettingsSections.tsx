@@ -29,7 +29,7 @@ export function BrowserDataSection() {
       const result = await clearCachedData();
       if (result.status === "failed") { setFailure(result); return; }
       setConfirm(false);
-      setStatus(result.status === "cleared" ? "Cleared cached conversations from this browser." : "This browser doesn’t keep a conversation cache between visits.");
+      setStatus(result.status === "cleared" ? "Cleared the saved cache. Other open console tabs can save their copies again." : "This browser doesn’t keep a conversation cache between visits.");
     } catch { setFailure({ retryable: true }); }
     finally { setBusy(false); }
   };
@@ -58,10 +58,10 @@ export function BrowserDataSection() {
             <AlertDialog.Backdrop className="browser-cache-backdrop" />
             <AlertDialog.Popup className="browser-cache-confirm" initialFocus={cancel}>
               <AlertDialog.Title>Clear cached conversations?</AlertDialog.Title>
-              <AlertDialog.Description>Remove copies kept by this browser. The open conversation stays visible. Server history and other devices are unchanged.</AlertDialog.Description>
+              <AlertDialog.Description>Close other console tabs first so they don’t save their copies again. The open conversation stays visible. Server history and other devices are unchanged.</AlertDialog.Description>
               {failure && <p className="settings-notice" role="alert">{failure.retryable
                 ? "Could not clear this browser’s cache. Copies may remain. Try again."
-                : "Could not access this browser’s cache. Copies may remain. Reload and retry, or clear this site’s data in your browser settings."}</p>}
+                : "Could not clear this browser’s cache. Copies may remain. Reload and retry, or clear this site’s data in your browser settings."}</p>}
               <div className="browser-cache-actions">
                 <AlertDialog.Close ref={cancel} className="settings-button" disabled={busy}>Cancel</AlertDialog.Close>
                 <button type="button" className="settings-button is-danger" disabled={busy || failure?.retryable === false} onClick={() => void clear()}>{busy ? "Clearing…" : "Clear cache"}</button>
@@ -78,12 +78,13 @@ export function BrowserDataSection() {
 const permissions = { granted: "Granted", denied: "Denied", default: "Not decided", unsupported: "Unsupported" } as const;
 
 export function BrowserNotificationsSection() {
-  const { preference, permission, optedIn, canTest, cleanupPending, busy, toggle, reconnect, retryCleanup, test } = useNotifications();
+  const { preference, permission, optedIn, enabled, canTest, cleanupPending, busy, setEnabled, reconnect, retryCleanup, test } = useNotifications();
   const id = useId();
   const [feedback, setFeedback] = useState("");
-  const enabled = permission === "granted" && optedIn;
-  const disabled = permission === "denied" || permission === "unsupported";
-  const guidance = permission === "denied" ? "Allow notifications in this site’s browser settings, then reopen the console."
+  const disabled = !enabled && (permission === "denied" || permission === "unsupported");
+  const guidance = permission === "denied" ? enabled
+    ? "Blocked in this site’s browser settings. You can still turn notifications off here."
+    : "Allow notifications in this site’s browser settings, then reopen the console."
     : permission === "unsupported" ? "Use a secure browser that supports notifications. On iPhone or iPad, open the console from the Home Screen."
     : permission === "default" ? "Your browser will ask for permission when you turn notifications on."
     : preference === "degraded" ? enabled
@@ -95,11 +96,11 @@ export function BrowserNotificationsSection() {
     <div className="settings-group browser-settings-group">
       <button type="button" className="settings-row settings-switch-row browser-notifications-toggle" role="switch"
         aria-checked={enabled} aria-labelledby={`${id}-push-title`} aria-describedby={`${id}-push-help`}
-        aria-busy={busy || undefined} disabled={disabled || busy} onClick={() => { setFeedback(""); void toggle(setFeedback); }}>
+        aria-busy={busy || undefined} disabled={disabled || busy} onClick={() => { setFeedback(""); void setEnabled(!enabled, setFeedback); }}>
         <span className="settings-row-copy"><span className="settings-row-title" id={`${id}-push-title`}>Push notifications on this device</span><span className="settings-row-note" id={`${id}-push-help`}>{guidance}</span></span>
         <span aria-hidden="true" className="settings-switch" data-disabled={disabled || undefined} data-checked={enabled || undefined}><span className="settings-switch-thumb" /></span>
       </button>
-      {enabled && preference === "degraded" && <div className="settings-row">
+      {enabled && permission === "granted" && preference === "degraded" && <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">Background push</span><span className="settings-row-note">Not connected</span></span>
         <button type="button" className="settings-button" disabled={busy} onClick={() => { setFeedback(""); void reconnect(setFeedback); }}>Reconnect</button>
       </div>}

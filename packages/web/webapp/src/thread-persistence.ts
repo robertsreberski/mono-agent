@@ -453,10 +453,10 @@ const asPromise = <T>(request: IDBRequest<T>): Promise<T> =>
 const settled = (transaction: IDBTransaction): Promise<void> =>
   new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onerror = () =>
-      reject(transaction.error ?? new Error("The device store refused a write."));
+    // A bubbled request error can arrive before the transaction records why
+    // it aborted. Wait for the terminal event rather than guessing from it.
     transaction.onabort = () =>
-      reject(transaction.error ?? new Error("The device store abandoned a write."));
+      reject(transaction.error ?? new DOMException("The device store abandoned a write.", "AbortError"));
   });
 
 /**
@@ -973,6 +973,14 @@ export const createThreadPersistence = (
     },
 
     clearAll: async () => {
+      // Background persistence backs off for the session on failure. An
+      // explicit clear gets one fresh open rather than assuming rows are gone.
+      if (disabled) {
+        disabled = false;
+        noIndexedDb = false;
+        release();
+      }
+      const heldGeneration = generation;
       const db = await open();
       if (db === null) return noIndexedDb
         ? { status: "nothing-persisted-in-this-environment" }
@@ -980,23 +988,25 @@ export const createThreadPersistence = (
       // BEFORE the transaction, not after it. A flush that starts while this
       // one is committing would otherwise skip every entry it believes is
       // already stored -- and this is about to delete exactly those rows.
-      // Whole-store on purpose: "Clear cached data" means this BROWSER is not
-      // keeping conversations, not that this tab has stopped.
+      // Clear all committed rows, not just this writer's. Another tab can
+      // still keep its in-memory copies and save them in a later transaction.
       written.clear();
+      let transaction: IDBTransaction | undefined;
       try {
-        const transaction = db.transaction(
-          [THREAD_STORE, BUCKET_STORE, META_STORE],
-          "readwrite",
-        );
+        transaction = db.transaction([THREAD_STORE, BUCKET_STORE, META_STORE], "readwrite");
         transaction.objectStore(THREAD_STORE).clear();
         transaction.objectStore(BUCKET_STORE).clear();
         transaction.objectStore(META_STORE).clear();
         await settled(transaction);
         return { status: "cleared" };
-      } catch {
-        // Unlike a background flush, this is a confirmed user action. Do not
-        // disable the store after a failed transaction; the user can retry it.
-        return { status: "failed", retryable: true };
+      } catch (error) {
+        // If a later clear request threw synchronously, roll back any earlier
+        // requests in the same transaction. An already-aborted transaction is fine.
+        try { transaction?.abort(); } catch { /* No live transaction. */ }
+        // IndexedDB can report DOM errors from another realm. Check the name,
+        // not constructor identity; deterministic failures need recovery guidance.
+        const aborted = typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+        return { status: "failed", retryable: heldGeneration !== generation || aborted };
       }
     },
   };

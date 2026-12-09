@@ -327,7 +327,7 @@ describe("createThreadPersistence", () => {
       .toEqual(["alpha-thread"]);
   });
 
-  it("puts back a held conversation whose row went away under it", async () => {
+  it("can put a conversation back from another tab after the saved cache was cleared", async () => {
     const store = createThreadPersistence({ now: () => 1_000 });
     const alpha = entry("alpha-thread");
     await store.save({ entries: [alpha] });
@@ -335,7 +335,8 @@ describe("createThreadPersistence", () => {
     // Another owner of the same database removed it. The write-skip is a
     // statement about what THIS instance wrote, and it is only good while the
     // row is still there.
-    await createThreadPersistence().clearAll();
+    expect(await createThreadPersistence().clearAll()).toEqual({ status: "cleared" });
+    expect((await createThreadPersistence().hydrate())?.threads).toEqual([]);
 
     await store.save({ entries: [alpha] });
     expect((await createThreadPersistence().hydrate())?.threads.map((row) => row.id))
@@ -912,6 +913,34 @@ describe("createThreadPersistence", () => {
     } finally {
       Object.defineProperty(globalThis, "indexedDB", { configurable: true, writable: true, value: real });
     }
+  });
+
+  it("tries one fresh open for a user-confirmed clear after background persistence was disabled", async () => {
+    const writer = createThreadPersistence();
+    await writer.save({ entries: [entry("alpha-thread")] });
+    const factory = vi.fn<() => IDBFactory>().mockImplementationOnce(() => { throw new DOMException("Example access refusal", "SecurityError"); }).mockReturnValue(indexedDB);
+    const clearer = createThreadPersistence({ factory });
+    expect(await clearer.hydrate()).toBeNull();
+    expect(await clearer.hydrate()).toBeNull();
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect((await writer.hydrate())?.threads.map(row => row.id)).toEqual(["alpha-thread"]);
+    expect(await clearer.clearAll()).toEqual({ status: "cleared" });
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect((await writer.hydrate())?.threads).toEqual([]);
+  });
+
+  it("does not offer retry or partially clear rows when a required store is unavailable", async () => {
+    const store = createThreadPersistence();
+    await store.save({ entries: [entry("alpha-thread")], snapshot: snapshot() });
+    const objectStore = IDBTransaction.prototype.objectStore;
+    const refuse = vi.spyOn(IDBTransaction.prototype, "objectStore").mockImplementation(function (this: IDBTransaction, name) {
+      if (name === "buckets") throw new DOMException("Example missing store", "NotFoundError");
+      return objectStore.call(this, name);
+    });
+    try { expect(await store.clearAll()).toEqual({ status: "failed", retryable: false }); }
+    finally { refuse.mockRestore(); }
+    expect((await store.hydrate())?.threads.map(row => row.id)).toEqual(["alpha-thread"]);
+    expect((await store.hydrate())?.snapshot).toEqual(snapshot());
   });
 
   it("works memory-only when the database refuses a write", async () => {

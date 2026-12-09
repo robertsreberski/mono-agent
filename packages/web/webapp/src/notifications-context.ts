@@ -13,10 +13,11 @@ export interface NotificationsValue {
   readonly preference: NotificationPreference;
   readonly permission: NotificationPermission | "unsupported";
   readonly optedIn: boolean;
+  readonly enabled: boolean;
   readonly canTest: boolean;
   readonly cleanupPending: boolean;
   readonly busy: boolean;
-  readonly toggle: (report?: NotificationFeedback) => Promise<void>;
+  readonly setEnabled: (enabled: boolean, report?: NotificationFeedback) => Promise<void>;
   readonly reconnect: (report?: NotificationFeedback) => Promise<void>;
   readonly retryCleanup: (report?: NotificationFeedback) => Promise<void>;
   readonly test: (report?: NotificationFeedback) => Promise<void>;
