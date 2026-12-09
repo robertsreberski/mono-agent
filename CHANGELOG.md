@@ -46,6 +46,8 @@
   tokens. Explicit overrides and `0` (off) are unchanged.
 - Let the web console's open background jobs shelf fit its rows up to the
   viewport-based height limit, then scroll within the shelf.
+- Fix stable and nightly update checks to ignore shallow Git history on
+  unrelated refs while still withholding comparisons with incomplete history.
 
 ## 0.29.0 — Resilient history, Pi 1.8.0 and console polish (2026-12-08)
 

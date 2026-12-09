@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -23,7 +23,44 @@ afterEach(() => {
   for (const created of fixtures.splice(0)) created.cleanup();
 });
 
+function fetchUnrelatedShallowRef(f: UpdateFixture): { path: string; contents: string } {
+  const unrelated = join(f.root, "unrelated");
+  mkdirSync(unrelated);
+  f.git(unrelated, "init", "-q");
+  f.commitIn(unrelated, "chore: unrelated root");
+  const tip = f.commitIn(unrelated, "chore: unrelated tip");
+  f.git(f.checkout, "fetch", "-q", "--depth=1", "--no-write-fetch-head", `file://${unrelated}`, "main:refs/heads/unrelated");
+  const path = join(f.checkout, ".git", "shallow");
+  const contents = `${tip}\n`;
+  expect(readFileSync(path, "utf8")).toBe(contents);
+  return { path, contents };
+}
+
 describe("update check — nightly on a source checkout", () => {
+  it.each([
+    ["equal", "up-to-date", undefined],
+    ["behind", "available", undefined],
+    ["ahead", "not-available", "installed_ahead"],
+    ["unknown", "unknown", "build_commit_unknown"],
+  ])("reports %s with an unrelated shallow ref", async (relation, state, reason) => {
+    const f = fixture();
+    f.writePolicy();
+    const base = f.git(f.checkout, "rev-parse", "HEAD");
+    if (relation === "behind") f.publish("feat: upstream change");
+    const built = relation === "ahead" ? f.commitIn(f.checkout, "wip: local only")
+      : relation === "unknown" ? "f".repeat(40) : base;
+    f.writeMarker(built);
+    const shallow = fetchUnrelatedShallowRef(f);
+    const calls: string[][] = [];
+    const env = f.env();
+
+    const outcome = await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status).toMatchObject({ relation, availability: { state, ...(reason === undefined ? {} : { reason }) } });
+    expect(calls.filter((args) => args[0] === "fetch")).toHaveLength(1);
+    expect(readFileSync(shallow.path, "utf8")).toBe(shallow.contents);
+  });
+
   it("reports same-version SHA drift as behind, with the exact bounded commit range", async () => {
     const f = fixture();
     const built = f.git(f.checkout, "rev-parse", "HEAD");
@@ -261,11 +298,86 @@ describe("update check — transport and history hardening", () => {
     f.git(f.checkout, "pull", "-q", "--ff-only");
     f.writeMarker(built);
     f.publish("feat: third");
-    writeFileSync(join(f.checkout, ".git", "shallow"), `${built}\n`);
+    const shallowPath = join(f.checkout, ".git", "shallow");
+    writeFileSync(shallowPath, `${built}\n`);
     expect(f.git(f.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
     const status = (await runHostUpdateCheck(f.env())).report.status;
     expect(status.relation).toBe("unknown");
     expect(status.availability).toMatchObject({ state: "unknown", reason: "history_incomplete" });
+    expect(readFileSync(shallowPath, "utf8")).toBe(`${built}\n`);
+  });
+
+  it("reports incomplete history when a boundary is reachable only from the built commit", async () => {
+    const f = fixture();
+    f.writePolicy();
+    const boundary = f.commitIn(f.checkout, "wip: local history boundary");
+    f.writeMarker(f.commitIn(f.checkout, "wip: local build"));
+    const shallowPath = join(f.checkout, ".git", "shallow");
+    writeFileSync(shallowPath, `${boundary}\n`);
+
+    const outcome = await runHostUpdateCheck(f.env());
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status).toMatchObject({ relation: "unknown", availability: { state: "unknown", reason: "history_incomplete" } });
+    expect(readFileSync(shallowPath, "utf8")).toBe(`${boundary}\n`);
+  });
+
+  it("checks shallow boundaries in a linked worktree's common Git dir", async () => {
+    const f = fixture();
+    const built = f.publish("feat: linked checkout build");
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    const linked = join(f.root, "linked");
+    f.git(f.checkout, "worktree", "add", "--detach", "-q", linked);
+    f.writeMarker(built);
+    copyFileSync(join(f.checkout, ".mono-agent-build.json"), join(linked, ".mono-agent-build.json"));
+    const packageRoot = join(linked, "packages", "app");
+    f.writePolicy({ checkoutPath: linked, packageRoot });
+    const shallowPath = join(f.checkout, ".git", "shallow");
+    writeFileSync(shallowPath, `${built}\n`);
+
+    const outcome = await runHostUpdateCheck(f.env({ packageRoot }));
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status).toMatchObject({ relation: "unknown", availability: { state: "unknown", reason: "history_incomplete" } });
+    expect(readFileSync(shallowPath, "utf8")).toBe(`${built}\n`);
+  });
+
+  it.each(["symlinked", "oversized"])("treats %s shallow metadata as incomplete", async (kind) => {
+    const f = fixture();
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const shallow = fetchUnrelatedShallowRef(f);
+    if (kind === "symlinked") {
+      renameSync(shallow.path, `${shallow.path}-source`);
+      symlinkSync(`${shallow.path}-source`, shallow.path);
+    } else writeFileSync(shallow.path, shallow.contents.repeat(1_025));
+    const before = readFileSync(shallow.path, "utf8");
+
+    const outcome = await runHostUpdateCheck(f.env());
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status).toMatchObject({ relation: "unknown", availability: { state: "unknown", reason: "history_incomplete" } });
+    expect(readFileSync(shallow.path, "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["fails", { code: 128 }],
+    ["times out", { timedOut: true }],
+    ["is truncated", { truncated: true }],
+  ] as const)("withholds a comparison when the shallow history walk %s", async (_label, failure) => {
+    const f = fixture();
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const shallow = fetchUnrelatedShallowRef(f);
+    const env = f.env();
+
+    const outcome = await runHostUpdateCheck({
+      ...env,
+      git: async (args, opts) => {
+        const result = await env.git!(args, opts);
+        return args.includes("--max-parents=0") ? { ...result, ...failure } : result;
+      },
+    });
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status).toMatchObject({ relation: "unknown", availability: { state: "unknown", reason: "history_incomplete" } });
+    expect(readFileSync(shallow.path, "utf8")).toBe(shallow.contents);
   });
 
   it("reports a held provenance build lock as a build in progress", async () => {
@@ -501,6 +613,49 @@ describe("update check — stable on a source checkout", () => {
     f.git(f.work, "push", "-q", "origin", `v${version}`);
     return commit;
   }
+
+  it.each([["equal", "up-to-date"], ["behind", "available"]])("reports %s with an unrelated shallow ref", async (relation, state) => {
+    const f = fixture();
+    const base = f.git(f.checkout, "rev-parse", "HEAD");
+    const tagged = tagRelease(f, "0.28.0", "release: 0.28.0");
+    if (relation === "equal") f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(relation === "equal" ? tagged : base);
+    f.writePolicy({ channel: "stable" });
+    const shallow = fetchUnrelatedShallowRef(f);
+    const calls: string[][] = [];
+    const env = f.env({ metadata: fakeMetadata({ latest: "0.28.0" }) });
+
+    const outcome = await runHostUpdateCheck({ ...env, git: recordingGit(env.git!, calls) });
+    expect(outcome.error).toBeNull();
+    expect(outcome.report.status).toMatchObject({ relation, availability: { state }, target: { commit: tagged } });
+    expect(calls.filter((args) => args[0] === "fetch")).toHaveLength(2);
+    expect(readFileSync(shallow.path, "utf8")).toBe(shallow.contents);
+  });
+
+  it.each(["main", "tag"])("does not verify a stable tag with a shallow boundary reachable only from %s", async (tip) => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    const version = "0.28.0";
+    let boundary: string;
+    if (tip === "main") {
+      tagRelease(f, version, "release: 0.28.0");
+      boundary = f.publish("feat: unreleased work on main");
+      f.git(f.checkout, "pull", "-q", "--ff-only");
+    } else {
+      f.git(f.work, "checkout", "-q", "-b", "side");
+      boundary = f.commitIn(f.work, "release: off-main build");
+      f.git(f.work, "tag", `v${version}`);
+      f.git(f.work, "push", "-q", "origin", `v${version}`);
+      f.git(f.checkout, "fetch", "-q", "origin", `refs/tags/v${version}`);
+    }
+    const shallowPath = join(f.checkout, ".git", "shallow");
+    writeFileSync(shallowPath, `${boundary}\n`);
+
+    const outcome = await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: version }) }));
+    expect(outcome.error).toMatchObject({ code: "target_unresolved" });
+    expect(readFileSync(shallowPath, "utf8")).toBe(`${boundary}\n`);
+  });
 
   it("offers a newer release with notes from CHANGELOG.md at the tag", async () => {
     const f = fixture();
