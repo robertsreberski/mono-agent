@@ -327,12 +327,14 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
     ],
     [dataMode, dataModeSetting, dataUsage.bytes, dataUsage.measured, onOpenSettings, settingsAgent, store],
   );
-  const normalized = query.trim().toLowerCase();
-  const terms = normalized.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const normalized = query.trim().toLowerCase().normalize("NFC");
+  const terms = normalized.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
   const visible = normalized !== "" && terms.length === 0 ? [] : actions.filter(action => {
-    const searchable = `${action.label} ${action.aliases ?? ""}`.toLowerCase();
+    const searchable = `${action.label} ${action.aliases ?? ""}`.toLowerCase().normalize("NFC");
     return terms.every(term => searchable.includes(term));
   });
+
+  const selectedAction = visible.find(action => !action.disabled);
 
   return (
     <div className="dialog-layer" role="presentation" onMouseDown={onClose}>
@@ -353,10 +355,9 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") onClose();
-              const firstAction = visible.find((action) => !action.disabled);
-              if (event.key === "Enter" && firstAction) {
+              if (event.key === "Enter" && selectedAction) {
                 onClose();
-                window.requestAnimationFrame(firstAction.run);
+                window.requestAnimationFrame(selectedAction.run);
               }
             }}
             placeholder="Type a command…"
@@ -365,12 +366,12 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
           <kbd>esc</kbd>
         </div>
         <div className="palette-results" role="listbox">
-          {visible.map((action, index) => (
+          {visible.map((action) => (
             <button
               key={action.id}
               type="button"
               role="option"
-              aria-selected={index === 0}
+              aria-selected={action === selectedAction}
               disabled={action.disabled}
               onClick={() => {
                 onClose();

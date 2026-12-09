@@ -542,8 +542,8 @@ Directory badges report known issues or unsaved edits, not a live health check.
 For example, **Sign-in required** indicates confirmed missing credentials.
 Confirmed expiry without a refresh credential or a recent authentication
 rejection can show **Needs attention**; unverified status alone does not get a
-badge. Updates distinguish **Update available** from **Restart pending** for an
-owned service, even when the last upstream check is stale.
+badge. **Update available** requires a fresh upstream check. **Restart pending**
+for an owned service can still appear when the last upstream check is stale.
 
 ### Subscription usage
 

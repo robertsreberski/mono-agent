@@ -32,13 +32,14 @@ window.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const pathname = new URL(url, location.href).pathname;
   const story = new URLSearchParams(location.search).get("id");
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
   if (story?.startsWith("screens-agentsettings--")) {
-    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-    if (pathname === "/api/v1/host/update" && method === "GET") return Promise.resolve(Response.json(hostUpdateView(story.endsWith("--updates-restart-pending") ? restartPending : availableNightly)));
-    if (pathname === "/api/v1/host/update/check" && method === "POST") return Promise.resolve(Response.json({ ...hostUpdateView(availableNightly), checkError: null }));
+    const hostStatus = story.endsWith("--updates-restart-pending") ? restartPending : availableNightly;
+    if (pathname === "/api/v1/host/update" && method === "GET") return Promise.resolve(Response.json(hostUpdateView(hostStatus)));
+    if (pathname === "/api/v1/host/update/check" && method === "POST") return Promise.resolve(Response.json({ ...hostUpdateView(hostStatus), checkError: null }));
   }
   const settingsUsage = /^\/api\/v1\/agents\/(atlas-story-settings-[a-z-]+)\/(usage-analytics|provider-usage\/history)$/.exec(pathname);
-  if (settingsUsage && (init?.method ?? "GET") === "GET") {
+  if (settingsUsage && method === "GET") {
     const { data, history } = usageAnalyticsFixture();
     return Promise.resolve(Response.json(settingsUsage[2] === "usage-analytics" ? { ...data, sourceId: settingsUsage[1] } : history));
   }

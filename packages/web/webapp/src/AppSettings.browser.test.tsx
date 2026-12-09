@@ -1499,3 +1499,73 @@ it("uses the current generation's Subagents card state for the Capabilities badg
     expect(actions).toHaveBeenCalledTimes(2);
   } finally { setup.mockRestore(); actions.mockRestore(); }
 });
+
+it("selects and runs the first enabled palette option when an agent action is disabled", async () => {
+  await page.viewport(1440, 900);
+  storeMock.selectedAgent = null;
+  render(<App />);
+  window.dispatchEvent(new Event("mono-agent:command"));
+  const field = await screen.findByRole("textbox", { name: "Search commands" });
+  fireEvent.change(field, { target: { value: "about" } });
+  const agentAbout = screen.getByRole("option", { name: "Settings: About this agent" });
+  expect(agentAbout).toBeDisabled();
+  expect(agentAbout).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByRole("option", { selected: true })).toHaveAccessibleName("Settings: About this console");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(await screen.findByRole("heading", { name: "About this console", level: 1 })).toHaveFocus();
+});
+
+it.each([ ["Café", "cafe\u0301"], ["Cafe\u0301", "café"] ])("matches canonically equivalent palette text (%s)", async (label, query) => {
+  await page.viewport(1440, 900);
+  storeMock.selectedAgent = agent("atlas", { label }) as never;
+  render(<App />);
+  window.dispatchEvent(new Event("mono-agent:command"));
+  const field = await screen.findByRole("textbox", { name: "Search commands" });
+  fireEvent.change(field, { target: { value: query } });
+  expect(screen.getByRole("option", { name: `Agent settings · ${label}`, selected: true })).toBeVisible();
+  expect(screen.queryByText("No matching commands")).toBeNull();
+});
+
+it.each(["sign-in", "check"] as const)("keeps the settled %s status read when its result panel disappears", async transition => {
+  await page.viewport(1440, 900);
+  const atlas = agent("atlas", { label: "Atlas", supportsProviderAuth: true, supportsProviderAuthChecks: true });
+  storeMock.selectedAgent = atlas as never;
+  storeMock.agents = [atlas] as never;
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 300_000).toISOString();
+  const method = { authType: "api_key", strategy: "api_key_prompt", label: "Example key", recommended: true } as const;
+  const provider = { providerId: "fictional", label: "Fictional provider", state: "missing", verification: "not_verified", methods: [method], usages: [] } as const;
+  const before = { schema: "mono-agent.provider-auth.v1", generatedAt: now, providers: [provider] } as const;
+  const after = { ...before, providers: [
+    { ...provider, state: "present" as const }, { ...provider, providerId: "another", label: "Another provider" },
+  ] };
+  let signal: AbortSignal | undefined;
+  let finishRead!: () => void;
+  const read = vi.spyOn(api, "providerAuthStatus").mockResolvedValueOnce(before).mockImplementationOnce((_source, requestSignal) => new Promise(resolve => {
+    signal = requestSignal;
+    finishRead = () => resolve(after);
+  }));
+  const signIn = vi.spyOn(api, "beginProviderAuth").mockResolvedValue({ schema: "mono-agent.provider-auth-session.v1", id: "fictional-session",
+    providerId: "fictional", authType: "api_key", strategy: "api_key_prompt", state: transition === "sign-in" ? "succeeded" : "failed",
+    createdAt: now, updatedAt: now, expiresAt,
+  });
+  const check = vi.spyOn(api, "beginProviderAuthCheck").mockResolvedValue({ schema: "mono-agent.provider-auth-check.v1",
+    id: "fictional-check", state: "completed", createdAt: now, updatedAt: now, expiresAt, results: [],
+  });
+  try {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Providers Sign-in required" }));
+    if (transition === "check") fireEvent.click(screen.getByRole("button", { name: "Check access" }));
+    else fireEvent.click(screen.getByRole("button", { name: "Authenticate Fictional provider" }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "Providers", current: "page" })).toBeVisible();
+    if (transition === "check") fireEvent.click(screen.getByRole("button", { name: "Authenticate Fictional provider" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close authentication" }));
+    expect(signal?.aborted).toBe(false);
+    finishRead();
+    expect(await screen.findByText("Another provider", { exact: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Providers Sign-in required", current: "page" })).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { read.mockRestore(); signIn.mockRestore(); check.mockRestore(); }
+});

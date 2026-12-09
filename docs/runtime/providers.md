@@ -103,11 +103,11 @@ needs action. Environment API-key presence may establish only
 The headless login flow is provider-owned by the bundled Pi version (0.99.2):
 
 - GitHub Copilot and OpenAI Codex use native device authorization: open the
-  displayed URL on any browser, enter the displayed code, and leave the dialog
+  displayed URL on any browser, enter the displayed code, and leave the Providers page
   open while the agent host polls.
 - Anthropic has no device-code flow in this Pi release. Open its authorization
   URL and, when the browser cannot reach the callback on the remote host, paste
-  the complete final localhost redirect URL into the dialog. Pi validates the
+  the complete final localhost redirect URL into the Providers page. Pi validates the
   callback state before exchange.
 - `openai` offers **Sign in with ChatGPT** or **OpenAI API key**. A successful
   selection replaces the previous stored `openai` method, leaving other
@@ -118,7 +118,7 @@ The headless login flow is provider-owned by the bundled Pi version (0.99.2):
   ends the attempt: restart sign-in. The authorization URL carries an
   installation identifier to OpenAI; it is not stored in console history.
 - OpenCode-Go and other Pi API-key providers render their provider-owned prompts
-  in the dialog. Secret prompts are masked and cleared as they are submitted.
+  on the Providers page. Secret prompts are masked and cleared as they are submitted.
 
 There is no `--device-auth` CLI flag. Browser login uses Pi's real device-code or
 manual-code interaction contract; CLI syntax remains `mono-agent auth login`.

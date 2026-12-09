@@ -149,10 +149,9 @@ export function useProviderAuth(agent: AgentSummary) {
 
   useEffect(() => {
     if (session === null || terminal(session.state)) {
-      if (session?.state === "succeeded") {
-        const controller = refresh();
-        return () => controller.abort();
-      }
+      // Status belongs to the source/generation, not to the result panel.
+      // Closing that panel must not cancel the fresh post-write read.
+      if (session?.state === "succeeded") refresh();
       return;
     }
     const controller = new AbortController();
@@ -188,10 +187,9 @@ export function useProviderAuth(agent: AgentSummary) {
 
   useEffect(() => {
     if (check === null || checkTerminal(check.state)) {
-      if (check !== null) {
-        const controller = refresh();
-        return () => controller.abort();
-      }
+      // A replacement flow may clear the completed check while this read
+      // is pending. The source/generation cleanup still aborts it on exit.
+      if (check !== null) refresh();
       return;
     }
     const controller = new AbortController();

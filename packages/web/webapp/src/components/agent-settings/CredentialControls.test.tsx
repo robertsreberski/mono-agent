@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CapabilitiesSection } from "./CapabilitiesSection";
-import { capabilitySnapshot } from "../../test/capability-fixtures";
+import { capabilitySnapshot, credentialSnapshot } from "../../test/capability-fixtures";
 import { CredentialControls, type CredentialNotice } from "./CredentialControls";
 import { api, ApiError } from "../../api";
 import { agent } from "../../test/fixtures";
@@ -128,4 +128,18 @@ it("retains a Parallel submission's uncertainty across a generation remount with
   await act(async () => reject(new ApiError("Unknown", 502, "credential_outcome_unknown")));
   await screen.findByRole("form", { name: "Save parallel-search credentials" }); expect(screen.getByText(/Save outcome uncertain/)).toBeVisible();
   expect((screen.getByLabelText("Parallel search key") as HTMLInputElement).value).toBe(""); expect(document.body.textContent).not.toContain(plantedValue); expect(save).toHaveBeenCalledTimes(1);
+});
+
+
+it.each(["telegram", "slack", "openai-api"] as const)("shows the allowed-IDs help only with the field on the %s credential card", async card => {
+  vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
+  render(<CredentialControls agent={agent("fictional")} card={card} restart={null} notice={null} setNotice={() => undefined} />);
+  const form = within(await screen.findByRole("form", { name: `Save ${card} credentials` }));
+  if (card === "openai-api") {
+    expect(form.queryByLabelText(/^Allowed .* IDs$/)).toBeNull();
+    expect(form.queryByText(/Leave allowed IDs blank/)).toBeNull();
+  } else {
+    expect(form.getByLabelText(/^Allowed .* IDs$/)).toBeVisible();
+    expect(form.getByText(/Leave allowed IDs blank/)).toBeVisible();
+  }
 });

@@ -65,7 +65,13 @@ export const CollapsedAttention: Story = {
     await userEvent.click(canvas.getByRole("button", { name: "Agent", expanded: true }));
   },
 };
-export const UpdatesRestartPending: Story = { ...Updates };
+// The preview serves the locally confirmed restart fixture for this story ID.
+export const UpdatesRestartPending: Story = {
+  ...Updates,
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("button", { name: "Updates Restart pending" });
+  },
+};
 export const UsageAnalytics: Story = { args: { variant: "base", section: "usage", layout: "split", switcher: "active" } };
 export const PhoneUsageAnalytics: Story = { args: { variant: "base", section: "usage", layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
 export const DarkCapabilities: Story = { ...CapabilitiesDesktop, globals: { scheme: "dark" } };
@@ -84,4 +90,4 @@ export const SettingsPalette: Story = {
   },
 };
 
-export const SettingsPaletteEmpty: Story = { render: SettingsPalette.render };
+export const SettingsPaletteUnfiltered: Story = { render: SettingsPalette.render };

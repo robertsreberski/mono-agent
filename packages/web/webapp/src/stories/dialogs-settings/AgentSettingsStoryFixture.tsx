@@ -21,10 +21,11 @@ function makeFixture(variant: Variant, switcher: Switcher | undefined, onPinFail
       grove: { status: "loaded", models: [{ id: "preview", provider: "grove", providerLabel: "Grove Research Cloud", name: "Grove Preview" }] },
     } : {} });
   const sourceId = fixtureSource(variant);
+  const supportsUsage = !["no-usage", "provider-unsupported"].includes(variant);
   Object.assign(fixture, { selectedAgent: { ...atlas, sourceId, status: variant === "offline" ? "offline" : "online", supportsCapabilitySetup: variant === "capabilities" ? true : undefined, supportsCapabilityActions: variant === "capabilities" ? true : undefined, supportsCredentialSetup: variant === "capabilities" ? true : undefined, pinned: variant !== "unpinned",
-    supportsProviderUsageHistory: true, supportsProviderUsageRefresh: variant !== "no-usage" ? true : undefined, supportsProviderAuthChecks: variant !== "usage-only" ? true : undefined,
+    supportsProviderUsageHistory: supportsUsage ? true : undefined, supportsProviderUsageRefresh: supportsUsage ? true : undefined, supportsProviderAuthChecks: variant !== "usage-only" ? true : undefined,
     restart: variant === "unsupported" ? { supported: false, reason: "Restart is unavailable for this example agent." } : { supported: true },
-    supportsProviderAuth: !["usage-only", "provider-unsupported"].includes(variant) ? true : undefined, supportsProviderUsage: !["no-usage", "provider-unsupported"].includes(variant) ? true : undefined, providers: [{ id: "atlas", label: "Atlas Cloud", configured: true }, { id: "grove", label: "Grove Research Cloud", configured: true }],
+    supportsProviderAuth: !["usage-only", "provider-unsupported"].includes(variant) ? true : undefined, supportsProviderUsage: supportsUsage ? true : undefined, providers: [{ id: "atlas", label: "Atlas Cloud", configured: true }, { id: "grove", label: "Grove Research Cloud", configured: true }],
     models: ["atlas/standard", "grove/fast"], defaultModel: "atlas/standard", defaultEffort: "medium",
     modelOptions: { "atlas/standard": { label: "Atlas Standard", reasoning: true, effortLevels: ["low", "medium", "high"] }, "grove/fast": { label: "Grove Fast", reasoning: true, effortLevels: ["low", "medium", "high"] } },
     runSettings: { config: { model: "atlas/standard", effort: "medium" }, override: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low" } : null, effective: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low", modelSource: "override", effortSource: "override" } : { model: "atlas/standard", effort: "medium", modelSource: "config", effortSource: "config" } },
