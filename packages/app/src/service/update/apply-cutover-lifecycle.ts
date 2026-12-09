@@ -26,6 +26,8 @@ import type { ManagedBackgroundRuntime, ManagedBackgroundRuntimeInput } from "..
 import { ensureStartable } from "../start-preflight.js";
 import type { AgentRestartResult, ApplyCutoverDeps, ChangedAgent, CutoverAgentState, PreparedAgentRestart } from "./apply-cutover.js";
 import type { RunningSource } from "./inventory.js";
+import { assessServiceOwnership } from "./inventory.js";
+import type { LaunchctlPrinter, WebRecordBinding } from "./inventory.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 
 /**
@@ -162,9 +164,9 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
   /**
    * Re-prove that this install (the plan's controller CLI) still owns the
-   * agent, by the roster's rules; a reason when it does not (or cannot be proven).
+   * agent, by the roster's rules (`serviceOwnershipReproof`).
    */
-  readonly verifyOwned: (label: string) => Promise<string | undefined>;
+  readonly verifyOwned: (label: string) => Promise<OwnershipReproof>;
   readonly note?: (message: string) => void;
   /** Tests: replace the lifecycle call itself. */
   readonly ensureReady?: typeof ensureBackgroundReady;
@@ -177,6 +179,36 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   /** Pause before the one re-read of an agent that looks not loaded (default 1 s). */
   readonly settleMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Result of re-proving ownership after the build: `undefined` while this
+ * install still owns the service; `elsewhere` when another install controls
+ * it now (it is skipped, untouched: `skipped-changed`); `unprovable` when
+ * ownership cannot be read (launchd or a definition unreadable, an error).
+ * An unprovable service is never treated as changed: the update fails,
+ * naming the cause, with nothing changed for that service.
+ */
+export type OwnershipReproof = undefined | { readonly kind: "elsewhere" | "unprovable"; readonly detail: string };
+
+/** The cutover's ownership re-proof: the roster's own rules for one label, against the plan's controller CLI. */
+export function serviceOwnershipReproof(controllerCli: string, input: {
+  readonly homeDir: string;
+  readonly uid: number;
+  readonly launchctl: LaunchctlPrinter;
+  readonly webRecord?: () => Promise<WebRecordBinding | undefined>;
+}): (label: string) => Promise<OwnershipReproof> {
+  return async (label) => {
+    try {
+      const assessed = await assessServiceOwnership(controllerCli, input, label);
+      if (assessed.ownership === "owned") return undefined;
+      return assessed.ownership === "managed-elsewhere"
+        ? { kind: "elsewhere", detail: `it is now controlled by another install (${assessed.reason})` }
+        : { kind: "unprovable", detail: `its ownership could not be re-proved (${assessed.reason})` };
+    } catch (error) {
+      return { kind: "unprovable", detail: `its ownership could not be re-proved (${errorText(error)})` };
+    }
+  };
 }
 
 /** A recovery helper's pass holds the lifecycle lock for seconds; Apply waits for it instead of misreading its window. */
@@ -240,8 +272,10 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         { purpose: "lifecycle", waitTimeoutMs: lockWaitMs });
       if (release === undefined) return "its lifecycle lock stayed held (a recovery pass or another lifecycle command is running)";
       try {
-        const notOwned = await input.verifyOwned(label);
-        if (notOwned !== undefined) return { changed: notOwned };
+        const owner = await input.verifyOwned(label);
+        if (owner?.kind === "elsewhere") return { changed: owner.detail };
+        // Unprovable is a failure before any stop, never "changed".
+        if (owner !== undefined) return `${owner.detail}; nothing was changed. Run \`mono-agent update\` again once launchd answers`;
         const info = await worker(label);
         let definition: PlannedDefinition | undefined;
         if (info.loaded) {
@@ -289,18 +323,27 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         stderr: (text) => { errors.push(plain(text)); input.note?.(`${prepared.label}: ${plain(text)}`); },
       };
       let changed: string | undefined;
+      let unprovable: string | undefined;
       const result = await (input.ensureReady ?? ensureBackgroundReady)(agent.target, deps, undefined, {
         preserveDefinitionsOnFailure: true,
         restorePriorPairOnFailure: true,
         lifecycleLockWaitMs: lockWaitMs,
         // Immediately before the stop, under the same lock: the same owner and the same evidence.
         verifyUnchanged: async () => {
-          changed = await input.verifyOwned(agent.label) ?? (await identityOf(agent.label) === agent.identity
+          const owner = await input.verifyOwned(agent.label);
+          if (owner?.kind === "unprovable") {
+            unprovable = owner.detail;
+            return owner.detail;
+          }
+          changed = owner?.detail ?? (await identityOf(agent.label) === agent.identity
             ? undefined : "its loaded state, definition or owner changed since the update planned it");
           return changed;
         },
       });
       if (!result.ok) {
+        if (result.reason === "superseded" && unprovable !== undefined) {
+          return { ok: false, detail: `${unprovable}; it was not stopped` };
+        }
         if (result.reason === "superseded") return { ok: false, skipped: true, detail: changed ?? "it changed since the update planned it" };
         // The lifecycle's own error line (✗ …), not its trailing recovery hints.
         const lines = errors.flatMap((text) => text.split("\n")).map((line) => line.trim()).filter((line) => line.length > 0);

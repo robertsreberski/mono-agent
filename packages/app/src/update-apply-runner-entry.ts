@@ -214,7 +214,7 @@ async function consoleReplacementDeps(input: {
   readonly expectedBuild: ServedBuild | undefined;
   readonly currentCliPath?: string;
   readonly ensureManagedRuntime?: import("./service/web/service.js").WebReplacementApplyPolicy["ensureManagedRuntime"];
-  readonly verifyUnchanged?: () => Promise<string | undefined>;
+  readonly verifyUnchanged?: import("./service/update/apply-runner.js").WebReplacementDeps["verifyUnchanged"];
   readonly lifecycleLockWaitMs?: number;
 }): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
   const [
@@ -288,7 +288,8 @@ async function cutoverRun(input: {
 }): Promise<import("./service/update/apply-cutover.js").CutoverResult> {
   const [
     { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { fetchConsoleServedBuild, replaceWebConsole },
-    { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover }, { agentCutoverLifecycle, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime },
+    { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover },
+    { agentCutoverLifecycle, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime, serviceOwnershipReproof },
     { defaultBackgroundDeps }, { appBuildStampRefusal },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
@@ -302,7 +303,7 @@ async function cutoverRun(input: {
     import("./service/background/deps.js"),
     import("./service/update/app-build-stamp.js"),
   ]);
-  const [{ withWebLifecycleLock }, { managedWebPaths }, { assessServiceOwnership, createLaunchctlPrinter }] = await Promise.all([
+  const [{ withWebLifecycleLock }, { managedWebPaths }, { createLaunchctlPrinter }] = await Promise.all([
     import("./service/web/service.js"),
     import("./service/web/web-maintenance-paths.js"),
     import("./service/update/inventory.js"),
@@ -334,17 +335,10 @@ async function cutoverRun(input: {
   const sources = defaultInventorySources(input.homeDir, {}, input.uid);
   // Ownership after the build, by the roster's own rules against the plan's
   // controller CLI: another install may have restarted a service meanwhile.
-  const printer = createLaunchctlPrinter(undefined, input.signal);
-  const verifyOwned = async (label: string): Promise<string | undefined> => {
-    try {
-      const assessed = await assessServiceOwnership(plan.controllerCli, {
-        homeDir: input.homeDir, uid: input.uid, launchctl: printer, webRecord: async () => await readWebRecordBinding(input.homeDir),
-      }, label);
-      return assessed.ownership === "owned" ? undefined : `it is no longer controlled by this install (${assessed.reason})`;
-    } catch (error) {
-      return `its ownership could not be re-proved (${errorText(error)})`;
-    }
-  };
+  const verifyOwned = serviceOwnershipReproof(plan.controllerCli, {
+    homeDir: input.homeDir, uid: input.uid, launchctl: createLaunchctlPrinter(undefined, input.signal),
+    webRecord: async () => await readWebRecordBinding(input.homeDir),
+  });
   const lifecycle = agentCutoverLifecycle({
     homeDir: input.homeDir, uid: input.uid, runner, candidateCli,
     backgroundDeps: { ...background, ensureManagedRuntime: stage },
@@ -362,8 +356,12 @@ async function cutoverRun(input: {
     paths: input.paths, operationId: plan.operationId, runner, uid: input.uid, homeDir: input.homeDir, note,
     expectedBuild: { ...expectedBuild, sourceState: "clean" }, currentCliPath: candidateCli, ensureManagedRuntime: stage,
     // Immediately before the stop, under the web lifecycle lock: the same owner and the same evidence.
-    verifyUnchanged: async () => await verifyOwned(WEB_LAUNCHD_LABEL) ?? (plannedConsole !== undefined && await consoleIdentity() === plannedConsole
-      ? undefined : "its loaded definition or service record changed since the update planned it"),
+    verifyUnchanged: async () => {
+      const owner = await verifyOwned(WEB_LAUNCHD_LABEL);
+      if (owner?.kind === "unprovable") return { unprovable: owner.detail };
+      return owner?.detail ?? (plannedConsole !== undefined && await consoleIdentity() === plannedConsole
+        ? undefined : "its loaded definition or service record changed since the update planned it");
+    },
     lifecycleLockWaitMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS,
   });
   return await runApplyCutover({
@@ -388,8 +386,10 @@ async function cutoverRun(input: {
       }
       // After the build, under the lock: still this install's console (re-proved
       // against the plan's controller CLI), then the evidence the replacement compares.
-      const notOwned = await verifyOwned(WEB_LAUNCHD_LABEL);
-      if (notOwned !== undefined) return { state: "changed" as const, detail: notOwned };
+      const owner = await verifyOwned(WEB_LAUNCHD_LABEL);
+      if (owner?.kind === "elsewhere") return { state: "changed" as const, detail: owner.detail };
+      // Unprovable is a cutover preflight failure (nothing stopped), never "changed".
+      if (owner !== undefined) return { state: "unknown" as const, detail: owner.detail };
       const binding = await readWebRecordBinding(input.homeDir);
       const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
         ? undefined : await fetchConsoleServedBuild(binding.host, binding.port);

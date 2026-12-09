@@ -11,7 +11,8 @@ import { buildLaunchdProgramArguments } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner } from "../service/launchd/launchd.js";
 import { runApplyCutover } from "../service/update/apply-cutover.js";
 import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState } from "../service/update/apply-cutover.js";
-import { agentCutoverLifecycle, agentRunningState, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime } from "../service/update/apply-cutover-lifecycle.js";
+import { agentCutoverLifecycle, agentRunningState, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime, serviceOwnershipReproof } from "../service/update/apply-cutover-lifecycle.js";
+import type { OwnershipReproof } from "../service/update/apply-cutover-lifecycle.js";
 import { APPLY_JOURNAL_SCHEMA, applyRetryLabels, parseApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan, ApplySelection } from "../service/update/apply-plan.js";
@@ -648,10 +649,10 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
       held.push(target.label);
       return async () => { held.pop(); };
     };
-    const verifyOwned = vi.fn(async (label: string) => {
+    const verifyOwned = vi.fn(async (label: string): Promise<OwnershipReproof> => {
       // Re-proved while this agent's lifecycle lock is held.
       expect(held).toEqual([label]);
-      return "it is no longer controlled by this install (controlled by a different mono-agent install)";
+      return { kind: "elsewhere", detail: "it is now controlled by another install (controlled by a different mono-agent install)" };
     });
     host.setLoadedCli(`${HOME}/.mono-agent/runtimes/agent-app/other-install/dist/cli.js`);
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { backgroundDeps: { ...host.deps, acquireLifecycleLock }, verifyOwned });
@@ -660,22 +661,53 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
     expect(host.staged).toEqual([]);
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({
-      state: "skipped-changed", previousPid: 4321, detail: expect.stringMatching(/left untouched: it is no longer controlled by this install/u),
+      state: "skipped-changed", previousPid: 4321, detail: expect.stringMatching(/left untouched: it is now controlled by another install/u),
     });
   });
 
   it("re-checks ownership immediately before the stop: a takeover after preparation leaves the agent untouched", async () => {
     const host = fakeAgentHost(ALPHA);
-    let owner: string | undefined;
+    let owner: OwnershipReproof;
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { verifyOwned: async () => owner });
     const stage = cutover.deps.stageCandidate;
     const result = await runApplyCutover({ ...cutover.deps, stageCandidate: async (agents) => {
-      owner = "it is no longer controlled by this install (controlled by a different mono-agent install)";
+      owner = { kind: "elsewhere", detail: "it is now controlled by another install (controlled by a different mono-agent install)" };
       return await stage(agents);
     } });
     expect(result).toMatchObject({ ok: true, restarted: 0, skipped: 1 });
     expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "skipped-changed", detail: expect.stringMatching(/another install|different mono-agent install/u) });
+  });
+
+  it("fails (never skips as changed) a running agent whose ownership cannot be re-proved: unreadable launchd state", async () => {
+    const host = fakeAgentHost(ALPHA);
+    // The real re-proof against a launchctl that cannot be read: unknown ownership.
+    const verifyOwned = serviceOwnershipReproof(`${HOME}/checkout/packages/app/dist/cli.js`, {
+      homeDir: HOME, uid: 501, launchctl: async () => ({ code: 5, stdout: "", stderr: "Input/output error" }),
+    });
+    expect(await verifyOwned(ALPHA)).toMatchObject({ kind: "unprovable" });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { verifyOwned });
+    const result = await runApplyCutover(cutover.deps);
+    expect(result).toMatchObject({ ok: false, service: ALPHA, restarted: 0, detail: expect.stringMatching(/ownership could not be re-proved.*`mono-agent update` again/u) });
+    expect(result).not.toHaveProperty("skipped");
+    expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "failed" });
+  });
+
+  it("fails an agent whose ownership becomes unprovable right before the stop; it is not stopped and stays marked for retry", async () => {
+    const host = fakeAgentHost(ALPHA);
+    let owner: OwnershipReproof;
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { verifyOwned: async () => owner });
+    const stage = cutover.deps.stageCandidate;
+    const result = await runApplyCutover({ ...cutover.deps, stageCandidate: async (agents) => {
+      owner = { kind: "unprovable", detail: "its ownership could not be re-proved (launchd state could not be read)" };
+      return await stage(agents);
+    } });
+    expect(result).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({
+      state: "failed", wasRunning: true, detail: expect.stringMatching(/ownership could not be re-proved.*it was not stopped/u),
+    });
   });
 
   it("stages and restarts with plugins resolved beside the candidate install, the same roots for both", async () => {
@@ -721,6 +753,15 @@ describe("apply cutover — console taken over during the build", () => {
 });
 
 describe("apply cutover — retry after a failed update", () => {
+  it("fails (never succeeds) when a console left down cannot be inspected; it stays marked for retry", async () => {
+    const fleet = fakeFleet(plan({ agents: [], console: true }, { retry: [WEB] }), {
+      console: { state: "unknown", detail: "its ownership could not be re-proved (launchd state could not be read)" },
+    });
+    expect(await runApplyCutover(fleet.deps)).toMatchObject({ ok: false, restarted: 0, detail: expect.stringMatching(/the console could not be inspected: its ownership could not be re-proved/u) });
+    expect(fleet.journal().services.find((service) => service.id === "web")).toMatchObject({ state: "failed", wasRunning: true });
+    expect(applyRetryLabels({ kind: "valid", journal: { ...fleet.journal(), state: "terminal", outcome: { result: "failed", at: AT }, phases: [...fleet.journal().phases, { name: "terminal", at: AT }] } })).toEqual([WEB]);
+  });
+
   it("starts a console an earlier update's replacement left down (retry), and leaves an ordinary stopped console alone", async () => {
     const fleet = fakeFleet(plan({ agents: [], console: true }, { retry: [WEB] }), { console: { state: "not-running" } });
     expect(await runApplyCutover(fleet.deps)).toMatchObject({ ok: true, restarted: 1, notRunning: 0 });

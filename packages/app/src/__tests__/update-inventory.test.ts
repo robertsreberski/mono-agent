@@ -250,6 +250,11 @@ describe("update inventory", () => {
     // A helper on disk that disagrees with the loaded one is not provably owned either.
     h.load(atlas);
     expect(await assessServiceOwnership(h.ownCli, deps, atlas.label)).toMatchObject({ ownership: "unknown", reason: expect.stringContaining("differs") });
+    // A plist that exists but is not owner-private counts as present (as in the roster's listing),
+    // so the service is unknown because it is unreadable, not because it is missing.
+    chmodSync(join(h.launchAgents, `${atlas.helperLabel}.plist`), 0o644);
+    expect(await assessServiceOwnership(h.ownCli, deps, atlas.label)).toMatchObject({ ownership: "unknown", reason: expect.stringContaining("unreadable or malformed") });
+    chmodSync(join(h.launchAgents, `${atlas.helperLabel}.plist`), 0o600);
     // The console, from its service record.
     writeFileSync(join(h.launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
     const record = { host: "127.0.0.1", port: 5050, theme: "evergreen", runtimeCli: join(h.home, "runtime", "dist", "cli.js"), runtimeNode: "/usr/local/bin/node" };

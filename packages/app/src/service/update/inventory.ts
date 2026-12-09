@@ -6,7 +6,7 @@ import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { createHash } from "node:crypto";
 import { parseBuildIdentity } from "@mono-agent/contracts";
 import type { BuildIdentity } from "@mono-agent/contracts";
-import { readdir, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -377,12 +377,15 @@ export async function assessServiceOwnership(
   const suffix = AGENT_LABEL.exec(label)?.[1];
   if (suffix === undefined) return { ownership: "unknown", reason: "not a managed agent label" };
   const helperLabel = `com.mono-agent-maintenance.${suffix}`;
+  // Existence as the roster's directory listing sees it: a plist that is present
+  // but unreadable or unsafe is "present", and its read below makes it unknown.
   const present = async (name: string): Promise<boolean> => {
     try {
-      await readPlist(join(launchAgentsDir, `${name}.plist`));
+      await lstat(join(launchAgentsDir, `${name}.plist`));
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") return false;
+      throw error;
     }
   };
   const assessed = await assessAgent({

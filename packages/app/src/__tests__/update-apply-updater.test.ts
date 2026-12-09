@@ -595,6 +595,23 @@ describe("web console replacement", () => {
     expect(read.kind === "valid" && read.journal.services).toMatchObject([{ id: "web", state: "skipped-changed", previousPid: 777 }]);
   });
 
+  it("a console left down whose ownership cannot be re-proved before the start fails (never skipped as changed) and stays marked for retry", async () => {
+    const paths = await runningOperation();
+    let started = false;
+    const result = await replaced(deps(paths, {
+      runner: async () => ABSENT,
+      onDiskWebEnvironment: async () => ({ PATH: "/usr/bin:/bin" }),
+      verifyUnchanged: async () => ({ unprovable: "its ownership could not be re-proved (launchd state could not be read)" }),
+      restartWeb: async (_options, policy) => (await policy.verifyUnchanged?.() !== undefined ? 1 : (started = true, 0)),
+    }), { stopped: true });
+    expect(started).toBe(false);
+    expect(result.outcome).toMatchObject({ ok: false });
+    expect(result.outcome).not.toHaveProperty("skipped");
+    expect(result.outcome.detail).toMatch(/could not be re-proved.*; the console was not touched and is still down\. Run `mono-agent update` again, or `mono-agent web restart`/u);
+    expect(result.journal.services).toMatchObject([{ id: "web", state: "failed", wasRunning: true }]);
+    expect(result.journal.phases.at(-1)?.name).toBe("web:failed");
+  });
+
   it("reads the environment of a launcher-prefixed console definition (the signed macOS launcher before env -i)", async () => {
     const launcherHome = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-launcher-")));
     try {

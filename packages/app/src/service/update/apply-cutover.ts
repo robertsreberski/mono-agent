@@ -188,7 +188,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   for (const service of services) {
     if (service.kind === "web-console") {
       const consoleState = await deps.inspectConsole();
-      if (consoleState.state === "unknown") return await preflightFailure(deps, service, `the console's launchd state could not be read: ${consoleState.detail}`);
+      if (consoleState.state === "unknown") return await preflightFailure(deps, service, wasRunning(service.label), `the console could not be inspected: ${consoleState.detail}`);
       if (consoleState.state === "changed") {
         skipped += 1;
         await setState(deps, service, "skipped-changed", { detail: boundedDetail(`left untouched: ${consoleState.detail}`) });
@@ -207,7 +207,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       continue;
     }
     const agent = await deps.inspectAgent(service.label);
-    if (agent.state === "unknown") return await preflightFailure(deps, service, `its launchd state could not be read: ${agent.detail}`);
+    if (agent.state === "unknown") return await preflightFailure(deps, service, wasRunning(service.label), `its launchd state could not be read: ${agent.detail}`);
     if (agent.state === "not-running" && retry.has(service.label)) {
       toRestart.push({ service, stopped: true });
     } else if (agent.state === "not-running") {
@@ -234,7 +234,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     } catch (error) {
       result = errorText(error);
     }
-    if (typeof result === "string") return await preflightFailure(deps, service, result);
+    if (typeof result === "string") return await preflightFailure(deps, service, wasRunning(service.label), result);
     if ("changed" in result) {
       changed.add(service.label);
       skipped += 1;
@@ -253,7 +253,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     } catch (error) {
       staged = errorText(error);
     }
-    if (staged !== undefined) return await preflightFailure(deps, undefined, `the target build could not be staged: ${staged}`);
+    if (staged !== undefined) return await preflightFailure(deps, undefined, {}, `the target build could not be staged: ${staged}`);
   }
   await deps.mutate((journal) => withApplyPhase(journal, "cutover:ready", at(), {}, `${String(restartable.length)} to restart`));
 
@@ -362,9 +362,12 @@ async function setState(deps: ApplyCutoverDeps, service: ApplyPlanService, state
 }
 
 /** Nothing has been stopped: every selected service is left exactly as it was. */
-async function preflightFailure(deps: ApplyCutoverDeps, service: ApplyPlanService | undefined, detail: string): Promise<CutoverResult> {
+async function preflightFailure(
+  deps: ApplyCutoverDeps, service: ApplyPlanService | undefined, extra: Partial<ApplyServiceEntry>, detail: string,
+): Promise<CutoverResult> {
   const named = service === undefined ? detail : `${service.kind === "web-console" ? "the console" : service.label}: ${detail}`;
-  if (service !== undefined) await setState(deps, service, "failed", { detail: boundedDetail(detail) });
+  // A service an earlier update left stopped keeps its `wasRunning` mark: the next update retries it.
+  if (service !== undefined) await setState(deps, service, "failed", { ...extra, detail: boundedDetail(detail) });
   const stamp = deps.now().toISOString();
   await deps.mutate((journal) => withApplyPhase(journal, "cutover:failed", stamp, {}, `preflight: ${named}`));
   return { ok: false, ...(service === undefined ? {} : { service: service.label }), detail: `cutover preflight: ${named}. No service was restarted.`, restarted: 0 };

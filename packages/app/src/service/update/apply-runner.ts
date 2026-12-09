@@ -52,8 +52,12 @@ export interface WebReplacementDeps {
   readonly currentCliPath?: string;
   /** Apply: the updater's memoised runtime stager. */
   readonly ensureManagedRuntime?: WebReplacementApplyPolicy["ensureManagedRuntime"];
-  /** Apply: re-proof under the web lifecycle lock that the console is still the planned one. */
-  readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /**
+   * Apply: re-proof under the web lifecycle lock that the console is still the
+   * planned one. A reason means it changed (skipped, untouched); `unprovable`
+   * means it could not be re-proved (the replacement fails, nothing touched).
+   */
+  readonly verifyUnchanged?: () => Promise<string | undefined | { readonly unprovable: string }>;
   /** Wait for the web lifecycle lock (a helper pass) instead of refusing at once. */
   readonly lifecycleLockWaitMs?: number;
 }
@@ -140,6 +144,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
 
   let launchBoundary = false;
   let superseded: string | undefined;
+  let unprovable: string | undefined;
   // Bind only: theme and name are never passed, so the lifecycle keeps the
   // recorded values and the console's saved (Settings-made) appearance.
   const code = await deps.restartWeb({
@@ -153,7 +158,12 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
     ...(deps.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: deps.lifecycleLockWaitMs }),
     ...(deps.verifyUnchanged === undefined ? {} : { verifyUnchanged: async () => {
-      superseded = await deps.verifyUnchanged!();
+      const verdict = await deps.verifyUnchanged!();
+      if (typeof verdict === "object") {
+        unprovable = verdict.unprovable;
+        return unprovable;
+      }
+      superseded = verdict;
       return superseded;
     } }),
     onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
@@ -164,6 +174,10 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     },
   });
   mark("web-lifecycle-returned");
+  if (code !== 0 && unprovable !== undefined) {
+    // Not "changed": the console was not touched, and the failure says why and how to recover.
+    return await finish(false, `${unprovable}; the console was not touched${stopped ? " and is still down" : ""}. Run \`mono-agent update\` again, or \`mono-agent web restart\``, carried);
+  }
   if (code !== 0 && superseded !== undefined) {
     const at = deps.now().toISOString();
     await record((journal) => withApplyService(journal, webEntry(at, "skipped-changed", {
