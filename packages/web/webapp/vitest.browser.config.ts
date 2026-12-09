@@ -160,7 +160,9 @@ const checkServerVoicePlayback: BrowserCommand<[object, object, number[]]> = asy
 };
 
 export default defineConfig({
-  optimizeDeps: { include: ["@base-ui/react/alert-dialog"] },
+  // Optimizing react-dom/client after tests start reloads the runner and can
+  // leave React's hooks and renderer on different dependency generations.
+  optimizeDeps: { include: ["@base-ui/react/alert-dialog", "react-dom/client"] },
   resolve: { alias: sharedSourceAliases },
   plugins: [react()],
   ...(screenshotDirectories.length === 0 ? {} : { server: { fs: { allow: [searchForWorkspaceRoot(process.cwd()), ...screenshotDirectories] } } }),
