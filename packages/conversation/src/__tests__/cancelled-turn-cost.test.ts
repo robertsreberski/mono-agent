@@ -71,6 +71,10 @@ describe("cancelled turn cost receipts", () => {
         await vi.waitFor(() => expect(lateEmit).toBeDefined());
         // A late final receipt after the seal never reopens the cancelled turn.
         lateEmit!({ type: "cost_accumulated", cumulativeUsd: 9, tokens: { input: 99 } });
+        // The recorder seals the cancelled turn while the provider is still
+        // gated: cancellation never waits for the runtime's final receipt.
+        await vi.waitFor(() => expect(summaries.length).toBeGreaterThan(0));
+        await expect(summaries[0]).resolves.toMatchObject({ status: "cancelled", usage: { cost_usd: null, known_cost_usd: 0.45 } });
         releaseProvider();
       }
       const settled = await response;

@@ -240,7 +240,7 @@ The bridge streams:
 - assistant text as `agent_message_chunk`;
 - non-empty status and reasoning as `agent_thought_chunk`;
 - tool start/progress/result as `tool_call` and partial `tool_call_update` notifications;
-- cumulative token context plus USD cost, when supplied by the runtime, as stable `usage_update` notifications.
+- cumulative token context plus USD cost, when supplied by the runtime, as stable `usage_update` notifications. A running turn's "so far" cost receipts carry no token counters and publish no notification.
 
 Fields omitted by a partial tool update mean “unchanged”; clients must not clear previously received fields. Treat message and tool-call ids as opaque strings.
 

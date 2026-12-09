@@ -264,6 +264,8 @@ export function createConversationResponder(options: {
     // the operator configured. Read from the router's own events rather than
     // from the result's `model`, which is bridge-set and optional.
     const routing: RoutingScratch = {};
+    // Whether the last cost receipt forwarded for this turn was provisional.
+    let provisionalReceipt: { readonly model?: string } | undefined;
     const response = await invoke({
       conversationId: bucketed,
       userMessage: request.text,
@@ -285,6 +287,10 @@ export function createConversationResponder(options: {
       ...(boundary === undefined ? {} : { sessionBoundary: boundary }),
       onEvent: (event) => {
         recordRoutingTransition(event, routing);
+        if (isRecord(event) && event.type === "cost_accumulated") {
+          const model = stringField(event, "model");
+          provisionalReceipt = event.provisional === true ? (model === undefined ? {} : { model }) : undefined;
+        }
         const liveInputEvents = liveInputActivityFromRuntimeEvent(
           event,
           pendingLiveInputByBaseConversation.get(serializationKey),
@@ -335,6 +341,13 @@ export function createConversationResponder(options: {
       throw new ConversationHarnessFailureError(response.failure);
     }
 
+    // A runtime can return an authoritative cost without repeating it as a
+    // final stream receipt. The turn must not complete on a "so far" receipt
+    // then: close it with the result's own receipt, in the existing shape.
+    if (provisionalReceipt !== undefined) {
+      const reconciled = usageUpdateFromSummary(response.metadata.summary?.usage, provisionalReceipt.model);
+      if (reconciled !== undefined) runtimeEventStream.enqueueEvent(reconciled);
+    }
     await runtimeEventStream.flush();
 
     const text = response.metadata?.turnDisposition === "silent"
@@ -344,6 +357,33 @@ export function createConversationResponder(options: {
       metadata: { ...response.metadata },
     };
   }
+}
+
+/**
+ * The run summary's own cost receipt as a `usage_update`, or undefined without
+ * a recognized price (zero included) or explicit unknown. Token counters ride
+ * along unless the usage includes summary requests, whose billing counters
+ * are not context occupancy.
+ */
+function usageUpdateFromSummary(usage: unknown, model: string | undefined): AgentStreamEvent | undefined {
+  if (!isRecord(usage)) return undefined;
+  const price = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const total = usage.cost_usd === null ? null : price(usage.cost_usd);
+  if (total === undefined) return undefined;
+  const known = total === null ? price(usage.known_cost_usd) : undefined;
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const counters = [count(usage.input_tokens), count(usage.output_tokens), count(usage.cache_read_tokens),
+    count(usage.cache_write_tokens) ?? count(usage.cache_creation_tokens)];
+  const tokens = usage.compaction === undefined && counters.some((value) => value !== undefined)
+    ? { input: counters[0] ?? 0, output: counters[1] ?? 0, cacheRead: counters[2] ?? 0, cacheCreation: counters[3] ?? 0 }
+    : undefined;
+  return {
+    type: "usage_update",
+    ...(model === undefined ? {} : { model }),
+    cumulativeUsd: total,
+    ...(known === undefined ? {} : { knownCostUsd: known }),
+    ...(tokens === undefined ? {} : { tokens }),
+  };
 }
 
 /** What `respondOnce` learns about a turn's routing from the router's events. */
@@ -638,7 +678,10 @@ export function streamEventFromRuntimeEvent(
   }
   if (event.type === "cost_accumulated") {
     const model = stringField(event, "model");
-    const tokens = isRecord(event.tokens)
+    // A provisional ("so far") receipt crosses as its cost only: its billing
+    // counters include summary requests, which live consumers would otherwise
+    // read as context occupancy.
+    const tokens = event.provisional !== true && isRecord(event.tokens)
       ? {
           input: numberOrZero(event.tokens.input),
           output: numberOrZero(event.tokens.output),
@@ -652,7 +695,7 @@ export function streamEventFromRuntimeEvent(
       ...(event.cumulativeUsd === null || typeof event.cumulativeUsd === "number" ? { cumulativeUsd: event.cumulativeUsd } : {}),
       ...(event.cumulativeUsd === null && typeof event.knownCostUsd === "number" && Number.isFinite(event.knownCostUsd) && event.knownCostUsd >= 0 ? { knownCostUsd: event.knownCostUsd } : {}),
       ...(tokens === undefined ? {} : { tokens }),
-      ...(Number.isSafeInteger(event.contextTokens) && Number(event.contextTokens) >= 0 ? { contextTokens: Number(event.contextTokens) } : {}),
+      ...(event.provisional !== true && Number.isSafeInteger(event.contextTokens) && Number(event.contextTokens) >= 0 ? { contextTokens: Number(event.contextTokens) } : {}),
     };
   }
   if (

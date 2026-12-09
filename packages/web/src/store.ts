@@ -101,7 +101,7 @@ import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { WebConsoleError } from "./errors.js";
 import { redactWebError } from "./log-redaction.js";
-import { hasUpkeepTelemetry, upkeepSummaryParts, upkeepTelemetryData, messageUsageRollup, type MessageUsageRollup } from "./message-cost.js";
+import { dataLayers, hasUpkeepTelemetry, isAggregateUsageTelemetry, upkeepSummaryParts, upkeepTelemetryData, messageUsageRollup, type MessageUsageRollup } from "./message-cost.js";
 import { projectSummaryCost, sumScopedThreadUsage, sumThreadUsage } from "./thread-usage.js";
 import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-analytics.js";
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
@@ -8800,7 +8800,48 @@ function applyEvent(
     upsertContextCompaction(parts, event);
     return;
   }
+  if (event.type === "usage_update" && supersedeUsageUpdate(parts, event)) return;
   parts.push({ type: "telemetry", event: event.type, data: event });
+}
+
+/**
+ * Cost receipts are cumulative and every reader takes the latest one (cost,
+ * token sample, running card), so a run reporting one per provider request
+ * keeps a single part: the new receipt replaces the last one in place when
+ * nothing a reader could still use is lost by that. It must be the same
+ * route's receipt, no aggregate usage part may follow it, and it must carry
+ * every signal the kept one did (a recognized price or explicit unknown, valid
+ * token counters); otherwise it is appended as before.
+ */
+function supersedeUsageUpdate(parts: WebMessagePart[], event: Extract<AgentStreamEvent, { type: "usage_update" }>): boolean {
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index];
+    if (part?.type !== "telemetry" || part.event === undefined) continue;
+    if (part.event !== "usage_update") {
+      if (part.kind !== "continuity_upkeep" && isAggregateUsageTelemetry(part.event, dataLayers(part.data))) return false;
+      continue;
+    }
+    const kept = part.data;
+    if (kept === null || typeof kept !== "object" || Array.isArray(kept)) return false;
+    const previous = kept as Record<string, unknown>;
+    if (previous.type !== "usage_update" || previous.model !== event.model) return false;
+    if (recognizedUsageCost(previous.cumulativeUsd) && !recognizedUsageCost(event.cumulativeUsd)) return false;
+    if (event.tokens !== undefined ? !validUsageTokens(event.tokens) : previous.tokens !== undefined) return false;
+    parts[index] = { type: "telemetry", event: event.type, data: event };
+    return true;
+  }
+  return false;
+}
+
+function recognizedUsageCost(value: unknown): boolean {
+  return value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0);
+}
+
+function validUsageTokens(tokens: Readonly<Record<string, unknown>>): boolean {
+  return ["input", "output", "cacheRead", "cacheCreation"].every((key) => {
+    const value = tokens[key];
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  });
 }
 
 function appliedProcessJobWake(

@@ -40,6 +40,7 @@ import { WebConsoleError } from "../errors.js";
 import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
 import { fakeProcessJob, temporaryRoot, pendingParentInterruptions } from "./helpers.js";
 import { browserCostWire, normalizeBrowserCosts } from "../cost-wire.js";
+import { messageUsageRollup } from "../message-cost.js";
 // The console replays these same vectors, so they live where both suites can
 // take them verbatim rather than each inventing its own reading of an op.
 import { MESSAGE_DELTA_VECTORS } from "../../webapp/src/test/message-delta-vectors.js";
@@ -6236,6 +6237,61 @@ describe("WebStore message sequence and part deltas", () => {
     expect(store.getThread(thread.id)?.runState.status).toBe("complete");
     expect(store.getThread(thread.id)?.runState.activity).toBeUndefined();
     store.close();
+  });
+
+  it("keeps one usage receipt part per run while each cumulative receipt supersedes the last", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "run", attachmentIds: [] });
+    const receipt = (cumulativeUsd: number | null, input: number, extra: Record<string, unknown> = {}) => ({ kind: "event" as const,
+      event: { type: "usage_update" as const, model: "atlas/standard", cumulativeUsd, ...extra,
+        tokens: { input, output: 1, cacheRead: 0, cacheCreation: 0 } } });
+    const usageParts = () => store.getThreadDetail(thread.id)!.messages.at(-1)!.parts
+      .filter((part) => part.type === "telemetry" && part.event === "usage_update");
+    // "So far" receipts, one per billed request, each cumulative.
+    store.applyStreamFrames(turn.turnId, [receipt(null, 10, { knownCostUsd: 0.2 })]);
+    store.applyStreamFrames(turn.turnId, [{ kind: "append", delta: "working" }, receipt(null, 30, { knownCostUsd: 0.5 })]);
+    store.applyStreamFrames(turn.turnId, [receipt(0.6, 40)]);
+    expect(usageParts()).toEqual([{ type: "telemetry", event: "usage_update",
+      data: { type: "usage_update", model: "atlas/standard", cumulativeUsd: 0.6, tokens: { input: 40, output: 1, cacheRead: 0, cacheCreation: 0 } } }]);
+    // A receipt that would drop a signal the kept one has is appended, so the
+    // latest-wins readers still see the earlier token sample.
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", model: "atlas/standard", cumulativeUsd: 0.7 } }]);
+    // Another route's receipt is kept beside it.
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", model: "grove/fast", cumulativeUsd: 0.1,
+      tokens: { input: 5, output: 1, cacheRead: 0, cacheCreation: 0 } } }]);
+    expect(usageParts()).toHaveLength(3);
+    const detail = store.completeTurn(turn.turnId, "done");
+    expect(messageUsageRollup(detail.messages.at(-1)!).main).toMatchObject({ costUsd: 0.1, tokens: { input: 5 } });
+    store.close();
+  });
+
+  it("completes a turn on the result's reconciled receipt instead of its last provisional one", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "run", attachmentIds: [] });
+    // The responder forwards a "so far" receipt as cost only, then closes the
+    // turn with the result's authoritative receipt.
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", model: "atlas/standard", cumulativeUsd: null, knownCostUsd: 0.2 } }]);
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", model: "atlas/standard", cumulativeUsd: 0.6,
+      tokens: { input: 40, output: 2, cacheRead: 0, cacheCreation: 3 } } }]);
+    store.completeTurn(turn.turnId, "done");
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const message = reopened.getThreadDetail(thread.id)!.messages.at(-1)!;
+      expect(message.parts.filter((part) => part.type === "telemetry" && part.event === "usage_update")).toHaveLength(1);
+      const main = messageUsageRollup(message).main;
+      expect(main).toMatchObject({ costUsd: 0.6, tokens: { input: 40, output: 2, cacheRead: 0, cacheWrite: 3 } });
+      expect(main).not.toHaveProperty("knownCostUsd");
+    } finally { reopened.close(); }
   });
 
   it("reports an activity change only when the projection moved, never per text delta", async () => {

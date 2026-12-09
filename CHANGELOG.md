@@ -38,6 +38,18 @@
   lists how many runs had an unknown cost or reported none, and which runs an
   average covers; its `--json` output is unchanged.
 
+- Keep spend that a run already reported when it is cancelled or fails before
+  its final cost. Pi now streams a "so far" cost receipt as each provider
+  request ends, when a synchronous subagent settles and when a context summary
+  settles. A cancelled or failed run that is sealed early is recorded as cost
+  unknown with the spend it reported kept as known, instead of losing its cost
+  or showing a partial amount as complete. A process that dies before sealing
+  the run is still marked interrupted without a cost. Running cards label that
+  amount as "so far", and the web console keeps one cost part per run instead
+  of one per receipt. `mono-agent runs report` also lists how many runs had an
+  unknown cost or reported none, and which runs an average covers; its
+  `--json` output is unchanged.
+
 - Fix subagent cost when a child needs a max-turns wrap-up. The parent run,
   the completed subagent row, detached job progress and the instance lifetime
   now count the main run and the wrap-up once each (for example `$3` + `$0.50`

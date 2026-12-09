@@ -1008,6 +1008,14 @@ describe("streamEventFromRuntimeEvent telemetry mapping", () => {
       .toEqual({ type: "usage_update", cumulativeUsd: 3 });
   });
 
+  it("keeps a provisional receipt's billing counters off the live stream", () => {
+    // A "so far" receipt bills summary requests too; its token sum is not
+    // context occupancy, so only its cost crosses the wire.
+    expect(streamEventFromRuntimeEvent({ type: "cost_accumulated", model: "faux:fictional", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5,
+      tokens: { input: 10, output: 5, cacheReadTokens: 300, cacheCreationTokens: 7 }, contextTokens: 22 }))
+      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.5 });
+  });
+
   it("maps provider request lifecycle to provider_status", () => {
     expect(
       streamEventFromRuntimeEvent({
@@ -1843,6 +1851,35 @@ describe("respond() end-to-end event forwarding", () => {
       { type: "tool_call_completed", id: "t1", name: "bash", content: "done", isError: false, executionMs: 55 },
       { type: "usage_update", cumulativeUsd: 0.01, tokens: { input: 1, output: 2, cacheRead: 3, cacheCreation: 4 } },
     ]);
+  });
+
+  it("reconciles a provisional last receipt with the result's authoritative cost before completing", async () => {
+    const run = async (summaryUsage: Record<string, unknown> | undefined, final = false) => {
+      const events: AgentStreamEvent[] = [];
+      const harness: ConversationHarness = {
+        run: async (request: ConversationHarnessRequest) => {
+          request.onEvent!({ type: "cost_accumulated", model: "faux:fictional", provisional: true, cumulativeUsd: null, knownCostUsd: 0.2,
+            tokens: { input: 10, output: 1, cacheReadTokens: 0, cacheCreationTokens: 0 } });
+          if (final) request.onEvent!({ type: "cost_accumulated", model: "faux:fictional", cumulativeUsd: 0.6 });
+          const response = okResponse(request.conversationId);
+          return summaryUsage === undefined ? response
+            : { ...response, metadata: { ...response.metadata, summary: { runId: "r", conversationId: request.conversationId, status: "succeeded", durationMs: 1, eventCount: 1, artifactPaths: [], usage: summaryUsage } as never } };
+        },
+      };
+      await createConversationResponder({ harness }).respond(baseRequest(), { append: async () => {}, event: async (event) => { events.push(event); } });
+      return events.filter((event) => event.type === "usage_update");
+    };
+    expect(await run({ cost_usd: 0.6, input_tokens: 40, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 3 })).toEqual([
+      { type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.2 },
+      { type: "usage_update", model: "faux:fictional", cumulativeUsd: 0.6, tokens: { input: 40, output: 2, cacheRead: 0, cacheCreation: 3 } },
+    ]);
+    // An authoritative unknown keeps its known part; summary billing tokens are not occupancy.
+    expect((await run({ cost_usd: null, known_cost_usd: 0.5, input_tokens: 40, compaction: { version: 1, requests: [] } })).at(-1))
+      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.5 });
+    // Nothing to reconcile: no authoritative cost, or the run's final receipt already came.
+    expect(await run({ input_tokens: 40 })).toHaveLength(1);
+    expect(await run(undefined)).toHaveLength(1);
+    expect(await run({ cost_usd: 0.6 }, true)).toHaveLength(2);
   });
 
   it("routes commentary-phase text to stream.status only — never into thinking or the answer", async () => {
