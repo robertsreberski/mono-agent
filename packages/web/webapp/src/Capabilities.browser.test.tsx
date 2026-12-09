@@ -768,7 +768,7 @@ it("asks before discarding actual workspace edits on leave", async () => {
   try {
     const atlas = agent("atlas", { label: "Atlas", agentSettingsVersion: 1, supportsCapabilitySetup: true, supportsCapabilityActions: true, providers: fixtureProviders });
     Object.assign(storyStore, { selectedAgent: atlas, selectedAgentId: atlas.sourceId, agents: [atlas], visibleAgents: [atlas], selectedThread: null, selectedThreadId: null,
-      bootstrap: { ...storyStore.bootstrap, threads: [] }, catalogBySource: { atlas: fixtureCatalog }, setConversationVisible: () => undefined, hasServerSnapshot: true });
+      catalogBySource: { atlas: fixtureCatalog }, setConversationVisible: () => undefined });
     const backend = createSettingsFixture();
     vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
     function Console() {
@@ -785,7 +785,11 @@ it("asks before discarding actual workspace edits on leave", async () => {
     await captureDesktop("leave-confirm");
     await userEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Atlas Research");
-  } finally { cleanup(); window.history.replaceState(oldState, "", oldUrl); }
+  } finally {
+    cleanup();
+    Reflect.deleteProperty(storyStore, "setConversationVisible");
+    window.history.replaceState(oldState, "", oldUrl);
+  }
 });
 
 
