@@ -21,7 +21,9 @@ integrity; they do not authenticate an owner. Recovery requires a fresh
 confirmation and matching config, backup, runtime and supervisor evidence. It
 never retries or rolls back automatically. The terminal fallback is
 `mono-agent restore-settings --config <path>`; it requires TTY confirmation and
-restores without starting the agent.
+can restore a verified backup after `mono-agent stop` without starting the
+agent. After restoring, the owner can explicitly run `mono-agent start --config
+<path>`.
 
 ## Readiness is stronger than credential detection
 

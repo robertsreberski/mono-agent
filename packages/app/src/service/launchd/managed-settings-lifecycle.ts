@@ -13,9 +13,9 @@ const live = new WeakMap<object, Ownership>();
 export async function withManagedSettingsLifecycle<T>(
   target: BackgroundLifecycleTarget,
   run: (held: object) => Promise<T>,
-  options?: { readonly onAcquireError: () => Error },
+  options?: { readonly onAcquireError?: () => Error; readonly acquire?: typeof acquireFilesystemLifecycleLock },
 ): Promise<T | undefined> {
-  const release = await acquireFilesystemLifecycleLock(target, { waitTimeoutMs: 0 }).catch((error: unknown) => { throw options?.onAcquireError() ?? error; });
+  const release = await (options?.acquire ?? acquireFilesystemLifecycleLock)(target, { purpose: "lifecycle", waitTimeoutMs: 0 }).catch((error: unknown) => { throw options?.onAcquireError?.() ?? error; });
   if (release === undefined) return undefined;
   const held = Object.freeze({});
   let done!: () => void;

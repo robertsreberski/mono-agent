@@ -568,6 +568,11 @@ interface ActiveLiveInput {
 
 type HostWakeReceipt = NonNullable<DeliverWebNotificationResult["delivery"]>;
 
+// Allow the app's 24-hour hold plus the one upstream submission budget.
+// This ceiling only releases Web coordination; it never infers an outcome.
+const SETTINGS_RESERVATION_LIMIT_MS = 24 * 60 * 60 * 1_000 + 40_000;
+const SETTINGS_RECONCILE_LIMIT = 4;
+
 interface AgentConnection {
   readonly client: OperatorClient;
   readonly info: OperatorInfo;
@@ -708,6 +713,7 @@ export class WebService {
   private readonly awaitingInput = new Map<string, AwaitingInput>();
   private connections = new Map<string, AgentConnection>();
   private readonly compoundDispatches = new Set<string>();
+  private readonly settingsReconciles = new Map<string, Promise<void>>();
   /** Preserve the process binding of in-flight turn clients across discovery replacement. */
   private readonly clientProcessGeneration = new WeakMap<OperatorClient, string>();
   private readonly clientConnectionGeneration = new WeakMap<OperatorClient, string>();
@@ -1704,7 +1710,7 @@ export class WebService {
     if (agent === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
     const active = this.store.activeRestartOperation(sourceId);
     if (active !== undefined && active.kind !== "restart") {
-      await this.managedSettingsStatus(sourceId, active.id);
+      await this.refreshSettingsReservation(sourceId, active.id);
       if (this.store.activeRestartOperation(sourceId)?.id === active.id) throw new WebConsoleError("restart_in_progress", "A settings change already owns this restart.", 409);
     } else if (active !== undefined) {
       const current = this.restartStatus(active.id);
@@ -1808,8 +1814,31 @@ export class WebService {
     };
   }
 
-  private reconcilePendingRestartOperations(): void {
-    for (const operation of this.store.pendingRestartOperations()) if (operation.kind === "restart") this.reconcileRestartOperation(operation);
+  private async reconcilePendingRestartOperations(): Promise<void> {
+    const settings: Promise<void>[] = [];
+    for (const operation of this.store.pendingRestartOperations()) {
+      if (operation.kind === "restart") this.reconcileRestartOperation(operation);
+      else settings.push(this.refreshSettingsReservation(operation.sourceId, operation.id));
+    }
+    await Promise.all(settings);
+  }
+
+  /** Discovery and proposal reads share a bounded, non-dispatching evidence refresh. */
+  private refreshSettingsReservation(sourceId: string, operationId: string): Promise<void> {
+    const pending = this.settingsReconciles.get(operationId);
+    if (pending !== undefined) return pending;
+    if (this.stopped || this.compoundDispatches.has(operationId)) return Promise.resolve();
+    const expire = this.store.restartOperation(operationId);
+    const fallback = expire !== undefined && (this.options.managedSettings === undefined || this.settingsReservationExpired(expire));
+    if (!fallback && this.settingsReconciles.size >= SETTINGS_RECONCILE_LIMIT) return Promise.resolve();
+    const work = this.managedSettingsStatus(sourceId, operationId).then(() => undefined, () => undefined)
+      .finally(() => { this.settingsReconciles.delete(operationId); });
+    this.settingsReconciles.set(operationId, work);
+    return work;
+  }
+
+  private settingsReservationExpired(operation: StoredRestartOperation): boolean {
+    return this.currentDate().getTime() >= Date.parse(operation.requestedAt) + SETTINGS_RESERVATION_LIMIT_MS;
   }
 
   private reconcileRestartOperation(operation: StoredRestartOperation): void {
@@ -1853,7 +1882,7 @@ export class WebService {
     return { thread, binding };
   }
 
-  private restartProposalAvailability(binding: StoredRestartProposalBinding): {
+  private restartProposalAvailability(binding: StoredRestartProposalBinding, refresh = true): {
     readonly state: WebRestartProposalAvailability; readonly reason?: string; readonly operationId?: string;
   } {
     if (binding.operationId !== undefined) return {
@@ -1871,6 +1900,7 @@ export class WebService {
       return { state: "unsupported", reason: connection.info.restart.reason ?? "Agent restart is unavailable." };
     }
     const active = this.store.activeRestartOperation(binding.sourceId);
+    if (refresh && active !== undefined && active.kind !== "restart") void this.refreshSettingsReservation(binding.sourceId, active.id);
     if (active !== undefined && (active.kind !== "restart" || this.restartStatus(active.id).outcome === undefined)) {
       return { state: "in_progress", reason: "A restart is already in progress." };
     }
@@ -1881,7 +1911,9 @@ export class WebService {
   async restartFromProposal(threadId: string, messageId: string, partId: string): Promise<WebAgentRestartOperation> {
     const { binding } = this.requireRestartProposal(threadId, messageId, partId);
     if (binding.operationId !== undefined) return this.restartStatus(binding.operationId);
-    const availability = this.restartProposalAvailability(binding);
+    const active = this.store.activeRestartOperation(binding.sourceId);
+    if (active !== undefined && active.kind !== "restart") await this.refreshSettingsReservation(binding.sourceId, active.id);
+    const availability = this.restartProposalAvailability(binding, false);
     if (availability.state !== "available") {
       throw new WebConsoleError(`restart_proposal_${availability.state}`, availability.reason ?? "Restart proposal is unavailable.", 409);
     }
@@ -2227,7 +2259,7 @@ export class WebService {
     if (operation === "save") {
       const active = this.store.activeRestartOperation(sourceId);
       if (active !== undefined) {
-        if (active.kind !== "restart") await this.managedSettingsStatus(sourceId, active.id);
+        if (active.kind !== "restart") await this.refreshSettingsReservation(sourceId, active.id);
         if (this.store.activeRestartOperation(sourceId) !== undefined) throw new WebConsoleError("agent_settings_conflict", "A restart is already in progress.", 409);
       }
     }
@@ -2271,7 +2303,7 @@ export class WebService {
     if (this.connections.get(sourceId) !== connection) return { available: false, reason: "target_unverified" };
     const active = this.store.activeRestartOperation(sourceId);
     if (active !== undefined) {
-      if (active.kind !== "restart") await this.managedSettingsStatus(sourceId, active.id);
+      if (active.kind !== "restart") await this.refreshSettingsReservation(sourceId, active.id);
       if (this.store.activeRestartOperation(sourceId) !== undefined) return { available: false, reason: "busy" };
     }
     return app;
@@ -2280,17 +2312,26 @@ export class WebService {
   /** App evidence is authoritative. A reopened row is read, never re-dispatched. */
   async managedSettingsStatus(sourceId: string, id?: string): Promise<ManagedSettingsStatus | null> {
     const controller = this.options.managedSettings;
-    if (controller === undefined) return null;
     const row = id === undefined ? this.store.activeRestartOperation(sourceId) : this.store.restartOperation(id);
     if (id !== undefined && (row?.sourceId !== sourceId || row.kind === "restart")) return null;
-    const status = await controller.status(sourceId, id);
-    if (row !== undefined && row.kind !== "restart" && row.outcome === undefined && !this.compoundDispatches.has(row.id)) {
+    const settle = (status: ManagedSettingsStatus | null) => {
+      if (row === undefined || row.kind === "restart" || row.outcome !== undefined || this.compoundDispatches.has(row.id)) return;
       const same = row.kind === "settings-save-restart" ? status?.id === row.id : status?.restore?.id === row.id;
       const reconnect = row.kind === "settings-save-restart" ? status?.reconnect : status?.restore?.reconnect;
-      if (same && reconnect === "waiting") this.store.updateRestartOperation(row.id, { stage: "restarting" });
-      else if (reconnect === "verified" && same) this.store.updateRestartOperation(row.id, { stage: "back_online", outcome: "success" });
-      else if (reconnect !== "waiting" || !same) this.store.updateRestartOperation(row.id, { outcome: "not_confirmed", uncertain: true });
+      if (reconnect === "verified" && same) this.store.updateRestartOperation(row.id, { stage: "back_online", outcome: "success" });
+      else if (reconnect === "waiting" && same && !this.settingsReservationExpired(row)) this.store.updateRestartOperation(row.id, { stage: "restarting" });
+      else this.store.updateRestartOperation(row.id, { outcome: "not_confirmed", uncertain: true });
+    };
+    if (controller === undefined) { settle(null); return null; }
+    let status: ManagedSettingsStatus | null;
+    try { status = await controller.status(sourceId, id); }
+    catch (error) {
+      // Do not infer completion from an unreadable record. At the outer hold
+      // deadline stop wedging the Console slot; the app's own fences remain.
+      if (row !== undefined && this.settingsReservationExpired(row)) settle(null);
+      throw error;
     }
+    settle(status);
     return status;
   }
 
@@ -3086,6 +3127,7 @@ export class WebService {
     await this.pushDispatcher.stopAndDrain(5_000);
     if (pendingRefresh !== undefined) await pendingRefresh.catch(() => undefined);
     if (pendingPurge !== undefined) await pendingPurge.catch(() => undefined);
+    await Promise.allSettled(this.settingsReconciles.values());
     this.subscribers.clear();
     this.store.close();
     await this.lease.release();
@@ -4158,7 +4200,7 @@ export class WebService {
       // clients disappear in the same pass and are announced independently of
       // whether the retained summary itself changed.
       this.connections = new Map();
-      this.reconcilePendingRestartOperations();
+      await this.reconcilePendingRestartOperations();
       const projected = new Map(
         this.store.listAgents().map((summary) => [
           summary.sourceId,
@@ -4283,7 +4325,7 @@ export class WebService {
       }
 
     }
-    this.reconcilePendingRestartOperations();
+    await this.reconcilePendingRestartOperations();
     // Usable provider authentication comes from the live connection, so when it
     // turns on or off nothing on the discovery summary moves and `replaceAgents`
     // is right to say so. An operator can start or stop advertising

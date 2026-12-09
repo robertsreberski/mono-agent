@@ -195,8 +195,9 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     signature: "mono-agent restore-settings --config <path>",
     lines: [
       "Review and confirm a retained settings recovery in the owner terminal.",
+      "Works after mono-agent stop if the retained settings and backup still match.",
       "Refuses a running, changed, or unverified worker. Never starts the agent.",
-      "After a successful restore, use an explicit mono-agent restart.",
+      "After a successful restore, use mono-agent start --config <path>.",
     ],
   },
   {

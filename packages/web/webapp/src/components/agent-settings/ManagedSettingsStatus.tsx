@@ -3,15 +3,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsRestoreReview, SettingsSaveRequest } from "../../../../src/managed-settings.js";
 import { api } from "../../api";
 
-export const eligibilityCopy: Record<Extract<SettingsEligibility, { available: false }>["reason"], string> = {
-  platform_unsupported: "Save & restart is available only for managed macOS agents.",
-  not_managed: "This agent is not running as a managed macOS service.",
-  protocol_unavailable: "This worker and its maintenance helper don't support Save & restart. Update the agent to use it.",
-  target_unverified: "The console couldn't verify this agent's background service.",
-  pending_settings: "An earlier save is waiting for a restart. Restart from Restart & status first.",
-  controller_unavailable: "This console can't confirm it can recover the agent if a restart fails.",
-  busy: "A settings change or restart is already in progress.",
-};
+export function eligibilityCopy(reason: Extract<SettingsEligibility, { available: false }>["reason"], label: string): string {
+  return {
+    platform_unsupported: "The console can restart agents only on macOS for now.",
+    not_managed: `${label} was not started as a background service on this Mac, so the console can't restart it.`,
+    protocol_unavailable: `${label}'s version can't save and restart in one step. Update ${label} to use it.`,
+    target_unverified: `The console couldn't confirm how ${label} was started.`,
+    pending_settings: "An earlier save is waiting for a restart. Restart from Restart & status first.",
+    controller_unavailable: `The console couldn't confirm it can bring ${label} back if a restart fails.`,
+    busy: "A settings change or restart is already in progress.",
+  }[reason];
+}
 const recoveryCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["reason"], string> = {
   no_confirmed_save: "The save was not confirmed.", restart_not_attempted: "No restart was requested.", restart_refused: "The agent refused the restart.",
   worker_running: "The agent is still running.", down_unverified: "The console can't confirm the agent is down.",
@@ -22,7 +24,7 @@ const recoveryCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>[
   controller_unavailable: "The console couldn't confirm recovery.", busy: "Another lifecycle operation is running.",
 };
 const startText = { not_requested: "Not requested", refused: "Refused", unknown: "Not confirmed", accepted: "Accepted" } as const;
-const reconnectText = { waiting: "Waiting for the agent…", verified: "Running the saved settings", not_confirmed: "Not confirmed", not_running: "Not running" } as const;
+const reconnectText = { verified: "Running the saved settings", not_confirmed: "Not confirmed", not_running: "Not running" } as const;
 const time = (date: string) => new Date(date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 /** One retained status owner for both Settings leaves, including a source missing from discovery. */
@@ -30,7 +32,26 @@ export function useManagedSettingsOwner(source: string | undefined) {
   const [values, setValues] = useState<ReadonlyMap<string, ManagedSettingsStatus>>(new Map());
   const [pending, setPending] = useState<string>();
   const inFlight = useRef(false);
-  const status = source === undefined ? undefined : values.get(source);
+  const retained = source === undefined ? undefined : values.get(source);
+  const [, nextDeadlineTick] = useState(0);
+  const now = Date.now();
+  const expire = (state: ManagedSettingsStatus["reconnect"], until: string | undefined) => state === "waiting"
+    && !(until !== undefined && now <= Date.parse(until)) ? "not_confirmed" : state;
+  const reconnect = expire(retained?.reconnect, retained?.waitingUntil);
+  const restoreReconnect = expire(retained?.restore?.reconnect, retained?.restore?.waitingUntil);
+  const status = retained === undefined ? undefined : {
+    ...retained, ...(reconnect === undefined ? {} : { reconnect }),
+    ...(retained.restore === undefined ? {} : { restore: { ...retained.restore, ...(restoreReconnect === undefined ? {} : { reconnect: restoreReconnect }) } }),
+  };
+  const waitingDeadline = Math.min(
+    reconnect === "waiting" ? Date.parse(retained!.waitingUntil!) : Infinity,
+    restoreReconnect === "waiting" ? Date.parse(retained!.restore!.waitingUntil!) : Infinity,
+  );
+  useEffect(() => {
+    if (!Number.isFinite(waitingDeadline)) return;
+    const timer = window.setTimeout(() => nextDeadlineTick((last) => last + 1), Math.max(1, waitingDeadline - Date.now() + 1));
+    return () => window.clearTimeout(timer);
+  }, [waitingDeadline]);
   const remember = useCallback((key: string, next: ManagedSettingsStatus | null) => {
     if (next === null) return;
     setValues((prior) => JSON.stringify(prior.get(key)) === JSON.stringify(next) ? prior : new Map(prior).set(key, next));
@@ -80,13 +101,28 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
   const available = status.recovery.status === "available";
   const maybeDown = status.recovery.status === "unavailable" && status.recovery.reason === "down_unverified" && (reconnect !== "waiting" || offline);
   const restored = restoring?.kind === "restored";
-  const summary = reconnect === "verified" ? `${label} is running the ${restored ? "restored" : "saved"} settings`
-    : reconnect === "waiting" ? restored ? `Starting ${label} with the restored settings` : `Restarting ${label} with the saved settings`
-      : reconnect === "not_running" ? `${label} did not come back` : reconnect === "not_confirmed" && disposition !== "refused" ? `Reconnect was not confirmed for ${label}`
-        : restoring !== undefined ? restored ? `Restored · Start ${startText[disposition].toLowerCase()}` : "Restore not confirmed"
-          : status.save.kind === "committed" ? `Saved · Restart ${startText[disposition].toLowerCase()}`
-            : status.save.kind === "not_done" ? "Nothing was saved" : "Save not confirmed";
-  if (compact && reconnect === "verified" && restoring === undefined) return dismissed === status.id ? null : <div className="cap-saved" role="status">Saved · <strong>Running the saved settings</strong> <button type="button" className="settings-button" onClick={() => setDismissed(status.id)}>Dismiss</button></div>;
+  const summary = restoring?.kind === "unknown" ? "Restore not confirmed" : restoring?.kind === "not_done" ? "Nothing was restored"
+    : reconnect === "verified" ? `${label} is running the ${restored ? "restored" : "saved"} settings`
+      : reconnect === "waiting" ? restored ? `Starting ${label} with the restored settings` : `Restarting ${label} with the saved settings`
+        : reconnect === "not_running" ? restored ? `Restored. ${label} still has not started` : `${label} did not come back`
+          : reconnect === "not_confirmed" && disposition !== "refused" ? `Reconnect was not confirmed for ${label}`
+            : restored ? `Restored · Start ${startText[disposition].toLowerCase()}`
+              : status.save.kind === "committed" ? `Saved · Restart ${startText[disposition].toLowerCase()}`
+                : status.save.kind === "not_done" ? "Nothing was saved" : "Save not confirmed";
+  if (compact && reconnect === "verified" && restoring === undefined) return dismissed === status.id ? null : <div className="cap-savebar-dock">
+    <div className="settings-savebar cap-savebar is-saved cap-verified-savebar" role="status">
+      <span className="settings-savebar-text">Saved · <strong>Running the saved settings</strong></span>
+      <button type="button" className="settings-button is-ghost" onClick={() => setDismissed(status.id)}>Dismiss</button>
+    </div>
+  </div>;
+  const savedTime = status.save.kind === "committed" ? time(status.save.savedAt) : undefined;
+  const detail = restoring?.kind === "unknown" ? "The config file may be either version. Nothing is retried."
+    : restoring?.kind === "not_done" ? "The config file was not replaced. Review again before trying to restore it."
+      : reconnect === "waiting" ? "You can leave this page while the console checks."
+        : reconnect === "not_running" && savedTime !== undefined && restored ? `The config file is as it was before the ${savedTime} save. Undo is used up, and the console will not try anything else.`
+          : reconnect === "not_running" && savedTime !== undefined ? status.restart === "accepted"
+            ? `Saved and restarted at ${savedTime}. ${label} has not started since. Nothing has been undone.`
+            : `Saved at ${savedTime}. Restart was not confirmed and ${label} is not running. Nothing has been undone.` : undefined;
   const issue = refusal?.status === "unavailable" ? refusal : status.recovery.status === "unavailable" ? status.recovery : undefined;
   const open = async () => {
     setLoading(true); setRefusal(undefined);
@@ -104,21 +140,26 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
     <div className="settings-row"><div className="settings-row-copy">
       <span className="settings-row-note">{restoring === undefined ? "Settings change" : "Undo & restart"}</span>
       <h3 id="managed-settings-title" tabIndex={-1} ref={titleRef} aria-live="polite">{summary}</h3>
-      {reconnect === "waiting" && <span className="settings-row-note">You can leave this page while the console checks.</span>}
+      {detail !== undefined && <span className="settings-row-note">{detail}</span>}
     </div>{reconnect === "not_confirmed" && <button className="settings-button" type="button" onClick={() => void refresh()}>Check again</button>}</div>
     <dl><div className="settings-row"><dt>Save</dt><dd data-state={status.save.kind}>{status.save.kind === "committed" ? <>Committed <small>{time(status.save.savedAt)} · {status.save.changeCount} {status.save.changeCount === 1 ? "setting" : "settings"}</small></> : status.save.kind === "unknown" ? "Not confirmed" : "Not done"}</dd></div>
       <div className="settings-row"><dt>Restart</dt><dd data-state={status.restart}>{startText[status.restart]}</dd></div>
-      {restoring && <><div className="settings-row"><dt>Restore</dt><dd>{restored ? "Restored" : "Not confirmed"} {restoring.restoredAt && <small>{time(restoring.restoredAt)}</small>}</dd></div>
-        <div className="settings-row"><dt>Start</dt><dd>{startText[restoring.start]}</dd></div></>}
-      <div className="settings-row"><dt>Reconnect</dt><dd data-state={reconnect}>{reconnect === undefined ? "Not started" : reconnect === "verified" && restored ? "Running the restored settings" : reconnectText[reconnect]}</dd></div></dl>
-    {(available || maybeDown) ? <div className="settings-row"><span className="settings-row-copy">Restore the exact earlier file after confirming.</span><button className="settings-button" type="button" disabled={loading || pending} onClick={() => void open()}>{loading ? "Checking…" : available ? "Undo & restart…" : "Check recovery"}</button></div>
-      : issue && reconnect !== "waiting" && reconnect !== "verified" && <div className="settings-row">{recoveryCopy[issue.reason]}</div>}
-    {reconnect === "not_running" && issue?.reason === "hold_expired" && <div className="settings-row"><span>The owner terminal can recheck recovery with <code>mono-agent restore-settings --config &lt;path&gt;</code>.</span></div>}
-    {reconnect === "not_running" && !available && <div className="settings-row"><span>Check <code>mono-agent status</code> and <code>mono-agent logs</code> from the owner terminal. Nothing is retried automatically.</span></div>}
+      {restoring && <><div className="settings-row"><dt>Restore</dt><dd data-state={restored ? "committed" : restoring.kind}><span>{restored ? "Restored" : restoring.kind === "not_done" ? "Not done" : "Not confirmed"}</span> {restoring.restoredAt && <small>{time(restoring.restoredAt)}</small>}</dd></div>
+        <div className="settings-row"><dt>Start</dt><dd data-state={restoring.start}>{startText[restoring.start]}</dd></div></>}
+      <div className="settings-row"><dt>Reconnect</dt><dd data-state={reconnect}>{reconnect === undefined ? "Not started" : reconnect === "waiting" ? `Waiting for ${label}…` : reconnect === "verified" && restored ? "Running the restored settings" : reconnectText[reconnect]}</dd></div></dl>
+    {(available || maybeDown) ? <div className="settings-row"><span className="settings-row-copy"><span className="settings-row-title">Undo the last save and start {label}</span>
+      <span className="settings-row-note">Restores the config file from before the {savedTime} save, then starts {label} once.</span></span><button className="settings-button" type="button" disabled={loading || pending} onClick={() => void open()}>{loading ? "Checking…" : available ? "Undo & restart…" : "Check recovery"}</button></div>
+      : issue && !(restoring !== undefined && issue.reason === "already_used") && reconnect !== "waiting" && reconnect !== "verified" && <div className="settings-row">{recoveryCopy[issue.reason]}</div>}
+    {reconnect === "not_running" && issue?.reason === "hold_expired" && <div className="settings-row"><span>The owner terminal can recheck recovery with <code>mono-agent restore-settings --config &lt;path&gt;</code>, including after <code>mono-agent stop</code>.</span></div>}
+    {reconnect === "not_running" && !available && <div className="settings-row"><div className="settings-row-copy">
+      <span className="settings-row-title">{restored ? `Start ${label} from the owner terminal` : `Check ${label} from the owner terminal`}</span>
+      {restored ? <span className="settings-row-note">Run <code>mono-agent validate</code>, then <code>mono-agent start --config &lt;path&gt;</code>. Check <code>mono-agent logs</code> if it does not start.</span>
+        : <span className="settings-row-note">Check <code>mono-agent status</code> and <code>mono-agent logs</code>. Nothing is retried automatically.</span>}
+    </div></div>}
     {review?.id === status.id && <Dialog.Root open onOpenChange={open => { if (!open && !pending) setReview(undefined); }}>
       <Dialog.Portal><Dialog.Backdrop className="cap-review-backdrop" /><Dialog.Popup className="sheet cap-review">
-        <header className="cap-review-head"><Dialog.Title>Undo &amp; restart {label}</Dialog.Title><Dialog.Description>Restore the file from before the last save.</Dialog.Description></header>
-        <div className="cap-review-body">{review.result.status === "ready" ? <><p>Restore the exact config from before {time(review.result.savedAt)} and start {label} once. The single Undo slot is used up; credentials and environment files are unchanged.</p><p>If the config or backup has changed, nothing is replaced.</p></> : <p role="alert">{recoveryCopy[review.result.reason]}</p>}</div>
+        <header className="cap-review-head"><Dialog.Title>Undo &amp; restart {label}</Dialog.Title><Dialog.Description>{label} · restores its config file · starts {label}</Dialog.Description></header>
+        <div className="cap-review-body">{review.result.status === "ready" ? <><p>Restore the exact config from before {time(review.result.savedAt)} and start {label} once. This uses the single Undo slot. Credentials and environment files are unchanged.</p><p>If the config or backup has changed, nothing is replaced.</p></> : <p role="alert">{recoveryCopy[review.result.reason]}</p>}</div>
         <footer className="cap-review-actions"><button className="settings-button" type="button" disabled={pending} onClick={() => setReview(undefined)}>Back</button>{review.result.status === "ready" && <button className="settings-button is-primary" type="button" disabled={pending} onClick={() => void confirm()}>{pending ? "Restoring…" : "Undo & restart"}</button>}</footer>
       </Dialog.Popup></Dialog.Portal>
     </Dialog.Root>}

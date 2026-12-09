@@ -103,3 +103,52 @@ describe("durable restart operations", () => {
     } finally { reopened.close(); }
   });
 });
+
+it("adds 45's kind and parent columns to a schema-44 database without losing restart rows or proposal bindings", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const stateDir = join(root, "state");
+  const store = await WebStore.open({ stateDir });
+  store.replaceAgents([{ sourceId: "one", generation: input.generation, label: "Fixture", status: "online", supportsAttachments: false,
+    updatedAt: requestedAt, runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } } }]);
+  const thread = store.createThread("one");
+  const turn = store.beginTurn({ threadId: thread.id, text: "Review this restart", attachmentIds: [] });
+  store.completeTurn(turn.turnId, "Ready", {}, [{ type: "restart_proposal", id: "fixture-part" }], { replyProcessGeneration: input.generation });
+  const op = store.createRestartOperation(input).operation;
+  expect(store.claimRestartProposalOperation(turn.assistantMessageId, "fixture-part", "one", input.generation, op.id)).toBe(true);
+  store.updateRestartOperation(op.id, { stage: "restarting", operationId: "fixture-accepted" });
+  const database = store.paths.database;
+  store.close();
+  const raw = new DatabaseSync(database);
+  try {
+    raw.exec("ALTER TABLE restart_operations DROP COLUMN parent_operation_id; ALTER TABLE restart_operations DROP COLUMN kind; PRAGMA user_version=44;");
+    expect(raw.prepare("PRAGMA table_info(restart_operations)").all().map(row => row.name)).not.toContain("kind");
+  } finally { raw.close(); }
+  const reopened = await WebStore.open({ stateDir });
+  try {
+    expect(reopened.restartOperation(op.id)).toMatchObject({ kind: "restart", sourceId: "one", stage: "restarting", operationId: "fixture-accepted" });
+    expect(reopened.activeRestartOperation("one")?.id).toBe(op.id);
+    expect(reopened.restartProposalBinding(turn.assistantMessageId, "fixture-part")).toMatchObject({ operationId: op.id, sourceId: "one" });
+    const db = new DatabaseSync(database);
+    try { expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]); } finally { db.close(); }
+  } finally { reopened.close(); }
+});
+
+it("transfers a settings reservation atomically, rejects foreign owners and rolls back an id collision", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    const parent = store.createRestartOperation({ ...input, kind: "settings-save-restart" }).operation;
+    const foreign = store.createRestartOperation({ ...input, sourceId: "two", kind: "settings-save-restart" }).operation;
+    const candidate = { id: "fixture-restore", sourceId: "one", parentOperationId: parent.id, requestedAt, deadline };
+    expect(store.claimSettingsRestore({ ...candidate, parentOperationId: foreign.id })).toBe(false);
+    expect(store.claimSettingsRestore({ ...candidate, sourceId: "two" })).toBe(false);
+    expect(() => store.claimSettingsRestore({ ...candidate, id: foreign.id })).toThrow("already in progress");
+    expect(store.activeRestartOperation("one")?.id).toBe(parent.id);
+    expect(store.restartOperation(parent.id)?.outcome).toBeUndefined();
+    expect(store.claimSettingsRestore(candidate)).toBe(true);
+    expect(store.restartOperation(parent.id)).toMatchObject({ outcome: "not_confirmed", uncertain: true });
+    expect(store.activeRestartOperation("one")).toMatchObject({ id: candidate.id, kind: "settings-undo-restart", parentOperationId: parent.id });
+    expect(store.claimSettingsRestore({ ...candidate, id: "fixture-restore-2" })).toBe(false);
+    expect(store.activeRestartOperation("two")?.id).toBe(foreign.id);
+  } finally { store.close(); }
+});

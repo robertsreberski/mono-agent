@@ -3,7 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentSettingsProcess } from "@mono-agent/channel-operator";
-import { readSettingsJson, readSettingsJsonBackup, restoreGuardedSettingsJson, withSettingsJsonLock } from "@mono-agent/contracts";
+import { readSettingsJson, readSettingsJsonBackup, restoreGuardedSettingsJson, SettingsJsonError, withSettingsJsonLock } from "@mono-agent/contracts";
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 import type {
   ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsReconnect, SettingsRestoreReview,
@@ -17,6 +17,9 @@ import {
   assertBackgroundInputVersionsUnchanged, backgroundSnapshotFromMetadata, captureDurableBackgroundInputs, decodeBackgroundSnapshot,
   encodeBackgroundSnapshot, fingerprintBackgroundRegularFile, sameBackgroundSnapshot,
 } from "../background/background-snapshot.js";
+import { selectBackgroundOperationalEnvironment } from "../background/background-environment.js";
+import { managedBackgroundEnvironment } from "../background/target.js";
+import { managedSettingsReadyTrace, managedSettingsReconnectId } from "./managed-settings-reconnect.js";
 import { loadBackgroundSnapshotKey } from "../background/background-snapshot-key.js";
 import { acquireBackgroundWorkerLease } from "../background/background-worker-lease.js";
 import { acquireManagedRuntimePublicationBarrier } from "../managed-runtime/managed-runtime-publication.js";
@@ -45,7 +48,7 @@ const downReason = (record: ManagedSettingsOperation): ReturnType<typeof NO_RECO
   if (!("save" in record)) return NO_RECOVERY("no_confirmed_save");
   if (record.phase === "restart_refused" || record.phase === "restart_preparation_refused") return NO_RECOVERY("restart_refused");
   if (record.phase !== "dispatch_started" && record.phase !== "restart_accepted") return NO_RECOVERY("restart_not_attempted");
-  if (record.restore !== undefined || record.reconnected !== undefined) return NO_RECOVERY("already_used");
+  if ((record.restore !== undefined && record.restore.phase !== "restore_not_done") || record.reconnected !== undefined) return NO_RECOVERY("already_used");
   return undefined;
 };
 
@@ -59,6 +62,7 @@ interface ControllerOptions {
   readonly isAlive?: (pid: number) => boolean;
   readonly acquireLease?: typeof acquireBackgroundWorkerLease;
   readonly acquireBarrier?: typeof acquireManagedRuntimePublicationBarrier;
+  readonly ownerEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 /** No paths, snapshots or digests cross the Console port. */
@@ -78,7 +82,12 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   const unavailable = () => NO_RECOVERY("controller_unavailable");
 
   const lookup = async (sourceId: string, id?: string): Promise<ManagedSettingsOperation | undefined> => {
-    const matching = (await listManagedSettingsOperations(home)).filter((row) => row.binding.sourceId === sourceId
+    // With live discovery we know the exact canonical label and must fail
+    // closed if its record is unreadable. Without discovery, match only fully
+    // verified records; an undecodable record never authorizes recovery.
+    const path = (await getSource(sourceId).catch(() => undefined))?.configPath;
+    const knownLabel = path !== undefined && isAbsolute(path) && resolve(path) === path ? deriveLaunchdLabel(path) : undefined;
+    const matching = (await listManagedSettingsOperations(home, knownLabel)).filter((row) => row.binding.sourceId === sourceId
       && (id === undefined || row.operationId === id || row.restore?.operationId === id));
     if (matching.length > 1) throw new Error("Ambiguous retained settings target.");
     return matching[0];
@@ -148,6 +157,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
           operationId: id, binding: { sourceId, configPath: proof.observed.definition.configPath, cwd: proof.observed.definition.cwd,
             ...proof.observed.identity, process: input.process, expiresAt: input.expiresAt, revision: input.revision,
             receiptDigest: managedSettingsDigest(input.receipt), workerVersion: 1, helperVersion: 1,
+            bootEnvironment: selectBackgroundOperationalEnvironment(proof.observed.definition.environment),
             loadedSnapshot: encodeBackgroundSnapshot(proof.loaded), holdUntil: new Date(now() + MANAGED_SETTINGS_HOLD_MS).toISOString() },
           ...(existing === undefined ? {} : { expected: { operationId: existing.operationId, phase: existing.phase } }),
         });
@@ -170,7 +180,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     let waitingUntil: string | undefined;
     let recovery = downReason(record) ?? AVAILABLE;
     if (priorRestore !== undefined) {
-      restore = { id: priorRestore.operationId, kind: priorRestore.phase === "restoring" ? "unknown" : "restored",
+      restore = { id: priorRestore.operationId, kind: priorRestore.phase === "restoring" ? "unknown" : priorRestore.phase === "restore_not_done" ? "not_done" : "restored",
         ...("restoredAt" in priorRestore ? { restoredAt: priorRestore.restoredAt } : {}),
         start: priorRestore.phase === "start_accepted" ? "accepted" : priorRestore.phase === "start_refused" ? "refused" : priorRestore.phase === "start_dispatched" ? "unknown" : "not_requested" };
     }
@@ -183,13 +193,9 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       if (reconnect !== "verified" && (record.phase !== "restart_refused" || restoreDispatch !== undefined)) {
         const current = await observe(record.label).catch(() => undefined);
         if (current !== undefined && matches(current, record)) {
-          const incoming = await getSource(sourceId).catch(() => undefined);
-          const expected = restoreDispatch?.expectedConfigFingerprint ?? record.save.expectedConfigFingerprint;
-          const loaded = backgroundSnapshotFromMetadata(incoming?.metadata);
-          const back = incoming?.pid !== undefined && incoming.pid === current.info.workerPid && incoming.configPath === record.binding.configPath
-            && !sameProcess(incoming, record.binding.process) && Date.parse(incoming.startedAt) >= Date.parse(restoreDispatch?.startedAt ?? record.dispatch.startedAt)
-            && readyTrace(incoming) && loaded?.configFingerprint === expected;
-          if (back && (priorRestore === undefined || restoreDispatch !== undefined)) {
+          const ready = managedSettingsReadyTrace(await getSource(sourceId).catch(() => undefined));
+          const back = ready !== undefined && ready.pid === current.info.workerPid ? managedSettingsReconnectId(record, ready) : undefined;
+          if (back === relaunchId) {
             await withManagedSettingsLifecycle(current.t, async (held) => {
               await managedSettingsOperationWriter.attest(held, record.operationId, relaunchId);
               reconnect = "verified";
@@ -245,15 +251,17 @@ export function createManagedSettingsController(options: ControllerOptions): Web
 
   function token(record: ManagedSettingsOperation, expires: number, priorDigest: string, owner: boolean) {
     return createHmac("sha256", recoverySecret).update(JSON.stringify([record.operationId, record.binding, "save" in record ? record.save : null,
-      priorDigest, expires, owner])).digest("hex");
+      priorDigest, record.restore?.operationId, expires, owner])).digest("hex");
   }
 
   async function withQuiescence<T>(record: ManagedSettingsOperation, owner: boolean, work: (
-    current: ManagedSettingsOperation, observed: Observed, releaseWorker: () => Promise<void>, held: object,
+    current: ManagedSettingsOperation, observed: Observed | undefined, releaseWorker: () => Promise<void>, held: object,
   ) => Promise<T>): Promise<T | ReturnType<typeof NO_RECOVERY>> {
     return await withManagedSettingsLifecycle(target(record.label), async (held) => {
       const current = await readManagedSettingsOperation(target(record.label));
-      if (current === undefined || current.operationId !== record.operationId) return NO_RECOVERY("target_changed");
+      if (current === undefined || current.operationId !== record.operationId
+        || await realpath(current.binding.configPath).catch(() => undefined) !== current.binding.configPath
+        || await realpath(current.binding.cwd).catch(() => undefined) !== current.binding.cwd) return NO_RECOVERY("target_changed");
       const reason = downReason(current);
       if (reason !== undefined) return reason;
       if (!owner && !managedSettingsMaintenanceHeld(current, now())) return NO_RECOVERY("hold_expired");
@@ -275,14 +283,31 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         } while (performance.now() < stopAt);
         if (lease === undefined) return NO_RECOVERY("worker_running");
         const observed = await observe(current.label).catch(() => undefined);
-        if (observed === undefined || !matches(observed, current)) return NO_RECOVERY("target_changed");
+        if (observed === undefined) {
+          if (!owner) return NO_RECOVERY("target_changed");
+          // Owner restore is file-only. A failed look at a live or ambiguous
+          // job is not bootout evidence; require a definitive unloaded result.
+          const info = await launchdWorkerInfo(runner, current.label, uid, { home }).catch(() => undefined);
+          if (info?.loaded !== false) return NO_RECOVERY("target_changed");
+        } else if (!matches(observed, current)) return NO_RECOVERY("target_changed");
         // A live PID in the cached job can be parked at the barrier. A live
         // original incarnation or a positively ready replacement cannot be recovered.
         const incoming = await getSource(current.binding.sourceId).catch(() => undefined);
-        if (isAlive(current.binding.process.pid) || (incoming?.pid === observed.info.workerPid && readyTrace(incoming))) return NO_RECOVERY("worker_running");
+        if (isAlive(current.binding.process.pid) || (incoming?.pid !== undefined && incoming.configPath === current.binding.configPath
+          && readyTrace(incoming) && isAlive(incoming.pid))) return NO_RECOVERY("worker_running");
         return await work(current, observed, release, held);
       } finally { await release(); }
     }) ?? NO_RECOVERY("busy");
+  }
+
+  function captureForRestore(record: ManagedSettingsOperation, observed: Observed | undefined) {
+    if (observed !== undefined) return observed.capture();
+    const snapshot = decodeBackgroundSnapshot(record.binding.loadedSnapshot);
+    // Prior records without a retained non-secret boot environment remain
+    // usable if the terminal can reconstruct the exact attested environment.
+    return captureDurableBackgroundInputs({ cwd: record.binding.cwd, configPath: record.binding.configPath,
+      envFile: snapshot.dotenvPath, operationalEnvironment: record.binding.bootEnvironment ?? managedBackgroundEnvironment(options.ownerEnv ?? process.env),
+    });
   }
 
   async function preview(record: ManagedSettingsOperation, owner: boolean): Promise<SettingsRestoreReview> {
@@ -290,7 +315,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       return await withQuiescence(record, owner, async (current, observed) => {
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
-        const durable = await observed.capture();
+        const durable = await captureForRestore(current, observed);
         if (!sameBackgroundSnapshot({ ...durable.snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot)) return NO_RECOVERY("target_changed");
         const expires = now() + REVIEW_MS;
         return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner)}`, expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt } as const;
@@ -310,28 +335,54 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const expires = Number(expiry);
         if (!/^\d{13}\.[a-f0-9]{64}$/u.test(receipt) || signature === undefined || expires <= now() || expires > now() + REVIEW_MS
           || !timingSafeEqual(Buffer.from(signature), Buffer.from(token(current, expires, inputs.priorDigest, owner)))) return NO_RECOVERY("review_expired");
-        const durable = await observed.capture();
+        const durable = await captureForRestore(current, observed);
         const matchOtherInputs = (snapshot: typeof durable.snapshot) => sameBackgroundSnapshot({ ...snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot);
         if (!matchOtherInputs(durable.snapshot)) return NO_RECOVERY("target_changed");
-        const runtime = await verifyManagedRuntimeLaunch({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
-        await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
+        const runtime = observed === undefined ? undefined : await verifyManagedRuntimeLaunch({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
+        let checkpointed = false;
+        let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
+        try {
+          await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
           validate: async (_json, candidate) => {
             const report = await validateMonoAgentFolder({ cwd: current.binding.cwd, configPath: candidate,
               durableConfigPath: current.binding.configPath, env: durable.environment, builtInChannelsOnly: true, allowFilesystemWrites: false,
-              liveness: false, subprocessProbes: false, verifiedRuntimeProvenanceDetail: runtime.provenanceDetail });
-            if (!report.structurallyValid || now() >= expires) throw new Error("Prior settings did not validate.");
+              liveness: false, subprocessProbes: false,
+              ...(runtime === undefined ? {} : { verifiedRuntimeProvenanceDetail: runtime.provenanceDetail }) });
+            if (!report.structurallyValid || now() >= expires) {
+              refusal = NO_RECOVERY(report.structurallyValid ? "review_expired" : "prior_invalid");
+              throw new Error("Restore refused before publication.");
+            }
             assertBackgroundInputVersionsUnchanged(durable.inputVersions);
             // Transfer the shared Web reservation only after a fresh quiescence
             // and receipt check. A forged/expired preview cannot release it.
-            if (reserve !== undefined && !reserve()) throw new Error("Another restart owns this source.");
+            if (reserve !== undefined && !reserve()) {
+              refusal = NO_RECOVERY("busy");
+              throw new Error("Another restart owns this source.");
+            }
             // Durable intent follows validation but precedes the only restore rename.
             await managedSettingsOperationWriter.checkpointRestore(held, id, { phase: "restoring", operationId: nextId, intendedConfigDigest: inputs.priorDigest });
-            assertBackgroundInputVersionsUnchanged(durable.inputVersions);
+            checkpointed = true;
+            try { assertBackgroundInputVersionsUnchanged(durable.inputVersions); } catch (error) {
+              refusal = NO_RECOVERY("config_changed");
+              throw error;
+            }
           },
         });
+        } catch (error) {
+          // These contract refusals, unlike a generic I/O/lock cleanup error,
+          // are only produced before the restore rename has landed.
+          if (error instanceof SettingsJsonError && error.code === "config_conflict") refusal ??= NO_RECOVERY("config_changed");
+          if (error instanceof SettingsJsonError && error.code === "unsafe_config_write") refusal ??= NO_RECOVERY("prior_invalid");
+          if (refusal !== undefined && checkpointed) {
+            try { await managedSettingsOperationWriter.checkpointRestore(held, id, { phase: "restore_not_done", operationId: nextId }); }
+            catch { return unavailable(); }
+          }
+          return refusal ?? unavailable();
+        }
         const restoredAt = new Date(now()).toISOString();
         await managedSettingsOperationWriter.checkpointRestore(held, id, { phase: "restored", operationId: nextId, restoredAt });
-        if (owner) return AVAILABLE; // Explicit terminal restart is the only next action.
+        if (owner) return AVAILABLE; // Explicit terminal start/restart is the only next action.
+        if (observed === undefined) return NO_RECOVERY("target_changed");
         const fresh = await observed.capture();
         if (!matchOtherInputs(fresh.snapshot)) return NO_RECOVERY("target_changed");
         const stillLoaded = await observe(current.label).catch(() => undefined);
@@ -378,7 +429,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     restore: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, reserve),
     async previewOwnerRestore(path) {
       const canonical = await realpath(resolve(path));
-      const record = await readManagedSettingsOperation(target(deriveLaunchdLabel(canonical))).catch(() => undefined);
+      const record = await readManagedSettingsOperation(target(deriveLaunchdLabel(canonical)));
       if (record === undefined || record.binding.configPath !== canonical) return undefined;
       return { id: record.operationId, sourceId: record.binding.sourceId, review: await preview(record, true) };
     },

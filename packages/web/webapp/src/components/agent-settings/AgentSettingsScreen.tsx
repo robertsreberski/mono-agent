@@ -201,7 +201,6 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     ...(editor.issues.length ? { capabilities: settingsWarning(`${editor.issues.length} to fix`) }
       : editor.flight ? { capabilities: settingsWarning("Needs attention") }
       : editor.count ? { capabilities: settingsWarning("Unsaved") }
-      : settingsBadge ? { capabilities: settingsBadge }
       : agent && capabilityNeedsAttention(agent, capabilitySession) ? { capabilities: settingsWarning("Needs attention") }
       : editor.complete?.kind === "saved" || editor.complete?.kind === "undone" ? { capabilities: settingsWarning("Restart pending") } : {}),
   };

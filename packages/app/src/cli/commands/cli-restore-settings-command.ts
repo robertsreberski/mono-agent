@@ -1,32 +1,75 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
+import type { SettingsRecovery } from "@mono-agent/web";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { createManagedSettingsController } from "../../service/launchd/managed-settings-controller.js";
 
-export async function runRestoreSettings(path: string): Promise<number> {
-  if (process.platform !== "darwin" || !process.stdin.isTTY || !process.stdout.isTTY) {
-    process.stderr.write("Settings recovery requires the owner terminal on macOS. Nothing was changed.\n");
+interface RestoreSettingsTerminal {
+  readonly platform: NodeJS.Platform;
+  readonly interactive: boolean;
+  readonly output: (message: string) => void;
+  readonly error: (message: string) => void;
+  readonly confirm: (question: string) => Promise<string>;
+  readonly controller: () => Pick<ReturnType<typeof createManagedSettingsController>, "previewOwnerRestore" | "restoreForOwner">;
+}
+
+const reasonCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["reason"], string> = {
+  no_confirmed_save: "There is no confirmed settings save to restore for this configuration.",
+  restart_not_attempted: "No restart was requested after the save.",
+  restart_refused: "The restart was refused before the agent stopped.",
+  worker_running: "The agent or another process still owns this configuration. Stop the worker and check again.",
+  down_unverified: "The console could not prove the worker stopped.",
+  target_changed: "The managed service or its startup inputs no longer match the retained operation.",
+  config_changed: "The config file no longer matches the saved revision.",
+  backup_missing: "The one-level backup is missing.",
+  backup_invalid: "The backup could not be verified.",
+  backup_changed: "The backup changed after the save.",
+  prior_invalid: "The previous settings did not pass the guarded restore checks.",
+  hold_expired: "The Console recovery window has expired.",
+  review_expired: "The restore review expired. Review it again before confirming.",
+  already_used: "The recovery slot was already used, or the agent loaded the saved settings.",
+  controller_unavailable: "The retained operation or restore could not be confirmed.",
+  busy: "Another lifecycle operation is in progress. Check again when it finishes.",
+};
+
+function defaultTerminal(): RestoreSettingsTerminal {
+  return {
+    platform: process.platform,
+    interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+    output: (text) => { process.stdout.write(text); },
+    error: (text) => { process.stderr.write(text); },
+    confirm: async (question) => {
+      const terminal = createInterface({ input: process.stdin, output: process.stdout });
+      try { return await terminal.question(question); } finally { terminal.close(); }
+    },
+    controller: () => createManagedSettingsController({ registryDir: resolveGlobalTraceRegistryDir(process.env) }),
+  };
+}
+
+export async function runRestoreSettings(path: string, terminal: RestoreSettingsTerminal = defaultTerminal()): Promise<number> {
+  if (terminal.platform !== "darwin" || !terminal.interactive) {
+    terminal.error("Settings recovery requires the owner terminal on macOS. Nothing was changed.\n");
     return 1;
   }
-  const controller = createManagedSettingsController({ registryDir: resolveGlobalTraceRegistryDir(process.env) });
-  const candidate = await controller.previewOwnerRestore(path).catch(() => undefined);
+  const controller = terminal.controller();
+  let candidate;
+  try { candidate = await controller.previewOwnerRestore(path); }
+  catch { terminal.error(`${reasonCopy.controller_unavailable} Nothing was changed.\n`); return 1; }
   if (candidate === undefined || candidate.review.status !== "ready") {
-    process.stderr.write("Guarded settings recovery is unavailable for this configuration. Nothing was changed.\n");
+    terminal.error(`${reasonCopy[candidate?.review.status === "unavailable" ? candidate.review.reason : "no_confirmed_save"]} Nothing was changed.\n`);
     return 1;
   }
   const { review } = candidate;
-  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  terminal.output(`Restore the exact settings saved before ${review.savedAt}. This consumes the single Undo slot and does not start the agent.\n`);
   let confirmed = false;
-  try {
-    process.stdout.write(`Restore the exact settings saved before ${review.savedAt}. This consumes the single Undo slot and does not start the agent.\n`);
-    confirmed = (await terminal.question("Type restore to confirm: ")).trim() === "restore";
-  } catch { /* No confirmation. */ } finally { terminal.close(); }
-  if (!confirmed) { process.stdout.write("Restore cancelled. Nothing was changed.\n"); return 1; }
+  try { confirmed = (await terminal.confirm("Type restore to confirm: ")).trim() === "restore"; } catch { /* No confirmation. */ }
+  if (!confirmed) { terminal.output("Restore cancelled. Nothing was changed.\n"); return 1; }
   const result = await controller.restoreForOwner(candidate.sourceId, candidate.id, randomUUID(), review.receipt);
   if (result.status === "available") {
-    process.stdout.write("Restored · Start not requested. Run mono-agent restart when ready.\n");
+    terminal.output("Restored · Start not requested. Run mono-agent start --config <path> when ready.\n");
     return 0;
   }
-  process.stderr.write("Restore was not confirmed. Inspect the config and backup before requesting any further changes.\n");
+  terminal.error(`${reasonCopy[result.reason]} ${result.reason === "controller_unavailable"
+    ? "Inspect the config and backup before requesting any further changes." : "No start was requested."}\n`);
   return 1;
 }

@@ -6893,7 +6893,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2076-2102-1344545-2050-2103-1344545-1937-2103-1344545-1901-2104-1344545-0-2794>": {
+    "Extract<SettingsRecovery,structure-1344545-2089-2115-1344545-2063-2116-1344545-1950-2116-1344545-1914-2117-1344545-0-2807>": {
       "type": "object",
       "properties": {
         "status": {
@@ -7314,6 +7314,7 @@
               "type": "string",
               "enum": [
                 "unknown",
+                "not_done",
                 "restored"
               ]
             },
@@ -9308,7 +9309,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2076-2102-1344545-2050-2103-1344545-1937-2103-1344545-1901-2104-1344545-0-2794%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2089-2115-1344545-2063-2116-1344545-1950-2116-1344545-1914-2117-1344545-0-2807%3E"
         }
       ]
     },

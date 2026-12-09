@@ -17,6 +17,7 @@ import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import { createSupervisedRestartLatch, type SupervisedRestartLatch } from "../../service/restart/supervised-restart-latch.js";
 import type { PreparedSupervisedRestartInputs } from "../../service/restart/supervised-restart.js";
 import { isDeepStrictEqual } from "node:util";
+import { attestManagedSettingsReady } from "../../service/launchd/managed-settings-reconnect.js";
 import { inspectManagedSettingsTarget } from "../../service/launchd/managed-settings-target.js";
 import { assertManagedSettingsLifecycle, retainManagedSettingsLifecycle, withManagedSettingsLifecycle } from "../../service/launchd/managed-settings-lifecycle.js";
 import { managedSettingsOperationWriter, readManagedSettingsOperation } from "../../service/launchd/managed-settings-operation.js";
@@ -562,6 +563,16 @@ async function runForeground(
         managedSettingsTarget && restartInputs !== undefined && restartAuthority !== undefined && backgroundSnapshot !== undefined
           ? managedSettingsWorker(restartInputs, restartAuthority, backgroundSnapshot) : undefined);
 
+    if (managedSettingsTarget && restartInputs !== undefined && backgroundSnapshot !== undefined
+      && app.traceabilityStatus.kind === "running" && app.channelStatus("tui").kind === "running") {
+      const label = deriveLaunchdLabel(configPath);
+      const ready = { sourceId: app.traceabilityStatus.sourceId, pid: process.pid,
+        startedAt: new Date(performance.timeOrigin).toISOString(), snapshot: backgroundSnapshot };
+      // A prior exiting worker or active controller may still own lifecycle.
+      // Never wait behind it at startup; status or the helper can attest later.
+      await withManagedSettingsLifecycle({ label, paths: launchdPathsFor(label) }, (held) =>
+        attestManagedSettingsReady({ held, runner: restartInputs.runner, uid: process.getuid!(), ready })).catch(() => undefined);
+    }
     if (managedBackgroundWorker) {
       await clearLaunchdSnapshotRefusal(deriveLaunchdLabel(configPath), launchdPathsFor(deriveLaunchdLabel(configPath)))
         .catch((error) => process.stderr.write(ui.errorLine(`Could not clear the managed snapshot refusal status: ${error instanceof Error ? error.message : String(error)}`)));

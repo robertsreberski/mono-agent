@@ -7,6 +7,7 @@ import { AGENT_SETTINGS_FIELD_IDS, isAgentSettingsOperationId } from "@mono-agen
 import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import { z } from "zod";
 import { readBoundedOwnerOnlyFile, syncDirectory } from "../../durable-state/private-files.js";
+import { isBackgroundOperationalEnvName } from "../background/background-environment.js";
 import { decodeBackgroundSnapshot } from "../background/background-snapshot.js";
 import type { BackgroundLifecycleTarget } from "./launchd-lifecycle-lock.js";
 import { deriveLaunchdLabel, launchdPathsFor } from "./launchd.js";
@@ -24,25 +25,29 @@ const path = z.string().max(4096).refine((value) => isAbsolute(value) && resolve
 const fingerprint = z.string().regex(/^file-v2:\d+:\d+:-?\d+:-?\d+:[0-7]+:[a-f0-9]{64}$/u).max(256);
 const operationId = z.string().refine(isAgentSettingsOperationId);
 
-// The future app controller owns this binding. No secrets, config bytes, environment,
-// or raw receipts are retained; identity digests bind exact cached supervisor inputs.
+// No secrets, config bytes, or raw receipts are retained. The optional closed
+// non-secret boot environment lets the owner validate after both plists are removed.
 const binding = z.strictObject({
   sourceId: field, configPath: path, cwd: path,
   definitionDigest: digest, runtimeDigest: digest, helperDigest: digest,
   workerVersion: z.literal(1), helperVersion: z.literal(1),
   process: z.strictObject({ pid: z.number().int().positive(), startedAt: date }),
   revision: digest, receiptDigest: digest, expiresAt: date, holdUntil: date.optional(),
+  bootEnvironment: z.record(z.string().refine(isBackgroundOperationalEnvName), z.string().max(4096).regex(/^[^\p{Cc}]*$/u))
+    .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= 8192).optional(),
   loadedSnapshot: z.string().min(1).max(16_384),
 });
 export type ManagedSettingsBinding = z.infer<typeof binding>;
 const restore = z.discriminatedUnion("phase", [
   z.strictObject({ phase: z.literal("restoring"), operationId, intendedConfigDigest: digest }),
+  z.strictObject({ phase: z.literal("restore_not_done"), operationId }),
   z.strictObject({ phase: z.literal("restored"), operationId, restoredAt: date, expectedConfigFingerprint: fingerprint.optional() }),
   z.strictObject({ phase: z.literal("start_dispatched"), operationId, restoredAt: date, expectedConfigFingerprint: fingerprint, startedAt: date }),
   z.strictObject({ phase: z.enum(["start_accepted", "start_refused"]), operationId, restoredAt: date, expectedConfigFingerprint: fingerprint, startedAt: date }),
 ]);
 const base = { schema: z.literal(SCHEMA), label: field, operationId, binding,
   abandoned: z.literal(true).optional(),
+  holdSuperseded: z.literal(true).optional(),
   reconnected: z.strictObject({ operationId, verifiedAt: date }).optional(),
   restore: restore.optional(),
 };
@@ -82,7 +87,12 @@ const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "
 function decode(value: unknown, label: string): ManagedSettingsOperation {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw unavailable();
-  const result = parsed.data;
+  // Older binaries used `abandoned` both for prepared-request cancellation
+  // and explicit terminal lifecycle supersession. Only prepared used it as
+  // cancellation, so honor the narrower hold-only meaning for later phases.
+  const { abandoned, ...valid } = parsed.data;
+  const result: ManagedSettingsOperation = abandoned === undefined ? valid : valid.phase === "prepared"
+    ? { ...valid, abandoned } : { ...valid, holdSuperseded: true };
   if (result.label !== label || deriveLaunchdLabel(result.binding.configPath) !== label
     || decodeBackgroundSnapshot(result.binding.loadedSnapshot).configPath !== result.binding.configPath
     || ("dispatch" in result && (Date.parse(result.dispatch.waitingUntil) !== Date.parse(result.dispatch.startedAt) + WAITING_MS
@@ -183,8 +193,8 @@ async function checkpoint(held: object, id: string, checkpoint: WorkerCheckpoint
   });
 }
 
-function baseRecord({ schema, label, operationId, binding, abandoned }: ManagedSettingsOperation) {
-  return { schema, label, operationId, binding, ...(abandoned === undefined ? {} : { abandoned }) };
+function baseRecord({ schema, label, operationId, binding, abandoned, holdSuperseded }: ManagedSettingsOperation) {
+  return { schema, label, operationId, binding, ...(abandoned === undefined ? {} : { abandoned }), ...(holdSuperseded === undefined ? {} : { holdSuperseded }) };
 }
 
 /** The two writers share the same checked publication but own disjoint fields. */
@@ -201,7 +211,7 @@ async function abandon(held: object, id: string): Promise<void> {
 async function supersede(held: object, id: string): Promise<void> {
   await publish(held, (record) => {
     if (record?.operationId !== id) throw unavailable();
-    return { ...record, abandoned: true };
+    return { ...record, holdSuperseded: true };
   });
 }
 
@@ -209,8 +219,8 @@ async function checkpointRestore(held: object, id: string, next: z.infer<typeof 
   await publish(held, (record) => {
     if (record?.operationId !== id || (record.phase !== "dispatch_started" && record.phase !== "restart_accepted") || record.reconnected !== undefined) throw unavailable();
     const prior = record.restore;
-    if ((prior === undefined && next.phase === "restoring") || (prior?.operationId === next.operationId &&
-      ((prior.phase === "restoring" && next.phase === "restored") || (prior.phase === "restored" && next.phase === "start_dispatched")
+    if (((prior === undefined || prior.phase === "restore_not_done") && next.phase === "restoring") || (prior?.operationId === next.operationId &&
+      ((prior.phase === "restoring" && (next.phase === "restored" || next.phase === "restore_not_done")) || (prior.phase === "restored" && next.phase === "start_dispatched")
         || (prior.phase === "start_dispatched" && (next.phase === "start_accepted" || next.phase === "start_refused"))))) return { ...record, restore: next };
     throw unavailable();
   });
@@ -219,19 +229,19 @@ async function checkpointRestore(held: object, id: string, next: z.infer<typeof 
 async function attest(held: object, id: string, reconnectId: string): Promise<void> {
   await publish(held, (record) => {
     if (record?.operationId !== id || (record.phase !== "dispatch_started" && record.phase !== "restart_accepted")
-      || (record.restore?.operationId ?? id) !== reconnectId || record.reconnected !== undefined) throw unavailable();
+      || (record.restore?.phase === "restore_not_done" ? id : record.restore?.operationId ?? id) !== reconnectId || record.reconnected !== undefined) throw unavailable();
     return { ...record, reconnected: { operationId: reconnectId, verifiedAt: new Date().toISOString() } };
   });
 }
 
 export function managedSettingsMaintenanceHeld(record: ManagedSettingsOperation | undefined, now = Date.now()): boolean {
-  if (record === undefined || record.abandoned || record.reconnected !== undefined || record.binding.holdUntil === undefined
+  if (record === undefined || record.abandoned || record.holdSuperseded || record.reconnected !== undefined || record.binding.holdUntil === undefined
     || Date.parse(record.binding.holdUntil) <= now) return false;
   return (record.phase === "prepared" && Date.parse(record.binding.expiresAt) > now) || record.phase === "saving" || record.phase === "dispatch_started" || record.phase === "restart_accepted";
 }
 
 /** A bounded scan of only canonical, owner-private records. No current discovery needed. */
-export async function listManagedSettingsOperations(home: string): Promise<readonly ManagedSettingsOperation[]> {
+export async function listManagedSettingsOperations(home: string, requestedLabel?: string): Promise<readonly ManagedSettingsOperation[]> {
   try {
     const locationsForAccount = locations({ label: "com.mono-agent.placeholder", paths: launchdPathsFor("com.mono-agent.placeholder", home) });
     const versions = await directoryVersions(locationsForAccount);
@@ -242,7 +252,10 @@ export async function listManagedSettingsOperations(home: string): Promise<reado
       if (++scanned > 512) throw unavailable();
       const label = /^(com\.mono-agent\.[a-z0-9-]+)\.json$/u.exec(entry.name)?.[1];
       if (label === undefined) continue;
-      const record = await readManagedSettingsOperation({ label, paths: launchdPathsFor(label, home) });
+      const record = await readManagedSettingsOperation({ label, paths: launchdPathsFor(label, home) }).catch((error: unknown) => {
+        if (label === requestedLabel) throw error;
+        return undefined;
+      });
       if (record !== undefined) results.push(record);
     }
     if (!isDeepStrictEqual(versions, await directoryVersions(locationsForAccount))) throw unavailable();

@@ -1,0 +1,46 @@
+import { expect, it, vi } from "vitest";
+import { runRestoreSettings } from "../cli/commands/cli-restore-settings-command.js";
+import { parseCliArgs } from "../cli/cli-args.js";
+import type { createManagedSettingsController } from "../service/launchd/managed-settings-controller.js";
+
+function fixture() {
+  const controller = {
+    previewOwnerRestore: vi.fn<ReturnType<typeof createManagedSettingsController>["previewOwnerRestore"]>(),
+    restoreForOwner: vi.fn(async (): Promise<import("@mono-agent/web").SettingsRecovery> => ({ status: "available" })),
+  };
+  controller.previewOwnerRestore.mockResolvedValue({ id: "save-fixture", sourceId: "source-fixture", review: {
+    status: "ready", receipt: "fictional-recovery-receipt", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  const terminal = { platform: "darwin" as const, interactive: true, output: vi.fn(), error: vi.fn(), confirm: vi.fn(async () => "restore"), controller: vi.fn(() => controller) };
+  return { terminal, controller };
+}
+
+it("requires a Mac and TTY and never previews or writes otherwise", async () => {
+  const f = fixture();
+  expect(await runRestoreSettings("fixture.json", { ...f.terminal, interactive: false })).toBe(1);
+  expect(await runRestoreSettings("fixture.json", { ...f.terminal, platform: "linux" })).toBe(1);
+  expect(f.terminal.controller).not.toHaveBeenCalled();
+  expect(f.terminal.error).toHaveBeenCalledWith(expect.stringContaining("requires the owner terminal"));
+});
+
+it("requires the exact confirmation and reports a specific guarded refusal", async () => {
+  const f = fixture();
+  f.terminal.confirm.mockResolvedValueOnce("yes");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  expect(f.terminal.confirm).toHaveBeenCalledWith("Type restore to confirm: ");
+  expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "fixture", sourceId: "fixture", review: { status: "unavailable", reason: "backup_changed" } });
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  expect(f.terminal.error).toHaveBeenCalledWith("The backup changed after the save. Nothing was changed.\n");
+  f.controller.restoreForOwner.mockResolvedValueOnce({ status: "unavailable", reason: "config_changed" });
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  expect(f.terminal.error).toHaveBeenCalledWith("The config file no longer matches the saved revision. No start was requested.\n");
+});
+
+it("directs the owner to the CLI path that actually starts a stopped managed job", async () => {
+  const f = fixture();
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(0);
+  expect(f.controller.restoreForOwner).toHaveBeenCalledExactlyOnceWith("source-fixture", "save-fixture", expect.any(String), "fictional-recovery-receipt");
+  expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("mono-agent start --config <path>"));
+  expect(parseCliArgs(["start", "--config", "fixture.json"])).toMatchObject({ command: "start", configPath: "fixture.json", foreground: false });
+});

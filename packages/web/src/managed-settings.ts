@@ -16,7 +16,7 @@ export interface ManagedSettingsStatus {
   readonly recovery: SettingsRecovery;
   readonly restore?: {
     readonly id: string;
-    readonly kind: "unknown" | "restored";
+    readonly kind: "unknown" | "not_done" | "restored";
     readonly restoredAt?: string;
     readonly start: SettingsRestartDisposition;
     readonly reconnect?: SettingsReconnect;

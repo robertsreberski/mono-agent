@@ -126,7 +126,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, compound,
       <Dialog.Popup className="sheet cap-review" initialFocus={titleRef}>
         <div aria-hidden="true" className="sheet-handle" />
         <header className="cap-review-head"><Dialog.Title ref={titleRef} tabIndex={-1}>{title}</Dialog.Title>
-          <Dialog.Description>{result?.kind === "no-op" ? label : `${label} · ${undo ? "restores its config file" : "writes to its config file"} · ${undo ? "applies after restart" : canRestart ? "review before saving" : "applies on next start"}`}</Dialog.Description></header>
+          <Dialog.Description>{result?.kind === "no-op" ? label : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>
         <div className="cap-review-body">
           {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : `${editor.count} changes`} against {label}’s config…</p>}
           {review.mode === "stale" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review is out of date.</strong> Nothing was saved. Refresh and compare your edits with the current file.</div>}
@@ -154,12 +154,12 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, compound,
                 </div>
               </div>)}</section>;
             })}
-            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.</p>
+            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.{canRestart && ` If ${label} does not come back after a restart, nothing is undone for you; the console offers Undo & restart.`}</p>
           </>)}
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
           {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start.</>
-            : <><strong>Applies on next start.</strong> {decision?.available === false ? eligibilityCopy[decision.reason] : "Checking restart availability…"}</>}
+            : <><strong>Applies on next start.</strong> {decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>

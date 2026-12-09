@@ -480,8 +480,10 @@ Authenticated maintenance defers during an unresolved operation for up to 24
 hours; expired holds do not undo or retry anything. A managed Console that can
 prove the agent is down can offer a separately confirmed **Undo & restart**.
 In the owner terminal, `mono-agent restore-settings --config <path>` previews
-and confirms the same guarded restore. This command consumes the Undo slot and
-never starts the agent. Use an explicit `mono-agent restart` afterwards.
+and confirms the same guarded restore, including after `mono-agent stop` has
+unloaded the job if the retained binding and exact files still match. This
+command consumes the Undo slot and never starts the agent. Use an explicit
+`mono-agent start --config <path>` afterwards.
 
 ### Console restart approvals
 

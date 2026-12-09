@@ -65,7 +65,7 @@ export async function saveAndRestartManagedSettings(input: {
   let afterCleanup: (() => void) | undefined;
   const result = await withManagedSettingsLifecycle(worker.target, async (held): Promise<AgentSettingsSaveAndRestartResult> => {
     const record = await readManagedSettingsOperation(worker.target).catch(() => { throw unavailable(); });
-    if (cancelled() || record?.operationId !== id || record.phase !== "prepared" || record.abandoned) throw conflict();
+    if (cancelled() || record?.operationId !== id || record.phase !== "prepared" || record.abandoned || record.holdSuperseded) throw conflict();
     const b = record.binding;
     if (b.sourceId !== input.sourceId || b.configPath !== configPath
       || b.process.pid !== request.process.pid || b.process.startedAt !== request.process.startedAt

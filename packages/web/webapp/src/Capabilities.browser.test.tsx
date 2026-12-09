@@ -170,7 +170,7 @@ it("refreshes on conflicts and requires another explicit preview instead of retr
   expect(save).toHaveBeenCalledTimes(1); expect(screen.queryByRole("button", { name: "Confirm Save" })).toBeNull();
 });
 
-it("leaves confirmed settings pending after a managed restart refusal, with no automatic rollback", async () => {
+it("leaves confirmed settings pending when Capabilities Enable encounters a managed settings reservation, with no automatic rollback", async () => {
   await page.viewport(1440, 1100);
   vi.mocked(api.capabilitySetup).mockResolvedValue(eligibleCronSnapshot);
   vi.mocked(api.capabilityActions).mockResolvedValue(eligibleCronActions);
@@ -180,16 +180,19 @@ it("leaves confirmed settings pending after a managed restart refusal, with no a
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...eligibleCronActions, actions: eligibleCronActions.actions.map((action) => action.id === "cron-controls" ? { ...action, reason: "already-configured" as const } : action) });
     return { action: preview.action, process: preview.process, version: "b".repeat(64), changed: true };
   });
-  vi.spyOn(api, "requestAgentRestart").mockRejectedValue(new ApiError("Synthetic refusal", 409));
+  vi.spyOn(api, "managedSettingsStatus").mockResolvedValue({ id: "competing-settings", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 },
+    restart: "accepted", reconnect: "waiting", waitingUntil: new Date(Date.now() + 120_000).toISOString(), recovery: { status: "unavailable", reason: "down_unverified" } });
+  const request = vi.spyOn(api, "requestAgentRestart").mockRejectedValue(new ApiError("A settings change already owns this restart.", 409, "restart_in_progress"));
   render(<Preview width={1440} managed />);
   await expandCapability("cron");
   await userEvent.click(await screen.findByRole("button", { name: "Enable cron controls…" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm Save" }));
   await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
-  await screen.findByText(/Restart failed:.*Synthetic refusal/);
+  await screen.findByText(/Restart failed:.*settings change already owns this restart/);
   await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
   await screen.findByText("Restart failed or was not confirmed. Saved settings remain; no automatic rollback.");
+  expect(request).toHaveBeenCalledTimes(1);
   expect(save).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Saved; applies on next start")).toBeVisible();
 });
@@ -859,6 +862,12 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     if (shots && (!dark || state === "01-review-eligible") && ((width === 390) === matchMedia("(pointer: coarse)").matches)) await page.screenshot({ path: `${shots}/${width}-${dark ? "dark" : "light"}-${state}.png` });
   };
+  const checkPrimaryHover = async (control: HTMLElement) => {
+    if (!matchMedia("(hover: hover)").matches) return;
+    await userEvent.hover(control);
+    await waitFor(() => expect(getComputedStyle(control).filter).toBe("brightness(1.06)"));
+    await userEvent.unhover(control);
+  };
   const backend = createSettingsFixture();
   const savedAt = new Date().toISOString();
   const waitingUntil = new Date(Date.now() + 120_000).toISOString();
@@ -906,8 +915,9 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
   await capture("03b-verified");
   cleanup(); available = false; status = null;
   sheet = await renderSheet();
-  await within(sheet).findByText(/available only for managed macOS agents/);
+  await within(sheet).findByText(/The console can restart agents only on macOS for now/);
   expect(within(sheet).queryByRole("button", { name: "Save & restart" })).toBeNull();
+  await checkPrimaryHover(within(sheet).getByRole("button", { name: "Save only" }));
   await capture("02-save-only");
   cleanup();
   status = { ...base, reconnect: "not_running", recovery: { status: "available" } };
@@ -915,9 +925,59 @@ for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const
   await userEvent.click(await screen.findByRole("button", { name: "Undo & restart…" }));
   const recovery = await screen.findByRole("dialog", { name: "Undo & restart Atlas" });
   expect(restore).not.toHaveBeenCalled();
+  await checkPrimaryHover(within(recovery).getByRole("button", { name: "Undo & restart" }));
   await capture("04-recovery-review");
   await userEvent.click(within(recovery).getByRole("button", { name: "Undo & restart" }));
-  await screen.findByText("Restored", { exact: false, selector: "dd" });
+  await screen.findByRole("heading", { name: "Restored. Atlas still has not started" });
+  expect(screen.queryByText("This recovery slot is no longer available.")).toBeNull();
   expect(restore).toHaveBeenCalledOnce();
   await capture("05-restored-not-running");
+  if (dark) return;
+  const additional = async (state: string, value: NonNullable<typeof status>, headline: string, offline = false, restartLeaf = false) => {
+    cleanup(); status = value;
+    render(<Preview width={width} offline={offline} editable managed initialLeaf={restartLeaf ? "agent" : "capabilities"} />);
+    expect(await screen.findByRole("heading", { name: headline })).toBeVisible();
+    await capture(state);
+  };
+  await additional("06-not-confirmed", { ...base, reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "down_unverified" } }, "Reconnect was not confirmed for Atlas");
+  await additional("07-restart-refused", { ...base, restart: "refused", reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "restart_refused" } }, "Saved · Restart refused");
+  await additional("08-recovery-unavailable", { ...base, reconnect: "not_running", recovery: { status: "unavailable", reason: "backup_changed" } }, "Atlas did not come back", true);
+  expect(screen.getByText("The backup changed after the save.")).toBeVisible();
+  await additional("09-restore-not-confirmed", { ...base, reconnect: "not_running", recovery: { status: "unavailable", reason: "already_used" },
+    restore: { id: "fixture-restore", kind: "unknown", start: "not_requested" } }, "Restore not confirmed", true);
+  await additional("10-restart-status", { ...base, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } }, "Atlas is running the saved settings", false, true);
+  expect(screen.getByRole("heading", { name: "Restart & status" })).toBeVisible();
+});
+
+
+it("stops waiting at the retained deadline even if later status requests all fail", async () => {
+  await page.viewport(1440, 900);
+  const savedAt = new Date().toISOString();
+  const reads = vi.spyOn(api, "managedSettingsStatus").mockImplementation(async () => { throw new Error("fixture offline"); });
+  reads.mockImplementationOnce(async () => ({ id: "wait-expiry", save: { kind: "committed", savedAt, changeCount: 2 },
+    restart: "accepted", reconnect: "waiting", waitingUntil: new Date(Date.now() + 2_000).toISOString(), recovery: { status: "unavailable", reason: "down_unverified" } }));
+  render(<Preview width={1440} offline />);
+  expect(await screen.findByRole("heading", { name: "Restarting Atlas with the saved settings" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Reconnect was not confirmed for Atlas" }, { timeout: 5000 })).toBeVisible();
+  expect(screen.queryByText("Waiting for Atlas…")).toBeNull();
+  expect(reads.mock.calls.length).toBeGreaterThan(1);
+});
+
+it("credential restart-to-apply uses the same restart conflict without replaying the credential save", async () => {
+  await page.viewport(1440, 900);
+  vi.spyOn(api, "managedSettingsStatus").mockResolvedValue({ id: "competing-settings", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 },
+    restart: "accepted", reconnect: "waiting", waitingUntil: new Date(Date.now() + 120_000).toISOString(), recovery: { status: "unavailable", reason: "down_unverified" } });
+  vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
+  const save = vi.spyOn(api, "saveCredentials").mockResolvedValue({ card: "telegram", process: credentialSnapshot.process, outcome: "saved" });
+  const request = vi.spyOn(api, "requestAgentRestart").mockRejectedValue(new ApiError("A settings change already owns this restart.", 409, "restart_in_progress"));
+  render(<Preview width={1440} credentials managed />);
+  const telegram = await expandCapability("telegram");
+  await userEvent.type(await within(telegram).findByLabelText("Bot credential"), "fictional-fixture");
+  await userEvent.type(within(telegram).getByLabelText("Allowed chat IDs"), "123");
+  await userEvent.click(within(telegram).getByRole("button", { name: "Confirm Save credentials" }));
+  await userEvent.click(await within(telegram).findByRole("button", { name: "Restart to apply…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
+  await screen.findByText(/Restart failed:.*settings change already owns this restart/);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledTimes(1);
 });

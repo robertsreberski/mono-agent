@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebService, agentGeneration } from "../service.js";
+import type { ManagedSettingsStatus, WebManagedSettingsController } from "../managed-settings.js";
+import { WebStore } from "../store.js";
 import { fakeDiscoveredAgent, temporaryRoot } from "./helpers.js";
 
 const roots: string[] = [];
@@ -10,6 +12,8 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(async (root) => rm
 
 async function scenario(options: {
   readonly response?: () => Response | Promise<Response>;
+  readonly managedSettings?: WebManagedSettingsController;
+  readonly stateDir?: string;
   readonly turns?: () => Response | Promise<Response>;
   readonly infoResponse?: (call: number, normal: Response) => Response | Promise<Response> | undefined;
 } = {}) {
@@ -22,7 +26,7 @@ async function scenario(options: {
   let calls = 0;
   let restartCalls = 0;
   const service = await WebService.create({
-    stateDir: join(root, "state"), clock: () => now, discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    stateDir: options.stateDir ?? join(root, "state"), ...(options.managedSettings === undefined ? {} : { managedSettings: options.managedSettings }), clock: () => now, discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [discovered],
     fetchImpl: (async (input, init) => {
       const url = String(input);
@@ -462,4 +466,70 @@ describe("console-requested restart parent interruption", () => {
       } finally { db.close(); }
     } finally { await s.service.stop(); }
   });
+});
+
+
+const retain = (s: Awaited<ReturnType<typeof scenario>>) => s.service.store.createRestartOperation({
+  sourceId: "agent-one", generation: agentGeneration(s.agent()), requestedAt: "2026-09-23T10:00:00.000Z",
+  deadline: "2026-09-23T10:02:00.000Z", approximateRunningTurns: 0, kind: "settings-save-restart",
+}).operation;
+const stubController = (status: WebManagedSettingsController["status"]): WebManagedSettingsController => ({
+  status, eligibility: async () => ({ available: true }), prepareSave: async () => ({ available: true }), abandonSave: async () => undefined,
+  previewRestore: async () => ({ status: "unavailable", reason: "controller_unavailable" }), restore: async () => ({ status: "unavailable", reason: "controller_unavailable" }),
+});
+const waiting = (id: string): ManagedSettingsStatus => ({ id, save: { kind: "committed", savedAt: "2026-09-23T10:00:00.000Z", changeCount: 1 },
+  reconnect: "waiting", waitingUntil: "2026-09-23T10:02:00.000Z", restart: "accepted", recovery: { status: "unavailable", reason: "down_unverified" } });
+
+it("settles a retained settings reservation on Console reopen without a controller", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const stateDir = join(root, "state");
+  const store = await WebStore.open({ stateDir });
+  const previous = store.createRestartOperation({ sourceId: "agent-one", generation: "fixture", kind: "settings-save-restart",
+    requestedAt: "2026-09-23T10:00:00.000Z", deadline: "2026-09-23T10:02:00.000Z", approximateRunningTurns: 0 }).operation;
+  store.close();
+  const s = await scenario({ stateDir });
+  try {
+    expect(s.service.store.restartOperation(previous.id)).toMatchObject({ outcome: "not_confirmed", uncertain: true });
+    expect((await s.service.requestAgentRestart("agent-one")).id).not.toBe(previous.id);
+    expect(s.restartCalls).toBe(1);
+  } finally { await s.service.stop(); }
+});
+
+it("fences ProposeRestart during a settings restart, then reconciles it from discovery and proposal availability without visiting Settings", async () => {
+  let value: ManagedSettingsStatus | null = null;
+  const status = vi.fn(async () => value);
+  const s = await scenario({ managedSettings: stubController(status) });
+  try {
+    const first = retain(s); value = waiting(first.id);
+    const card = proposal(s);
+    expect(s.service.message(card.thread.id, card.messageId).parts).toContainEqual(expect.objectContaining({ restartable: { state: "in_progress", reason: "A restart is already in progress." } }));
+    await expect(s.service.restartFromProposal(card.thread.id, card.messageId, card.partId)).rejects.toMatchObject({ code: "restart_proposal_in_progress" });
+    expect(s.restartCalls).toBe(0);
+    expect(s.service.store.restartProposalBinding(card.messageId, card.partId)?.operationId).toBeUndefined();
+    value = { ...value, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } };
+    await s.service.refreshAgents();
+    expect(s.service.store.restartOperation(first.id)).toMatchObject({ outcome: "success" });
+    const second = retain(s); value = { ...waiting(second.id), reconnect: "not_running" };
+    s.service.message(card.thread.id, card.messageId);
+    await vi.waitFor(() => expect(s.service.store.restartOperation(second.id)?.outcome).toBe("not_confirmed"));
+    expect(s.service.message(card.thread.id, card.messageId).parts).toContainEqual(expect.objectContaining({ restartable: { state: "available" } }));
+    const third = retain(s); value = { ...waiting(third.id), reconnect: "not_running" };
+    await expect(s.service.restartFromProposal(card.thread.id, card.messageId, card.partId)).resolves.toMatchObject({ stage: "restarting" });
+    expect(s.restartCalls).toBe(1);
+    expect(s.service.store.restartOperation(third.id)).toMatchObject({ outcome: "not_confirmed" });
+    expect(status).toHaveBeenCalled();
+  } finally { await s.service.stop(); }
+});
+
+it("releases only the Web reservation at hold expiry if retained app evidence is unreadable", async () => {
+  const s = await scenario({ managedSettings: stubController(async () => { throw new Error("fixture unreadable"); }) });
+  try {
+    const row = retain(s);
+    await expect(s.service.requestAgentRestart("agent-one")).rejects.toMatchObject({ code: "restart_in_progress" });
+    expect(s.restartCalls).toBe(0);
+    s.advance(25 * 60 * 60 * 1000);
+    await s.service.refreshAgents();
+    expect(s.service.store.restartOperation(row.id)).toMatchObject({ outcome: "not_confirmed", uncertain: true });
+    expect(s.restartCalls).toBe(0);
+  } finally { await s.service.stop(); }
 });
