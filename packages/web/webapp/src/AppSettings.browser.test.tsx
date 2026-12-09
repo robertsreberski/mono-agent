@@ -1,15 +1,16 @@
+import { capabilityNode, expandCapability } from "./test/capability-tree-queries";
 import { readDataModeSetting, resetDataModeSession, writeDataModeSetting, DATA_MODE_STORAGE_KEY } from "./data-mode";
 import { NOTIFICATIONS_STORAGE_KEY, NotificationsProvider, PUSH_PENDING_DELETE_STORAGE_KEY, PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY, PUSH_SUBSCRIPTION_ID_STORAGE_KEY } from "./notifications";
 import { loadHostUpdate, resetHostUpdateState } from "./host-update";
 import { type ProviderCatalogState } from "./console-store";
 import { api, ApiError } from "./api";
 import { capabilityActions, capabilitySnapshot, credentialSnapshot } from "./test/capability-fixtures";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { discardSettingsDraft, setSettingsDraft } from "./settings-drafts";
 import { agent } from "./test/fixtures";
-import { routeWriteState } from "./mobile-history";
+import { mobileHistoryEntry, routeWriteState } from "./mobile-history";
 import "./styles.css";
 const storeMock = vi.hoisted(() => ({
   loading: false,
@@ -48,6 +49,7 @@ const storeMock = vi.hoisted(() => ({
   retrySelection: vi.fn(),
   hasServerSnapshot: true,
   setConversationVisible: vi.fn(),
+  setNavigationDestination: vi.fn(),
 }));
 
 vi.mock("./console-store", () => ({
@@ -112,6 +114,7 @@ beforeEach(() => {
   storeMock.setAgentPinned.mockReset();
   storeMock.setAgentRunDefaults.mockReset();
   storeMock.createThread.mockClear();
+  storeMock.setNavigationDestination.mockClear();
   storeMock.selectAgent.mockClear();
   storeMock.setConversationVisible.mockClear();
   latestRestart.mockClear();
@@ -383,7 +386,7 @@ describe("settings screen navigation", () => {
       await new Promise(resolve => setTimeout(resolve, 220));
       expect(Math.abs(restart.getBoundingClientRect().top - top)).toBeLessThan(2);
       expect(document.activeElement).toBe(restart);
-      expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Identity & models" })).toBeNull();
     } finally { read.mockRestore(); }
   });
   it("opens the Capabilities cold link with owned mobile history and keyboard focus", async () => {
@@ -875,18 +878,19 @@ it("keeps qualified phone Capabilities on a vanished source until the user picks
   const grove = agent("grove", { label: "Grove", supportsCapabilitySetup: true });
   storeMock.agents = [atlas, grove] as never;
   storeMock.selectedAgent = atlas as never;
-  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities");
+  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities#capability-peers");
   const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
   try {
     const view = render(<App />);
-    await screen.findByRole("heading", { name: "MCP / tools" });
+    await screen.findByRole("heading", { name: "Identity & models" });
     expect(setup).toHaveBeenCalledWith("atlas", expect.any(AbortSignal));
+    await waitFor(() => expect(capabilityNode("peers")?.querySelector("summary")).toHaveFocus());
     storeMock.selectedAgent = grove as never;
     storeMock.agents = [grove] as never;
     view.rerender(<App />);
     const settingsPage = screen.getByRole("heading", { level: 1, name: "Capabilities" }).closest<HTMLElement>(".settings-page")!;
     expect(within(settingsPage).getByText("The requested agent atlas is unavailable.")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Identity & models" })).toBeNull();
     expect(setup.mock.calls.map(([id]) => id)).not.toContain("grove");
     const unavailablePicker = screen.getByRole("button", { name: "Choose an agent" });
     expect(unavailablePicker.closest(".settings-header")).not.toBeNull();
@@ -900,9 +904,122 @@ it("keeps qualified phone Capabilities on a vanished source until the user picks
     await waitFor(() => expect(setup).toHaveBeenCalledWith("grove", expect.any(AbortSignal)));
     expect(screen.getByRole("heading", { name: "Capabilities" })).toBeVisible();
     expect(position()).toBe(leaf);
+    expect(capabilityNode("peers").open).toBe(false);
   } finally { setup.mockRestore(); }
 });
 
+
+it("keeps a capability fragment source-bound when the source changes before the first report", async () => {
+  await page.viewport(390, 844);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true });
+  const grove = agent("grove", { label: "Grove", supportsCapabilitySetup: true });
+  storeMock.agents = [atlas, grove] as never;
+  storeMock.selectedAgent = atlas as never;
+  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities#capability-peers");
+  let releaseStale!: (report: typeof capabilitySnapshot) => void;
+  let releaseReturn!: (report: typeof capabilitySnapshot) => void;
+  const stale = new Promise<typeof capabilitySnapshot>(resolve => { releaseStale = resolve; });
+  const returnToAtlas = new Promise<typeof capabilitySnapshot>(resolve => { releaseReturn = resolve; });
+  let atlasReads = 0;
+  const setup = vi.spyOn(api, "capabilitySetup").mockImplementation(source => source === "atlas"
+    ? (++atlasReads === 1 ? stale : returnToAtlas)
+    : Promise.resolve(capabilitySnapshot));
+  try {
+    render(<App />);
+    expect(await screen.findByText(/Reading capability status/)).toBeVisible();
+    expect(setup).toHaveBeenNthCalledWith(1, "atlas", expect.any(AbortSignal));
+    await chooseSettingsAgent("Grove, online");
+    await screen.findByRole("heading", { name: "Identity & models" });
+    expect(setup).toHaveBeenNthCalledWith(2, "grove", expect.any(AbortSignal));
+    const grovePicker = screen.getByRole("button", { name: "Settings agent: Grove, online" });
+    await waitFor(() => expect(grovePicker).toHaveFocus());
+    expect(setup.mock.calls[0]?.[1]?.aborted).toBe(true);
+    // Settle the abandoned response and flush its React updates before checking
+    // that it can neither load the wrong report nor steal the active focus.
+    const staleTime = "2026-01-10T12:00:00Z";
+    await act(async () => { releaseStale({ ...capabilitySnapshot, observedAt: staleTime }); await stale; });
+    expect(document.querySelector(".capability-report-status time")).toHaveAttribute("datetime", capabilitySnapshot.observedAt);
+    expect(capabilityNode("peers").open).toBe(false);
+    expect(grovePicker).toHaveFocus();
+    await chooseSettingsAgent("Atlas, online");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Settings agent: Atlas, online" })).toHaveFocus());
+    expect(setup).toHaveBeenNthCalledWith(3, "atlas", expect.any(AbortSignal));
+    await act(async () => { releaseReturn(capabilitySnapshot); await returnToAtlas; });
+    await waitFor(() => expect(capabilityNode("peers")?.querySelector("summary")).toHaveFocus());
+  } finally { setup.mockRestore(); }
+});
+
+it.each(["direct leaf", "directory child"] as const)("opens Dashboard Automations from a phone conversation through a %s", async entry => {
+  await page.viewport(390, 844);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true, cron: { read: true, actions: false } });
+  storeMock.selectedAgent = atlas as never;
+  storeMock.agents = [atlas] as never;
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  try {
+    render(<App />);
+    const dashboard = screen.getByRole("navigation", { name: "Dashboard" });
+    const dashboardPosition = position();
+    fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
+    expect(screen.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
+    expect(dashboard).toHaveAttribute("inert");
+    window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: entry === "direct leaf" ? "capabilities" : null } }));
+    if (entry === "directory child") fireEvent.click(await screen.findByRole("button", { name: "Capabilities" }));
+    expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "settings", depth: entry === "direct leaf" ? 1 : 2 });
+    const cron = await expandCapability("cron");
+    await userEvent.click(within(cron).getByRole("button", { name: "Open Automations" }));
+    await waitFor(() => expect(position()).toBe(dashboardPosition));
+    expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "dashboard" });
+    await waitFor(() => expect(storeMock.setNavigationDestination).toHaveBeenCalledExactlyOnceWith("automations"));
+    expect(screen.queryByRole("heading", { name: "Capabilities", level: 1 })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to dashboard" })).toBeNull();
+    expect(dashboard).not.toHaveAttribute("inert");
+    expect(dashboard).toHaveFocus();
+  } finally { setup.mockRestore(); }
+});
+
+it("lands on Dashboard Automations when the conversation was opened from Usage analytics", async () => {
+  const { usageAnalyticsFixture } = await import("./test/usage-analytics-fixtures");
+  await page.viewport(390, 844);
+  const atlas = agent("atlas", { label: "Atlas", supportsCapabilitySetup: true, cron: { read: true, actions: false } });
+  storeMock.selectedAgent = atlas as never;
+  storeMock.agents = [atlas] as never;
+  const usage = vi.spyOn(api, "usageAnalytics").mockResolvedValue({ ...usageAnalyticsFixture().data, sourceId: "atlas" });
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  const destination: { current: "chats" | "automations" } = { current: "chats" };
+  storeMock.setNavigationDestination.mockImplementation((value: "chats" | "automations") => { destination.current = value; });
+  // Match the store's independent popstate listener, deliberately registered
+  // after App's listener so setting the tab inline during pop would lose it.
+  const resetTabOnPop = () => { destination.current = "chats"; };
+  try {
+    render(<App />);
+    window.addEventListener("popstate", resetTabOnPop);
+    const dashboard = screen.getByRole("navigation", { name: "Dashboard" });
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Usage analytics" }));
+    const usagePosition = position();
+    fireEvent.click(await screen.findByRole("link", { name: "Garden planning" }));
+    expect(screen.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
+    expect(position()).toBe(usagePosition + 1);
+    window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
+    const cron = await expandCapability("cron");
+    await userEvent.click(within(cron).getByRole("button", { name: "Open Automations" }));
+    await waitFor(() => {
+      expect(mobileHistoryEntry(window.history.state)).toMatchObject({ surface: "dashboard" });
+      expect(destination.current).toBe("automations");
+      expect(dashboard).toHaveFocus();
+    });
+    expect(screen.queryByRole("heading", { name: "Usage analytics", level: 1 })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to dashboard" })).toBeNull();
+    expect(dashboard).not.toHaveAttribute("inert");
+    window.history.back();
+    await screen.findByRole("heading", { name: "Usage analytics", level: 1 });
+    expect(position()).toBe(usagePosition);
+  } finally {
+    window.removeEventListener("popstate", resetTabOnPop);
+    storeMock.setNavigationDestination.mockReset();
+    usage.mockRestore(); setup.mockRestore();
+  }
+});
 
 async function chooseSettingsAgent(name: string) {
   const trigger = screen.getByRole("button", { name: /^Settings agent:/ });
@@ -1057,7 +1174,7 @@ it("clears credential fields on source change, keeps ambiguity on its source, an
   try {
     render(<App />);
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
-    const form = async () => within(await screen.findByRole("form", { name: "Save telegram credentials" }));
+    const form = async () => within(await within(await expandCapability("telegram")).findByRole("form", { name: "Save telegram credentials" }));
     fireEvent.change((await form()).getByLabelText("Bot credential"), { target: { value: "fictional-atlas-credential" } });
     await chooseSettingsAgent("Grove, online");
     expect((await form()).getByLabelText("Bot credential")).toHaveValue("");
@@ -1142,16 +1259,18 @@ it.each(["source switch", "generation change"] as const)("refreshes the credenti
   const save = vi.spyOn(api, "saveCredentials").mockImplementation((_source, input) => new Promise(resolve => {
     finish = () => { committed = true; resolve({ outcome: "saved", card: input.card, process: input.process }); };
   }));
-  const telegram = () => within(screen.getByRole("article", { name: "Telegram" }));
+  const telegram = () => within(capabilityNode("telegram"));
   try {
     const view = render(<App />);
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
+    await expandCapability("telegram");
     const submit = await screen.findByRole("form", { name: "Save telegram credentials" });
     fireEvent.change(within(submit).getByLabelText("Bot credential"), { target: { value: "fictional-atlas-credential" } });
     fireEvent.click(within(submit).getByRole("button", { name: "Confirm Save credentials" }));
     expect(save).toHaveBeenCalledTimes(1);
     if (transition === "source switch") {
       await chooseSettingsAgent("Grove, online");
+      await expandCapability("telegram");
       expect(await screen.findByRole("form", { name: "Save telegram credentials" })).toBeVisible();
       expect(telegram().getByText("Bot credential: not set")).toBeVisible();
       await chooseSettingsAgent("Atlas, online");
@@ -1262,7 +1381,7 @@ it("retains a definite Capabilities error only from a current report and never l
     expect(setup).toHaveBeenCalledTimes(2);
     setup.mockResolvedValueOnce({ ...capabilitySnapshot, cards: capabilitySnapshot.cards.filter(card => card.status !== "error") });
     fireEvent.click(screen.getByRole("button", { name: "Retry capability status" }));
-    await screen.findByRole("heading", { name: "Setup & readiness", level: 2 });
+    await screen.findByRole("heading", { name: "Identity & models", level: 2 });
     expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
   } finally { setup.mockRestore(); }
 });
@@ -1429,15 +1548,18 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     fireEvent.click(within(directory).getByRole("button", { name: "Capabilities" }));
     const pageTitle = screen.getByRole("heading", { name: "Capabilities", level: 1 });
     const capabilities = within(pageTitle.closest(".settings-page") as HTMLElement);
-    const setupTitle = await capabilities.findByRole("heading", { name: "Setup & readiness", level: 2 });
+    const setupTitle = await capabilities.findByRole("heading", { name: "Identity & models", level: 2 });
+    const memory = await expandCapability("memory");
     const memoryTitle = capabilities.getByRole("heading", { name: "Memory", level: 3 });
+    const groupLabel = capabilities.getByText("Identity & models", { selector: ".cap-group-title" });
+    const nodeLabel = within(memory).getByText("Memory", { selector: ".cap-node-title" });
     expect(pageTitle.compareDocumentPosition(setupTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(setupTitle.compareDocumentPosition(memoryTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(getComputedStyle(pageTitle).fontSize).toBe(width <= 900 ? "16px" : "14px");
-    expect(getComputedStyle(setupTitle).fontSize).toBe("10px");
-    expect(getComputedStyle(setupTitle).textTransform).toBe("uppercase");
-    expect(getComputedStyle(memoryTitle).fontSize).toBe(width <= 900 ? "13px" : "12px");
-    fireEvent.click(within(capabilities.getByRole("article", { name: "Memory" })).getByText("Details & manual setup"));
+    expect(getComputedStyle(groupLabel).fontSize).toBe("10px");
+    expect(getComputedStyle(groupLabel).textTransform).toBe("uppercase");
+    expect(getComputedStyle(nodeLabel).fontSize).toBe(width <= 900 ? "13px" : "12px");
+    fireEvent.click(within(memory).getByText("Manual setup"));
     overflow();
     if (width <= 900) {
       fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
@@ -1530,7 +1652,7 @@ it.each(["cancelled", "failed"] as const)("keeps a definite provider badge when 
   } finally { reads.mockRestore(); start.mockRestore(); cancel.mockRestore(); }
 });
 
-it("uses the current generation's Subagents card state for the Capabilities badge", async () => {
+it("uses the current generation's Subagents row state for the Capabilities badge", async () => {
   await page.viewport(1440, 900);
   const atlas = agent("atlas", { label: "Atlas", generation: "first", supportsCapabilitySetup: true, supportsCapabilityActions: true });
   storeMock.agents = [atlas] as never;
@@ -1543,7 +1665,7 @@ it("uses the current generation's Subagents card state for the Capabilities badg
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     expect(actions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
-    expect(await within(await screen.findByRole("article", { name: "Subagents" })).findByText("Needs attention")).toBeVisible();
+    expect(await within(await expandCapability("subagents")).findByText("Needs attention")).toBeVisible();
     expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Providers" }));
     expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
@@ -1554,7 +1676,7 @@ it("uses the current generation's Subagents card state for the Capabilities badg
     expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
     expect(actions).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
-    expect(await within(await screen.findByRole("article", { name: "Subagents" })).findByText("Disabled")).toBeVisible();
+    expect(await within(await expandCapability("subagents")).findByText("Disabled")).toBeVisible();
     expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
     expect(actions).toHaveBeenCalledTimes(2);
   } finally { setup.mockRestore(); actions.mockRestore(); }

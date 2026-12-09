@@ -7,8 +7,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { useCapabilityFragment } from "./components/agent-settings/CapabilityTree";
 import { AgentSettingsScreen } from "./components/agent-settings/AgentSettingsScreen";
-import { isSettingsSection, mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry, replaceMobileHistoryEntry, routeWriteState, type MobileScreen, type SettingsLeaf } from "./mobile-history";
+import { isSettingsSection, mobileHistoryEntry, ownedSettingsEntry, pushMobileHistoryEntry, replaceMobileHistoryEntry, routeWriteState, type MobileHistoryEntry, type MobileScreen, type SettingsLeaf } from "./mobile-history";
 import { closeSettingsHistory, consoleHandoffTarget, navigateSettingsHistory, parseSettingsParam, pushSettingsEntries, stripSettingsParam } from "./settings-navigation";
 import { BrandMark } from "./components/BrandMark";
 import { Chat } from "./components/Chat";
@@ -408,6 +409,7 @@ export function App() {
     openProjectById,
     retry,
     setConversationVisible,
+    setNavigationDestination,
     selectThread,
     selectedAgent,
   } = useConsoleStore();
@@ -422,6 +424,7 @@ export function App() {
     return requested === undefined ? null : { section: requested, ...(sourceId === undefined ? {} : { sourceId }) };
   });
   const settingsOpen = settings !== null;
+  const capabilityAnchor = useCapabilityFragment(settings?.section === "capabilities", settings?.sourceId ?? selectedAgent?.sourceId);
   const [tagSettings, setTagSettings] = useState<TagSettingsState | null>(null);
   const tagSettingsRef = useRef<HTMLElement>(null);
   const closeTagSettings = useCallback(() => setTagSettings(null), []);
@@ -593,6 +596,43 @@ export function App() {
     if (ownsProjectEntry) window.history.back();
   }, [closeProject]);
 
+  const automationsExit = useRef<"under-settings" | "under-conversation" | null>(null);
+  const landOnAutomations = useCallback((entry: MobileHistoryEntry | null) => {
+    if (entry?.surface !== "dashboard") {
+      // A conversation opened from Usage leaves that leaf underneath it.
+      // Preserve it for Back, but make this a new, explicit Dashboard entry.
+      const target = new URL(stripSettingsParam(notificationDashboardUrl(window.location.href)));
+      if (/^\/agents\//u.test(target.pathname)) target.pathname = "/";
+      if (target.hash.startsWith("#capability-")) target.hash = "";
+      pushMobileHistoryEntry({ version: 1, surface: "dashboard" }, target.href);
+    }
+    if (openProjectId !== null) {
+      projectHistoryCloseRef.current = true;
+      closeProject();
+    }
+    setSettings(null);
+    setScreen("dashboard");
+    // The store derives its tab from the URL on popstate. Claim Automations
+    // after those handlers, rather than setting a tab the pop can overwrite.
+    window.setTimeout(() => {
+      setNavigationDestination("automations");
+      dashboardRef.current?.focus();
+    }, 0);
+  }, [closeProject, openProjectId, setNavigationDestination]);
+  const openSettingsAutomations = useCallback(() => {
+    if (automationsExit.current !== null) return;
+    if (!isMobileViewport()) {
+      setNavigationDestination("automations");
+      closeAgentSettings();
+      return;
+    }
+    const owned = ownedSettingsEntry();
+    if (owned !== null) {
+      automationsExit.current = "under-settings";
+      window.history.go(-owned.depth);
+    } else landOnAutomations(mobileHistoryEntry(window.history.state));
+  }, [closeAgentSettings, landOnAutomations, setNavigationDestination]);
+
   useEffect(() => {
     if (!mobile) {
       mobileHistoryInitializedRef.current = false;
@@ -642,6 +682,16 @@ export function App() {
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       const entry = mobileHistoryEntry(event.state);
+      if (automationsExit.current !== null) {
+        if (automationsExit.current === "under-settings" && entry?.surface === "conversation") {
+          automationsExit.current = "under-conversation";
+          window.history.back();
+          return;
+        }
+        automationsExit.current = null;
+        landOnAutomations(entry);
+        return;
+      }
       if (entry?.surface === "settings") {
         setSettings(current => ({ section: entry.section, intent: (current?.intent ?? 0) + 1, ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }) }));
         return;
@@ -662,7 +712,7 @@ export function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [closeProject, mobile, openProjectById, openProjectId, restoreSettingsFocus, settingsOpen]);
+  }, [closeProject, landOnAutomations, mobile, openProjectById, openProjectId, restoreSettingsFocus, settingsOpen]);
 
   // A notification names a conversation, not a screen: selecting its thread
   // without pushing it leaves the chat behind the mobile dashboard. The
@@ -1048,7 +1098,7 @@ export function App() {
             onNavigate={section => navigateSettings(section, "internal")} onSelectAgent={selectSettingsAgent}
             directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
             {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
-            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} />
+            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} />
         </div>
       )}
       <TagSettingsSheet sheet={tagSettings} onClose={closeTagSettings} dialogRef={tagSettingsRef} />
