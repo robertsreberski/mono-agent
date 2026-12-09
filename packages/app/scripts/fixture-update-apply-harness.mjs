@@ -257,6 +257,7 @@ function stepsFor(allow, uid) {
       childEffects: [
         `write ${join(home, ".mono-agent", "web")}/ (state, service.json, logs, SQLite, push identity, notify-ingress.json)`,
         `materialize runtime under ${join(home, ".mono-agent", "runtimes", "agent-app")}`,
+        `create and ad-hoc sign (codesign) the shared macOS launcher under ${join(home, ".mono-agent", "launchers")} (fixture-scoped copy; the web plist starts through it)`,
         `write ${join(home, "Library", "LaunchAgents", `${webLabel}.plist`)}`,
         `write ${join(home, "Library", "LaunchAgents", `${webMaintenanceLabel}.plist`)}`,
         `launchctl bootstrap gui/${String(uid)} ${join(home, "Library", "LaunchAgents", `${webMaintenanceLabel}.plist`)}`,

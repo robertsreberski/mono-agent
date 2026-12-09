@@ -287,7 +287,8 @@ async function commitRelation(git: GitRunner, root: string, built: BuildAttestat
     : { relation: "unknown", unknown: "history_incomplete" };
 }
 
-async function hasIncompleteHistory(
+/** True unless every shallow boundary is provably unreachable from the given tips (and a clean attested build commit). */
+export async function hasIncompleteHistory(
   git: GitRunner,
   root: string,
   built: BuildAttestation,

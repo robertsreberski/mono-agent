@@ -10,6 +10,7 @@ import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools
 import { describeBuildLock, inspectBuildLock } from "./build-lock.js";
 import {
   fetchPrivateRef,
+  hasIncompleteHistory,
   isAncestor,
   packageVersionAt,
   resolveApprovedUpstream,
@@ -235,6 +236,11 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   // Layout at the target, then tools pinned by the TARGET (that is what gets installed).
   let tools: ApplyPlanTools | undefined;
   if (!("refusals" in target)) {
+    // Same rule as `update check`: only shallow boundaries reachable from the
+    // checkout, the target or the attested build make the history incomplete.
+    if (await hasIncompleteHistory(git, checkout, attestation, [target.commit, state.head])) {
+      refusals.push(refusal("checkout-shallow", "The checkout's history is incomplete (shallow) between it and the target; fetch its full history (`git fetch --unshallow`) first."));
+    }
     if (await hasSubmodules(git, checkout, target.commit)) {
       refusals.push(refusal("checkout-unsupported-layout", "The target commit contains submodules (.gitmodules); apply does not update submodules."));
     }
@@ -334,12 +340,6 @@ interface CheckoutState {
   readonly identity?: ApplyCheckoutIdentity;
 }
 
-async function isShallow(git: GitRunner, root: string): Promise<boolean> {
-  const answer = await git(["rev-parse", "--is-shallow-repository"], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 });
-  // Anything but a definitive "false" is treated as incomplete history.
-  return answer.code !== 0 || answer.stdout.trim() !== "false";
-}
-
 /**
  * Read-only checkout inspection shared by the preflight and the runner's
  * re-proofs. Unsupported layouts (custom content filters, sparse checkout,
@@ -348,9 +348,6 @@ async function isShallow(git: GitRunner, root: string): Promise<boolean> {
  */
 export async function inspectCheckout(git: GitRunner, checkout: string): Promise<CheckoutState> {
   const refusals: ApplyRefusal[] = [];
-  if (await isShallow(git, checkout)) {
-    refusals.push(refusal("checkout-shallow", "The checkout's history is shallow; fetch its full history (`git fetch --unshallow`) first."));
-  }
   const gitDir = await git(["rev-parse", "--absolute-git-dir"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 4_096 });
   const dir = gitDir.code === 0 ? gitDir.stdout.trim() : "";
   if (!isAbsolute(dir)) {

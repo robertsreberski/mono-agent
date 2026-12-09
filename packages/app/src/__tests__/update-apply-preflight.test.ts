@@ -121,6 +121,16 @@ describe("apply preflight — nightly", () => {
     expect(codes(await preflight(f))).toContain("checkout-shallow");
   });
 
+  it("ignores a shallow boundary that is unreachable from the checkout and the target", async () => {
+    const f = setup();
+    f.publish("feat: newer main");
+    const emptyTree = f.git(f.checkout, "hash-object", "-t", "tree", "-w", "--stdin");
+    const unrelated = f.git(f.checkout, "commit-tree", "-m", "unrelated root", emptyTree);
+    writeFileSync(join(f.checkout, ".git", "shallow"), `${unrelated}\n`);
+    expect(f.git(f.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect((await preflight(f)).kind).toBe("plan");
+  });
+
   it("refuses without enrollment, with a pending operation and with a hold", async () => {
     const f = setup();
     const paths = updatePaths(f.home);

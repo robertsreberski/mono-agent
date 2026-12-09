@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { withLegacyWebWorker } from "./fixtures/launchd-worker-print.js";
+import { sharedLauncherPaths } from "../service/launchd/launcher-paths.js";
 import { startWebBackground } from "../service/web/service.js";
 import type { WebReplacementApplyPolicy } from "../service/web/service.js";
 import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
@@ -60,8 +62,9 @@ async function restartScenario(failAt: "helper-bootstrap" | "readiness", policy?
       getuid: () => 501,
       prepareState,
       acquireLifecycleLock: async () => async () => undefined,
-      launchctl,
+      launchctl: withLegacyWebWorker(launchctl),
       ensureManagedRuntime: async () => ({ cliPath: "/managed/dist/cli.js", nodePath: "/managed/node", launchProof: "cHJvb2Y" }),
+      prepareLauncher: async () => ({ executable: sharedLauncherPaths(home).executable }),
       healthcheck: async (url) => url.includes(":50123/"),
       isAlive: () => alive,
       now: () => { clock += 20_000; return clock; },
