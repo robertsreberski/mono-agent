@@ -372,7 +372,11 @@ async function executePiNativeResponse(systemPrompt: string, options: PiOptions 
     // observed in this run, the way the final receipt includes them.
     const observed = { ...options, onEvent: provisionalCompactionRelay(compactionUsage, options.onEvent,
       options.model?.reference || `${options.model?.provider}:${options.model?.model}`) };
-    const result = withCompactionUsage(await executeTrackedPiNativeResponse(systemPrompt, observed, control, dispatchProgress), compactionUsage);
+    const inference = await executeTrackedPiNativeResponse(systemPrompt, observed, control, dispatchProgress);
+    const result = withCompactionUsage(inference, compactionUsage);
+    // The receipt without summary requests, for a router that adds this
+    // attempt's spend to a later attempt's (see telemetry/attempt-usage.ts).
+    if (result.usage?.compaction) result.inferenceUsage = inference.usage ?? {};
     if (options.manualCompaction && result.usage?.compaction) {
       const accounting = manualCompactionAccounting(result.usage.compaction)!;
       if (result.manualCompaction) result.manualCompaction.accounting = accounting;

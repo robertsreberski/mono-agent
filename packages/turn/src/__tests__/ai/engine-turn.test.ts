@@ -2152,6 +2152,8 @@ describe("pi-native AgentHarness bridge", () => {
     });
     expect(result.usage.cache_creation_tokens).toBeGreaterThan(0);
     expect(result.usage.cache_write_tokens).toBe(result.usage.cache_creation_tokens);
+    // Only a run that folded summary requests in reports a separate receipt.
+    expect(result).not.toHaveProperty("inferenceUsage");
   });
 
   it("retains partial measured usage from a failed provider response", async () => {
@@ -2921,6 +2923,13 @@ describe("pi-native auto-compaction", () => {
     expect(next).toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: summary.cost_usd,
       tokens: { input: summary.input_tokens, output: summary.output_tokens } });
     expect(streamed.at(-1)).toMatchObject({ type: "cost_accumulated", cumulativeUsd: result.usage.cost_usd });
+    // The same receipt without the summary request, which a router adds to a
+    // later attempt's receipt while it counts the summary once on its own.
+    expect(result.inferenceUsage).not.toHaveProperty("compaction");
+    expect((result.inferenceUsage.input_tokens ?? 0) + summary.input_tokens).toBe(result.usage.input_tokens);
+    expect((result.inferenceUsage.output_tokens ?? 0) + summary.output_tokens).toBe(result.usage.output_tokens);
+    expect(result.inferenceUsage.cost_usd).toBeCloseTo(result.usage.cost_usd - summary.cost_usd, 12);
+    expect(result.inferenceUsage.cost_usd).toBeGreaterThan(0);
   });
 
   it("reactively compacts and re-prompts once when a turn overflows", async () => {

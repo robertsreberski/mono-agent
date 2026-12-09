@@ -56,6 +56,7 @@ import { snapshotNativeDispatchOptions, prepareNativeDispatchBinding } from "../
 import { randomUUID } from "node:crypto";
 import { createRuntime } from "./create-runtime.js";
 import { createCompactionUsage, withCompactionUsage, compactionCostEvent } from "../telemetry/compaction-usage.js";
+import { createAttemptLedger, hasAttemptObservation, attemptInferenceReceipt, withPriorAttemptsUsage, logicalCostEvent } from "../telemetry/attempt-usage.js";
 import { fallbackContextFit } from "./context-fit.js";
 import { resolvePiRuntimeModel } from "../providers/pi/models.js";
 import { isProviderLocalToolSchemaFailure, isProviderAuthFailureText, retryableProviderFailureInfo } from "../telemetry/failure.js";
@@ -116,7 +117,7 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
   const runtimeBrand = resolveRuntimeBrand(host.runtimeBrand);
 
   // Single ordinary attempt engine. Prepared native dispatch never enters it.
-  async function runAttemptLoop(systemPrompt: string, options: Partial<RuntimeAttemptRunOptions>, compactionUsage: any): Promise<RuntimeAttemptResult> {
+  async function runAttemptLoop(systemPrompt: string, options: Partial<RuntimeAttemptRunOptions>, compactionUsage: any, attemptLedger: ReturnType<typeof createAttemptLedger>): Promise<RuntimeAttemptResult> {
       options = {
         ...options,
         webSearchState: createWebSearchRunState(options.webSearchConfig, options.webSearchState),
@@ -390,9 +391,13 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
           const attemptEffects: AttemptSideEffects = { tool: false, liveInput: false };
           currentAttemptEffects = attemptEffects;
           const hostOnEvent = callOptions.onEvent;
+          // This attempt's cost receipts are cumulative for the attempt only:
+          // carry what the earlier attempts spent so every receipt the host sees
+          // is cumulative for the logical run (see telemetry/attempt-usage.ts).
+          const logicalReceipt = attemptLedger.begin();
           callOptions.onEvent = (event: RuntimeEvent) => {
             if (isToolActivityEvent(event)) attemptEffects.tool = true;
-            hostOnEvent?.(event);
+            hostOnEvent?.(logicalReceipt(event));
           };
 
           let result;
@@ -419,6 +424,9 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
           compactionUsage.add(result.usage?.compaction?.requests);
           for (const event of result.events || []) compactionUsage.observe(event);
           result = normalizeAttemptResult(result, sessionEligibleAttempt);
+          // Executed attempts only, in execution order: a skipped route never
+          // reaches this point and adds nothing.
+          attemptLedger.settle(result);
           if (Array.isArray(result.events) && result.events.some(isToolActivityEvent)) attemptEffects.tool = true;
           if (isDispatchProgress(result.dispatchProgress)) {
             if (result.dispatchProgress.toolAdmitted) attemptEffects.tool = true;
@@ -607,23 +615,41 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
             }
           }
           applyEntryEffort(attemptOptions, primary.effort);
-          return await attemptRuntime.run(systemPrompt, attemptOptions);
+          const { inferenceUsage: _attemptOnly, ...manual } = await attemptRuntime.run(systemPrompt, attemptOptions);
+          return manual;
         } finally {
           await cleanup?.();
         }
       }
       const routeWarnings: import("../contracts/events.js").RuntimeEvent[] = [];
       const compactionUsage = createCompactionUsage();
+      const attemptLedger = createAttemptLedger(compactionUsage);
       let result = await runAttemptLoop(systemPrompt, { ...options, onEvent: (event: RuntimeEvent) => {
         compactionUsage.observe(event);
         if (event.type === "runtime_warning" && event.warning_kind === "fallback_context_window_skipped") routeWarnings.push(event);
         options.onEvent?.(event);
-      } }, compactionUsage);
-      result = withCompactionUsage(result, compactionUsage);
-      if (result.usage?.compaction) {
-        const event = compactionCostEvent(result);
-        options.onEvent?.(event);
-        result.events = [...(result.events || []), event];
+      } }, compactionUsage, attemptLedger);
+      // Spend of every other executed attempt, which the returned attempt's
+      // receipt does not contain. Nothing there keeps the single-attempt path.
+      const otherAttempts = attemptLedger.othersThan(result.usage);
+      const { inferenceUsage, ...returned } = result;
+      if (!hasAttemptObservation(otherAttempts)) {
+        result = withCompactionUsage(returned, compactionUsage);
+        if (result.usage?.compaction) {
+          const event = compactionCostEvent(result);
+          options.onEvent?.(event);
+          result.events = [...(result.events || []), event];
+        }
+      } else {
+        // The returned attempt's receipt without its own summary requests when
+        // it reported one, so the deduplicated summaries are added once.
+        const ownUsage = inferenceUsage !== null && typeof inferenceUsage === "object" ? inferenceUsage : returned.usage;
+        result = withCompactionUsage({ ...returned, usage: withPriorAttemptsUsage(ownUsage, otherAttempts) }, compactionUsage);
+        const event = logicalCostEvent(result, attemptInferenceReceipt({ usage: returned.usage, inferenceUsage }));
+        if (event) {
+          options.onEvent?.(event);
+          result.events = [...(result.events || []), event];
+        }
       }
       return routeWarnings.length ? { ...result, runtimeWarnings: [... ((result.runtimeWarnings || []) as any[]), ...routeWarnings] } : result;
     },
@@ -666,7 +692,7 @@ export function createRouterRuntime({ host = {}, chain = [], resolveAttempt, ret
             const binding = prepareNativeDispatchBinding(input); // Rejection does not consume either lease.
             available = false;
             try {
-              const result = normalizeProviderAuthFailure(await lease.run(binding));
+              const { inferenceUsage: _attemptOnly, ...result } = normalizeProviderAuthFailure(await lease.run(binding));
               const retryability = retryableProviderFailureInfo({ errorText: result.error || "", stderrTail: result.stderrTail || "", failureKind: result.failureKind });
               return { ...result, failoverHistory: result.error || result.failureKind || result.cancelled ? [{ model: primary.model,
                 failureKind: result.cancelled && !result.failureKind ? "cancelled" : (result.failureKind || null),
