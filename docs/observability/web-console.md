@@ -280,9 +280,11 @@ nightly on a source checkout fetches from the trusted git upstream; stable on a
 source checkout reads the npm registry and fetches the release tag from the git
 upstream; stable on an npm install reads the npm registry and requests the
 GitHub release notes only when an update is offered; nightly on an npm install
-makes no upstream request. The view is read-only: to update, run
-`mono-agent update` on the host (it builds the target and restarts every
-running agent, then the console); choose the channel with
+makes no upstream request. The view is read-only. To update a macOS source
+checkout, run `mono-agent update` on the host (it builds the target and
+restarts every owned running service not already on it, agents first and the
+console last); an npm install is upgraded with npm instead (for example
+`npm i -g @mono-agent/app@latest`). Choose the channel with
 `mono-agent update status --channel <stable|nightly>`. Busy agents are interrupted by the
 update; agents that are not running are not started. A console still running
 a build from before the two-command `update` reports its update policy as

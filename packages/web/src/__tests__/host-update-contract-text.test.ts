@@ -12,5 +12,8 @@ describe("host update contract wording (this release ships CLI-started updates o
     expect(description).toContain("cannot start an update");
     expect(description).toContain("mono-agent update");
     expect(description).not.toMatch(/console-apply|on by default|lets the console start/u);
+    // The effective value, including the fail-closed and legacy cases.
+    expect(description).toMatch(/invalid policy/u);
+    expect(description).toMatch(/legacy v1/u);
   });
 });

@@ -864,7 +864,8 @@ packed installs and managed runtimes. A package-only build clears that stamp.
 The identity never consults the current checkout or an npm dist-tag.
 
 `mono-agent update status` is the update check (`src/service/update/`),
-paced to at most one upstream request per interval. It detects the install from
+paced to at most one check per interval (one check may contact both the npm
+registry and the git upstream). It detects the install from
 the CLI's own package root, compares the provenance-marked build with the
 nightly (`origin/main` by commit) or stable (npm `latest` plus its verified tag)
 target, fetches only into private `refs/mono-agent-update/*` refs of the

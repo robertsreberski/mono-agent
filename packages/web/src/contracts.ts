@@ -1601,10 +1601,12 @@ export interface WebHostUpdateStatus {
   readonly error: WebHostUpdateError | null;
   readonly autoCheck: boolean;
   /**
-   * The host update policy's stored preference for console-started updates
-   * (`"allowConsoleApply"`, true unless set to false). This version's console
-   * cannot start an update (`apply.available` is always false); updates run
-   * with `mono-agent update` on the host.
+   * The effective console-started-update preference of the host's update
+   * policy: true without a policy, and for an enrolled policy unless it sets
+   * `"allowConsoleApply": false` (a legacy v1 policy's false is read as true);
+   * false for an invalid policy or one that enrolls another install. This
+   * version's console cannot start an update (`apply.available` is always
+   * false); updates run with `mono-agent update` on the host.
    */
   readonly allowConsoleApply: boolean;
   /** Always unavailable in this version; reasons explain why. */

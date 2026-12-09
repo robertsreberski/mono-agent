@@ -90,7 +90,7 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
             </>
             : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
         {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
-        <p className="host-update-note">Read-only here. To update, run <code>mono-agent update</code> on the host: it builds the target, then restarts every running agent and this console. Choose the channel with <code>mono-agent update status --channel stable</code> (or nightly).</p>
+        <p className="host-update-note">Read-only here. To update, run <code>mono-agent update</code> on the host: it builds the target, then restarts each owned running service not already on it, agents first and this console last. Choose the channel with <code>mono-agent update status --channel stable</code> (or nightly).</p>
   </>;
   if (embedded) return <div className="host-update-pane">{content}</div>;
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">

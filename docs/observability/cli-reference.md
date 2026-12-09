@@ -86,7 +86,8 @@ mono-agent update --agent personal --console  # build the target, restart only t
   keeps the console's Settings-made appearance. Refusals
   (dirty or diverged checkout, another build running, low disk space, an
   agent whose recovery helper predates the build guard, and others) are all
-  listed before anything changes. The last operation and each service's state
+  listed before the checkout or any service changes (a `--channel` given on
+  the same command is saved first). The last operation and each service's state
   appear in `update status`; the updater's private log is
   `~/.mono-agent/updates/apply-runner.log`.
 - **Install.** Detected from the CLI's own package location: a source checkout

@@ -263,6 +263,10 @@ describe("update CLI", () => {
     const topic = renderHelpTopic("update");
     expect(topic.ok && topic.text).toContain("update status [--channel <stable|nightly>]");
     expect(topic.ok && topic.text).toContain("[--agent <name>]... [--console]");
+    // Accurate help: the console is restarted too, on-target services are skipped, and a retry can start a stopped agent.
+    expect(renderHelp()).toContain("restart its agents and web console");
+    expect(topic.ok && topic.text).toContain("services already on the target are left alone");
+    expect(topic.ok && topic.text).toContain("one an earlier failed update left stopped: the next update starts it again");
     expect(parseCliArgs(["update", "status", "--json"])).toMatchObject({ command: "update", positionals: ["status", "--json"] });
   });
 

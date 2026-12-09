@@ -11,8 +11,9 @@
 - Add `mono-agent update`: on a macOS source checkout it builds the channel
   target in place, then restarts every owned running agent and finally the
   web console onto that build, in a one-shot background job with a
-  per-service journal. Every selected running agent is restarted: a busy
-  agent is interrupted by the same graceful stop `mono-agent restart` uses.
+  per-service journal. Every selected running agent that is not already on
+  the target is restarted: a busy agent is interrupted by the same graceful
+  stop `mono-agent restart` uses.
   Agents that are not running are never started; they use the new build when
   next started. `--agent <name>` (repeatable) and `--console` restart only
   those services. The first failed restart stops the sequence; a failed agent
