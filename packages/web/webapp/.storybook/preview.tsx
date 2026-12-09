@@ -1,5 +1,5 @@
 import { createSettingsFixture, fixtureSettings } from "../src/test/agent-settings-fixture";
-import { parseAgentSettingsPreviewInput } from "@mono-agent/channel-operator/agent-settings";
+import { parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput } from "@mono-agent/channel-operator/agent-settings";
 import { availableNightly, restartPending, view as hostUpdateView } from "../src/test/host-update-fixtures";
 import { treeReviewSnapshot, treeReviewActions, credentialSnapshot } from "../src/test/capability-fixtures";
 import { usageAnalyticsFixture } from "../src/test/usage-analytics-fixtures";
@@ -52,7 +52,7 @@ window.fetch = (input, init) => {
     if (method === "POST" && settingsEditor[2] === "preview") return Promise.resolve(Response.json(editorFixture.preview(parseAgentSettingsPreviewInput(JSON.parse(String(init?.body))))));
     if (method === "POST" && settingsEditor[2] === "save") {
       if (story?.endsWith("--editor-unconfirmed")) return Promise.reject(new TypeError("Synthetic response lost"));
-      return Promise.resolve(Response.json(editorFixture.save()));
+      return Promise.resolve(Response.json(editorFixture.save(parseAgentSettingsSaveInput(JSON.parse(String(init?.body))))));
     }
   }
   const settingsUsage = /^\/api\/v1\/agents\/(atlas-story-settings-[a-z-]+)\/(usage-analytics|provider-usage\/history)$/.exec(pathname);

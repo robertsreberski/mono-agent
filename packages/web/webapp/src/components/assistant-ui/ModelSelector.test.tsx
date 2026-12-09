@@ -467,3 +467,15 @@ it("exposes three authored context states and distinct Provider default and None
   fireEvent.click(within(dialog).getByRole("radio", { name: "None" }));
   expect(effort).toHaveBeenLastCalledWith("none");
 });
+
+it("disables other models on a stale catalog, so assistive tech sees them as unavailable", async () => {
+  const change = vi.fn();
+  render(<ModelSelector open models={[{ id: "morgan:standard", name: "Atlas", efforts: [] }, { id: "morgan:fast", name: "Atlas Fast", efforts: [] }]}
+    value="morgan:standard" effort="" onValueChange={change} onEffortChange={() => {}} editor={{ label: "Primary", catalog: "stale" }} />);
+  const dialog = await screen.findByRole("dialog", { name: "Primary" });
+  const other = within(dialog).getByRole("option", { name: /Atlas Fast/ });
+  expect(other).toHaveAttribute("aria-disabled", "true");
+  expect(within(dialog).getByRole("option", { name: /^Atlas$/ })).toHaveAttribute("aria-disabled", "false");
+  fireEvent.click(other);
+  expect(change).not.toHaveBeenCalled();
+});

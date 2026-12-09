@@ -4,6 +4,7 @@ import { agent } from "../../test/fixtures";
 import { discardSettingsDraft, getSettingsDraft, setSettingsDraft } from "../../settings-drafts";
 import type { ProviderCatalogState } from "../../console-store";
 import type { AgentSummary } from "../../types";
+import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 
 const store = vi.hoisted(() => ({ selectedAgent: null as AgentSummary | null, activeThreads: null as { runningCounts: Record<string, number> } | null, catalogBySource: {} as Record<string, Record<string, ProviderCatalogState>>, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
 const mockApi = vi.hoisted(() => ({ latestAgentRestart: vi.fn(), providerAuthStatus: vi.fn(), providerUsage: vi.fn(), restartStatus: vi.fn(), requestAgentRestart: vi.fn() }));
@@ -40,6 +41,16 @@ describe("agent settings screen", () => {
     expect(screen.getByRole("heading", { name: "Overview" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Pin Atlas first" })).toBeVisible();
     await waitFor(() => expect(mockApi.providerAuthStatus).toHaveBeenCalledTimes(1));
+  });
+  it.each([
+    [{ count: 0, complete: { kind: "undone" } }, "Restart pending"],
+    [{ count: 2, complete: { kind: "saved" }, flight: { intent: "edit", changes: [] } }, "Needs attention"],
+    [{ count: 0, complete: { kind: "saved" }, flight: { intent: "edit", changes: [] } }, "Needs attention"],
+    [{ count: 2 }, "Unsaved"],
+  ])("labels Capabilities by its most urgent editor state (%#)", (state, label) => {
+    const editor = { issues: [], snapshot: undefined, current: undefined, canSubmit: false, ...state } as unknown as AgentSettingsEditor;
+    render(<AgentSettingsScreen {...props} section="agent" settingsEditor={editor} />);
+    expect(screen.getByRole("button", { name: `Capabilities ${label}` })).toBeVisible();
   });
   it("lets Escape close the missing-agent screen on desktop and go Back on phone (R3)", () => {
     store.selectedAgent = null;

@@ -189,10 +189,13 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     updates: updatesBadge,
     ...(appearance.dirty ? { console: settingsWarning("Unsaved") } : {}),
     ...(agent && hasSettingsDraft(draft, agent.runSettings.override) ? { "new-conversations": settingsWarning("Unsaved") } : {}),
+    // An unconfirmed write outranks the draft it carries; the operator's own
+    // unsaved edits come next; a reported problem outranks a completed save or Undo.
     ...(editor.issues.length ? { capabilities: settingsWarning(`${editor.issues.length} to fix`) }
+      : editor.flight ? { capabilities: settingsWarning("Needs attention") }
       : editor.count ? { capabilities: settingsWarning("Unsaved") }
-      : editor.complete?.kind === "saved" ? { capabilities: settingsWarning("Restart pending") }
-      : editor.flight || (agent && capabilityNeedsAttention(agent, capabilitySession)) ? { capabilities: settingsWarning("Needs attention") } : {}),
+      : agent && capabilityNeedsAttention(agent, capabilitySession) ? { capabilities: settingsWarning("Needs attention") }
+      : editor.complete?.kind === "saved" || editor.complete?.kind === "undone" ? { capabilities: settingsWarning("Restart pending") } : {}),
   };
 
   useLayoutEffect(() => {

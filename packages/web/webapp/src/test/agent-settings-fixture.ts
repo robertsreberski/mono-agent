@@ -1,4 +1,4 @@
-import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsEffect, type AgentSettingsChange, type AgentSettingsField, type AgentSettingsHint, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsRoute, type AgentSettingsSaved, type AgentSettingsSnapshot, type AgentSettingsValue, type FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
+import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsEffect, type AgentSettingsChange, type AgentSettingsField, type AgentSettingsHint, type AgentSettingsIssue, type AgentSettingsSaveInput, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsRoute, type AgentSettingsSaved, type AgentSettingsSnapshot, type AgentSettingsValue, type FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import type { AgentSummary } from "../types";
 
 const process = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
@@ -74,12 +74,23 @@ export function createSettingsFixture() {
   let snapshot = fixtureSettings();
   const previous = snapshot;
   let reviewed: AgentSettingsPreview | undefined;
+  let previews = 0;
+  // Each review gets its own receipt, so a save replaying an older one is detectable.
+  const nextReceipt = () => (++previews).toString(16).padStart(64, "b");
   const read = () => snapshot;
   const preview = (input: AgentSettingsPreviewInput): AgentSettingsPreview => {
     const base = { version: 1 as const, process: snapshot.process, revision: snapshot.revision, intent: input.intent.kind };
-    if (input.intent.kind === "undo") return reviewed = { ...base, kind: "ready", receipt: "b".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(), changes: [], issues: [], warnings: [] };
-    const invalid = input.intent.edits.find((edit) => edit.kind === "set" && edit.field === "runtime.maxTurns" && edit.value > 100);
-    if (invalid) return { ...base, kind: "blocked", changes: [], warnings: [], issues: [{ code: "invalid-value", field: invalid.field }] };
+    if (input.intent.kind === "undo") return reviewed = { ...base, kind: "ready", receipt: nextReceipt(), expiresAt: new Date(Date.now() + 300_000).toISOString(), changes: [], issues: [], warnings: [] };
+    // The operator's numeric bounds for every field, and route attempts 1–10.
+    const issues: AgentSettingsIssue[] = input.intent.edits.flatMap((edit): AgentSettingsIssue[] => {
+      if (edit.kind === "routes") return edit.rows.flatMap((row, i) => row.attempts != null && !(Number.isInteger(row.attempts) && row.attempts >= 1 && row.attempts <= 10) ? [{ code: "invalid-value", field: edit.field, row: i }] : []);
+      if (edit.kind !== "set" || typeof edit.value !== "number") return [];
+      const { control, min = -Infinity, max = Infinity, nonzeroMin } = hints[edit.field];
+      const n = edit.value;
+      const valid = (control === "percent" || Number.isInteger(n)) && n >= min && n <= max && (n === 0 || nonzeroMin === undefined || n >= nonzeroMin);
+      return valid ? [] : [{ code: "invalid-value", field: edit.field }];
+    });
+    if (issues.length) return { ...base, kind: "blocked", changes: [], warnings: [], issues };
     const changes = input.intent.edits.map((edit): AgentSettingsChange => {
       const before = snapshot.fields.find(({ id }) => id === edit.field)?.saved ?? unset;
       if (edit.kind !== "routes") return { field: edit.field, before, after: edit.kind === "set" ? known(edit.value) : unset } as AgentSettingsChange;
@@ -95,10 +106,13 @@ export function createSettingsFixture() {
     if (changes.some((change) => change.field === "runtime.model.context1M" && change.after.state === "value" && change.after.value === true)) warnings.push({ field: "runtime.model.context1M", code: "long-context" });
     if (changes.some((change) => change.field === "runtime.fallbacks" && change.before.state === "value" && change.before.value.some(({ model }) => model.startsWith("lab:"))
       && change.after.state === "value" && !change.after.value.some(({ model }) => model.startsWith("lab:")))) warnings.push({ field: "runtime.fallbacks", code: "custom-route-removed" });
-    return reviewed = { ...base, kind: "ready", receipt: "b".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(), changes, warnings, issues: [] };
+    return reviewed = { ...base, kind: "ready", receipt: nextReceipt(), expiresAt: new Date(Date.now() + 300_000).toISOString(), changes, warnings, issues: [] };
   };
-  const save = (): AgentSettingsSaved => {
+  /** With a packet, refuse anything but the exact reviewed receipt, process and envelope, as the operator does. */
+  const save = (input?: AgentSettingsSaveInput): AgentSettingsSaved => {
     if (!reviewed || reviewed.kind !== "ready") throw new Error("Synthetic review missing");
+    if (input !== undefined && (input.version !== 1 || input.confirmed !== true || input.receipt !== reviewed.receipt
+      || input.process.pid !== snapshot.process.pid || input.process.startedAt !== snapshot.process.startedAt)) throw new Error("Synthetic save packet does not match the review");
     const kind = reviewed.intent === "undo" ? "undone" : "saved";
     const changed = reviewed.changes;
     snapshot = kind === "undone" ? { ...previous, undo: "missing" } : { ...snapshot, revision: "c".repeat(64), undo: "eligible", fields: snapshot.fields.map((field) => {

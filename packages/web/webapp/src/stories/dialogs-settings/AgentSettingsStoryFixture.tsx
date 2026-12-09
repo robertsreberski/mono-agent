@@ -34,7 +34,11 @@ function makeFixture(variant: Variant, switcher: Switcher | undefined, cacheFail
     runSettings: { config: { model: "atlas/standard", effort: "medium" }, override: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low" } : null, effective: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low", modelSource: "override", effortSource: "override" } : { model: "atlas/standard", effort: "medium", modelSource: "config", effortSource: "config" } },
     ...(variant === "loading" ? { models: ["atlas/pending"], defaultModel: "atlas/pending", modelOptions: {}, runSettings: { config: { model: "atlas/pending" }, override: null, effective: { model: "atlas/pending", modelSource: "config", effortSource: "config" } } } : {}),
   }, selectedAgentId: sourceId, activeThreads: { ...fixture.activeThreads, runningCounts: { [sourceId]: variant === "confirm-no-running" ? 0 : 1 } } });
-  if (variant === "capabilities-editor") Object.assign(fixture.selectedAgent ?? {}, { agentSettingsVersion: 1, providers: fixtureProviders });
+  // The editor story uses the settings fixture's providers throughout, so its current model is catalog-backed.
+  if (variant === "capabilities-editor") Object.assign(fixture.selectedAgent ?? {}, { agentSettingsVersion: 1, providers: fixtureProviders,
+    models: ["morgan:standard", "harbor:deep"], defaultModel: "morgan:standard", defaultEffort: "medium",
+    modelOptions: { "morgan:standard": { label: "Atlas Standard", reasoning: true, effortLevels: ["low", "medium", "high"] }, "harbor:deep": { label: "Harbor Deep", reasoning: true, effortLevels: ["low", "medium", "high"] } },
+    runSettings: { config: { model: "morgan:standard", effort: "medium" }, override: null, effective: { model: "morgan:standard", effort: "medium", modelSource: "config", effortSource: "config" } } });
   Object.assign(fixture, { catalogBySource: { [sourceId]: variant === "capabilities-editor" ? fixtureCatalog : fixture.catalogByProvider } });
   Object.assign(fixture, { bootstrap: { ...baseline.bootstrap, console: { ...baseline.bootstrap.console,
     appearance: { name: "Garden Console", theme: "evergreen", monogram: "GC" } } } });

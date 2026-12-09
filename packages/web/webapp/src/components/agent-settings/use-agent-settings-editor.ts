@@ -69,14 +69,22 @@ export function reconcileDraft(old: Draft, fresh: Base, useCurrentRoutes = false
   return { ...old, base: fresh, values };
 }
 
-/** One workspace draft; uncertainty is separately retained by source, not a replay queue. */
+/** Replace or remove one source's draft without touching another source's. */
+function withDraft(drafts: ReadonlyMap<string, Draft>, source: string, next: Draft | undefined): ReadonlyMap<string, Draft> {
+  if (drafts.get(source) === next) return drafts;
+  const map = new Map(drafts);
+  if (next === undefined) map.delete(source); else map.set(source, next);
+  return map;
+}
+
+/** One workspace draft per source; uncertainty is separately retained by source, not a replay queue. */
 export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
   const generation = agent?.generation;
   const canSubmit = agent?.status === "online" && agent.agentSettingsVersion === 1;
   const owner = useRef({ source, generation, canSubmit, active });
   owner.current = { source, generation, canSubmit, active };
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [draftState, setDraft] = useState<Draft>();
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
   const [uncertain, setUncertain] = useState<ReadonlyMap<string, Flight>>(() => new Map());
   const [pending, setPending] = useState<string>();
   const [review, setReview] = useState<ReviewState>();
@@ -90,10 +98,10 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const writeInFlight = useRef(false);
 
   const flight = source === undefined ? undefined : uncertain.get(source);
-  const visibleDraft = draftState?.source === source ? draftState : undefined;
+  const visibleDraft = source === undefined ? undefined : drafts.get(source);
   const draft = visibleDraft ?? flight?.draft;
   const discardableCount = visibleDraft === undefined || flight !== undefined ? 0 : Object.keys(visibleDraft.values).length;
-  const reloadLossRisk = draftState !== undefined || uncertain.size > 0 || savingSource !== undefined;
+  const reloadLossRisk = drafts.size > 0 || uncertain.size > 0 || savingSource !== undefined;
   const view = snapshot?.source === source ? snapshot : undefined;
   const current = view?.generation === generation ? view : undefined;
   const changes = draft?.values ?? {};
@@ -149,18 +157,22 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   }, [review]);
 
   const closeReview = () => { if (!writeInFlight.current) { ++call.current; setReview(undefined); } };
-  const discard = useCallback(() => { ++call.current; ++readCall.current; setPending(undefined); setDraft(undefined); setReview(undefined); setIssues([]); }, []);
+  const discard = useCallback(() => {
+    ++call.current; ++readCall.current; setPending(undefined); setReview(undefined); setIssues([]);
+    if (source !== undefined) setDrafts((prior) => withDraft(prior, source, undefined));
+  }, [source]);
   const change = (field: FieldIdV1, next?: DraftValue) => {
     if (source === undefined || writeInFlight.current || flight !== undefined) return;
     ++call.current;
-    setDraft((prior) => {
-      const existing = prior?.source === source ? prior : undefined;
+    // Drafts are keyed by source: editing one agent never replaces another's unsaved draft.
+    setDrafts((prior) => {
+      const existing = prior.get(source);
       const base = existing?.base ?? current ?? view;
       if (base === undefined) return prior;
       const nextValues = { ...existing?.values };
       if (next === undefined || sameAuthored(next, authored(base.snapshot, field))) delete nextValues[field];
       else nextValues[field] = next;
-      return Object.keys(nextValues).length ? { source, base, values: nextValues } : undefined;
+      return withDraft(prior, source, Object.keys(nextValues).length ? { source, base, values: nextValues } : undefined);
     });
     setReview(undefined);
     setIssues((prior) => prior.filter((issue) => issue.field !== field));
@@ -171,7 +183,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     if (draft !== undefined) {
       const next = reconcileDraft(draft, current, useCurrentRoutes);
       if (next === null) return;
-      setDraft(Object.keys(next.values).length ? next : undefined);
+      setDrafts((prior) => withDraft(prior, source, Object.keys(next.values).length ? next : undefined));
     }
     ++readCall.current;
     setPending(undefined);
@@ -213,18 +225,20 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     writeInFlight.current = true;
     setSavingSource(source);
     setReview({ mode: "saving", result });
+    // The saving sheet belongs to this write; never leave it over another owner.
+    const clearSaving = () => setReview((prior) => prior?.mode === "saving" && prior.result === result ? undefined : prior);
     const packet: Flight = { generation, intent: result.intent, changes: result.changes, ...(draft === undefined ? {} : { draft }) };
     const settleUnknown = () => {
       setUncertain((prior) => new Map(prior).set(source, packet));
       // Move the immutable submitted copy into recovery, not the discardable
       // workspace draft. A Refresh must never clear a later unsent edit.
-      setDraft((prior) => prior === packet.draft ? undefined : prior);
-      if (owner.current.source === source) setReview(undefined);
+      setDrafts((prior) => prior.get(source) === packet.draft ? withDraft(prior, source, undefined) : prior);
+      clearSaving();
     };
     try {
       const receipt = await api.saveAgentSettings(source, { version: result.version, process: result.process, receipt: result.receipt, confirmed: true });
       if (!sameOwner(source, generation) || receipt.kind !== (result.intent === "undo" ? "undone" : "saved")) { settleUnknown(); return; }
-      setDraft((prior) => prior === packet.draft ? undefined : prior);
+      setDrafts((prior) => prior.get(source) === packet.draft ? withDraft(prior, source, undefined) : prior);
       setReview(undefined);
       setIssues([]);
       setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
@@ -234,10 +248,12 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
       if (mode === undefined || !sameOwner(source, generation)) settleUnknown();
       else if (owner.current.source === source) setReview({ mode, intent: result.intent });
+      else clearSaving();
     } finally { writeInFlight.current = false; setSavingSource(undefined); }
   };
   const reconcilePossible = draft === undefined || current === undefined || reconcileDraft(draft, current) !== null;
-  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, changes, count, discardableCount, reloadLossRisk, drift, issues, review,
+  const ownReview = review?.mode === "saving" && savingSource !== source ? undefined : review;
+  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,
     saving: savingSource === source && savingSource !== undefined, flight, complete, settled, error, loading: pending === source && pending !== undefined,
     canSubmit, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,
     dismiss: () => setCompletion((prior) => prior === undefined ? undefined : { ...prior, dismissed: true }) };

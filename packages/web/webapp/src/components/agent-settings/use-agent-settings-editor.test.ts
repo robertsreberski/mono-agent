@@ -112,3 +112,62 @@ it("ignores a late matching Refresh after a newer mismatch was reconciled and ed
   expect(result.current.loading).toBe(false);
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+it("keeps each agent's unsaved draft when another agent is edited", async () => {
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => fixtureSettings());
+  const grove = agent("grove", { label: "Grove", agentSettingsVersion: 1, generation: "first" });
+  const { result, rerender } = renderHook(({ owner }: { owner: AgentSummary }) => useAgentSettingsEditor(owner, true), { initialProps: { owner: atlas } });
+  await waitFor(() => expect(result.current.current).toBeDefined());
+  act(() => result.current.change("agent.name", { state: "value", value: "Atlas Research" }));
+  rerender({ owner: grove });
+  await waitFor(() => expect(result.current.current).toBeDefined());
+  expect(result.current.count).toBe(0);
+  act(() => result.current.change("agent.name", { state: "value", value: "Grove Research" }));
+  expect(result.current.changes["agent.name"]).toEqual({ state: "value", value: "Grove Research" });
+  rerender({ owner: atlas });
+  await waitFor(() => expect(result.current.current).toBeDefined());
+  expect(result.current.changes["agent.name"]).toEqual({ state: "value", value: "Atlas Research" });
+  act(() => result.current.discard());
+  expect(result.current.count).toBe(0);
+  expect(result.current.reloadLossRisk).toBe(true);
+  rerender({ owner: grove });
+  expect(result.current.changes["agent.name"]).toEqual({ state: "value", value: "Grove Research" });
+});
+
+it("does not leave a saving sheet over another agent, before or after the write settles", async () => {
+  const backend = createSettingsFixture();
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_source, input) => backend.preview(input));
+  let finish!: () => void;
+  vi.spyOn(api, "saveAgentSettings").mockImplementation(() => new Promise((resolve) => { finish = () => resolve(backend.save()); }));
+  const grove = agent("grove", { label: "Grove", agentSettingsVersion: 1, generation: "first" });
+  const { result, rerender } = renderHook(({ owner }: { owner: AgentSummary }) => useAgentSettingsEditor(owner, true), { initialProps: { owner: atlas } });
+  await waitFor(() => expect(result.current.current).toBeDefined());
+  act(() => result.current.change("agent.name", { state: "value", value: "Atlas Research" }));
+  await act(() => result.current.reviewChanges());
+  let saving!: Promise<void>;
+  act(() => { saving = result.current.save(); });
+  expect(result.current.review?.mode).toBe("saving");
+  rerender({ owner: grove });
+  expect(result.current.review).toBeUndefined();
+  await act(async () => { finish(); await saving; });
+  rerender({ owner: atlas });
+  expect(result.current.review).toBeUndefined();
+  expect(result.current.saving).toBe(false);
+});
+
+it("uses a synthetic backend that rejects what the operator rejects", () => {
+  const backend = createSettingsFixture();
+  const { version, revision, process } = backend.read();
+  const edit = (field: "runtime.session.idleTimeoutMs" | "runtime.compaction.maxInputTokens" | "runtime.retry.backoffMs", value: number) =>
+    backend.preview({ version, revision, process, intent: { kind: "edit", edits: [{ kind: "set", field, value }] } }).kind;
+  expect(edit("runtime.session.idleTimeoutMs", 500)).toBe("blocked");
+  expect(edit("runtime.compaction.maxInputTokens", 1_000)).toBe("blocked");
+  expect(edit("runtime.compaction.maxInputTokens", 0)).toBe("ready");
+  expect(edit("runtime.retry.backoffMs", 90_000)).toBe("blocked");
+  const ready = backend.preview({ version, revision, process, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas Research" }] } });
+  if (ready.kind !== "ready") throw new Error("expected a ready review");
+  expect(() => backend.save({ version, process, receipt: "f".repeat(64), confirmed: true })).toThrow(/does not match/);
+  expect(() => backend.save({ version, process: { ...process, pid: 7 }, receipt: ready.receipt, confirmed: true })).toThrow(/does not match/);
+  expect(backend.save({ version, process, receipt: ready.receipt, confirmed: true }).kind).toBe("saved");
+});

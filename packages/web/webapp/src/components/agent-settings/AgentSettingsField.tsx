@@ -230,8 +230,17 @@ export function AgentSettingsField({ field, editor, catalog }: { readonly field:
 
       </div>
     </div>
-    <div className="cap-field-aside">{!requiresModel && id !== "runtime.fallbacks" && (isDefault ? <span>Default</span> : availability !== "not-representable" && <button className="settings-button is-ghost cap-drawn" type="button" aria-label={`Use default for ${settingLabels[id]}`} disabled={editor.saving || editor.flight !== undefined} onClick={setDefault}>Use default</button>)}</div>
+    <div className="cap-field-aside">{!requiresModel && id !== "runtime.fallbacks" && (isDefault ? <span>Default</span> : availability !== "not-representable" && <button className="settings-button is-ghost cap-drawn" type="button" aria-label={`Use default for ${settingLabels[id]}`} disabled={disabled} onClick={setDefault}>Use default</button>)}</div>
   </div>;
+}
+
+/** Put a removed route back before the next saved route still in the list, so retained rows keep their order. */
+export function restoreRoute(current: readonly AgentSettingsRoute[], initial: readonly AgentSettingsRoute[], route: AgentSettingsRoute, key: (route: AgentSettingsRoute) => string) {
+  const later = initial.slice(initial.indexOf(route) + 1).map(key);
+  const at = current.findIndex((row) => later.includes(key(row)));
+  const next = [...current];
+  next.splice(at < 0 ? next.length : at, 0, route);
+  return next;
 }
 
 function FallbackRoutes({ id, initial, current, primary, catalog, disabled, editor, describedBy }: {
@@ -281,7 +290,7 @@ function FallbackRoutes({ id, initial, current, primary, catalog, disabled, edit
         </li>;
       })}
       {removed.map((route) => <li className="cap-removed" key={rowKey(route)}><s><ModelName model={route.model} canonical={route.canonical} catalog={catalog} /> · {route.effort ? editorEffort(route.effort) : "Provider default"} · {attemptText(route.attempts ?? 1)}</s>
-        <button type="button" className="settings-button is-ghost cap-drawn" id={`${id}-${rowKey(route)}-restore`} disabled={disabled || current.length >= AGENT_SETTINGS_MAX_FALLBACKS} onClick={() => { const next = [...current]; next.splice(initial.indexOf(route), 0, route); set(next); requestAnimationFrame(() => firstControl(`${id}-${rowKey(route)}`)?.focus()); }}>Restore</button></li>)}
+        <button type="button" className="settings-button is-ghost cap-drawn" id={`${id}-${rowKey(route)}-restore`} disabled={disabled || current.length >= AGENT_SETTINGS_MAX_FALLBACKS} onClick={() => { set(restoreRoute(current, initial, route, rowKey)); requestAnimationFrame(() => firstControl(`${id}-${rowKey(route)}`)?.focus()); }}>Restore</button></li>)}
     </ol>
     <div className="cap-route-add" id={`${id}-add`}><RoutePicker catalog={catalog} used={new Map([[canonicalRef(primary), "Primary"], ...current.map((route, i) => [routeKey(route), `Fallback ${i + 1}`] as const)])}
       add disabled={disabled || current.length >= AGENT_SETTINGS_MAX_FALLBACKS || catalog.status === "stale"} label="Add fallback" onModel={(model) => {

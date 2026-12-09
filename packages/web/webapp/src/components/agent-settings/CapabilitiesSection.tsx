@@ -228,7 +228,8 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       <p className="settings-row-note"><strong>Checked <time dateTime={display.observedAt}>{new Date(display.observedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></strong> {display.observation === "loaded-snapshot" ? "against the startup snapshot, not later edits." : "against the saved config."} Passing checks do not prove that a provider or server responds.</p>
       <button type="button" className="settings-button" aria-label="Refresh capability status" onClick={refresh}><Icon name="refresh" size={12} />Refresh</button>
     </div>}
-    {agent.status === "online" && agent.agentSettingsVersion !== 1 && <p className="settings-row-note">This version can show these settings but not edit them here. Update the agent to use the editor.</p>}
+    {display === null && !error && !notice && <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}
+    {agent.status === "online" && agent.agentSettingsVersion !== 1 && <p className="settings-row-note">This agent version can’t edit these settings here. Update the agent to use the editor.</p>}
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some(value => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}

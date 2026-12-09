@@ -217,8 +217,10 @@ export function ModelSelector({
     window.requestAnimationFrame(() => triggerRef.current?.focus());
   };
 
+  // A stale catalog cannot admit a different model: show those rows as disabled, not inert.
+  const unselectable = (model: ModelSelectorOption) => model.unavailableReason !== undefined || (editor?.catalog === "stale" && model.id !== value);
   const selectModel = (model: ModelSelectorOption) => {
-    if (model.unavailableReason || (editor?.catalog === "stale" && model.id !== value)) return;
+    if (unselectable(model)) return;
     onValueChange(model.id);
     if (editor?.add) closeSelector();
   };
@@ -424,7 +426,7 @@ export function ModelSelector({
                           model.name,
                           ...(model.description ? [model.description] : []),
                         ]}
-                        disabled={model.unavailableReason !== undefined}
+                        disabled={unselectable(model)}
                         onSelect={() => selectModel(model)}
                       >
                         <span className="model-selector__item-copy">
@@ -473,7 +475,7 @@ export function ModelSelector({
                             model.name,
                             ...(model.description ? [model.description] : []),
                           ]}
-                          disabled={model.unavailableReason !== undefined}
+                          disabled={unselectable(model)}
                           onSelect={() => selectModel(model)}
                         >
                           <span className="model-selector__item-copy">

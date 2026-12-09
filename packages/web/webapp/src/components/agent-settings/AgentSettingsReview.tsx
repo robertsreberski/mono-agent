@@ -22,6 +22,16 @@ function RouteDetails({ route, catalog }: { readonly route: AgentSettingsRoute; 
     ? <span className="cap-before">Provider default</span> : <>{editorEffort(route.effort)}{route.effort === "none" ? " (explicit)" : ""}</>}
     {route.context1M === undefined ? "" : route.context1M ? " · 1M" : " · Standard"} · <span className={route.attempts === undefined ? "cap-before" : undefined}>{attemptText(route.attempts ?? 1)}</span></>;
 }
+/** A row moved only if its order changed among the rows kept in both lists, not because a row above it was added or removed. */
+export function movedFrom(before: readonly AgentSettingsRoute[], after: readonly AgentSettingsRoute[], index: number): number | undefined {
+  const kept = (list: readonly AgentSettingsRoute[], other: readonly AgentSettingsRoute[]) => list.filter((row) => row.handle !== undefined && other.some(({ handle }) => handle === row.handle));
+  const handle = after[index]?.handle;
+  if (handle === undefined) return undefined;
+  const previous = before.findIndex((row) => row.handle === handle);
+  if (previous < 0) return undefined;
+  const was = kept(before, after).findIndex((row) => row.handle === handle), now = kept(after, before).findIndex((row) => row.handle === handle);
+  return was === now ? undefined : previous + 1;
+}
 function FallbackDiff({ change, catalog }: { readonly change: AgentSettingsChange; readonly catalog: SettingsCatalog }) {
   const before = rows(change.before), after = rows(change.after);
   return <ol className="cap-review-routes">
@@ -29,10 +39,11 @@ function FallbackDiff({ change, catalog }: { readonly change: AgentSettingsChang
     {after.map((row, i) => {
       const previous = before.findIndex((entry) => row.handle !== undefined && entry.handle === row.handle);
       const old = before[previous];
+      const moved = movedFrom(before, after, i);
       return <li key={row.handle ?? `${row.model}-${i}`}>
         <span>{i + 1}. </span>{old !== undefined && !sameAuthored({ state: "value", value: [old] }, { state: "value", value: [row] }) && <span className="cap-before"><RouteDetails route={old} catalog={catalog} /> → </span>}
         <strong><RouteDetails route={row} catalog={catalog} /></strong>
-        {previous < 0 ? <span className="settings-chip">Added</span> : previous !== i && <span className="settings-chip">Moved from {previous + 1}</span>}
+        {previous < 0 ? <span className="settings-chip">Added</span> : moved !== undefined && <span className="settings-chip">Moved from {moved}</span>}
       </li>;
     })}
     {before.filter((row) => !after.some(({ handle }) => handle !== undefined && handle === row.handle)).map((row, i) => <li key={row.handle ?? `${row.model}-${i}`}><s><RouteDetails route={row} catalog={catalog} /></s> <span className="settings-chip is-warning">Removed</span></li>)}
@@ -139,6 +150,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue }: { reado
 
 function ObservedValue({ id, state, hint, catalog }: Parameters<typeof SettingValue>[0]) {
   if (id !== "runtime.fallbacks" || state?.state !== "value") return <SettingValue id={id} state={state} hint={hint} catalog={catalog} />;
+  if (rows(state).length === 0) return "No fallbacks";
   return rows(state).map((route, i) => <span key={route.handle ?? i}>{i > 0 && " → "}<RouteDetails route={route} catalog={catalog} /></span>);
 }
 

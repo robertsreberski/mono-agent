@@ -157,10 +157,12 @@ export function editableCapabilityGroups(groups: ReturnType<typeof capabilityGro
     const fields = (layout.fields as readonly FieldIdV1[]).filter((id) => id !== "runtime.effort" && id !== "runtime.model.context1M").map(setting);
     if (layout.id === "identity") fields.push({ disposition: "read-only", id: "display-name", label: "Display name", ...(prior?.fields.find(({ id }) => id === "display-name")?.value === undefined ? {} : { value: prior.fields.find(({ id }) => id === "display-name")!.value }), provenance: "A trace source label takes precedence over Name; set it in the owner terminal." }, terminal("role", "Role", "IDENTITY.md"));
     if (layout.id === "sessions") fields.push(terminal("session-root", "Session root"), terminal("model-switching", "Model switching"));
-    const pending = editor.complete?.fields.some((id) => ids.includes(id)) || (editor.canSubmit && ids.some((id) => {
+    // Same evidence as the field's "Running: … until restart" note: a saved field
+    // whose running value the agent does not report cannot claim a pending restart.
+    const pending = ids.some((id) => {
       const field = snapshot.fields.find((item) => item.id === id);
-      return field !== undefined && knownLoadedDifferent(field);
-    }));
+      return field !== undefined && (editor.complete?.fields.includes(id) && field.loaded.state !== "unknown" || editor.canSubmit && knownLoadedDifferent(field));
+    });
     return {
       ...prior, id: layout.id, label: layout.title,
       purpose: layout.id === "runtime-limits" ? "Retries, turn limits and per-channel admission." : layout.id === "compaction" ? "Summarizes earlier context near the model’s limit." : prior?.purpose ?? "",

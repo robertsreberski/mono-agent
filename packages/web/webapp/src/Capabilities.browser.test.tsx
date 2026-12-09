@@ -76,6 +76,11 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     expect(telegram.querySelectorAll(".cap-manual ol > li")).toHaveLength(3);
     expect(telegram.querySelectorAll(".cap-manual pre")).toHaveLength(1);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    if (width === 390) {
+      // The preview's Back follows the console: it leaves Capabilities for the directory.
+      await userEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Capabilities", level: 1 })).toBeNull());
+    }
   });
   it("distinguishes a degraded connection from a known older agent", async () => {
     await page.viewport(width, 600);
@@ -600,8 +605,8 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   const capture = editorShots && ((width === 390) === matchMedia("(pointer: coarse)").matches);
   const backend = createSettingsFixture();
   vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
-  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_id, input) => backend.preview(input));
-  const save = vi.spyOn(api, "saveAgentSettings").mockImplementation(async () => backend.save());
+  const preview = vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_id, input) => backend.preview(input));
+  const save = vi.spyOn(api, "saveAgentSettings").mockImplementation(async (_id, input) => backend.save(input));
   const restart = vi.spyOn(api, "requestAgentRestart");
   render(<Preview width={width} editable />);
   await waitFor(() => expect(capabilityNode("runtime-limits")).toBeTruthy());
@@ -675,6 +680,11 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   await waitFor(() => expect(screen.getByRole("button", { name: "Save only" })).toBeEnabled());
   await userEvent.click(screen.getByRole("button", { name: "Save only" }));
   const link = await screen.findByRole("link", { name: "Restart & status" });
+  // The write carries exactly the last review's receipt, process and envelope.
+  const reviewed = await preview.mock.results.at(-1)!.value;
+  expect(reviewed.kind).toBe("ready");
+  expect(preview).toHaveBeenLastCalledWith("atlas", expect.objectContaining({ version: 1, revision: "a".repeat(64), process: backend.read().process }));
+  expect(save).toHaveBeenCalledExactlyOnceWith("atlas", { version: 1, process: backend.read().process, receipt: reviewed.kind === "ready" ? reviewed.receipt : "", confirmed: true });
   expect(await within(models).findByText(/Running: Atlas Standard until restart/)).toBeVisible();
   if (capture) await page.screenshot({ path: `${editorShots}/${width}-saved.png` });
   await userEvent.click(link);
