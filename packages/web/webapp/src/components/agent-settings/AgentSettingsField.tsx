@@ -211,7 +211,7 @@ export function AgentSettingsField({ field, editor, catalog }: { readonly field:
       {hint.control === "duration" ? <SelectWrap><select aria-label={`${settingLabels[id]} unit`} className="cap-drawn cap-select" value={unit} disabled={disabled}
         onChange={(event) => { setTyping(undefined); setUnit(event.target.value as DurationUnit); }}>
         {Object.keys(durations).map((u) => <option key={u} value={u}>{u}</option>)}
-      </select></SelectWrap> : <span aria-hidden="true">{hint.unit === "ratio" ? "% of window" : hint.unit}</span>}</>;
+      </select></SelectWrap> : (!hasBudgetMode || mode === "limit") && <span aria-hidden="true">{hint.unit === "ratio" ? "% of window" : hint.unit}</span>}</>;
   }
   const requiresModel = id === "runtime.model";
   const loadedDiff = knownLoadedDifferent(field) || (editor.complete?.fields.includes(id) && loaded.state !== "unknown");

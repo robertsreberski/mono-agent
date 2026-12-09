@@ -718,6 +718,11 @@ for (const width of [1440, 1100, 390]) it(`shows Sessions, Compaction and Runtim
   expect(ceiling.value).toBe("zero");
   expect(ceiling.selectedOptions[0]).toHaveTextContent("No ceiling");
   expect(within(compaction).queryByRole("textbox", { name: "Input ceiling" })).toBeNull();
+  // Without a number there is no unit: "No ceiling", not "No ceiling tokens".
+  const unit = (select: HTMLElement) => select.closest(".cap-edit-line")!.querySelector(':scope > span[aria-hidden="true"]');
+  expect(unit(ceiling)).toBeNull();
+  expect(unit(within(limits).getByRole("combobox", { name: "Max turns mode" }))).toBeNull();
+  expect(unit(within(limits).getByRole("combobox", { name: "Runs at once mode" }))).toHaveTextContent("runs");
   expect(within(compaction).getByText("No absolute ceiling; window-based compaction still applies.")).toBeVisible();
   // Not-set checkboxes are a neutral dash, not the accent used for an explicit On.
   const unsetBox = within(sessions).getAllByRole("checkbox").find((box) => (box as HTMLInputElement).indeterminate)!;
