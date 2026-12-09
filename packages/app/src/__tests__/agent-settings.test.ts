@@ -45,7 +45,7 @@ it("reviews default, explicit zero, fractional ratio, duration and None without 
     { kind: "set", field: "runtime.retry.backoffMs", value: 0 }, { kind: "set", field: "runtime.compaction.triggerRatio", value: 0.88376 },
     { kind: "set", field: "runtime.session.idleTimeoutMs", value: 60001 }, { kind: "set", field: "runtime.compaction.maxInputTokens", value: 0 },
   ]);
-  expect(await readdir(f.cwd)).toEqual(["IDENTITY.md", "mono-agent.config.json"]);
+  expect((await readdir(f.cwd)).sort()).toEqual(["IDENTITY.md", "mono-agent.config.json"]);
   expect(plan).toMatchObject({ kind: "ready", warnings: [], changes: expect.arrayContaining([{ field: "agent.name", before: { state: "value", value: "Atlas" }, after: { state: "unset" } }]) });
   expect(await f.save(plan)).toMatchObject({ kind: "saved", apply: "next-start" });
   const saved = await f.service.read();

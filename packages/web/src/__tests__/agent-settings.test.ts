@@ -63,3 +63,17 @@ it.each([[false, false], [true, false], [false, true], [true, true]] as const)("
     await checked;
   } finally { await service.stop(); }
 });
+it("types each agent-settings operation with its own input", () => {
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl: async () => Response.json({}) });
+  const preview = { version: 1 as const, process: processIdentity, revision: "a".repeat(64), intent: { kind: "undo" as const } };
+  const calls = [
+    // @ts-expect-error A save must carry the reviewed save packet, not a preview request.
+    () => client.agentSettings("save", preview),
+    // @ts-expect-error A preview must carry a preview request.
+    () => client.agentSettings("preview", save),
+    // @ts-expect-error Read takes no input.
+    () => client.agentSettings("read", save),
+    () => client.agentSettings("preview", preview),
+  ];
+  expect(calls).toHaveLength(4);
+});

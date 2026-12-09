@@ -133,7 +133,7 @@ import {
 } from "./effort-ladder.js";
 import { errorCode, errorMessage, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebSecretText } from "./log-redaction.js";
-import { OperatorClient, OperatorTurnFrameError, type OperatorInfo } from "./operator-client.js";
+import { OperatorClient, OperatorTurnFrameError, type AgentSettingsCall, type OperatorInfo } from "./operator-client.js";
 import { isAskUserToolName } from "./run-activity.js";
 import {
   generateWebPushIdentity,
@@ -2215,7 +2215,8 @@ export class WebService {
     const connection = this.connections.get(sourceId);
     if (agent.status !== "online" || connection === undefined) throw new WebConsoleError("agent_settings_conflict", "Reconnect to review or save.", 409);
     if (connection.info.agentSettingsVersion !== 1) throw new WebConsoleError("agent_settings_unsupported", "This agent does not offer settings editing.", 501);
-    const input = operation === "read" ? undefined : operation === "preview" ? parseAgentSettingsPreviewInput(raw) : parseAgentSettingsSaveInput(raw);
+    const call: AgentSettingsCall = operation === "read" ? ["read"] : operation === "preview" ? ["preview", parseAgentSettingsPreviewInput(raw)] : ["save", parseAgentSettingsSaveInput(raw)];
+    const input = call[1];
     if (agent.generation !== connection.processGeneration || connection.pid === undefined || connection.info.pid !== connection.pid || connection.info.startedAt !== connection.startedAt
       || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) {
       throw new WebConsoleError("agent_settings_conflict", "Refresh and review again.", 409);
@@ -2230,7 +2231,7 @@ export class WebService {
       if (currentAgent?.status !== "online" || this.connections.get(sourceId)?.generation !== connection.generation
         || currentAgent.generation !== connection.processGeneration) changed();
     };
-    const result = await connection.client.agentSettings(operation, input).catch((error: unknown) => {
+    const result = await connection.client.agentSettings(...call).catch((error: unknown) => {
       assertConnection();
       throw error;
     });

@@ -277,7 +277,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "model",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -291,7 +291,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "select",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -305,7 +305,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "select",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -319,7 +319,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "routes",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -333,7 +333,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "select",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -347,7 +347,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "duration",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -361,7 +361,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "select",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -389,7 +389,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -403,7 +403,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -417,7 +417,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -431,7 +431,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -445,7 +445,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -459,7 +459,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -473,7 +473,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -487,7 +487,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "model",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -501,7 +501,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -515,7 +515,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "select",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -529,7 +529,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "percent",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -543,7 +543,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -557,7 +557,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -571,7 +571,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -585,7 +585,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -599,7 +599,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "checkbox",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -613,7 +613,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -627,7 +627,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "duration",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -641,7 +641,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -655,7 +655,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "duration",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -669,7 +669,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "duration",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -683,7 +683,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -697,7 +697,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"
@@ -711,7 +711,7 @@
               "state": "unknown"
             },
             "hint": {
-              "control": "text",
+              "control": "integer",
               "defaultLabel": "Default"
             },
             "availability": "editable"

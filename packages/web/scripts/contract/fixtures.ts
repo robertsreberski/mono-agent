@@ -1,4 +1,4 @@
-import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsField } from "@mono-agent/channel-operator/client";
+import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsField, type AgentSettingsHint, type FieldIdV1 } from "@mono-agent/channel-operator/client";
 import type * as W from "../../src/contracts.js";
 import type { WebApiDtos } from "../../src/api-contract.js";
 
@@ -6,6 +6,19 @@ const at = "2030-01-02T12:00:00.000Z";
 const settingsProcess = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
 const settingsRevision = "a".repeat(64);
 const settingsReceipt = "b".repeat(64);
+// Each field's real control, as the agent's settings registry advertises it.
+const settingsControl: Record<FieldIdV1, AgentSettingsHint["control"]> = {
+  "agent.name": "text", "runtime.model": "model", "runtime.model.context1M": "select", "runtime.effort": "select", "runtime.fallbacks": "routes",
+  "runtime.session.mode": "select", "runtime.session.idleTimeoutMs": "duration", "runtime.session.rollover": "select", "runtime.session.rolloverTimezone": "text",
+  "runtime.session.rolloverNotice": "checkbox", "runtime.session.isolateProactive": "checkbox", "runtime.session.continuity.enabled": "checkbox",
+  "runtime.session.continuity.packEnabled": "checkbox", "runtime.session.continuity.ledgerEnabled": "checkbox", "runtime.session.continuity.upkeep.enabled": "checkbox",
+  "runtime.session.continuity.upkeep.requireRequestCap": "checkbox", "runtime.session.continuity.upkeep.extractionModel": "model", "runtime.compaction.enabled": "checkbox",
+  "runtime.compaction.effort": "select", "runtime.compaction.triggerRatio": "percent", "runtime.compaction.maxInputTokens": "integer", "runtime.compaction.keepRecentTokens": "integer",
+  "runtime.compaction.summaryMaxTokens": "integer", "runtime.compaction.minSavingsTokens": "integer", "runtime.compaction.fixedOverheadEnabled": "checkbox",
+  "runtime.compaction.contextWindowOverride": "integer", "runtime.compaction.failureCooldownMs": "duration", "runtime.retry.primaryAttempts": "integer",
+  "runtime.retry.backoffMs": "duration", "runtime.retry.maxBackoffMs": "duration", "runtime.maxTurns": "integer", "concurrency.maxConcurrentRuns": "integer",
+  "concurrency.maxPendingRuns": "integer",
+};
 const thread = {
   id: "thread-example", sourceId: "agent-example", title: "Morgan's sample project",
   archivedAt: null, projectId: null, tagIds: [], createdAt: at, updatedAt: at,
@@ -123,7 +136,7 @@ export const FIXTURES = [
   fixture("credentials-config-retry", "ApiCredentialRetry", { card: "slack", process: { pid: 42, startedAt: at }, fence: "12345678-1234-1234-1234-123456789012", confirmed: true }),
   fixture("credentials-saved", "ApiCredentialSaved", { card: "slack", process: { pid: 42, startedAt: at }, outcome: "saved-config-pending" }),
   fixture("agent-settings", "ApiAgentSettings", { version: 1, process: settingsProcess, revision: settingsRevision, catalog: "current", eligibleProviders: ["fictional"], undo: "eligible",
-    fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { control: "text", defaultLabel: "Default" }, availability: "editable" }) as AgentSettingsField) }),
+    fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { control: settingsControl[id], defaultLabel: "Default" }, availability: "editable" }) as AgentSettingsField) }),
   fixture("agent-settings-preview-input", "ApiAgentSettingsPreviewInput", { version: 1, process: settingsProcess, revision: settingsRevision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas" }] } }),
   fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),

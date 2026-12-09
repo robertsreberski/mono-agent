@@ -251,6 +251,8 @@ export interface OperatorClientOptions extends OperatorConnection {
  * and an incomplete stream must remain distinguishable from provider errors. */
 export class OperatorTurnFrameError extends WebConsoleError {}
 
+export type AgentSettingsCall = [operation: "read"] | [operation: "preview", input: AgentSettingsPreviewInput] | [operation: "save", input: AgentSettingsSaveInput];
+
 export class OperatorClient {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
@@ -412,7 +414,9 @@ export class OperatorClient {
     }
   }
 
-  async agentSettings(operation: "read" | "preview" | "save", input?: AgentSettingsPreviewInput | AgentSettingsSaveInput) {
+  /** Each operation takes only its own input, so a mismatched call cannot compile. */
+  async agentSettings(...args: AgentSettingsCall) {
+    const [operation, input] = args;
     const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
     try {
       const response = await this.request(`${this.baseUrl}/v1/agent-settings${operation === "read" ? "" : `/${operation}`}`, {

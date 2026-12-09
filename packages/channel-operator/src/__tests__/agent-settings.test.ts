@@ -36,5 +36,11 @@ it("advertises its version, rejects malformed bytes and never leaks service erro
     const failed = await post(JSON.stringify(saveInput));
     expect(failed.status).toBe(502);
     expect(await failed.text()).not.toContain("fictional private detail");
+    // A failing preview service is reported as unavailable without its error text.
+    const previewed = await fetch(`${url}/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(editInput([{ kind: "set", field: "runtime.maxTurns", value: 0 }])) });
+    expect(previewed.status).toBe(503);
+    const previewBody = await previewed.text();
+    expect(JSON.parse(previewBody)).toMatchObject({ error: { code: "agent_settings_unavailable" } });
+    expect(previewBody).not.toContain("fixture");
   } finally { await adapter.stop(); }
 });

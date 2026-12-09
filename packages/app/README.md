@@ -413,8 +413,10 @@ optionally injected as a versioned projection; its absence implies nothing.
 The discovery route is read-only. App-owned operator drivers separately offer a
 Save-only settings editor with guarded preview, an exact config revision, and
 one-level Undo. The editor never activates settings or restarts the agent. Its
-candidate validator loads built-in configuration without invoking plugin factories;
-plugin declarations must stay unchanged and are checked at the next start.
+candidate validator loads built-in configuration without invoking plugin factories.
+Preview and Save refuse any change to plugin declarations (`channels.plugins`), and
+Undo refuses a restore that would change them; plugins themselves are checked at
+the next start.
 
 After successful guided route/config checks, init offers an optional console
 handoff, defaulting to **Not now**, after explaining its no-login/network
