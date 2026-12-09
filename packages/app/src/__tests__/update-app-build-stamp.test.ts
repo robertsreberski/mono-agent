@@ -8,14 +8,17 @@ import { appBuildStampRefusal, readAppBuildStamp } from "../service/update/app-b
 
 const TARGET = "c".repeat(40);
 let root: string | undefined;
+// Every temporary root, not only the last one a test created.
+const roots: string[] = [];
 afterEach(() => {
-  if (root !== undefined) rmSync(root, { recursive: true, force: true });
+  for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
   root = undefined;
 });
 
 /** A staged closure's app package: `<closure>/node_modules/@mono-agent/app/{package.json,dist/}`. */
 function stagedApp(version: string, stamp?: Record<string, unknown> | string): string {
   root = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-app-stamp-")));
+  roots.push(root);
   const pkg = join(root, "closure", "node_modules", "@mono-agent", "app");
   mkdirSync(join(pkg, "dist"), { recursive: true });
   writeFileSync(join(pkg, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version })}\n`);

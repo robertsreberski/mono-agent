@@ -201,8 +201,9 @@ describe("first helper pass after a fresh console start", () => {
       expect(logPermissionRepairNeeded(fresh)).toBe(true);
       const test = harness({ inspection: fresh });
       await runWebLogMaintenanceCommand({ expectedManagedRuntimeLaunch: PROOF, expectedWebPlistIdentity: IDENTITY }, test.deps);
-      expect(test.calls.some((args) => args[0] === "bootout" && args.join(" ").includes(WEB_LAUNCHD_LABEL))).toBe(true);
-      expect(test.calls.some((args) => args[0] === "bootstrap")).toBe(true);
+      // Exactly one restart of the console itself: one bootout and one bootstrap of its main job.
+      expect(test.calls.filter((args) => args[0] === "bootout" && args.at(-1)?.split("/").at(-1) === WEB_LAUNCHD_LABEL)).toHaveLength(1);
+      expect(test.calls.filter((args) => args[0] === "bootstrap" && args.at(-1)?.endsWith(`/${WEB_LAUNCHD_LABEL}.plist`) === true)).toHaveLength(1);
 
       // Owner-only files (what any later start finds): no maintenance, no restart.
       for (const file of [paths.stdoutPath, paths.stderrPath]) chmodSync(file, 0o600);

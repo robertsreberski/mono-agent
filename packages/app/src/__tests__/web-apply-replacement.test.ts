@@ -35,19 +35,28 @@ async function restartScenario(failAt: "helper-bootstrap" | "readiness", policy?
   const oldRecord = `${JSON.stringify({ schema: "mono-agent.web-service.v1", host: "127.0.0.1", port: 50_123, updatedAt: "2026-01-01T00:00:00.000Z" }, undefined, 2)}\n`;
   await writeFile(paths.launchd.plistPath, oldPlist, { mode: 0o600 });
   await writeFile(paths.recordPath, oldRecord, { mode: 0o600 });
-  let loaded = true;
-  let alive = true;
+  // Independent state per launchd label: the console and its maintenance helper.
+  const MAIN = "com.mono-agent-web";
+  const HELPER = "com.mono-agent-web-maintenance";
+  const state = new Map<string, { loaded: boolean; alive: boolean; pid: number }>([
+    [MAIN, { loaded: true, alive: true, pid: 777 }], [HELPER, { loaded: false, alive: false, pid: 778 }],
+  ]);
   let bootstraps = 0;
   const calls: string[][] = [];
+  const labelOf = (args: readonly string[]): string => (args[0] === "bootstrap"
+    ? (args.at(-1) ?? "").split("/").at(-1)!.replace(/\.plist$/u, "")
+    : (args[1] ?? "").split("/").at(-1)!);
   const launchctl = async (args: readonly string[]) => {
     calls.push([...args]);
-    if (args[0] === "print") return { code: loaded ? 0 : 1, stdout: loaded ? "pid = 777\n" : "", stderr: "" };
-    if (args[0] === "bootout") { loaded = false; alive = false; return { code: 0, stdout: "", stderr: "" }; }
+    const service = state.get(labelOf(args));
+    if (service === undefined) return { code: 1, stdout: "", stderr: "unexpected label" };
+    if (args[0] === "print") return { code: service.loaded ? 0 : 113, stdout: service.loaded ? `pid = ${String(service.pid)}\n` : "", stderr: service.loaded ? "" : "Could not find service" };
+    if (args[0] === "bootout") { service.loaded = false; service.alive = false; return { code: 0, stdout: "", stderr: "" }; }
     if (args[0] === "bootstrap") {
       bootstraps += 1;
       if (failAt === "helper-bootstrap" && bootstraps === 1) return { code: 5, stdout: "", stderr: "refused" };
-      loaded = true;
-      alive = true;
+      service.loaded = true;
+      service.alive = true;
       return { code: 0, stdout: "", stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "unexpected" };
@@ -66,7 +75,7 @@ async function restartScenario(failAt: "helper-bootstrap" | "readiness", policy?
       ensureManagedRuntime: async () => ({ cliPath: "/managed/dist/cli.js", nodePath: "/managed/node", launchProof: "cHJvb2Y" }),
       prepareLauncher: async () => ({ executable: sharedLauncherPaths(home).executable }),
       healthcheck: async (url) => url.includes(":50123/"),
-      isAlive: () => alive,
+      isAlive: (pid) => [...state.values()].some((service) => service.pid === pid && service.alive),
       now: () => { clock += 20_000; return clock; },
       sleep: async () => undefined,
       stdout: { write: () => undefined },
@@ -75,7 +84,8 @@ async function restartScenario(failAt: "helper-bootstrap" | "readiness", policy?
     true,
     policy,
   );
-  return { code, calls, errors, paths, oldPlist, oldRecord };
+  const bootouts = calls.filter((args) => args[0] === "bootout").map((args) => labelOf(args));
+  return { code, calls, errors, paths, oldPlist, oldRecord, bootouts, MAIN };
 }
 
 describe("Apply-only web replacement policy", () => {
@@ -92,6 +102,8 @@ describe("Apply-only web replacement policy", () => {
     expect(await readFile(run.paths.launchd.plistPath, "utf8")).not.toBe(run.oldPlist);
     expect(run.errors).toContain("deliberately not restored");
     expect(run.errors).not.toContain("previous web worker is running again");
+    // The previous console itself was stopped (by its own label), exactly once.
+    expect(run.bootouts.filter((label) => label === run.MAIN)).toHaveLength(1);
   });
 
   it("keeps the existing rollback when Apply fails before the main launch boundary", async () => {

@@ -73,7 +73,7 @@ describe("fixture loopback provider", () => {
       await provider.close();
       expect(provider.held()[1]).toMatchObject({ closedBy: "server" });
       // Records are secret- and body-free: no body or headers at all, and neither the key nor the submitted model.
-      for (const record of provider.records() as readonly Record<string, unknown>[]) {
+      for (const record of provider.records() as unknown as readonly Record<string, unknown>[]) {
         expect(record).not.toHaveProperty("body");
         expect(record).not.toHaveProperty("headers");
       }

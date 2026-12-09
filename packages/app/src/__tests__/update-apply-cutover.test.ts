@@ -7,7 +7,7 @@ import type { TraceSourceListItem } from "@mono-agent/observability";
 import { encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
 import type { BackgroundSnapshot } from "../service/background/background-snapshot.js";
 import type { BackgroundDeps, InstanceTarget } from "../service/background/types.js";
-import { buildLaunchdProgramArguments } from "../service/launchd/launchd.js";
+import { buildLaunchdProgramArguments, readLaunchdPlistArguments } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner } from "../service/launchd/launchd.js";
 import { runApplyCutover } from "../service/update/apply-cutover.js";
 import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState } from "../service/update/apply-cutover.js";
@@ -287,8 +287,10 @@ function fakeAgentHost(label: string, options: {
   // The runtime the loaded definition points at; another install's restart would change it.
   let loadedCli = `${HOME}/.mono-agent/runtimes/agent-app/old/dist/cli.js`;
   const sources: TraceSourceListItem[] = [traceSource(target, 4321, new Date(clock - 3_600_000).toISOString(), { version: "0.29.0", commit: OLD, sourceState: "clean" })];
+  // What launchd loaded at the last main bootstrap: the arguments of the plist written then.
+  let bootstrappedArgs: readonly string[] | undefined;
   const print = (pid: number | undefined): string => {
-    const args = buildLaunchdProgramArguments({
+    const args = bootstrappedArgs ?? buildLaunchdProgramArguments({
       label, nodePath: target.nodePath, cliPath: loadedCli, configPath: target.configPath,
       cwd: target.cwd, expectedBackgroundSnapshot: encodeBackgroundSnapshot(target.expectedSnapshot!), expectedManagedRuntimeLaunch: "old-proof",
       stdoutPath: target.paths.stdoutPath, stderrPath: target.paths.stderrPath, environment: target.environment,
@@ -321,6 +323,8 @@ function fakeAgentHost(label: string, options: {
       }
       state.loaded = true;
       if (!isHelper) {
+        // launchd loads the definition currently on disk, not a cached one.
+        bootstrappedArgs = readLaunchdPlistArguments(files.get(target.paths.plistPath) ?? "") ?? bootstrappedArgs;
         const pid = nextPid++;
         state.pid = pid;
         alive.add(pid);
@@ -438,6 +442,11 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
       `bootout ${host.helperLabel}`, `bootout ${ALPHA}`, `bootstrap ${host.helperLabel}.plist`, `bootstrap ${ALPHA}.plist`,
     ]);
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", previousPid: 4321, newPid: 7000, newProcessStartedAt: "start-7000" });
+    // launchd now runs the published replacement: the staged target runtime and its launch proof.
+    const loaded = (await host.runner(["print", `gui/501/${ALPHA}`])).stdout;
+    expect(loaded).toContain(`${HOME}/.mono-agent/runtimes/agent-app/target/dist/cli.js`);
+    expect(loaded).toContain("target-proof");
+    expect(loaded).not.toContain("old-proof");
   });
 
   it("creates the agent's log files owner-only before its restart bootstraps it (#1523: no helper repair restart afterwards)", async () => {

@@ -30,7 +30,13 @@ const provenance = async (): Promise<ProvenanceModule> =>
   await import(new URL("../../../../scripts/lib/build-provenance.mjs", import.meta.url).href) as ProvenanceModule;
 
 let fixture: UpdateFixture | undefined;
-afterEach(() => { fixture?.cleanup(); fixture = undefined; });
+// Every fixture a test creates is cleaned up, even when a test creates several and fails midway.
+const created: UpdateFixture[] = [];
+const track = (f: UpdateFixture): UpdateFixture => { created.push(f); return f; };
+afterEach(() => {
+  for (const f of created.splice(0)) f.cleanup();
+  fixture = undefined;
+});
 
 const TOOLS = { node: "/opt/example/bin/node", pnpm: ["/opt/example/bin/node", "/opt/example/lib/pnpm.mjs"], pnpmVersion: "11.18.0", git: "/usr/bin/git" };
 
@@ -114,7 +120,7 @@ const phases = (journal: ApplyJournal): string[] => journal.phases.map((phase) =
 
 describe("in-place build — nightly", () => {
   it("fast-forwards main, installs, builds through the root build and attests the exact target", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     const before = f.git(f.checkout, "rev-parse", "HEAD");
@@ -139,7 +145,7 @@ describe("in-place build — nightly", () => {
   });
 
   it("refuses when refs move between preflight and runner, before touching anything", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     const plan = await planFor(f);
@@ -153,7 +159,7 @@ describe("in-place build — nightly", () => {
   });
 
   it("stops at a failed drain without a checkout write", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     const before = f.git(f.checkout, "rev-parse", "HEAD");
     f.publish("feat: newer main");
@@ -164,7 +170,7 @@ describe("in-place build — nightly", () => {
   });
 
   it("leaves a failed install at the reached commit with an invalid marker, and a retry builds there", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     const target = f.publish("feat: newer main");
@@ -192,7 +198,7 @@ describe("in-place build — nightly", () => {
   });
 
   it("fails a failed build and a marker for another commit", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     const before = f.git(f.checkout, "rev-parse", "HEAD");
     f.publish("feat: newer main");
@@ -208,7 +214,7 @@ describe("in-place build — nightly", () => {
   });
 
   it("re-attests an already-built plan without running pnpm", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     const plan = await planFor(f);
@@ -223,7 +229,7 @@ describe("in-place build — nightly", () => {
 
 describe("in-place build — stable", () => {
   it("checks out the exact release commit detached and never moves local main", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy({ channel: "stable" });
     const before = f.git(f.checkout, "rev-parse", "HEAD");
     const tagCommit = f.commitIn(f.work, "release: 0.28.0", { "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.28.0" })}\n` });
@@ -276,7 +282,7 @@ describe.skipIf(process.platform === "win32")("bounded build children", () => {
 
 describe.skipIf(process.platform === "win32")("cancelling the root build", () => {
   it("a stop after the root build took the build lock: the group is killed, the lock it left is reclaimed, and a manual build can run", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     const plan = await planFor(f);
@@ -306,7 +312,7 @@ describe.skipIf(process.platform === "win32")("cancelling the root build", () =>
 
 describe("hold file stays outside the checkout", () => {
   it("writes the hold only under the private update state directory", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     await runApplyBuild(deps(f, await planFor(f), { calls: [] }));
@@ -333,7 +339,7 @@ describe("in-place build — corrections", () => {
   }
 
   it("passes mutation-safe git config and never overwrites an ignored file the target starts tracking", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     const before = f.git(f.checkout, "rev-parse", "HEAD");
     f.publish("feat: track local.conf", { "local.conf": "upstream\n" });
@@ -351,7 +357,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("re-proves the exact checkout after a real competing drain and under the build lock", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     const before = f.git(f.checkout, "rev-parse", "HEAD");
     f.writeMarker(before);
@@ -404,7 +410,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("ends deliberately when a journal write fails after a successful git step: lock released, hold cleared, helper guard refuses", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     const target = f.publish("feat: newer main");
@@ -423,7 +429,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("a package-only app build after the root build: the preflight rebuilds, and a runner admitted before it stops nothing", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     const head = f.git(f.checkout, "rev-parse", "HEAD");
     f.writeMarker(head);
@@ -444,7 +450,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("an already-built re-run goes straight to the cutover; the hold stays through it and is cleared at the terminal write", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     const plan = await planFor(f);
@@ -468,7 +474,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("a failed cutover fails the operation naming the service and still clears the hold; a failed build never reaches the cutover", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     const plan = await planFor(f);
@@ -482,7 +488,7 @@ describe("in-place build — corrections", () => {
     expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
 
     await clearUpdateHold(paths, plan.operationId);
-    const g = fixture = createUpdateFixture();
+    const g = fixture = track(createUpdateFixture());
     g.writePolicy();
     g.publish("feat: newer main");
     const failing = await planFor(g);
@@ -497,7 +503,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("fails the build step when the checkout changes during install, and names a foreign complete build at attestation without removing it", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     const before = f.git(f.checkout, "rev-parse", "HEAD");
     f.publish("feat: newer main");
@@ -527,7 +533,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("treats a timeout as a failure even with exit code 0", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     const run: BuildCommandRunner = async () => ({ code: 0, stdout: "", stderr: "", timedOut: true, truncated: false });
@@ -535,7 +541,7 @@ describe("in-place build — corrections", () => {
   });
 
   it.skipIf(process.platform === "win32")("a stop signal kills the active child's process group and fails the step", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     const stop = new AbortController();
@@ -557,7 +563,7 @@ describe("in-place build — corrections", () => {
   });
 
   it("re-checks the version the pinned stable SHA declares", async () => {
-    const f = fixture = createUpdateFixture();
+    const f = fixture = track(createUpdateFixture());
     f.writePolicy();
     f.publish("feat: newer main");
     const plan = await planFor(f);
