@@ -1,6 +1,9 @@
 export const WEB_LAUNCHD_LABEL: "com.mono-agent-web";
 export const SHARED_LAUNCHER_NAME: "Mono Agent";
 export const SHARED_LAUNCHER_ID: "dev.mono-agent.launcher";
+export function useFixtureLauncherScope(labelSuffix: string): void;
+export function sharedLauncherId(): string;
+export function sharedLauncherName(): string;
 export const SHARED_LAUNCHER_PRIVACY: { readonly purposes: Readonly<Record<string, string>>; readonly entitlements: readonly string[] };
 export type LauncherLayout = "bundled-v1" | "shared";
 export function launcherAbi(layout: LauncherLayout): "1" | "2";

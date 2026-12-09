@@ -5,7 +5,7 @@ import { MANAGED_WEB_WORKER_ENV } from "../web/web-service-definition.js";
 import { probeLaunchdLauncher } from "./launcher-process.js";
 import { launchdWorkerInfo } from "./launchd-worker.js";
 import { deriveLaunchdLabel, makeLaunchctlRunner, type LaunchctlRunner } from "./launchd.js";
-import { sharedLauncherPaths, SHARED_LAUNCHER_NAME, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
+import { sharedLauncherName, sharedLauncherPaths, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
 
 interface ManagedPrivacyHelp {
   readonly explain: string;
@@ -80,7 +80,7 @@ export async function resolveLauncherPrivacyHelp(configPath: string, deps: {
 }
 
 function privacyHelp(bundle: string, restart: string): ManagedPrivacyHelp {
-  const name = SHARED_LAUNCHER_NAME;
+  const name = sharedLauncherName();
   const shared = `This permission applies to all managed agents and the console. ${name} cannot grant it itself.`;
   const fda = `For Full Disk Access, open System Settings → Privacy & Security → Full Disk Access. Drag in ${name} (${bundle}), or click +, press Cmd+Shift+G, and enter that path. Enable it and retry; if still denied, run \`${restart}\`. Full Disk Access gives broad access; grant it only if intended. ${shared}`;
   return {

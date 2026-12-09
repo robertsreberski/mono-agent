@@ -5,8 +5,35 @@ import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
+/** Production identities. A process under the internal fixture account home uses scoped ones (below). */
 export const SHARED_LAUNCHER_NAME = "Mono Agent";
 export const SHARED_LAUNCHER_ID = "dev.mono-agent.launcher";
+const TCC_ID_PREFIX = "dev.mono-agent.tcc";
+const FIXTURE_SCOPE = /^\.fixture-[0-9a-f]{16}$/u;
+let fixtureScope;
+
+/**
+ * Internal fixture account home only (set once by the app's launcher-paths
+ * module from the validated scope): every launcher bundle identifier, TCC
+ * identifier and the shared bundle's name become fixture-scoped, so a fixture
+ * bundle can never share an identity (LaunchServices registration, TCC
+ * grants) with the real launcher. Production never calls this.
+ */
+export function useFixtureLauncherScope(labelSuffix) {
+  if (typeof labelSuffix !== "string" || !FIXTURE_SCOPE.test(labelSuffix)) throw new Error("Invalid fixture launcher scope.");
+  if (fixtureScope !== undefined && fixtureScope !== labelSuffix) throw new Error("The fixture launcher scope cannot change.");
+  fixtureScope = labelSuffix;
+}
+
+/** The shared launcher's CFBundleIdentifier for this process. */
+export function sharedLauncherId() {
+  return fixtureScope === undefined ? SHARED_LAUNCHER_ID : `${SHARED_LAUNCHER_ID}${fixtureScope}`;
+}
+
+/** The shared launcher's bundle and executable name for this process. */
+export function sharedLauncherName() {
+  return fixtureScope === undefined ? SHARED_LAUNCHER_NAME : `${SHARED_LAUNCHER_NAME} Fixture ${fixtureScope.slice(-16)}`;
+}
 export const WEB_LAUNCHD_LABEL = "com.mono-agent-web";
 const AGENT_LABEL = /^com\.mono-agent\.[a-z0-9][a-z0-9-]{0,39}-[a-f0-9]{8}$/u;
 
@@ -27,7 +54,8 @@ export function launcherConfigHash(configPath) {
 }
 
 export function launcherIdentifier(configPath) {
-  return configPath === undefined ? "dev.mono-agent.tcc.console" : `dev.mono-agent.tcc.agent.${launcherConfigHash(configPath)}`;
+  const prefix = fixtureScope === undefined ? TCC_ID_PREFIX : `${TCC_ID_PREFIX}${fixtureScope}`;
+  return configPath === undefined ? `${prefix}.console` : `${prefix}.agent.${launcherConfigHash(configPath)}`;
 }
 
 export function launcherBundleAt(directory, bundleName, layout = "bundled-v1") {
@@ -36,13 +64,13 @@ export function launcherBundleAt(directory, bundleName, layout = "bundled-v1") {
     throw new Error("Invalid launcher bundle name.");
   }
   const bundle = resolve(directory, bundleName);
-  return { bundleName, bundle, executable: resolve(bundle, "Contents/MacOS", layout === "shared" ? SHARED_LAUNCHER_NAME : "launcher"), layout };
+  return { bundleName, bundle, executable: resolve(bundle, "Contents/MacOS", layout === "shared" ? sharedLauncherName() : "launcher"), layout };
 }
 
 export function sharedLauncherPaths(home) {
   if (!isAbsolute(home)) throw new Error("A shared macOS launcher requires an account home.");
   const root = resolve(home, ".mono-agent", "launchers");
-  return { root, ...launcherBundleAt(root, `${SHARED_LAUNCHER_NAME}.app`, "shared") };
+  return { root, ...launcherBundleAt(root, `${sharedLauncherName()}.app`, "shared") };
 }
 
 // Changing any of this signed metadata resets grants for every existing user.
@@ -107,7 +135,7 @@ export function launcherInfoPlist(id, displayName, layout = "bundled-v1") {
   return `${PLIST_START}<key>CFBundleIdentifier</key><string>${id}</string>
 <key>CFBundleName</key><string>${escapeXml(displayName)}</string>
 <key>CFBundleDisplayName</key><string>${escapeXml(displayName)}</string>
-<key>CFBundleExecutable</key><string>${layout === "shared" ? SHARED_LAUNCHER_NAME : "launcher"}</string>
+<key>CFBundleExecutable</key><string>${layout === "shared" ? escapeXml(sharedLauncherName()) : "launcher"}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>${launcherAbi(layout)}</string>
 <key>LSUIElement</key><true/>
@@ -173,7 +201,7 @@ export function readSharedLauncher(home, uid = process.getuid?.()) {
     if (error?.code === "ENOENT") return undefined;
     throw error;
   }
-  checkBundleFiles(paths, uid, launcherInfoPlist(SHARED_LAUNCHER_ID, SHARED_LAUNCHER_NAME, "shared"));
+  checkBundleFiles(paths, uid, launcherInfoPlist(sharedLauncherId(), sharedLauncherName(), "shared"));
   return paths;
 }
 

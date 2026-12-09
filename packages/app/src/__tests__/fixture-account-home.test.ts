@@ -317,6 +317,33 @@ describe.skipIf(process.platform === "win32")("fixture seam in a real child proc
     });
   });
 
+  it("scopes every macOS launcher identity, so a fixture bundle can never carry a production id", async () => {
+    const home = await validFixture();
+    const launcherScript = `
+      const launcher = await import(${JSON.stringify(distUrl("service/launchd/launcher-paths.js"))});
+      process.stdout.write(JSON.stringify({
+        shared: launcher.sharedLauncherId(), name: launcher.sharedLauncherName(),
+        bundle: launcher.sharedLauncherPaths(${JSON.stringify(home)}).bundle,
+        console: launcher.launcherIdentifier(), agent: launcher.launcherIdentifier("/home/example/agent/mono-agent.config.json"),
+        info: launcher.launcherInfoPlist(launcher.sharedLauncherId(), launcher.sharedLauncherName(), "shared"),
+      }));`;
+    const scoped = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home }, launcherScript);
+    expect(scoped.status, scoped.stderr).toBe(0);
+    const out = JSON.parse(scoped.stdout) as Record<string, string>;
+    expect(out.shared).toBe("dev.mono-agent.launcher.fixture-0123456789abcdef");
+    expect(out.name).toBe("Mono Agent Fixture 0123456789abcdef");
+    expect(out.bundle).toBe(join(home, ".mono-agent", "launchers", "Mono Agent Fixture 0123456789abcdef.app"));
+    expect(out.console).toBe("dev.mono-agent.tcc.fixture-0123456789abcdef.console");
+    expect(out.agent).toMatch(/^dev\.mono-agent\.tcc\.fixture-0123456789abcdef\.agent\.[0-9a-f]{64}$/u);
+    // No production identity anywhere in what the fixture would sign.
+    for (const id of ["dev.mono-agent.launcher", "dev.mono-agent.tcc.console"]) expect(out.info).not.toContain(`<string>${id}</string>`);
+    expect(out.info).not.toContain("<string>Mono Agent</string>");
+    // Production (seam off) is unchanged.
+    const production = run({ HOME: "/home/example" }, launcherScript);
+    expect(production.status, production.stderr).toBe(0);
+    expect(JSON.parse(production.stdout)).toMatchObject({ shared: "dev.mono-agent.launcher", name: "Mono Agent", console: "dev.mono-agent.tcc.console" });
+  });
+
   it("refuses to load at all for an invalid fixture instead of falling back", async () => {
     const home = await validFixture();
     await chmod(home, 0o755);

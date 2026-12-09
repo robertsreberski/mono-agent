@@ -112,7 +112,30 @@ function buildAllowlist({ fixtureId, fixtureHome, port }) {
   for (const label of labels) {
     if (FIXTURE_SCOPED_PRODUCTION_LABELS.includes(label) || label.startsWith("com.mono-agent.")) fail(`unsafe fixture label ${label}`);
   }
-  return { labels, root: fixtureHome, port, scope, consoleName: `fixture-${fixtureId.slice(0, 16)}` };
+  // The fixture's macOS launcher identity (bundle id, bundle name, TCC ids) is
+  // scoped too, so it can never share LaunchServices/TCC identity with the
+  // real shared launcher.
+  const launcher = {
+    id: `dev.mono-agent.launcher${scope.labelSuffix}`,
+    name: `Mono Agent Fixture ${fixtureId.slice(0, 16)}`,
+    tccPrefix: `dev.mono-agent.tcc${scope.labelSuffix}`,
+  };
+  if (launcher.id === "dev.mono-agent.launcher" || launcher.name === "Mono Agent" || launcher.tccPrefix === "dev.mono-agent.tcc") {
+    fail("the fixture launcher identity would be a production identity");
+  }
+  return { labels, root: fixtureHome, port, scope, consoleName: `fixture-${fixtureId.slice(0, 16)}`, launcher };
+}
+
+/** Fail unless the fixture's shared launcher carries exactly the fixture-scoped identity and no production bundle exists. */
+function assertFixtureLauncherIdentity(allow) {
+  const launchers = join(allow.root, ".mono-agent", "launchers");
+  const names = existsSync(launchers) ? readdirSync(launchers).filter((name) => name.endsWith(".app")) : [];
+  if (names.includes("Mono Agent.app")) throw new Error("a production-named launcher bundle was created in the fixture");
+  if (!names.includes(`${allow.launcher.name}.app`)) throw new Error("the fixture-scoped launcher bundle was not created");
+  const info = readFileSync(join(launchers, `${allow.launcher.name}.app`, "Contents", "Info.plist"), "utf8");
+  const ids = [...info.matchAll(/<key>CFBundleIdentifier<\/key><string>([^<]*)<\/string>/gu)].map((match) => match[1]);
+  if (ids.length !== 1 || ids[0] !== allow.launcher.id) throw new Error(`the fixture launcher identifier is ${String(ids.join(","))}, not ${allow.launcher.id}`);
+  return { id: ids[0], bundle: `${allow.launcher.name}.app` };
 }
 
 /** Assert BEFORE every harness-owned mutation. */
@@ -257,7 +280,7 @@ function stepsFor(allow, uid) {
       childEffects: [
         `write ${join(home, ".mono-agent", "web")}/ (state, service.json, logs, SQLite, push identity, notify-ingress.json)`,
         `materialize runtime under ${join(home, ".mono-agent", "runtimes", "agent-app")}`,
-        `create and ad-hoc sign (codesign) the shared macOS launcher under ${join(home, ".mono-agent", "launchers")} (fixture-scoped copy; the web plist starts through it)`,
+        `create and ad-hoc sign (codesign) the FIXTURE-SCOPED shared macOS launcher ${join(home, ".mono-agent", "launchers", `${allow.launcher.name}.app`)} (CFBundleIdentifier ${allow.launcher.id}; TCC ids ${allow.launcher.tccPrefix}.*; never the production identity; the web plist starts through it)`,
         `write ${join(home, "Library", "LaunchAgents", `${webLabel}.plist`)}`,
         `write ${join(home, "Library", "LaunchAgents", `${webMaintenanceLabel}.plist`)}`,
         `launchctl bootstrap gui/${String(uid)} ${join(home, "Library", "LaunchAgents", `${webMaintenanceLabel}.plist`)}`,
@@ -383,6 +406,7 @@ async function main() {
   log(`  port: 127.0.0.1:${String(allow.port)} (console); plus each console's notification ingress on 127.0.0.1:<ephemeral, port 0>`);
   log(`  console name: ${allow.consoleName} (the bootstrap probe accepts only this console)`);
   log(`  fixture id: ${fixtureId}`);
+  log(`  macOS launcher identity: ${allow.launcher.id} ("${allow.launcher.name}.app"; TCC ${allow.launcher.tccPrefix}.*) — asserted after web start; never dev.mono-agent.launcher`);
   log(`  expected served build: ${JSON.stringify(build)}`);
   log(`  transcript: ${transcriptPath ?? "(none)"}${plan && transcriptPath !== undefined ? " (validated; would be written by --execute)" : ""}`);
   log("[harness] SNAPSHOT (before)");
@@ -583,6 +607,7 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
 
     const started = await spawnStep(steps.webStart);
     if (started.code !== 0) throw new Error(`fixture web start exited ${String(started.code)}: ${started.stderr.slice(0, 400)}`);
+    transcript.launcherIdentity = assertFixtureLauncherIdentity(allow);
     const oldWeb = await printLabel(webLabel);
     transcript.oldWeb = { pid: oldWeb.pid, startedAt: await startTime(oldWeb.pid) };
 
