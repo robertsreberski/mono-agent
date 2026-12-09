@@ -18,3 +18,26 @@ describe("update diagnostic scrubbing", () => {
     expect(scrubCredentials("https://morgan@git.example.invalid")).toBe("https://git.example.invalid");
   });
 });
+
+describe("update diagnostic scrubbing — review hardening", () => {
+  it("normalizes terminal escapes and control characters BEFORE matching, so they cannot split a field", () => {
+    for (const text of ["token\u001b[31m=escSECRET1", "password\u0000=nulSECRET2", "api_key\u001b]0;title\u0007=oscSECRET3"]) {
+      expect(scrubCredentials(text)).not.toMatch(/SECRET/u);
+    }
+  });
+
+  it("redacts underscore-delimited variable names such as NPM_TOKEN and AWS_ACCESS_KEY_ID", () => {
+    const text = scrubCredentials("NPM_TOKEN=npmSECRET4 AWS_ACCESS_KEY_ID=awsSECRET5 GITHUB_TOKEN: ghSECRET6 npm_config__authToken=cfgSECRET7");
+    expect(text).not.toMatch(/SECRET/u);
+    expect(text).toContain("NPM_TOKEN=<redacted>");
+    expect(text).toContain("AWS_ACCESS_KEY_ID=<redacted>");
+  });
+
+  it("consumes a quoted Authorization value whole", () => {
+    for (const text of [
+      "authorization: \"Bearer quotedSECRET8\"",
+      "{\"authorization\":\"Basic quotedSECRET9\"}",
+      "Authorization='Token quotedSECRET10'",
+    ]) expect(scrubCredentials(text)).not.toMatch(/SECRET/u);
+  });
+});

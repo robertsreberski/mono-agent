@@ -336,7 +336,7 @@ export function withApplyService(journal: ApplyJournal, input: ApplyServiceEntry
 
 export function boundedDetail(detail: string): string {
   // Journal details reach `update status` and its JSON: never a URL or credential.
-  const clean = scrubCredentials(detail.replace(/[\u0000-\u001f\u007f]+/gu, " ")).trim();
+  const clean = scrubCredentials(detail).trim();
   const text = clean.length === 0 ? "unspecified" : clean;
   return text.length <= MAX_DETAIL ? text : `${text.slice(0, MAX_DETAIL - 1)}…`;
 }

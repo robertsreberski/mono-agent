@@ -23,9 +23,12 @@ export interface ApplyRunnerLog {
 
 /** Path- and secret-free single line. */
 export function scrubRunnerLogMessage(message: string): string {
-  return scrubCredentials(message.replace(/[\u0000-\u001f\u007f]+/gu, " "))
+  // scrubCredentials normalizes escapes and controls before it matches anything.
+  return scrubCredentials(message)
     .replace(/\b(Bearer|Basic)\s+(?!<redacted>)\S+/giu, "$1 <redacted>")
-    .replace(/(?:\/[A-Za-z0-9._~!$&'()+,;=:@%<>-]+){2,}/gu, "<path>")
+    // Absolute paths of two or more segments; a directory segment may hold
+    // single spaces ("/Users/Morgan Example/checkout"), the last one may not.
+    .replace(/\/(?:[A-Za-z0-9._~!$&'()+,;=:@%<>-]+(?: [A-Za-z0-9._~!$&'()+,;=:@%<>-]+)*\/)+[A-Za-z0-9._~!$&'()+,;=:@%<>-]+/gu, "<path>")
     .replace(/\s+/gu, " ")
     .trim()
     .slice(0, MAX_LINE);
@@ -73,9 +76,12 @@ export async function openApplyRunnerLog(
   return {
     write(message) {
       if (closed || capped) return;
-      let line = `${now().toISOString()} ${id} ${scrubRunnerLogMessage(message)}\n`;
-      if (written + Buffer.byteLength(line) > APPLY_RUNNER_LOG_MAX_BYTES - 64) {
-        line = `${now().toISOString()} ${id} log capped\n`;
+      const stamp = now().toISOString();
+      let line = `${stamp} ${id} ${scrubRunnerLogMessage(message)}\n`;
+      // Reserve exactly the cap marker's own bytes, so the file never exceeds the cap.
+      const marker = `${stamp} ${id} log capped\n`;
+      if (written + Buffer.byteLength(line) > APPLY_RUNNER_LOG_MAX_BYTES - Buffer.byteLength(marker)) {
+        line = marker;
         capped = true;
       }
       try {

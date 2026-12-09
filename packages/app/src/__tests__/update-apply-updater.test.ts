@@ -752,6 +752,26 @@ describe("runner log", () => {
     }
   });
 
+  it("never exceeds the cap with a maximum-length operation id, and scrubs paths with spaces and escape-split fields", async () => {
+    const { APPLY_RUNNER_LOG_MAX_BYTES, openApplyRunnerLog, scrubRunnerLogMessage } = await import("../service/update/apply-runner-log.js");
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    const log = await openApplyRunnerLog(paths, "o".repeat(128), () => AT);
+    for (let index = 0; index < 2_000; index += 1) log!.write("y".repeat(511));
+    log!.close();
+    const text = await readFile(applyPaths(paths).runnerLogPath, "utf8");
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(APPLY_RUNNER_LOG_MAX_BYTES);
+    expect(text.trimEnd().endsWith("log capped")).toBe(true);
+    expect(scrubRunnerLogMessage("read /Users/Morgan Example/Projects/mono agent/checkout/package.json failed"))
+      .toBe("read <path> failed");
+    expect(scrubRunnerLogMessage("token\u001b[31m=escSECRET")).not.toContain("escSECRET");
+  });
+
+  it("scrubs an escape-split credential in a journal detail", async () => {
+    const { boundedDetail } = await import("../service/update/apply-journal.js");
+    expect(boundedDetail("git: token\u001b[31m=escSECRET failed")).not.toContain("escSECRET");
+  });
+
   it("refuses a hard-linked log file instead of truncating it", async () => {
     const { openApplyRunnerLog } = await import("../service/update/apply-runner-log.js");
     const { link } = await import("node:fs/promises");

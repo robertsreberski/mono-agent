@@ -1266,7 +1266,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     transcript.runs.third = { exitCode: update3.code, output: tail(update3), journal: journal3 };
     transcript.failures.push(...problems3.map((problem) => `update #3: ${problem}`));
   } catch (error) {
-    transcript.failures.push(`run failed: ${error instanceof Error ? error.message : String(error)}`);
+    transcript.failures.push(`run failed: ${scrubRunnerLogMessage(error instanceof Error ? error.message : String(error))}`);
   }
   clearTimeout(deadline);
   await finish();
