@@ -4,10 +4,10 @@ import { costAmount, knownCostAmount } from "./cost-wire.js";
  * The browser-safe cost observation helpers, shared verbatim by both ends of
  * the console.
  *
- * The service sums recognised priced usage for a project's monthly cost; the
- * browser sums the same observations for a conversation's cost display. Written
- * twice, those two sums drift, and the drift is invisible: a project month
- * would disagree with the conversations inside it.
+ * The service folds these rollups per conversation for a project's monthly
+ * cost; the browser folds the same rollups for a conversation's cost display.
+ * Written twice, those two sums drift, and the drift is invisible: a project
+ * month would disagree with the conversations inside it.
  *
  * This module is imported by `store.ts` and by `webapp/src/usage.ts`
  * (relatively, the way `mcp-app-document.ts` already is), so there is exactly
@@ -553,11 +553,4 @@ export function upkeepSummaryParts(summary: unknown): { type: "telemetry"; event
     if (partial) result.push(marker());
     return result;
   } catch { return [marker()]; }
-}
-
-/** Historical project-summary basis: main message price, never detached job spend. */
-export function projectMessageUsage(parts: readonly CostTelemetryPart[], rollup?: MessageUsageRollup): MessageUsageSlice {
-  const costUsd = latestMessageCostUsd(parts);
-  const knownCostUsd = costUsd === null ? (rollup ?? messageUsageRollup({ parts })).main.knownCostUsd : undefined;
-  return { ...(costUsd === undefined ? {} : { costUsd }), ...(knownCostUsd === undefined ? {} : { knownCostUsd }) };
 }

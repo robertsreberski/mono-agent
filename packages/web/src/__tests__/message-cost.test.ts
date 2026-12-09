@@ -7,7 +7,7 @@ import {
   sumMessageCosts,
   type CostTelemetryPart,
 } from "../message-cost.js";
-import { sumThreadUsage } from "../thread-usage.js";
+import { projectSummaryCost, sumScopedThreadUsage, sumThreadUsage } from "../thread-usage.js";
 
 const telemetry = (event: string, data: unknown): CostTelemetryPart => ({ type: "telemetry", event, data });
 const text = (value: string): CostTelemetryPart => ({ type: "text", text: value }) as CostTelemetryPart;
@@ -270,8 +270,7 @@ describe("compaction token and non-dispatch boundaries", () => {
   });
 });
 
-it("retains an observed token model when a priced follow-up omits its model, without repricing", async () => {
-  const { projectMessageUsage } = await import("../message-cost.js");
+it("retains an observed token model when a priced follow-up omits its model, without repricing", () => {
   const parts = [
     { type: "telemetry", event: "usage_update", data: { model: "fictional:observed", tokens: { input: 100, output: 20, cacheRead: 30, cacheWrite: 5 } } },
     { type: "telemetry", event: "usage_update", data: { cumulativeUsd: 0.5 } },
@@ -280,5 +279,82 @@ it("retains an observed token model when a priced follow-up omits its model, wit
   const thread = sumThreadUsage([rollup]);
   expect(thread.total).toMatchObject({ costUsd: 0.5, tokens: { input: 100, output: 20, cacheRead: 30, cacheWrite: 5 } });
   expect(thread.byModel[0]?.model).toBe("fictional:observed");
-  expect(projectMessageUsage(parts).costUsd).toBe(0.5);
+  expect(projectSummaryCost(sumScopedThreadUsage([{ threadId: "atlas", role: "assistant", rollup }])).costUsd).toBe(0.5);
+});
+
+describe("project month ledger", () => {
+  const dispatch = { version: 1, usageIncluded: false, operationId: "atlas-operation", runId: "atlas-run", conversationId: "atlas-conversation", model: "atlas:extractor", budget: "bootstrap", phase: "dispatch", invocation: "uncertain", outcome: "uncertain", inputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, outputTokens: null, costUsd: null } as const;
+  const result = { ...dispatch, phase: "result", invocation: "invoked", outcome: "valid", inputTokens: 11, cacheReadTokens: 12, cacheWriteTokens: 13, outputTokens: 14, costUsd: 0.25 } as const;
+  const upkeep = (accounting: unknown): CostTelemetryPart => telemetry("runtime_telemetry", { kind: "continuity_upkeep", data: { accounting } });
+  const priced = (cost: number | null, known?: number): CostTelemetryPart => telemetry("usage_update", {
+    model: "atlas/standard", cumulativeUsd: cost, ...(known === undefined ? {} : { knownCostUsd: known }),
+  });
+  const job = (progress: Record<string, unknown>): CostTelemetryPart => ({ type: "process-job", job: { subagentProgress: progress } }) as unknown as CostTelemetryPart;
+  const unknownChild = { ...subagent(0), costUsd: null } as unknown as CostTelemetryPart;
+  const message = (threadId: string, parts: readonly CostTelemetryPart[], role = "assistant") => ({ threadId, role, rollup: messageUsageRollup({ parts }) });
+  const project = (messages: readonly ReturnType<typeof message>[]) => projectSummaryCost(sumScopedThreadUsage(messages));
+  const cost = ({ costUsd, knownCostUsd }: { costUsd?: number | null; knownCostUsd?: number }) =>
+    ({ ...(costUsd === undefined ? {} : { costUsd }), ...(knownCostUsd === undefined ? {} : { knownCostUsd }) });
+  const threadTotal = (messages: readonly ReturnType<typeof message>[]) => sumThreadUsage(messages.map((row) => row.rollup)).total;
+
+  it("adds a detached job's explicit unknown and known subtotal exactly like its conversation", () => {
+    const rows = [message("morgan", [job({ costUsd: null, knownCostUsd: 5 })])];
+    expect(threadTotal(rows)).toMatchObject({ costUsd: null, knownCostUsd: 5 });
+    expect(project(rows)).toMatchObject({ costUsd: null, knownCostUsd: 5 });
+  });
+
+  it("keeps an explicitly unknown synchronous child unknown under a numeric parent aggregate", () => {
+    const rows = [message("morgan", [priced(2), unknownChild])];
+    expect(threadTotal(rows)).toMatchObject({ costUsd: null, knownCostUsd: 2 });
+    expect(project(rows)).toMatchObject({ costUsd: null, knownCostUsd: 2 });
+  });
+
+  it("deduplicates one upkeep operation across messages of the same conversation only", () => {
+    const split = [message("morgan", [priced(1), upkeep(dispatch)]), message("morgan", [priced(1), upkeep(result)])];
+    expect(threadTotal(split).costUsd).toBeCloseTo(2.25, 10);
+    expect(project(split).costUsd).toBeCloseTo(2.25, 10);
+    const repeated = [message("morgan", [priced(1), upkeep(result)]), message("morgan", [priced(1), upkeep(result)])];
+    expect(threadTotal(repeated).costUsd).toBeCloseTo(2.25, 10);
+    expect(project(repeated).costUsd).toBeCloseTo(2.25, 10);
+    // Two conversations never share an operation: each one is its own charge.
+    const separate = [message("morgan", [priced(1), upkeep(result)]), message("riley", [priced(1), upkeep(result)])];
+    expect(project(separate).costUsd).toBeCloseTo(2.5, 10);
+  });
+
+  it("turns a known lower bound into an unknown total with its priced floor", () => {
+    // No parent aggregate yet, one priced synchronous child.
+    const absent = [message("morgan", [{ ...subagent(0.25), usage: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0 } }])];
+    expect(threadTotal(absent)).toMatchObject({ costUsd: 0.25, costPartial: true });
+    expect(project(absent)).toMatchObject({ costUsd: null, knownCostUsd: 0.25 });
+    // The summary has no partial flag: the unknown total and its floor replace it.
+    expect(project(absent)).not.toHaveProperty("costPartial");
+    // An old under-reported aggregate is a floor; an over-reported one stays exact.
+    expect(project([message("morgan", [priced(0.1), subagent(0.25)])])).toMatchObject({ costUsd: null, knownCostUsd: 0.25 });
+    expect(cost(project([message("morgan", [priced(1), subagent(0.25)])]))).toEqual({ costUsd: 1 });
+  });
+
+  it("keeps measured zero, all-absent and legacy positive totals unchanged", () => {
+    expect(cost(project([message("morgan", [priced(0)]), message("riley", [subagent(0)])]))).toEqual({ costUsd: 0 });
+    expect(cost(project([message("morgan", [text("no observation")]), message("riley", [])]))).toEqual({});
+    expect(cost(project([]))).toEqual({});
+    expect(cost(project([message("morgan", [priced(1.5)]), message("riley", [priced(0.5)])]))).toEqual({ costUsd: 2 });
+  });
+
+  it("counts a priced legacy non-assistant row once and ignores unpriced ones", () => {
+    const rows = [message("morgan", [priced(1)]), message("morgan", [priced(0.75)], "system"),
+      message("morgan", [telemetry("quote", { text: "Morgan's earlier reply" }), text("hello")], "user")];
+    expect(cost(project(rows))).toEqual({ costUsd: 1.75 });
+    expect(cost(project(rows.filter((row) => row.role !== "system")))).toEqual({ costUsd: 1 });
+  });
+
+  it("equals the sum of each member conversation's own total", () => {
+    const rows = [
+      message("morgan", [priced(1), subagent(0.4)]), message("morgan", [job({ costUsd: 2 })]),
+      message("morgan", [job({ costUsd: 0.5 })]), message("riley", [priced(0.25), upkeep(result)]),
+    ];
+    const morgan = threadTotal(rows.filter((row) => row.threadId === "morgan"));
+    const riley = threadTotal(rows.filter((row) => row.threadId === "riley"));
+    expect(project(rows).costUsd).toBeCloseTo((morgan.costUsd ?? 0) + (riley.costUsd ?? 0), 10);
+    expect(project(rows).costUsd).toBeCloseTo(4, 10);
+  });
 });

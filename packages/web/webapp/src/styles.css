@@ -584,6 +584,8 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .project-title-block > .dashboard-section-label { margin-bottom: 0; }
 .project-name { margin: 0; color: var(--text); font-size: 22px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.15; overflow-wrap: anywhere; }
 .project-meta { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+/* The month's cost is one statement: it moves to the next line as a unit instead of splitting its priced part off. */
+.project-month-cost { display: inline-block; max-width: 100%; }
 .project-context-card { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding: 12px 14px; background: var(--surface-raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-sm); }
 .project-context-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .project-context-head > .dashboard-section-label { margin-bottom: 0; }

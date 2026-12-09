@@ -208,9 +208,9 @@ function TopRankings(props: Pick<
       <section className="usage-card">
         <h2>Top projects</h2>
         <p className="usage-muted">
-          All retained member spend. Active-conversation basis excludes archived members and
-          detached jobs, matching existing project summaries for the same UTC-month range.
-          Membership is current, not historical.
+          All retained member spend. Active-conversation basis covers non-archived members,
+          including the background jobs of those conversations; when the range is one UTC calendar
+          month, it matches that month's project figure. Membership is current, not historical.
         </p>
         {data.topProjects.length ? (
           <ol>

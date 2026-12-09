@@ -7,6 +7,7 @@ import type { AgentManualCompactionResult } from "@mono-agent/contracts";
 import { Popover } from "@base-ui/react/popover";
 import { useId, useRef, useState } from "react";
 import type { WebThreadUsage, WebUsageSlice } from "../../../../src/contracts.js";
+import { sumUsageSlices } from "../../../../src/thread-usage.js";
 import { api, ApiError } from "../../api";
 import type { AgentSummary, ProviderUsageId, ThreadDetail } from "../../types";
 import { contextLevel, conversationCacheHitPercent, formatTokenCount, formatUsd, type ConsoleContextProjection } from "../../usage";
@@ -147,7 +148,11 @@ function CostSection({ totals, loading, id }: { readonly totals?: WebThreadUsage
   for (const row of models) duplicates.set(modelName(row.model), (duplicates.get(modelName(row.model)) ?? 0) + 1);
   const cost = (slice: WebUsageSlice) => totals?.upkeep ? formatUsageCost(slice) : slice.costUsd === null ? "unknown" : slice.costUsd === undefined ? "—" : `${slice.costPartial ? "≥" : ""}${formatUsd(slice.costUsd)}`;
   const moreRows = models.slice(4);
-  const more = moreRows.some((row) => row.costUsd === null) ? null : moreRows.reduce((sum, row) => sum + (row.costUsd ?? 0), 0);
+  // The folded rows keep the shared rules: unknown stays unknown with its known subtotal, a floor stays a floor.
+  // A known subtotal without a total is an unknown total, so it is never dropped from the fold.
+  const more = sumUsageSlices(moreRows.map(({ costUsd, knownCostUsd, costPartial }) => ({
+    ...(costUsd !== undefined ? { costUsd } : knownCostUsd !== undefined ? { costUsd: null } : {}),
+    ...(knownCostUsd === undefined ? {} : { knownCostUsd }), ...(costPartial ? { costPartial } : {}) })));
   return <section className="context-display-section" aria-labelledby={id} aria-busy={loading || undefined}>
     <div className="context-display-section-heading"><h3 className="context-display-eyebrow" id={id}>Estimated cost</h3>
       {(loading && totals === undefined || total?.costUsd !== undefined) && <span className="context-display-cost-total">{total === undefined ? "—" : cost(total)}</span>}
@@ -168,7 +173,7 @@ function CostSection({ totals, loading, id }: { readonly totals?: WebThreadUsage
             <dt title={row.model}>{modelName(row.model)}{(duplicates.get(modelName(row.model)) ?? 0) > 1 && row.model?.includes(":") ? ` · ${row.model.split(":", 1)[0]}` : ""}</dt>
             <dd>{cost(row)}{row.knownCostUsd === undefined || totals?.upkeep ? null : <span> · Known cost {formatUsd(row.knownCostUsd)}</span>}</dd>
           </div>)}
-          {models.length > 4 && <div className="context-display-cost-row is-model"><dt>{models.length - 4} more models</dt><dd>{more === null ? "unknown" : formatUsd(more)}</dd></div>}
+          {models.length > 4 && <div className="context-display-cost-row is-model"><dt>{models.length - 4} more models</dt><dd>{cost(more)}{more.knownCostUsd === undefined || totals?.upkeep ? null : <span> · Known cost {formatUsd(more.knownCostUsd)}</span>}</dd></div>}
         </>}
       </dl>}
   </section>;

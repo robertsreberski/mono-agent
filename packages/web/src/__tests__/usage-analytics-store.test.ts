@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { WebStore } from "../store.js";
 import type { WebAgentSummary } from "../contracts.js";
 import * as costs from "../message-cost.js";
+import { fakeProcessJob } from "./helpers.js";
 
 const roots: string[] = [];
 const stores: WebStore[] = [];
@@ -50,6 +51,28 @@ describe("indexed usage analytics store", () => {
       expect(comparable.costUsd).toBe(1.5); expect(analytics.topProjects[0]?.usage.costUsd).toBe(3.5);
       f.db.prepare("DELETE FROM messages WHERE thread_id=?").run(f.archived.id);
       expect((await f.store.usageAnalytics("fictional", query)).total.costUsd).toBe(1.5);
+    } finally { f.db.close(); }
+  });
+  it("agrees with the project month on detached jobs, unknown floors and archived members", async () => {
+    const f = await fixture();
+    try {
+      let inserted = 0;
+      const insert = (thread: string, parts: unknown[]) => f.db.prepare("INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status) VALUES(?,?,'assistant',?,?,?,'complete')")
+        .run(`atlas-${String(++inserted)}`, thread, JSON.stringify(parts), "2026-10-25T12:00:00.000Z", "2026-10-25T12:00:00.000Z");
+      f.append(f.first.id, 1); f.append(f.archived.id, 2);
+      const job = { ...fakeProcessJob({ conversationId: `web:${f.first.id}`, state: "succeeded", jobId: "77777777-7777-4777-8777-777777777777" }),
+        tool: "Agent" as const, kind: "internal" as const, instanceId: "atlas-helper", childStillBusy: false,
+        subagentProgress: { revision: 1, profile: "Atlas helper", toolCalls: 0, failedCalls: 0, recent: [], costUsd: 2 } };
+      f.store.upsertProcessJobCard({ sourceId: "fictional", threadId: f.first.id, processJob: job, deliveryKey: job.wake.deliveryKey });
+      let analytics = await f.store.usageAnalytics("fictional", query);
+      expect(analytics.topProjects[0]?.projectSummaryUsage.costUsd).toBe(3);
+      expect(analytics.topProjects[0]?.projectSummaryUsage.costUsd).toBe(f.store.getProject(f.project.id)!.monthUsd);
+      expect(analytics.topProjects[0]?.usage.costUsd).toBe(5);
+      insert(f.first.id, [{ type: "subagent", name: "Atlas helper", toolCallId: "atlas-floor", status: "complete", calls: [], costUsd: 0.5, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }]);
+      analytics = await f.store.usageAnalytics("fictional", query);
+      expect(analytics.topProjects[0]?.projectSummaryUsage).toMatchObject({ costUsd: null, knownCostUsd: 3.5 });
+      expect(f.store.getProject(f.project.id)).toMatchObject({ monthUsd: null, monthKnownUsd: 3.5 });
+      expect(analytics.topProjects[0]?.usage).toMatchObject({ costUsd: 5.5, costPartial: true });
     } finally { f.db.close(); }
   });
   it("shares memo parsing with thread usage and invalidates on message seq change/reinsertion", async () => {

@@ -188,3 +188,21 @@ it.each([
     expect(upkeepSummaryParts({ runId: "run", conversationId: "conversation", upkeepAccounting: [] })).toEqual([]);
   } finally { vi.restoreAllMocks(); await service.stop(); await rm(root, { recursive: true, force: true }); }
 });
+it.each([["dispatch then result", dispatch], ["result repeated", result]] as const)("folds one upkeep operation across a project's messages once (%s)", async (_label, first) => {
+  const root = await temporaryRoot();
+  const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl: operatorFetch() });
+  try {
+    const atlas = service.store.createProject({ sourceId: "agent-one", name: "Atlas", context: "" });
+    const thread = service.store.createThread("agent-one", { projectId: atlas.id });
+    for (const accounting of [first, result]) {
+      const turn = service.store.beginTurn({ threadId: thread.id, text: "Morgan's fictional garden.", attachmentIds: [] });
+      service.store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", cumulativeUsd: 1 } },
+        { kind: "event", event: { type: "runtime_telemetry", kind: "continuity_upkeep", data: { accounting } } }] as AgentStreamWireFrame[]);
+      service.store.completeTurn(turn.turnId, "Fictional answer.");
+    }
+    const conversation = (await service.store.threadUsage(thread.id)).total;
+    expect(conversation.costUsd).toBeCloseTo(2.02, 10);
+    expect(service.store.getProject(atlas.id)?.monthUsd).toBeCloseTo(2.02, 10);
+    expect(service.store.getProject(atlas.id)).not.toHaveProperty("monthKnownUsd");
+  } finally { await service.stop(); await rm(root, { recursive: true, force: true }); }
+});

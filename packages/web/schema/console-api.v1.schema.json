@@ -8055,7 +8055,7 @@
         "amber",
         "rose"
       ],
-      "description": "A per-agent named container of conversations.\n\nMembership is independent of archive state: archiving a project hides its navigation entry while keeping chats, membership and context injection. Deleting a project detaches its chats instead -- they reappear under the agent, never deleted or stopped.\n\n`monthUsd` is the current UTC calendar month's recognised priced usage over the project's current non-archived members. Absent when no priced observation exists; a measured zero is kept as zero."
+      "description": "A per-agent named container of conversations.\n\nMembership is independent of archive state: archiving a project hides its navigation entry while keeping chats, membership and context injection. Deleting a project detaches its chats instead -- they reappear under the agent, never deleted or stopped.\n\n`monthUsd` is the current UTC calendar month's recognised priced usage over the project's current non-archived members, on the same ledger as each member's conversation usage: messages created in the month, synchronous children inside their parent, each detached background job once, upkeep deduplicated per conversation. Absent when no priced observation exists; a measured zero is kept as zero. When any contributing cost is unknown or only a lower bound is known, the server's internal value is `null`; the browser wire never carries that `null`: it omits `monthUsd` and sets `monthCostUnknown: true` instead. `monthKnownUsd` then carries the priced part. An omitted `monthUsd` without the marker means no priced observation."
     },
     "WebProjectIdentity": {
       "type": "object",

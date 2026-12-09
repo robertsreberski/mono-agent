@@ -212,8 +212,10 @@ Thread accounting stays canonical: synchronous children are inclusive, detached
 work is independent, compaction follows existing receipts, and upkeep operations
 are deduplicated over the whole thread range before bucketing. Token-only models
 remain visible; unknown price retains a known subtotal instead of becoming free.
-Top project rows separately expose the older active-member/main-only project
-summary basis, which agrees with project month figures for a UTC calendar month.
+Top project rows separately expose the active-member project summary basis: the
+same per-conversation ledger as project months (each member folded on its own,
+detached jobs once, upkeep per conversation), which agrees with project month
+figures for a UTC calendar month while `usage` still includes archived members.
 
 Queries reuse bounded message rollups and a covering thread/date index behind
 the source-scoped join.
@@ -1045,8 +1047,13 @@ injection. Deleting a project detaches its chats back to the agent — never
 deletes or stops them — and they reappear under the agent immediately. The
 project page lists members only; Recent stays agent-wide. Project summaries
 carry `conversationCount`, `runningCount`, and the current UTC month's
-recognised usage as `monthUsd` (unknown when any contributing cost is unpriced; omitted when no cost observation
-exists). The browser API is `GET/POST /api/v1/projects`,
+recognised usage as `monthUsd`: the sum of each active member conversation's own
+ledger over messages created in the month (synchronous children inside their
+parent, each background job card once even when it settles later, upkeep
+deduplicated per conversation). It is unknown when any contributing cost is
+unpriced or only a lower bound is known, with the priced part in `monthKnownUsd`;
+omitted when no cost observation exists. The page states it as one line, e.g.
+`cost unknown this month ($3.00 priced so far)`, with the basis in its tooltip. The browser API is `GET/POST /api/v1/projects`,
 `PATCH/DELETE /api/v1/projects/:id`, `projectId` on thread create/patch (null
 detaches; never combined with `ifRunConfigUnset`) and as a `GET /threads`
 filter, membership in `WebThread.projectId`, the resolved agent's projects on
@@ -1954,11 +1961,14 @@ pnpm --filter @mono-agent/web run build
 
 Any total containing unpriced work is displayed as **unknown**, including a
 conversation, job group, project month or model bucket. Separately observed spend
-is labelled **Known cost**, never promoted to the total or a `≥$X` total. Missing
+is labelled **Known cost** (on a project page, `$X priced so far` inside the
+same statement), never promoted to the total or a `≥$X` total. Missing
 cost fields are not unknown observations; legacy omissions and pending jobs
 retain their previous numeric totals. Explicitly measured zero stays zero.
 Synchronous child spend is included once;
-detached job spend is added separately once to conversations (not project months).
+detached job spend is added separately once to conversations and project months.
+A project month's numeric lower bound (for example, a priced child under a parent
+without a final aggregate) is unknown with that amount known.
 
 Internal amounts are nullable. Browser HTTP, SSE, persisted raw message parts
 and on-device snapshots omit a null amount and send `costUnknown: true` instead;

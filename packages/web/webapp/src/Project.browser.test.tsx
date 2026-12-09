@@ -365,9 +365,53 @@ describe.each([
     );
 
     expect(await screen.findByRole("heading", { name: "Web console" })).toBeVisible();
-    expect(screen.getByText("2 conversations · 1 running · $3.12 this month")).toBeVisible();
+    expect(document.querySelector(".project-title-block .project-meta")).toHaveTextContent(/^2 conversations · 1 running · \$3\.12 this month$/u);
     expect(screen.getByRole("button", { name: "Open Console conversation and cron-list polish" })).toBeVisible();
     await capture(`project-page-${label}`);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  });
+
+  it.each([
+    { state: "exact", cost: { monthUsd: 12.5 }, statement: "$12.50 this month" },
+    { state: "zero", cost: { monthUsd: 0 }, statement: "$0.00 this month" },
+    { state: "all-absent", cost: { monthUsd: undefined }, statement: undefined },
+    { state: "unknown", cost: { monthUsd: null }, statement: "cost unknown this month" },
+    { state: "partial", cost: { monthUsd: null, monthKnownUsd: 12.5 }, statement: "cost unknown this month ($12.50 priced so far)" },
+    { state: "mixed-marker", cost: { monthUsd: undefined, monthCostUnknown: true as const, monthKnownUsd: 3.25 }, statement: "cost unknown this month ($3.25 priced so far)" },
+  ])("states the synthetic $state project month cost as one statement", async ({ state, cost, statement }) => {
+    await page.viewport(width, height);
+    const atlas = project("project-atlas", "alpha", {
+      name: "Atlas", context: "Synthetic project for cost presentation.", conversationCount: 2, runningCount: 1, ...cost,
+    });
+    const morgan = thread("atlas-one", "alpha", { title: "Morgan's synthetic garden plan", projectId: atlas.id });
+    const riley = thread("atlas-two", "alpha", { title: "Riley's synthetic reading list", projectId: atlas.id });
+    storeMock.current = dashboardStore({
+      projectsByAgent: { alpha: [atlas] }, openProjectId: atlas.id, openProject: atlas, projectMembers: [morgan, riley],
+      threads: [morgan, riley], visibleThreads: [morgan, riley], selectedThreadId: morgan.id,
+    });
+    render(<WebRuntimeProvider><Dashboard highlightSelected={false} /></WebRuntimeProvider>);
+
+    expect(await screen.findByRole("heading", { name: "Atlas" })).toBeVisible();
+    const meta = document.querySelector<HTMLElement>(".project-title-block .project-meta")!;
+    expect(meta.textContent).toBe(["2 conversations · 1 running", ...(statement === undefined ? [] : [statement])].join(" · "));
+    expect(screen.queryByText(/Known cost/u)).toBeNull();
+    const span = document.querySelector<HTMLElement>(".project-month-cost");
+    if (statement === undefined) {
+      expect(span).toBeNull();
+      expect(screen.queryByText(/^Cost basis:/u)).toBeNull();
+    } else {
+      expect(span).toBeVisible();
+      // One statement: its text never splits its priced part onto another
+      // line. An inline-block keeps one element rect even when its contents
+      // wrap, so measure the text's own line boxes.
+      const statementRange = document.createRange();
+      statementRange.selectNodeContents(span!);
+      expect(statementRange.getClientRects()).toHaveLength(1);
+      expect(span!.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+      expect(span!.title).toMatch(/background jobs.*UTC month.*Telegram topics are not included/u);
+      expect(screen.getByText(/^Cost basis: Active member conversations in this project and their background jobs/u)).toHaveClass("sr-only");
+    }
+    if (state === "partial" || state === "exact" && label === "desktop") await capture(`synthetic-project-month-cost-${state}-${label}`);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
 

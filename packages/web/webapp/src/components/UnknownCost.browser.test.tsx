@@ -34,8 +34,8 @@ it.each([[390, 844], [1440, 1000]])("renders synthetic dashboard and month unkno
   </main>);
   expect(screen.getByText(/Working.*cost unknown/)).toBeVisible();
   expect(screen.getByText("Known cost $3.00")).toBeVisible();
-  expect(screen.getByText(/cost unknown this month/)).toBeVisible();
-  expect(screen.getByText("Known cost $3.00 this month")).toBeVisible();
+  expect(screen.getByText("cost unknown this month ($3.00 priced so far)")).toBeVisible();
+  expect(screen.queryByText("Known cost $3.00 this month")).toBeNull();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   const shots = import.meta.env.VITE_UNKNOWN_COST_SHOTS;
   if (typeof shots === "string") await page.screenshot({ path: `${shots}/synthetic-unknown-running-and-project-${width}x${height}.png` });
