@@ -62,6 +62,7 @@ export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): 
     // config live inside the fixture home (and their labels are fixture-scoped).
     throw new Error("Under the internal fixture account home, agent folders and configs must be inside the fixture home.");
   }
+  if (scope !== undefined) await assertFixtureTargetFiles(configPath, cwd, input.args.envFile, scope.home);
   const configInput = { env: input.env, cwd, configPath };
   const [registryDir, staleAfterMs, globalDiscovery] = await Promise.all([
     resolveAppTraceRegistryDir(configInput),
@@ -87,6 +88,30 @@ export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): 
     configurationEnvironment: { ...input.env },
     environment: managedBackgroundEnvironment(input.env),
   };
+}
+
+/**
+ * Under the fixture seam, nothing the target names may lead outside the
+ * fixture: the config may not be a symlink (its target is never followed),
+ * and an explicit dotenv file must lie inside the fixture both as written and
+ * canonically (a symlink to elsewhere is refused).
+ */
+async function assertFixtureTargetFiles(configPath: string, cwd: string, envFile: string | undefined, home: string): Promise<void> {
+  const refuse = (what: string): never => {
+    throw new Error(`Under the internal fixture account home, ${what} must be inside the fixture home.`);
+  };
+  try {
+    if ((await lstat(configPath)).isSymbolicLink()) refuse("the agent config (not a symlink to elsewhere)");
+  } catch (error) {
+    if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
+  }
+  if (envFile === undefined) return;
+  const lexical = resolve(cwd, envFile);
+  let canonical = lexical;
+  try { canonical = await realpath(lexical); } catch (error) {
+    if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
+  }
+  if (!strictlyInside(lexical, home) || !strictlyInside(canonical, home)) refuse("the dotenv file");
 }
 
 function strictlyInside(child: string, parent: string): boolean {

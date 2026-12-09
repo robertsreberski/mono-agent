@@ -231,6 +231,16 @@ describe("fixture launchctl guard", () => {
   }
   const goodProbe = plistProbe({ [webPlist]: { text: plistText("com.mono-agent-web.fixture-0123456789abcdef") } });
 
+  it("addresses only this user's GUI domain, never another account's", () => {
+    const web = "com.mono-agent-web.fixture-0123456789abcdef";
+    expect(() => assertFixtureLaunchctlArguments(["bootstrap", "gui/501", webPlist], scope, goodProbe)).not.toThrow();
+    expect(() => assertFixtureLaunchctlArguments(["bootstrap", "gui/502", webPlist], scope, goodProbe)).toThrow(/allowlist/u);
+    expect(() => assertFixtureLaunchctlArguments(["bootout", `gui/501/${web}`], scope, goodProbe)).not.toThrow();
+    for (const args of [["bootout", `gui/0/${web}`], ["kickstart", "-k", `gui/502/${web}`], ["kill", "TERM", `gui/502/${web}`], ["enable", `gui/502/${web}`]]) {
+      expect(() => assertFixtureLaunchctlArguments(args, scope, goodProbe)).toThrow(/allowlist/u);
+    }
+  });
+
   it("admits fixture agent labels (agent grammar, fixture segment) and never a real agent's label", () => {
     const agentPlist = "/tmp/example-fixture/root/Library/LaunchAgents/com.mono-agent.fx0123456789abcdef-1a2b3c4d.plist";
     const probe = plistProbe({ [agentPlist]: { text: plistText("com.mono-agent.fx0123456789abcdef-1a2b3c4d") } });
@@ -388,18 +398,32 @@ describe.skipIf(process.platform === "win32" || !BUILT_GRAPH)(`fixture seam in a
         import(${JSON.stringify(distUrl("service/launchd/launchd.js"))}),
         import(${JSON.stringify(distUrl("service/background/target.js"))}),
       ]);
-      const resolveIn = async (cwd) => { try { return (await target.resolveInstanceTarget({ args: {}, env: {}, cwd, cliPath: "/opt/example/dist/cli.js" })).label; } catch (error) { return "refused: " + error.message; } };
+      const resolveIn = async (cwd, args = {}) => { try { return (await target.resolveInstanceTarget({ args, env: {}, cwd, cliPath: "/opt/example/dist/cli.js" })).label; } catch (error) { return "refused: " + error.message; } };
       process.stdout.write(JSON.stringify({
         label: launchd.deriveLaunchdLabel(${JSON.stringify(join(home, "agents", "alpha", "mono-agent.config.json"))}),
         inside: await resolveIn(${JSON.stringify(join(home, "agents", "alpha"))}),
         outside: await resolveIn("/"),
+        linkedConfig: await resolveIn(${JSON.stringify(join(home, "agents", "beta"))}),
+        envInside: await resolveIn(${JSON.stringify(join(home, "agents", "alpha"))}, { envFile: ".env" }),
+        envOutside: await resolveIn(${JSON.stringify(join(home, "agents", "alpha"))}, { envFile: ${JSON.stringify(join(scratch!, "elsewhere.env"))} }),
+        envLinked: await resolveIn(${JSON.stringify(join(home, "agents", "alpha"))}, { envFile: "linked.env" }),
       }));`;
+    // An in-fixture config symlink and an in-fixture dotenv symlink, both pointing outside the fixture.
+    await mkdir(join(home, "agents", "beta"), { recursive: true, mode: 0o700 });
+    await writeFile(join(scratch!, "elsewhere.json"), "{}\n");
+    await writeFile(join(scratch!, "elsewhere.env"), "EXAMPLE=1\n");
+    await symlink(join(scratch!, "elsewhere.json"), join(home, "agents", "beta", "mono-agent.config.json"));
+    await symlink(join(scratch!, "elsewhere.env"), join(home, "agents", "alpha", "linked.env"));
     const result = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home }, agentScript);
     expect(result.status, result.stderr).toBe(0);
-    const out = JSON.parse(result.stdout) as { label: string; inside: string; outside: string };
+    const out = JSON.parse(result.stdout) as Record<string, string>;
     expect(out.label).toMatch(/^com\.mono-agent\.fx0123456789abcdef-[0-9a-f]{8}$/u);
     expect(out.inside).toBe(out.label);
     expect(out.outside).toMatch(/^refused: .*inside the fixture home/u);
+    expect(out.linkedConfig).toMatch(/^refused: .*agent config/u);
+    expect(out.envInside).toBe(out.label);
+    expect(out.envOutside).toMatch(/^refused: .*dotenv file/u);
+    expect(out.envLinked).toMatch(/^refused: .*dotenv file/u);
   });
 
   it("reconciles only fixture-scoped loaded labels in the strict roster", async () => {

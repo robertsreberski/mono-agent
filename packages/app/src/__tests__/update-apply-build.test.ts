@@ -238,6 +238,20 @@ describe("in-place build — stable", () => {
 });
 
 describe.skipIf(process.platform === "win32")("bounded build children", () => {
+  it("keeps a cancelled tail-mode result within its stderr cap", async () => {
+    const stop = new AbortController();
+    const running = runBoundedProcess("/bin/sh", ["-c", "i=0; while [ $i -lt 200 ]; do echo err-$i 1>&2; i=$((i+1)); done; sleep 30"], {
+      env: { PATH: "/usr/bin:/bin" }, timeoutMs: 20_000, maxOutputBytes: 64, maxStderrBytes: 32, tail: true, signal: stop.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    stop.abort();
+    const result = await running;
+    expect(result.code).toBe(130);
+    expect(Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(32);
+    expect(result.stderr.endsWith("cancelled")).toBe(true);
+    expect(result.truncated).toBe(true);
+  });
+
   it("keeps an output tail without aborting, and kills the whole process group on timeout", async () => {
     const tail = await runBoundedProcess("/bin/sh", ["-c", "i=0; while [ $i -lt 2000 ]; do echo line-$i; i=$((i+1)); done"], {
       env: { PATH: "/usr/bin:/bin" }, timeoutMs: 10_000, maxOutputBytes: 64, tail: true,

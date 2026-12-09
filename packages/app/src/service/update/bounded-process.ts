@@ -92,7 +92,8 @@ export function runBoundedProcess(
       process.on("exit", terminateActiveProcessGroups);
     }
     const onAbort = (): void => {
-      stderr.push(Buffer.from("cancelled"));
+      // Through the same cap (tail or head) as child output: the result stays bounded.
+      pushStderr(Buffer.from("cancelled"));
       exitCode = 130;
       abort();
     };
@@ -156,16 +157,20 @@ export function runBoundedProcess(
       stdout.push(chunk);
       stdoutBytes += chunk.length;
     });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      if (settled) return;
+    function pushStderr(chunk: Buffer): void {
       if (options.tail === true) {
         stderrBytes = keepTail(stderr, chunk, maxStderrBytes, stderrBytes);
         return;
       }
+      // Head mode keeps its semantics: excess stderr is dropped (truncated reports stdout loss only).
       if (stderrBytes >= maxStderrBytes) return;
       const kept = chunk.subarray(0, maxStderrBytes - stderrBytes);
       stderr.push(kept);
       stderrBytes += kept.length;
+    }
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      pushStderr(chunk);
     });
     child.on("error", (error: Error) => {
       stderr.push(Buffer.from(error.message.slice(0, 512)));

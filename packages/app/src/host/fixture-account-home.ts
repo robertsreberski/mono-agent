@@ -327,9 +327,10 @@ export function isFixtureScopedServiceLabel(label: string, scope: FixtureAccount
   return new RegExp(`^com\\.mono-agent(?:-maintenance)?\\.${segment}-[0-9a-f]{8}$`, "u").test(label);
 }
 
-function fixtureServiceTarget(target: string | undefined, scope: FixtureAccountScope): boolean {
-  const match = target === undefined ? null : /^gui\/\d+\/([A-Za-z0-9.-]+)$/u.exec(target);
-  return match?.[1] !== undefined && isFixtureScopedServiceLabel(match[1], scope);
+/** `gui/<this user's uid>/<scoped label>`: never another account's domain. */
+function fixtureServiceTarget(target: string | undefined, scope: FixtureAccountScope, uid: number): boolean {
+  const match = target === undefined ? null : /^gui\/(\d+)\/([A-Za-z0-9.-]+)$/u.exec(target);
+  return match?.[1] === String(uid) && match[2] !== undefined && isFixtureScopedServiceLabel(match[2], scope);
 }
 
 export interface FixturePlistProbe {
@@ -394,22 +395,24 @@ export function assertFixtureLaunchctlArguments(
   if (scope === undefined) return;
   const [command, ...rest] = args;
   if (command !== undefined && READ_ONLY_LAUNCHCTL.has(command)) return;
-  const domain = /^gui\/\d+$/u;
+  // Only this user's GUI domain.
+  const uid = probe.getuid();
+  const domain = `gui/${String(uid)}`;
   const allowed = (() => {
     switch (command) {
       case "bootstrap":
-        return rest.length === 2 && domain.test(rest[0]!) && admissibleFixturePlist(rest[1], scope, probe);
+        return rest.length === 2 && rest[0] === domain && admissibleFixturePlist(rest[1], scope, probe);
       case "bootout":
-        return rest.length === 1 && fixtureServiceTarget(rest[0], scope);
+        return rest.length === 1 && fixtureServiceTarget(rest[0], scope, uid);
       case "kickstart": {
         const target = rest.filter((argument) => argument !== "-k" && argument !== "-p");
-        return target.length === 1 && rest.length <= 3 && fixtureServiceTarget(target[0], scope);
+        return target.length === 1 && rest.length <= 3 && fixtureServiceTarget(target[0], scope, uid);
       }
       case "kill":
-        return rest.length === 2 && fixtureServiceTarget(rest[1], scope);
+        return rest.length === 2 && fixtureServiceTarget(rest[1], scope, uid);
       case "enable":
       case "disable":
-        return rest.length === 1 && fixtureServiceTarget(rest[0], scope);
+        return rest.length === 1 && fixtureServiceTarget(rest[0], scope, uid);
       default:
         return false;
     }

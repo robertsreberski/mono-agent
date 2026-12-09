@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -49,6 +49,12 @@ describe("launchd log files created before bootstrap (#1523)", () => {
     await ensureOwnerPrivateLaunchdLogFile(paths.stdoutPath);
     expect((await lstat(paths.stdoutPath)).mode & 0o777).toBe(0o644);
     expect(await readFile(paths.stdoutPath, "utf8")).toBe("kept\n");
+
+    // A hard link to another file is refused (its mode is not repaired here either).
+    await writeFile(join(root!, "shared.log"), "", { mode: 0o600 });
+    await rm(paths.stdoutPath);
+    await link(join(root!, "shared.log"), paths.stdoutPath);
+    await expect(ensureOwnerPrivateLaunchdLogFile(paths.stdoutPath)).rejects.toThrow(/exactly one link/u);
 
     await symlink(join(root!, "elsewhere"), paths.stderrPath);
     await expect(ensureOwnerPrivateLaunchdLogFile(paths.stderrPath)).rejects.toThrow(/regular file/u);
