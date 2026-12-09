@@ -29,11 +29,11 @@ export function discoverRoutes(source) {
   function registrarPath(identifier) {
     const declaration = checker.getSymbolAtLocation(identifier)?.declarations?.[0];
     if (!declaration || !ts.isImportSpecifier(declaration) || declaration.isTypeOnly
-      || !["registerCapabilityActionRoutes", "registerCredentialRoutes"].includes((declaration.propertyName ?? declaration.name).text)) return undefined;
+      || !["registerCapabilityActionRoutes", "registerCredentialRoutes", "registerAgentSettingsRoutes"].includes((declaration.propertyName ?? declaration.name).text)) return undefined;
     const clause = declaration.parent.parent;
     if (clause.isTypeOnly || !ts.isImportDeclaration(clause.parent) || !ts.isStringLiteral(clause.parent.moduleSpecifier)) return undefined;
     const name = (declaration.propertyName ?? declaration.name).text;
-    const expected = name === "registerCredentialRoutes" ? "credential-routes" : "capability-action-routes";
+    const expected = { registerCredentialRoutes: "credential-routes", registerCapabilityActionRoutes: "capability-action-routes", registerAgentSettingsRoutes: "agent-settings-routes" }[name];
     return clause.parent.moduleSpecifier.text === `./${expected}.js` ? expected : undefined;
   }
   const routes = [];

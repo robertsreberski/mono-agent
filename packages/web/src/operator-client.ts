@@ -1,3 +1,7 @@
+import {
+  AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_RESPONSE_BYTES, parseAgentSettingsPreview, parseAgentSettingsSaved, parseAgentSettingsSnapshot,
+  type AgentSettingsErrorCode, type AgentSettingsPreviewInput, type AgentSettingsSaveInput,
+} from "@mono-agent/channel-operator/client";
 import { compactionMarkerDiagnostic } from "./conversation-markers.js";
 import { parseCredentialSnapshot, parseCredentialSaved, type CredentialSaveRequest, type CredentialRequest } from "@mono-agent/channel-operator/client";
 import { parseCapabilityActionsSnapshot, parseCapabilityActionPreview, parseCapabilityActionSaved, MAX_CAPABILITY_ACTION_BYTES, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
@@ -160,6 +164,7 @@ export interface OperatorInfo {
   readonly restart: OperatorRestartSupport;
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
+  readonly agentSettingsVersion?: 1;
   readonly supportsCredentialSetup?: true;
   readonly schema: number;
   readonly pid?: number;
@@ -298,6 +303,7 @@ export class OperatorClient {
     const skills = parseSkillRegistry(body.skills);
     const capabilities = record(body.capabilities);
     const cron = record(capabilities?.cron);
+    const agentSettings = record(capabilities?.agentSettings);
     const replyAttachments = parseReplyAttachmentsCapability(capabilities?.replyAttachments);
     const mcpApps = parseMcpAppsCapability(capabilities?.mcpApps);
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
@@ -331,6 +337,7 @@ export class OperatorClient {
       ...(cron?.read === true ? { cron: { read: true, actions: cron.actions === true } } : {}),
       ...(record(capabilities?.credentialSetup)?.version === 1 && record(capabilities?.credentialSetup)?.save === true ? { supportsCredentialSetup: true as const } : {}),
       ...(capabilities?.jobs === true ? { supportsJobs: true } : {}),
+      ...(agentSettings?.version === 1 && agentSettings.preview === true && agentSettings.save === true && agentSettings.undo === true ? { agentSettingsVersion: 1 as const } : {}),
       ...(record(capabilities?.capabilityActions)?.version === 1 && record(capabilities?.capabilityActions)?.preview === true && record(capabilities?.capabilityActions)?.save === true ? { supportsCapabilityActions: true as const } : {}),
       ...(record(capabilities?.capabilitySetup)?.version === 1
         && record(capabilities?.capabilitySetup)?.read === true ? { supportsCapabilitySetup: true as const } : {}),
@@ -402,6 +409,26 @@ export class OperatorClient {
     } catch (error) {
       const code = error instanceof WebConsoleError && ["credential_invalid", "credential_conflict", "credential_unavailable"].includes(error.code) ? error.code : "credential_outcome_unknown";
       throw new WebConsoleError(code, "Credential operation could not be confirmed. Refresh status; never automatically replay a save.", code === "credential_invalid" ? 400 : code === "credential_outcome_unknown" ? 502 : 409);
+    }
+  }
+
+  async agentSettings(operation: "read" | "preview" | "save", input?: AgentSettingsPreviewInput | AgentSettingsSaveInput) {
+    const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
+    try {
+      const response = await this.request(`${this.baseUrl}/v1/agent-settings${operation === "read" ? "" : `/${operation}`}`, {
+        method: operation === "read" ? "GET" : "POST", headers: this.headers(operation !== "read"),
+        ...(input === undefined ? {} : { body: JSON.stringify(input) }), signal: AbortSignal.timeout(35_000),
+      }, codes);
+      const raw: unknown = JSON.parse(await readBoundedBody(response, AGENT_SETTINGS_RESPONSE_BYTES, "operator_agent_settings_too_large"));
+      return operation === "read" ? parseAgentSettingsSnapshot(raw) : operation === "preview" ? parseAgentSettingsPreview(raw) : parseAgentSettingsSaved(raw);
+    } catch (error) {
+      // Only a documented operator refusal is definitive after a save has been dispatched.
+      const code: AgentSettingsErrorCode = error instanceof WebConsoleError
+        && codes.get(error.code) === error.status
+        && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))
+        ? error.code as AgentSettingsErrorCode : operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable";
+      const [status, message] = AGENT_SETTINGS_ERRORS[code];
+      throw new WebConsoleError(code, message, status);
     }
   }
 

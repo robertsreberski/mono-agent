@@ -25,6 +25,11 @@ export interface WebApiDtos {
   readonly ApiCapabilityActionSaveInput: W.WebCapabilityActionSaveInput;
   readonly ApiCapabilityActionPreview: W.WebCapabilityActionPreview;
   readonly ApiCapabilityActionSaved: W.WebCapabilityActionSaved;
+  readonly ApiAgentSettings: W.WebAgentSettingsSnapshot;
+  readonly ApiAgentSettingsPreviewInput: W.WebAgentSettingsPreviewInput;
+  readonly ApiAgentSettingsPreview: W.WebAgentSettingsPreview;
+  readonly ApiAgentSettingsSaveInput: W.WebAgentSettingsSaveInput;
+  readonly ApiAgentSettingsSaved: W.WebAgentSettingsSaved;
   readonly ApiCapabilities: W.WebCapabilitySetupSnapshot;
   readonly ApiProviderUsage: C.ProviderUsageSnapshot;
   readonly ApiProviderUsageHistory: C.ProviderUsageHistory;

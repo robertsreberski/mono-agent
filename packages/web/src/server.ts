@@ -1,3 +1,4 @@
+import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
 import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
 import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
 import { registerCredentialRoutes } from "./credential-routes.js";
@@ -329,6 +330,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
 
   registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);
+  registerAgentSettingsRoutes(app, service, activeOperations, exactRequestOrigin);
   // Before body parsing, so even a malformed-body rejection is never cached.
   app.use("/api/v1/host/update", (_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");

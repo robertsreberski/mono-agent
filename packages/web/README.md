@@ -1585,6 +1585,11 @@ WebAgentRestartOutcome
 WebAgentRestartStage
 WebAgentRestartSupport
 WebAgentRunSettings
+WebAgentSettingsPreview
+WebAgentSettingsPreviewInput
+WebAgentSettingsSaveInput
+WebAgentSettingsSaved
+WebAgentSettingsSnapshot
 WebAgentStatus
 WebAgentSummary
 WebAgentsChangedPayload

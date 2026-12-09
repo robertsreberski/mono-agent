@@ -1,7 +1,11 @@
+import { AGENT_SETTINGS_FIELD_IDS } from "@mono-agent/channel-operator/client";
 import type * as W from "../../src/contracts.js";
 import type { WebApiDtos } from "../../src/api-contract.js";
 
 const at = "2030-01-02T12:00:00.000Z";
+const settingsProcess = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
+const settingsRevision = "a".repeat(64);
+const settingsReceipt = "b".repeat(64);
 const thread = {
   id: "thread-example", sourceId: "agent-example", title: "Morgan's sample project",
   archivedAt: null, projectId: null, tagIds: [], createdAt: at, updatedAt: at,
@@ -118,6 +122,12 @@ export const FIXTURES = [
   ] }),
   fixture("credentials-config-retry", "ApiCredentialRetry", { card: "slack", process: { pid: 42, startedAt: at }, fence: "12345678-1234-1234-1234-123456789012", confirmed: true }),
   fixture("credentials-saved", "ApiCredentialSaved", { card: "slack", process: { pid: 42, startedAt: at }, outcome: "saved-config-pending" }),
+  fixture("agent-settings", "ApiAgentSettings", { version: 1, process: settingsProcess, revision: settingsRevision, catalog: "current", eligibleProviders: ["fictional"], undo: "eligible",
+    fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { control: "text", defaultLabel: "Default" }, availability: "editable" })) }),
+  fixture("agent-settings-preview-input", "ApiAgentSettingsPreviewInput", { version: 1, process: settingsProcess, revision: settingsRevision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas" }] } }),
+  fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
+  fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
+  fixture("agent-settings-saved", "ApiAgentSettingsSaved", { version: 1, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
   fixture("capability-actions", "ApiCapabilityActions", { version: 1, process: { pid: 42, startedAt: at }, actions: [{ id: "memory-lite", available: true, active: false, reason: "eligible" }, { id: "cron-controls", available: false, active: false, reason: "no-valid-jobs" }, { id: "subagents-enable", available: false, active: false, reason: "subagents-unconfigured" }, { id: "config-undo", available: false, active: false, reason: "undo-unavailable" }] }),
   fixture("capability-action-input", "ApiCapabilityActionInput", { action: "memory-lite", process: { pid: 42, startedAt: at } }),
   fixture("capability-action-save", "ApiCapabilityActionSaveInput", { action: "cron-controls", process: { pid: 42, startedAt: at }, expectedVersion: "a".repeat(64), confirmed: true }),

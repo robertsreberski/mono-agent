@@ -325,6 +325,4317 @@
         "unknown"
       ]
     },
+    "AgentSettingsAvailability": {
+      "type": "string",
+      "enum": [
+        "editable",
+        "too-many-routes",
+        "not-representable",
+        "session-per-message",
+        "rollover-off",
+        "continuity-off",
+        "upkeep-off",
+        "compaction-off"
+      ]
+    },
+    "AgentSettingsChange": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "agent.name"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22agent.name%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22agent.name%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.model"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.model.context1M"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model.context1M%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model.context1M%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.effort"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.effort%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.effort%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.fallbacks"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.fallbacks%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.fallbacks%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.mode"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.mode%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.mode%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.idleTimeoutMs"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.idleTimeoutMs%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.idleTimeoutMs%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.rollover"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rollover%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rollover%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.rolloverTimezone"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverTimezone%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverTimezone%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.rolloverNotice"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverNotice%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverNotice%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.isolateProactive"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.isolateProactive%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.isolateProactive%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.enabled"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.enabled%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.enabled%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.packEnabled"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.packEnabled%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.packEnabled%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.ledgerEnabled"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.ledgerEnabled%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.ledgerEnabled%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.enabled"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.enabled%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.enabled%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.requireRequestCap"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.requireRequestCap%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.requireRequestCap%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.extractionModel"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.extractionModel%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.extractionModel%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.enabled"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.enabled%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.enabled%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.effort"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.effort%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.effort%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.triggerRatio"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.triggerRatio%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.triggerRatio%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.maxInputTokens"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.maxInputTokens%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.maxInputTokens%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.keepRecentTokens"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.keepRecentTokens%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.keepRecentTokens%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.summaryMaxTokens"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.summaryMaxTokens%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.summaryMaxTokens%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.minSavingsTokens"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.minSavingsTokens%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.minSavingsTokens%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.fixedOverheadEnabled"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.fixedOverheadEnabled%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.fixedOverheadEnabled%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.contextWindowOverride"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.contextWindowOverride%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.contextWindowOverride%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.failureCooldownMs"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.failureCooldownMs%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.failureCooldownMs%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.retry.primaryAttempts"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.primaryAttempts%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.primaryAttempts%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.retry.backoffMs"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.backoffMs%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.backoffMs%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.retry.maxBackoffMs"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.maxBackoffMs%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.maxBackoffMs%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "runtime.maxTurns"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.maxTurns%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.maxTurns%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "concurrency.maxConcurrentRuns"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxConcurrentRuns%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxConcurrentRuns%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string",
+              "const": "concurrency.maxPendingRuns"
+            },
+            "before": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxPendingRuns%22%3E"
+            },
+            "after": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxPendingRuns%22%3E"
+            }
+          },
+          "required": [
+            "field",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsEdit": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "agent.name"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.model"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.model.context1M"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.effort"
+            },
+            "value": {
+              "$ref": "#/definitions/AgentSettingsEffort"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.mode"
+            },
+            "value": {
+              "type": "string",
+              "enum": [
+                "continuous",
+                "per-message"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.idleTimeoutMs"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.rollover"
+            },
+            "value": {
+              "type": "string",
+              "enum": [
+                "none",
+                "daily"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.rolloverTimezone"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.rolloverNotice"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.isolateProactive"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.enabled"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.packEnabled"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.ledgerEnabled"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.enabled"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.requireRequestCap"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.extractionModel"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.enabled"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.effort"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "$ref": "#/definitions/AgentSettingsEffort"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.triggerRatio"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.maxInputTokens"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.keepRecentTokens"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.summaryMaxTokens"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.minSavingsTokens"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.fixedOverheadEnabled"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.contextWindowOverride"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.compaction.failureCooldownMs"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.retry.primaryAttempts"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.retry.backoffMs"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.retry.maxBackoffMs"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.maxTurns"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "concurrency.maxConcurrentRuns"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "type": "string",
+              "const": "concurrency.maxPendingRuns"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unset"
+            },
+            "field": {
+              "$ref": "#/definitions/Exclude%3CFieldIdV1%2C%22runtime.model%22%3E"
+            }
+          },
+          "required": [
+            "kind",
+            "field"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "routes"
+            },
+            "field": {
+              "type": "string",
+              "const": "runtime.fallbacks"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsFallbackEdit"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "rows"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsEffect": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/AgentSettingsEffectCode"
+        },
+        "field": {
+          "$ref": "#/definitions/FieldIdV1"
+        },
+        "row": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "code",
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsEffectCode": {
+      "type": "string",
+      "enum": [
+        "provider-changed",
+        "long-context",
+        "conversation-overrides-kept",
+        "custom-route-removed",
+        "trace-label-kept",
+        "upkeep-ledger-reading",
+        "upkeep-provider-changed",
+        "continuity-disabled"
+      ]
+    },
+    "AgentSettingsEffort": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "AgentSettingsFallbackEdit": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "handle": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/AgentSettingsEffort"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "context1M": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "attempts": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "handle"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "$ref": "#/definitions/AgentSettingsEffort"
+            },
+            "context1M": {
+              "type": "boolean"
+            },
+            "attempts": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsField": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "agent.name"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22agent.name%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22agent.name%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.model"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.model.context1M"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model.context1M%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.model.context1M%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.effort"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.effort%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.effort%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.fallbacks"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.fallbacks%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.fallbacks%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.mode"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.mode%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.mode%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.idleTimeoutMs"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.idleTimeoutMs%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.idleTimeoutMs%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.rollover"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rollover%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rollover%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.rolloverTimezone"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverTimezone%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverTimezone%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.rolloverNotice"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverNotice%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.rolloverNotice%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.isolateProactive"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.isolateProactive%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.isolateProactive%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.continuity.enabled"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.enabled%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.enabled%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.continuity.packEnabled"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.packEnabled%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.packEnabled%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.continuity.ledgerEnabled"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.ledgerEnabled%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.ledgerEnabled%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.enabled"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.enabled%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.enabled%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.requireRequestCap"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.requireRequestCap%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.requireRequestCap%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.session.continuity.upkeep.extractionModel"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.extractionModel%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.session.continuity.upkeep.extractionModel%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.enabled"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.enabled%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.enabled%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.effort"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.effort%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.effort%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.triggerRatio"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.triggerRatio%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.triggerRatio%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.maxInputTokens"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.maxInputTokens%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.maxInputTokens%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.keepRecentTokens"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.keepRecentTokens%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.keepRecentTokens%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.summaryMaxTokens"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.summaryMaxTokens%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.summaryMaxTokens%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.minSavingsTokens"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.minSavingsTokens%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.minSavingsTokens%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.fixedOverheadEnabled"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.fixedOverheadEnabled%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.fixedOverheadEnabled%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.contextWindowOverride"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.contextWindowOverride%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.contextWindowOverride%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.compaction.failureCooldownMs"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.failureCooldownMs%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.compaction.failureCooldownMs%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.retry.primaryAttempts"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.primaryAttempts%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.primaryAttempts%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.retry.backoffMs"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.backoffMs%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.backoffMs%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.retry.maxBackoffMs"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.maxBackoffMs%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.retry.maxBackoffMs%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "runtime.maxTurns"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.maxTurns%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22runtime.maxTurns%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "concurrency.maxConcurrentRuns"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxConcurrentRuns%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxConcurrentRuns%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "const": "concurrency.maxPendingRuns"
+            },
+            "saved": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxPendingRuns%22%3E"
+            },
+            "loaded": {
+              "$ref": "#/definitions/AgentSettingsValue%3C%22concurrency.maxPendingRuns%22%3E"
+            },
+            "hint": {
+              "$ref": "#/definitions/AgentSettingsHint"
+            },
+            "availability": {
+              "$ref": "#/definitions/AgentSettingsAvailability"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "saved",
+            "loaded",
+            "hint",
+            "availability"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsHint": {
+      "type": "object",
+      "properties": {
+        "control": {
+          "type": "string",
+          "enum": [
+            "text",
+            "checkbox",
+            "select",
+            "integer",
+            "duration",
+            "percent",
+            "model",
+            "routes"
+          ]
+        },
+        "defaultLabel": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "ms",
+            "ratio",
+            "tokens",
+            "attempts",
+            "runs",
+            "turns"
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "zeroLabel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "control",
+        "defaultLabel"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsIntent": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "undo"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "edit"
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsEdit"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "edits"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsIssue": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/AgentSettingsIssueCode"
+        },
+        "field": {
+          "$ref": "#/definitions/FieldIdV1"
+        },
+        "row": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsIssueCode": {
+      "type": "string",
+      "enum": [
+        "invalid-value",
+        "inapplicable",
+        "unknown-row",
+        "too-many-routes",
+        "catalog-stale",
+        "model-unavailable",
+        "duplicate-model",
+        "effort-unsupported",
+        "context-unsupported",
+        "candidate-invalid",
+        "undo-unavailable",
+        "plugin-declarations-changed"
+      ]
+    },
+    "AgentSettingsPreview": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            },
+            "receipt": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "type": "string"
+            },
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "process": {
+              "$ref": "#/definitions/AgentSettingsProcess"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "intent": {
+              "type": "string",
+              "enum": [
+                "undo",
+                "edit"
+              ]
+            },
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsChange"
+              }
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsIssue"
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsEffect"
+              }
+            }
+          },
+          "required": [
+            "changes",
+            "expiresAt",
+            "intent",
+            "issues",
+            "kind",
+            "process",
+            "receipt",
+            "revision",
+            "version",
+            "warnings"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no-op",
+                "blocked"
+              ]
+            },
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "process": {
+              "$ref": "#/definitions/AgentSettingsProcess"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "intent": {
+              "type": "string",
+              "enum": [
+                "undo",
+                "edit"
+              ]
+            },
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsChange"
+              }
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsIssue"
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsEffect"
+              }
+            }
+          },
+          "required": [
+            "changes",
+            "intent",
+            "issues",
+            "kind",
+            "process",
+            "revision",
+            "version",
+            "warnings"
+          ]
+        }
+      ]
+    },
+    "AgentSettingsPreviewInput": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "intent": {
+          "$ref": "#/definitions/AgentSettingsIntent"
+        }
+      },
+      "required": [
+        "intent",
+        "process",
+        "revision",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsProcess": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "number"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "startedAt"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsRoute": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "canonical": {
+          "type": "string"
+        },
+        "handle": {
+          "type": "string",
+          "description": "Present only for an authored row in the addressed revision, not a row index."
+        },
+        "effort": {
+          "$ref": "#/definitions/AgentSettingsEffort"
+        },
+        "context1M": {
+          "type": "boolean"
+        },
+        "attempts": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsSaved": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "saved",
+            "undone"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "apply": {
+          "type": "string",
+          "const": "next-start"
+        }
+      },
+      "required": [
+        "apply",
+        "kind",
+        "process",
+        "revision",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsSaveInput": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "receipt": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "confirmed",
+        "process",
+        "receipt",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsSnapshot": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentSettingsField"
+          }
+        },
+        "undo": {
+          "$ref": "#/definitions/AgentSettingsUndoReason"
+        },
+        "catalog": {
+          "type": "string",
+          "enum": [
+            "current",
+            "stale"
+          ]
+        },
+        "eligibleProviders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "catalog",
+        "eligibleProviders",
+        "fields",
+        "process",
+        "revision",
+        "undo",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSettingsUndoReason": {
+      "type": "string",
+      "enum": [
+        "eligible",
+        "missing",
+        "stale",
+        "invalid",
+        "plugin-declarations-changed"
+      ]
+    },
+    "AgentSettingsValue<\"agent.name\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"concurrency.maxConcurrentRuns\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"concurrency.maxPendingRuns\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.contextWindowOverride\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.effort\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "$ref": "#/definitions/AgentSettingsEffort"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.enabled\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.failureCooldownMs\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.fixedOverheadEnabled\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.keepRecentTokens\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.maxInputTokens\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.minSavingsTokens\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.summaryMaxTokens\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.compaction.triggerRatio\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.effort\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "$ref": "#/definitions/AgentSettingsEffort"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.fallbacks\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsRoute"
+              }
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.maxTurns\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.model.context1M\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.model\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.retry.backoffMs\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.retry.maxBackoffMs\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.retry.primaryAttempts\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.continuity.enabled\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.continuity.ledgerEnabled\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.continuity.packEnabled\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.continuity.upkeep.enabled\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.continuity.upkeep.extractionModel\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.continuity.upkeep.requireRequestCap\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.idleTimeoutMs\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.isolateProactive\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.mode\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "string",
+              "enum": [
+                "continuous",
+                "per-message"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.rollover\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "string",
+              "enum": [
+                "none",
+                "daily"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.rolloverNotice\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentSettingsValue<\"runtime.session.rolloverTimezone\">": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unset"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "ApiActiveThreads": {
       "$ref": "#/definitions/WebActiveThreads"
     },
@@ -339,6 +4650,21 @@
         "agent"
       ],
       "additionalProperties": false
+    },
+    "ApiAgentSettings": {
+      "$ref": "#/definitions/AgentSettingsSnapshot"
+    },
+    "ApiAgentSettingsPreview": {
+      "$ref": "#/definitions/AgentSettingsPreview"
+    },
+    "ApiAgentSettingsPreviewInput": {
+      "$ref": "#/definitions/AgentSettingsPreviewInput"
+    },
+    "ApiAgentSettingsSaved": {
+      "$ref": "#/definitions/AgentSettingsSaved"
+    },
+    "ApiAgentSettingsSaveInput": {
+      "$ref": "#/definitions/AgentSettingsSaveInput"
     },
     "ApiAnswerAsk": {
       "type": "object",
@@ -385,7 +4711,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5183-5215-src_api-contract.ts-5157-5216-src_api-contract.ts-5142-5216-src_api-contract.ts-5140-5218-src_api-contract.ts-5108-5219-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5502-5534-src_api-contract.ts-5476-5535-src_api-contract.ts-5461-5535-src_api-contract.ts-5459-5537-src_api-contract.ts-5427-5538-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543%3E"
         }
       },
       "required": [
@@ -557,7 +4883,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3461-3491-src_api-contract.ts-3436-3492-src_api-contract.ts-3404-3493-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3780-3810-src_api-contract.ts-3755-3811-src_api-contract.ts-3723-3812-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -581,7 +4907,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3365-3402-src_api-contract.ts-3340-3403-src_api-contract.ts-3311-3404-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-3684-3721-src_api-contract.ts-3659-3722-src_api-contract.ts-3630-3723-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -792,7 +5118,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5375-5404-src_api-contract.ts-5349-5405-src_api-contract.ts-5334-5405-src_api-contract.ts-5332-5407-src_api-contract.ts-5304-5408-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5694-5723-src_api-contract.ts-5668-5724-src_api-contract.ts-5653-5724-src_api-contract.ts-5651-5726-src_api-contract.ts-5623-5727-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543%3E"
         }
       },
       "required": [
@@ -1307,7 +5633,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4671-4715-src_api-contract.ts-4645-4716-src_api-contract.ts-4630-4716-src_api-contract.ts-4628-4718-src_api-contract.ts-4604-4719-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-4990-5034-src_api-contract.ts-4964-5035-src_api-contract.ts-4949-5035-src_api-contract.ts-4947-5037-src_api-contract.ts-4923-5038-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543%3E"
         }
       },
       "required": [
@@ -2434,6 +6760,43 @@
         "credential"
       ]
     },
+    "Exclude<FieldIdV1,\"runtime.model\">": {
+      "type": "string",
+      "enum": [
+        "agent.name",
+        "runtime.model.context1M",
+        "runtime.effort",
+        "runtime.fallbacks",
+        "runtime.session.mode",
+        "runtime.session.idleTimeoutMs",
+        "runtime.session.rollover",
+        "runtime.session.rolloverTimezone",
+        "runtime.session.rolloverNotice",
+        "runtime.session.isolateProactive",
+        "runtime.session.continuity.enabled",
+        "runtime.session.continuity.packEnabled",
+        "runtime.session.continuity.ledgerEnabled",
+        "runtime.session.continuity.upkeep.enabled",
+        "runtime.session.continuity.upkeep.requireRequestCap",
+        "runtime.session.continuity.upkeep.extractionModel",
+        "runtime.compaction.enabled",
+        "runtime.compaction.effort",
+        "runtime.compaction.triggerRatio",
+        "runtime.compaction.maxInputTokens",
+        "runtime.compaction.keepRecentTokens",
+        "runtime.compaction.summaryMaxTokens",
+        "runtime.compaction.minSavingsTokens",
+        "runtime.compaction.fixedOverheadEnabled",
+        "runtime.compaction.contextWindowOverride",
+        "runtime.compaction.failureCooldownMs",
+        "runtime.retry.primaryAttempts",
+        "runtime.retry.backoffMs",
+        "runtime.retry.maxBackoffMs",
+        "runtime.maxTurns",
+        "concurrency.maxConcurrentRuns",
+        "concurrency.maxPendingRuns"
+      ]
+    },
     "Exclude<ProcessJobState,(\"queued\"|\"starting\"|\"running\")>": {
       "type": "string",
       "enum": [
@@ -2463,7 +6826,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-4671-4715-src_api-contract.ts-4645-4716-src_api-contract.ts-4630-4716-src_api-contract.ts-4628-4718-src_api-contract.ts-4604-4719-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-4990-5034-src_api-contract.ts-4964-5035-src_api-contract.ts-4949-5035-src_api-contract.ts-4947-5037-src_api-contract.ts-4923-5038-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543>": {
       "anyOf": [
         {
           "type": "object",
@@ -2618,7 +6981,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5183-5215-src_api-contract.ts-5157-5216-src_api-contract.ts-5142-5216-src_api-contract.ts-5140-5218-src_api-contract.ts-5108-5219-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5502-5534-src_api-contract.ts-5476-5535-src_api-contract.ts-5461-5535-src_api-contract.ts-5459-5537-src_api-contract.ts-5427-5538-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543>": {
       "type": "object",
       "properties": {
         "type": {
@@ -2666,7 +7029,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5375-5404-src_api-contract.ts-5349-5405-src_api-contract.ts-5334-5405-src_api-contract.ts-5332-5407-src_api-contract.ts-5304-5408-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5694-5723-src_api-contract.ts-5668-5724-src_api-contract.ts-5653-5724-src_api-contract.ts-5651-5726-src_api-contract.ts-5623-5727-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543>": {
       "type": "object",
       "properties": {
         "type": {
@@ -2731,6 +7094,44 @@
         "protocolVersion"
       ],
       "additionalProperties": false
+    },
+    "FieldIdV1": {
+      "type": "string",
+      "enum": [
+        "agent.name",
+        "runtime.model",
+        "runtime.model.context1M",
+        "runtime.effort",
+        "runtime.fallbacks",
+        "runtime.session.mode",
+        "runtime.session.idleTimeoutMs",
+        "runtime.session.rollover",
+        "runtime.session.rolloverTimezone",
+        "runtime.session.rolloverNotice",
+        "runtime.session.isolateProactive",
+        "runtime.session.continuity.enabled",
+        "runtime.session.continuity.packEnabled",
+        "runtime.session.continuity.ledgerEnabled",
+        "runtime.session.continuity.upkeep.enabled",
+        "runtime.session.continuity.upkeep.requireRequestCap",
+        "runtime.session.continuity.upkeep.extractionModel",
+        "runtime.compaction.enabled",
+        "runtime.compaction.effort",
+        "runtime.compaction.triggerRatio",
+        "runtime.compaction.maxInputTokens",
+        "runtime.compaction.keepRecentTokens",
+        "runtime.compaction.summaryMaxTokens",
+        "runtime.compaction.minSavingsTokens",
+        "runtime.compaction.fixedOverheadEnabled",
+        "runtime.compaction.contextWindowOverride",
+        "runtime.compaction.failureCooldownMs",
+        "runtime.retry.primaryAttempts",
+        "runtime.retry.backoffMs",
+        "runtime.retry.maxBackoffMs",
+        "runtime.maxTurns",
+        "concurrency.maxConcurrentRuns",
+        "concurrency.maxPendingRuns"
+      ]
     },
     "InternalProcessJobTool": {
       "type": "string",
@@ -4907,6 +9308,10 @@
           "type": "boolean",
           "const": true
         },
+        "agentSettingsVersion": {
+          "type": "number",
+          "const": 1
+        },
         "supportsCredentialSetup": {
           "type": "boolean",
           "const": true
@@ -5629,7 +10034,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3365-3402-src_api-contract.ts-3340-3403-src_api-contract.ts-3311-3404-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3684-3721-src_api-contract.ts-3659-3722-src_api-contract.ts-3630-3723-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543>": {
       "anyOf": [
         {
           "type": "object",
@@ -5680,7 +10085,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-3461-3491-src_api-contract.ts-3436-3492-src_api-contract.ts-3404-3493-src_api-contract.ts-90-8223-src_api-contract.ts-0-8224>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-3780-3810-src_api-contract.ts-3755-3811-src_api-contract.ts-3723-3812-src_api-contract.ts-90-8542-src_api-contract.ts-0-8543>": {
       "anyOf": [
         {
           "type": "object",
