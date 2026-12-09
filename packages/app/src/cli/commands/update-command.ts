@@ -40,7 +40,7 @@ const RETIRED: Readonly<Record<string, string>> = {
   check: "`update check` is now part of `mono-agent update status`.",
   apply: "`update apply` is now `mono-agent update`.",
   channel: "`update channel` is now `--channel <stable|nightly>` on `mono-agent update status` or `mono-agent update`.",
-  "console-apply": "`update console-apply` was removed: console updates are on by default; opt out with `\"allowConsoleApply\": false` in ~/.mono-agent/updates/policy.json.",
+  "console-apply": "`update console-apply` was removed. The console cannot start updates in this version (run `mono-agent update`); `\"allowConsoleApply\": false` in ~/.mono-agent/updates/policy.json is kept as the opt-out for when it can.",
   "auto-check": "`update auto-check` was removed: opt out of background checks with `\"autoCheck\": false` in ~/.mono-agent/updates/policy.json.",
 };
 
@@ -472,7 +472,7 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     lines.push(`      running: ${runningLine(service.runningBuild)}${service.needsRestart ? " — needs restart" : ""}`);
     if (serviceDetail?.controllerCliPath !== undefined) lines.push(`      controller: ${serviceDetail.controllerCliPath}`);
   }
-  lines.push(`Console updates: ${status.allowConsoleApply ? "allowed" : "turned off in the update policy"}`);
+  lines.push(`Console-started updates: not offered by this version${status.allowConsoleApply ? "" : " (and turned off in the update policy)"}`);
   lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
   lines.push("Update: run `mono-agent update` to build the target and restart every owned running service (`--agent <name>`, `--console` select).");
   return terminalSafe(`${lines.join("\n")}\n`);

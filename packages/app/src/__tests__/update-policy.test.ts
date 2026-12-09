@@ -278,7 +278,7 @@ describe("update CLI", () => {
     expect(() => parseUpdateArgs(["check"])).toThrow(/now part of `mono-agent update status`/u);
     expect(() => parseUpdateArgs(["apply"])).toThrow(/now `mono-agent update`/u);
     expect(() => parseUpdateArgs(["channel", "stable"])).toThrow(/--channel/u);
-    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/on by default/u);
+    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/cannot start updates in this version/u);
     expect(() => parseUpdateArgs(["auto-check", "disable"])).toThrow(/autoCheck/u);
     expect(() => parseUpdateArgs(["status", "--path", "/tmp"])).toThrow();
   });
@@ -330,7 +330,8 @@ describe("update CLI", () => {
     const write = (text: string) => { output.push(text); };
     expect(await runUpdateCommand(["status", "--channel", "stable"], f.env(), write)).toBe(0);
     expect(output.join("")).toContain("Update channel: stable.");
-    expect(output.join("")).toContain("Console updates: allowed");
+    // This release ships the CLI only: the status never claims the console can start an update.
+    expect(output.join("")).toContain("Console-started updates: not offered by this version\n");
     output.length = 0;
     expect(await runUpdateCommand(["status", "--json"], f.env(), write)).toBe(0);
     const parsed = JSON.parse(output.join("")) as { ok: boolean; status: { channel: string }; detail: { checkoutRoot: string } };

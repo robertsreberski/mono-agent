@@ -71,11 +71,14 @@ mono-agent update --agent personal --console  # build the target, restart only t
   from elsewhere meanwhile is left untouched and reported as changed. The
   first failed restart stops the sequence: later services keep their old
   build and the console is not touched; nothing already restarted is rolled
-  back. A failed agent keeps both of its definitions and its recovery helper.
-  Running `mono-agent update` again builds nothing new and restarts only the
-  services that are not on the target yet (including an agent a failed update
-  left stopped); when everything already runs it, it says so and starts no
-  job. On target means the target commit with clean source provenance. An
+  back. A failed agent keeps both of its definitions and its recovery helper
+  (it is never left with both unloaded). The previous console is never
+  restored once its replacement may have started; if that replacement does
+  not come up, the update fails and says so. Running `mono-agent update`
+  again builds nothing new and restarts only the services that are not on
+  the target yet (including an agent or console a failed update left
+  stopped; `mono-agent web restart` also recovers the console); when
+  everything already runs it, it says so and starts no job. On target means the target commit with clean source provenance. An
   updater that ended without finishing is reconciled by the next update.
   After a failed in-place build, build the checkout by hand
   (`pnpm install --frozen-lockfile && pnpm run build`) before updating again:
@@ -132,9 +135,11 @@ mono-agent update --agent personal --console  # build the target, restart only t
   `~/.mono-agent/updates/` (the first `mono-agent update` enrolls the install
   with its default channel). The policy is bound to one install; another
   install reports a mismatch until it is re-enrolled with `--channel`.
-  Console-started updates and background checks are on by default; opt out by
-  adding `"allowConsoleApply": false` or `"autoCheck": false` to the policy
-  file. This version writes a new policy file version; a console still
+  Background checks are on by default; opt out with `"autoCheck": false` in
+  the policy file. Updates are started from the CLI only: the console's
+  Updates view is read-only in this version. `"allowConsoleApply": false` is
+  kept as the opt-out for console-started updates once the console offers
+  them. This version writes a new policy file version; a console still
   running an older build reports the policy as invalid until it is updated.
 - **Background checks.** With `autoCheck` on (the default), the managed
   web console checks shortly after it starts and then about every 6 hours; a

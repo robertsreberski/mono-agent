@@ -226,7 +226,7 @@ function applyAvailability(allowConsoleApply: boolean): UpdateApplyAvailability 
       { code: "apply_unavailable", message: "Applying updates from the console is not available in this version; run `mono-agent update` on the host." },
       ...(allowConsoleApply ? [] : [{
         code: "console_apply_disabled",
-        message: "Console-triggered updates are turned off in the host's update policy (`\"allowConsoleApply\": false`).",
+        message: "Console-triggered updates are also turned off in the host's update policy (`\"allowConsoleApply\": false`).",
       }]),
     ],
   };
