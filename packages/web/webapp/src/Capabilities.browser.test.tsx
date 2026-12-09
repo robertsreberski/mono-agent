@@ -633,6 +633,10 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   fireEvent.change(name, { target: { value: "Atlas Research" } });
   expect(await screen.findByRole("region", { name: "Unsaved changes" })).toBeVisible();
   expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
+  const bar = screen.getByRole("region", { name: "Unsaved changes" });
+  expect(getComputedStyle(bar).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(getComputedStyle(bar, "::before").backgroundImage).toContain("linear-gradient");
+  expect(getComputedStyle(bar, "::after").backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   if (capture) await page.screenshot({ path: `${editorShots}/${width}-dirty.png` });
   await userEvent.click(within(models).getByRole("button", { name: "Fallback 1 model" }));
   const picker = await screen.findByRole("dialog", { name: "Fallback 1 model" });

@@ -41,7 +41,7 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
   expect(addFallback.querySelectorAll("svg")).toHaveLength(1);
   const move = screen.getByRole("button", { name: "Move Atlas Fast down" });
   expect(move.getBoundingClientRect().width).toBe(expected);
-  expect(move.querySelector("svg")).toHaveAttribute("width", "14");
+  expect(move.querySelector("svg")?.getBoundingClientRect().width).toBe(14);
   expect(screen.queryByRole("button", { name: "Use default for Fallbacks" })).not.toBeInTheDocument();
   if (width === 1440) {
     expect(trigger.getBoundingClientRect().width).toBe(300);
