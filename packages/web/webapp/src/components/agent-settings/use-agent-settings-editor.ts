@@ -1,3 +1,4 @@
+import type { ManagedSettingsStatus, SettingsSaveRequest } from "../../../../src/managed-settings.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
 import type { AgentSummary } from "../../types";
@@ -216,7 +217,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setReview({ mode: error instanceof ApiError && error.code === "agent_settings_conflict" ? "stale" : "refused", intent });
     }
   };
-  const save = async () => {
+  const save = async (compound?: (input: SettingsSaveRequest) => Promise<ManagedSettingsStatus | null>) => {
     if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift || review?.mode !== "review" || review.result.kind !== "ready") return;
     const result = review.result;
     if (result.revision !== current.snapshot.revision || Date.now() >= Date.parse(result.expiresAt)) { setReview({ mode: "expired", intent: result.intent }); return; }
@@ -236,14 +237,17 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       clearSaving();
     };
     try {
-      const receipt = await api.saveAgentSettings(source, { version: result.version, process: result.process, receipt: result.receipt, confirmed: true });
-      if (!sameOwner(source, generation) || receipt.kind !== (result.intent === "undo" ? "undone" : "saved")) { settleUnknown(); return; }
+      const confirm = { version: result.version, process: result.process, receipt: result.receipt, confirmed: true } as const;
+      if (compound !== undefined && result.intent !== "edit") { settleUnknown(); return; }
+      const receipt = compound === undefined ? await api.saveAgentSettings(source, confirm)
+        : (await compound({ ...confirm, revision: result.revision, expiresAt: result.expiresAt }))?.save.kind === "committed" ? { kind: "saved" as const } : undefined;
+      if (receipt?.kind !== (result.intent === "undo" ? "undone" : "saved") || (compound === undefined && !sameOwner(source, generation))) { settleUnknown(); return; }
       setDrafts((prior) => prior.get(source) === packet.draft ? withDraft(prior, source, undefined) : prior);
       setReview(undefined);
       setIssues([]);
-      setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
+      if (compound === undefined) setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
       setSettled((previous) => previous + 1);
-      await load();
+      if (compound === undefined || sameOwner(source, generation)) await load();
     } catch (error) {
       const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
       if (mode === undefined || !sameOwner(source, generation)) settleUnknown();

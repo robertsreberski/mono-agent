@@ -363,9 +363,14 @@ Edits stay in memory while navigating Settings for the same agent or while it
 reconnects. Closing Settings or switching agents asks before discarding unsent
 edits. An unconfirmed write remains available for inspection when you return to
 that agent's Settings. Reloading uses the browser's unsaved-changes warning for
-both. **Restart & status** only opens the existing Settings page; the edit takes
-effect after a separate restart
-or owner-controlled start. **Undo…** restores the exact prior config bytes from
+both. Save only takes effect after a separate restart or owner-controlled
+start. For a verified macOS LaunchAgent, a managed Console also offers **Save
+& restart** with the same single confirmation. Capabilities and **Restart &
+status** show the saved file, restart acknowledgement, and whether the replacement
+loaded that exact saved revision. Work in progress is interrupted. If the Console
+can verify the worker is down and that its recovery fences still match, a new
+**Undo & restart** confirmation restores the prior file and requests one start.
+Neither action is replayed automatically. **Undo…** on a healthy worker restores the exact prior config bytes from
 the single shared backup, if the file and backup still match. It does not roll
 back credentials, conversation data, or agent activity.
 

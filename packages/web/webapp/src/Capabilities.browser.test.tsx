@@ -848,3 +848,76 @@ it("clears the authored fallback list by removing every row", async () => {
   expect(await within(dialog).findByText("Default · No fallbacks")).toBeVisible();
   expect(preview).toHaveBeenCalledWith("atlas", expect.objectContaining({ intent: { kind: "edit", edits: [{ kind: "unset", field: "runtime.fallbacks" }] } }));
 });
+
+for (const [width, dark] of [[1440, false], [390, false], [1440, true]] as const) it(`renders the built managed-settings flow at ${width}px (${dark ? "dark" : "light"})`, async () => {
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(dark ? "dark" : "light");
+  await commands.emulateReducedMotion("reduce");
+  const shots = import.meta.env.VITE_B1B_BUILT_SHOTS as string | undefined;
+  if (shots) await commands.prepareCapabilityScreenshots(true);
+  const capture = async (state: string) => {
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    if (shots && (!dark || state === "01-review-eligible") && ((width === 390) === matchMedia("(pointer: coarse)").matches)) await page.screenshot({ path: `${shots}/${width}-${dark ? "dark" : "light"}-${state}.png` });
+  };
+  const backend = createSettingsFixture();
+  const savedAt = new Date().toISOString();
+  const waitingUntil = new Date(Date.now() + 120_000).toISOString();
+  const base = { id: "fixture-save", save: { kind: "committed", savedAt, changeCount: 1 }, restart: "accepted", waitingUntil } as const;
+  let status: Awaited<ReturnType<typeof api.managedSettingsStatus>> = null;
+  let available = true;
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_id, input) => backend.preview(input));
+  vi.spyOn(api, "managedSettingsEligibility").mockImplementation(async () => available ? { available: true } : { available: false, reason: "platform_unsupported" });
+  vi.spyOn(api, "managedSettingsStatus").mockImplementation(async () => status);
+  const submit = vi.spyOn(api, "saveAndRestartSettings").mockImplementation(async () => status = { ...base, reconnect: "waiting", recovery: { status: "unavailable", reason: "down_unverified" } });
+  vi.spyOn(api, "previewRestoreSettings").mockResolvedValue({ status: "ready", receipt: `${Date.now() + 60_000}.${"a".repeat(64)}`, expiresAt: waitingUntil, savedAt });
+  const restore = vi.spyOn(api, "restoreAndRestartSettings").mockImplementation(async () => ({ result: { status: "available" }, operation: status = {
+    ...base, reconnect: "not_running", recovery: { status: "unavailable", reason: "already_used" },
+    restore: { id: "fixture-restore", kind: "restored", restoredAt: savedAt, start: "accepted", reconnect: "not_running" },
+  } }));
+  const renderSheet = async () => {
+    render(<Preview width={width} editable />);
+    await waitFor(() => expect(capabilityNode("identity")).toBeTruthy());
+    const identity = await expandCapability("identity");
+    fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: "Grove Research" } });
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    return await screen.findByRole("dialog", { name: /Review 1 change/ });
+  };
+  let sheet = await renderSheet();
+  const button = await within(sheet).findByRole("button", { name: "Save & restart" });
+  expect(button).toHaveClass("is-primary");
+  expect(within(sheet).getByRole("button", { name: "Save only" })).not.toHaveClass("is-primary");
+  await capture("01-review-eligible");
+  await userEvent.click(button);
+  await screen.findByRole("heading", { name: "Restarting Atlas with the saved settings" });
+  expect(submit).toHaveBeenCalledOnce();
+  await capture("03-restarting");
+  if (width === 1440) {
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-leaf="agent"]')!);
+    expect(await screen.findByRole("heading", { name: "Restart & status" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Restarting Atlas with the saved settings" })).toBeVisible();
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-leaf="capabilities"]')!);
+    expect(await screen.findByRole("heading", { name: "Restarting Atlas with the saved settings" })).toBeVisible();
+  }
+  cleanup();
+  status = { ...base, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } };
+  render(<Preview width={width} editable />);
+  expect(await screen.findByText("Running the saved settings", { exact: true })).toBeVisible();
+  await capture("03b-verified");
+  cleanup(); available = false; status = null;
+  sheet = await renderSheet();
+  await within(sheet).findByText(/available only for managed macOS agents/);
+  expect(within(sheet).queryByRole("button", { name: "Save & restart" })).toBeNull();
+  await capture("02-save-only");
+  cleanup();
+  status = { ...base, reconnect: "not_running", recovery: { status: "available" } };
+  render(<Preview width={width} editable offline />);
+  await userEvent.click(await screen.findByRole("button", { name: "Undo & restart…" }));
+  const recovery = await screen.findByRole("dialog", { name: "Undo & restart Atlas" });
+  expect(restore).not.toHaveBeenCalled();
+  await capture("04-recovery-review");
+  await userEvent.click(within(recovery).getByRole("button", { name: "Undo & restart" }));
+  await screen.findByText("Restored", { exact: false, selector: "dd" });
+  expect(restore).toHaveBeenCalledOnce();
+  await capture("05-restored-not-running");
+});

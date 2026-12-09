@@ -252,3 +252,25 @@
   .settings-page .cap-savebar.is-saved { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
   .cap-savebar.is-saved .settings-savebar-text { flex-basis: 100%; }
 }
+
+.cap-restart-cost { margin: 0; padding: 10px 20px; color: var(--text-muted); font-size: 12px; }
+.cap-restart-cost.is-warning strong { color: var(--text); }
+.cap-review-actions.has-restart > :first-child { margin-inline-end: auto; }
+.managed-settings-status h3, .managed-settings-status dl, .managed-settings-status dd { margin: 0; }
+.managed-settings-status h3 { font-size: 0.875rem; }
+.managed-settings-status dd { text-align: end; }
+.managed-settings-status dd small { color: var(--text-muted); margin-inline-start: .4em; }
+@media (max-width: 600px) {
+  .cap-review-actions.has-restart { display: grid; grid-template-columns: 1fr 1fr; }
+  .cap-review-actions.has-restart > :first-child { margin-inline-end: 0; }
+  .cap-save-restart { grid-column: 1 / -1; grid-row: 1; }
+  .managed-settings-status dl .settings-row { align-items: flex-start; flex-direction: column; }
+  .managed-settings-status dd { text-align: start; }
+}
+
+.cap-restart-cost.is-warning::before, .managed-settings-status dd[data-state]::before { content: ""; display: inline-block; vertical-align: 2px; margin-inline-end: 6px; width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
+.managed-settings-status dd:is([data-state="not_requested"], [data-state="not_done"])::before { display: none; }
+.managed-settings-status dd:is([data-state="committed"], [data-state="accepted"], [data-state="waiting"], [data-state="verified"])::before { background: var(--accent); }
+.managed-settings-status dl .settings-row { justify-content: space-between; font-size: 12px; }
+.managed-settings-status [data-state="not_running"] { color: var(--danger); }
+.cap-review-actions .cap-save-restart.is-primary:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); }
