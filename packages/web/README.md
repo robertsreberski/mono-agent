@@ -143,9 +143,10 @@ loads agent config paths or imports app setup code. Older agents show “This
 agent version doesn't report capabilities”; offline/transport errors are not
 converted into validation statuses.
 
-Cards show purpose, requirements, qualitative usage/cost, validation section
-statuses, and exact manual CLI/config steps. Memory tier choices inspect recipes
-only. Separate Enable actions preview and confirm Save for eligible Memory Lite
+Six groups of expandable capability rows show purpose, reported status and
+read-only facts. Missing evidence is **Not reported**, not **Disabled**.
+Terminal-owned fields link to short **Manual setup** instructions; memory tier
+choices inspect recipes only. Separate Enable actions preview and confirm Save for eligible Memory Lite
 and controls for valid existing cron jobs; they never accept arbitrary patches,
 paths, commands or credentials. The agent owns the durable write and private
 backup. Managed agents reuse Restart confirmation/tracking and fresh startup

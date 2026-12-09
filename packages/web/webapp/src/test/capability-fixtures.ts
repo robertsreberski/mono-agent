@@ -31,3 +31,22 @@ export const credentialSnapshot: import("../types").WebCredentialSnapshot = {
     ...(["embeddings", "parallel-search", "parallel-fetch", "ollama-search"] as const).map((id) => ({ id, available: true, reason: "ready" as const, fields: [{ id: "credential" as const, state: "not-set" as const }], configReady: false, configPending: false })),
   ],
 };
+
+/** Review the real tree with one attention group and an eligible Memory Lite action. */
+export const treeReviewSnapshot: WebCapabilitySetupSnapshot = {
+  ...capabilitySnapshot,
+  cards: capabilitySnapshot.cards.map(card => {
+    if (card.id === "channel:telegram") return { ...card, status: "error", evidence: [{ id: card.id, status: "error" }] };
+    if (card.id === "tools") return { ...card, status: "ok", evidence: card.evidence.map(check => check.id === "mcp" ? { ...check, status: "ok" } : check) };
+    if (card.id !== "memory") return card;
+    const { selectedVariant: _selectedVariant, ...unconfigured } = card;
+    return { ...unconfigured, status: "disabled", evidence: [{ id: "memory", status: "disabled" }] };
+  }),
+};
+
+export const treeReviewActions: WebCapabilityActionsSnapshot = {
+  ...capabilityActions,
+  actions: capabilityActions.actions.map(action => action.id === "memory-lite"
+    ? { ...action, active: false, available: true, reason: "eligible" }
+    : action),
+};

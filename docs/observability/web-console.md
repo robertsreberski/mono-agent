@@ -313,19 +313,30 @@ At startup, mono-agent inspects the existing Tailscale Serve configuration. It p
 
 ## Discover optional capabilities
 
-Open **Settings → Agent → Advanced → Capabilities** to see memory (Lite, Journal or BuJo),
-webhook, Telegram, Slack, OpenAI-compatible API, cron, sandbox, MCP/tools and
-built-in tracing. A compact responsive grid shows purpose, status (text and icon)
-and the primary next step; expand a card for requirements, qualitative usage/cost,
-`ok`/`waiting`/`disabled`/`error` evidence and exact manual setup steps. Inspecting a memory tier does not select it for the agent. On agents advertising separate Enable support, eligible cards
-have **Enable Memory Lite…**, **Enable cron controls…** or **Enable subagents…**, and a recovery
-panel offers **Undo last console save…** while the save fence holds. Older agents keep manual
-setup guidance; read-only discovery alone does not imply write support. Tracing
-is already enabled; removed external exporters cannot be enabled here. For a
-screenshot walkthrough of one Enable, see
-[tutorial step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page);
-the [feature tour](/getting-started/feature-tour/) maps every feature to its console
-or config route.
+Open **Settings → Agent → Advanced → Capabilities** to see six expandable groups:
+**Identity & models**, **Memory & context**, **Delegation & background**,
+**Tools & web**, **Channels & automation**, and **Host & storage**. Select a group,
+then a capability. On a keyboard, Tab to a row and press Enter or Space to
+expand it. Identity & models and any group that needs attention start open;
+your expansion choices are kept for the Settings visit.
+
+Each capability shows a purpose and a state. A row that needs attention shows
+its next step while collapsed. **Not reported** means the agent didn't supply
+that information, not that the capability is disabled. Expand a row to see
+reported values and any supported controls. A **Terminal** marker means the
+setting is managed in the agent folder; **Manual setup** links to its guide.
+Inspecting a memory tier doesn't select it for the agent.
+
+On supporting agents, eligible rows still offer **Enable Memory Lite…**,
+**Enable cron controls…** or **Enable subagents…**. **Configuration recovery**,
+below the groups, offers **Undo last console save…** while the save fence holds.
+The tree doesn't add general-purpose config editing. Older agents with read-only
+discovery retain manual guidance; versions that don't report capabilities show
+an explicit unsupported notice. Tracing is already enabled; removed exporters
+can't be enabled here. For an Enable walkthrough, see
+[tutorial step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page).
+Use the [feature tour](/getting-started/feature-tour/) to find a feature's owning
+console or config surface.
 
 Supporting agents also advertise write-only credential entry for Telegram, Slack
 and the OpenAI-compatible channel’s **client bearer**, not model-provider auth.
@@ -418,9 +429,9 @@ delegation sets `subagents.enabled: true` and appends `Agent` only to a
 restrictive explicit `tools.allowedTools` list; an omitted or `"*"` policy is
 left alone, and deny rules and profiles are never removed. It refuses when the
 policy denies Agent or when no `subagents` block is configured; zero definitions
-still allow general-purpose delegation. A dedicated **Subagents** card hosts the
-action, separate from the MCP / tools card. Tools,
-webhook and other cards remain guidance-only, except the credential fields described above.
+still allow general-purpose delegation. The **Subagents** row in **Delegation & background** hosts the action, separate
+from **Tools & web**. Tools, webhook and other rows remain read-only except for
+the credential fields described above.
 
 **Saved** is not **Active**. Managed agents reuse the existing Restart confirmation
 and durable tracking; activation needs a fresh startup's loaded-state evidence.
@@ -436,8 +447,8 @@ does not keep promising the next start.
 Status comes from the agent's read-only `validateMonoAgentFolder` checks with
 `allowFilesystemWrites: false`, `liveness: false` and `subprocessProbes: false`,
 not browser-side guesses.
-Read-only capability status never initiates provider/network/subprocess liveness probes. Ready
-means local configuration checks passed, not live readiness: embedding/model,
+Read-only capability status never initiates provider/network/subprocess liveness probes.
+**Checks passed** means local configuration checks passed, not live readiness: embedding/model,
 browser/provider connectivity, computer-use executables and native sandbox
 availability/enforcement are explicitly not probed here. Run
 `mono-agent validate` in the owner terminal for live checks. Successful and

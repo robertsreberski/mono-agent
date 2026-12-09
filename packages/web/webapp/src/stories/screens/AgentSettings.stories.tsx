@@ -17,6 +17,26 @@ export const RestartFailure: Story = { args: { variant: "failure", section: "age
 
 export const CapabilitiesDesktop: Story = { args: { variant: "capabilities", section: "capabilities", layout: "split", switcher: "active" } };
 export const CapabilitiesPhone: Story = { args: { variant: "capabilities", section: "capabilities", layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
+export const CapabilitiesMemory: Story = {
+  ...CapabilitiesDesktop,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click((await canvas.findByRole("heading", { name: "Memory & context" })).closest("summary")!);
+    await userEvent.click((await canvas.findByRole("heading", { name: "Memory" })).closest("summary")!);
+    await canvas.findByRole("button", { name: "Enable Memory Lite…" });
+    await canvas.findByLabelText("Journal / BuJo embeddings key");
+  },
+};
+export const CapabilitiesManualSetup: Story = {
+  ...CapabilitiesDesktop,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click((await canvas.findByRole("heading", { name: "Tools & web" })).closest("summary")!);
+    const sandbox = (await canvas.findByRole("heading", { name: "Sandbox" })).closest("details")!;
+    await userEvent.click(sandbox.querySelector("summary")!);
+    await userEvent.click(within(sandbox).getByText("Manual setup"));
+  },
+};
 export const CapabilitiesOlderAgent: Story = { args: { variant: "base", section: "capabilities", layout: "split" } };
 export const CapabilitiesOffline: Story = { args: { variant: "offline", section: "capabilities", layout: "stacked" } };
 

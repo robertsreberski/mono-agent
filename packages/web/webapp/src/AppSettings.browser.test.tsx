@@ -1,3 +1,4 @@
+import { capabilityNode, expandCapability } from "./test/capability-tree-queries";
 import { readDataModeSetting, resetDataModeSession, writeDataModeSetting, DATA_MODE_STORAGE_KEY } from "./data-mode";
 import { NOTIFICATIONS_STORAGE_KEY, NotificationsProvider, PUSH_PENDING_DELETE_STORAGE_KEY, PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY, PUSH_SUBSCRIPTION_ID_STORAGE_KEY } from "./notifications";
 import { loadHostUpdate, resetHostUpdateState } from "./host-update";
@@ -383,7 +384,7 @@ describe("settings screen navigation", () => {
       await new Promise(resolve => setTimeout(resolve, 220));
       expect(Math.abs(restart.getBoundingClientRect().top - top)).toBeLessThan(2);
       expect(document.activeElement).toBe(restart);
-      expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Identity & models" })).toBeNull();
     } finally { read.mockRestore(); }
   });
   it("opens the Capabilities cold link with owned mobile history and keyboard focus", async () => {
@@ -875,18 +876,19 @@ it("keeps qualified phone Capabilities on a vanished source until the user picks
   const grove = agent("grove", { label: "Grove", supportsCapabilitySetup: true });
   storeMock.agents = [atlas, grove] as never;
   storeMock.selectedAgent = atlas as never;
-  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities");
+  window.history.replaceState(null, "", "/?agent=atlas&settings=capabilities#capability-peers");
   const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
   try {
     const view = render(<App />);
-    await screen.findByRole("heading", { name: "MCP / tools" });
+    await screen.findByRole("heading", { name: "Identity & models" });
     expect(setup).toHaveBeenCalledWith("atlas", expect.any(AbortSignal));
+    await waitFor(() => expect(capabilityNode("peers")?.querySelector("summary")).toHaveFocus());
     storeMock.selectedAgent = grove as never;
     storeMock.agents = [grove] as never;
     view.rerender(<App />);
     const settingsPage = screen.getByRole("heading", { level: 1, name: "Capabilities" }).closest<HTMLElement>(".settings-page")!;
     expect(within(settingsPage).getByText("The requested agent atlas is unavailable.")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Identity & models" })).toBeNull();
     expect(setup.mock.calls.map(([id]) => id)).not.toContain("grove");
     const unavailablePicker = screen.getByRole("button", { name: "Choose an agent" });
     expect(unavailablePicker.closest(".settings-header")).not.toBeNull();
@@ -900,6 +902,7 @@ it("keeps qualified phone Capabilities on a vanished source until the user picks
     await waitFor(() => expect(setup).toHaveBeenCalledWith("grove", expect.any(AbortSignal)));
     expect(screen.getByRole("heading", { name: "Capabilities" })).toBeVisible();
     expect(position()).toBe(leaf);
+    expect(capabilityNode("peers").open).toBe(false);
   } finally { setup.mockRestore(); }
 });
 
@@ -1057,7 +1060,7 @@ it("clears credential fields on source change, keeps ambiguity on its source, an
   try {
     render(<App />);
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
-    const form = async () => within(await screen.findByRole("form", { name: "Save telegram credentials" }));
+    const form = async () => within(await within(await expandCapability("telegram")).findByRole("form", { name: "Save telegram credentials" }));
     fireEvent.change((await form()).getByLabelText("Bot credential"), { target: { value: "fictional-atlas-credential" } });
     await chooseSettingsAgent("Grove, online");
     expect((await form()).getByLabelText("Bot credential")).toHaveValue("");
@@ -1142,16 +1145,18 @@ it.each(["source switch", "generation change"] as const)("refreshes the credenti
   const save = vi.spyOn(api, "saveCredentials").mockImplementation((_source, input) => new Promise(resolve => {
     finish = () => { committed = true; resolve({ outcome: "saved", card: input.card, process: input.process }); };
   }));
-  const telegram = () => within(screen.getByRole("article", { name: "Telegram" }));
+  const telegram = () => within(capabilityNode("telegram"));
   try {
     const view = render(<App />);
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
+    await expandCapability("telegram");
     const submit = await screen.findByRole("form", { name: "Save telegram credentials" });
     fireEvent.change(within(submit).getByLabelText("Bot credential"), { target: { value: "fictional-atlas-credential" } });
     fireEvent.click(within(submit).getByRole("button", { name: "Confirm Save credentials" }));
     expect(save).toHaveBeenCalledTimes(1);
     if (transition === "source switch") {
       await chooseSettingsAgent("Grove, online");
+      await expandCapability("telegram");
       expect(await screen.findByRole("form", { name: "Save telegram credentials" })).toBeVisible();
       expect(telegram().getByText("Bot credential: not set")).toBeVisible();
       await chooseSettingsAgent("Atlas, online");
@@ -1262,7 +1267,7 @@ it("retains a definite Capabilities error only from a current report and never l
     expect(setup).toHaveBeenCalledTimes(2);
     setup.mockResolvedValueOnce({ ...capabilitySnapshot, cards: capabilitySnapshot.cards.filter(card => card.status !== "error") });
     fireEvent.click(screen.getByRole("button", { name: "Retry capability status" }));
-    await screen.findByRole("heading", { name: "Setup & readiness", level: 2 });
+    await screen.findByRole("heading", { name: "Identity & models", level: 2 });
     expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
   } finally { setup.mockRestore(); }
 });
@@ -1429,15 +1434,16 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     fireEvent.click(within(directory).getByRole("button", { name: "Capabilities" }));
     const pageTitle = screen.getByRole("heading", { name: "Capabilities", level: 1 });
     const capabilities = within(pageTitle.closest(".settings-page") as HTMLElement);
-    const setupTitle = await capabilities.findByRole("heading", { name: "Setup & readiness", level: 2 });
-    const memoryTitle = capabilities.getByRole("heading", { name: "Memory", level: 3 });
+    const setupTitle = await capabilities.findByRole("heading", { name: "Identity & models", level: 2 });
+    const memory = await expandCapability("memory");
+    const memoryTitle = within(memory).getByRole("heading", { name: "Memory", level: 3 });
     expect(pageTitle.compareDocumentPosition(setupTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(setupTitle.compareDocumentPosition(memoryTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(getComputedStyle(pageTitle).fontSize).toBe(width <= 900 ? "16px" : "14px");
     expect(getComputedStyle(setupTitle).fontSize).toBe("10px");
     expect(getComputedStyle(setupTitle).textTransform).toBe("uppercase");
     expect(getComputedStyle(memoryTitle).fontSize).toBe(width <= 900 ? "13px" : "12px");
-    fireEvent.click(within(capabilities.getByRole("article", { name: "Memory" })).getByText("Details & manual setup"));
+    fireEvent.click(within(memory).getByText("Manual setup"));
     overflow();
     if (width <= 900) {
       fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
@@ -1530,7 +1536,7 @@ it.each(["cancelled", "failed"] as const)("keeps a definite provider badge when 
   } finally { reads.mockRestore(); start.mockRestore(); cancel.mockRestore(); }
 });
 
-it("uses the current generation's Subagents card state for the Capabilities badge", async () => {
+it("uses the current generation's Subagents row state for the Capabilities badge", async () => {
   await page.viewport(1440, 900);
   const atlas = agent("atlas", { label: "Atlas", generation: "first", supportsCapabilitySetup: true, supportsCapabilityActions: true });
   storeMock.agents = [atlas] as never;
@@ -1543,7 +1549,7 @@ it("uses the current generation's Subagents card state for the Capabilities badg
     fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
     expect(actions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
-    expect(await within(await screen.findByRole("article", { name: "Subagents" })).findByText("Needs attention")).toBeVisible();
+    expect(await within(await expandCapability("subagents")).findByText("Needs attention")).toBeVisible();
     expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Providers" }));
     expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
@@ -1554,7 +1560,7 @@ it("uses the current generation's Subagents card state for the Capabilities badg
     expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
     expect(actions).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
-    expect(await within(await screen.findByRole("article", { name: "Subagents" })).findByText("Disabled")).toBeVisible();
+    expect(await within(await expandCapability("subagents")).findByText("Disabled")).toBeVisible();
     expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
     expect(actions).toHaveBeenCalledTimes(2);
   } finally { setup.mockRestore(); actions.mockRestore(); }

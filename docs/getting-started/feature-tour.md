@@ -18,8 +18,8 @@ console appearance.
 ## Four ways to turn something on
 
 - **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** has an Enable button for three features: **Enable Memory Lite…**, **Enable cron controls…**, and **Enable subagents…**. Each one previews the exact config it will write and saves only after **Confirm Save**.
-- **Console: credentials.** Some Capabilities cards have write-only fields for a secret such as a bot token or API key. The value goes to the agent's `.env` file and is never shown again. Saving a Telegram, Slack, or OpenAI-compatible API credential also turns that channel on in the config.
-- **Config.** Edit `mono-agent.config.json` (and `.env` for secrets), run `mono-agent validate`, then restart the agent. Every Capabilities card has **Details & manual setup** with the exact block to add, so you can use the card as a guide even when it has no button.
+- **Console: credentials.** Some Capabilities rows have write-only fields for a secret such as a bot token or API key. The value goes to the agent's `.env` file and is never shown again. Saving a Telegram, Slack, or OpenAI-compatible API credential also turns that channel on in the config.
+- **Config.** Edit `mono-agent.config.json` (and `.env` for secrets), run `mono-agent validate`, then restart the agent. In Capabilities, expand a row marked **Terminal** and open **Manual setup** for a short guide and a link to the relevant documentation.
 - **CLI or always on.** A few features are a command (`mono-agent sandbox setup`, `mono-agent auth login`) or need no setup at all.
 
 Every console save changes the config file, not the running agent. The card says **Saved; applies on next start** until you restart: use **Restart to apply…** for a background agent, or stop and start a foreground agent yourself. See the [tutorial's step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page) for the full flow.

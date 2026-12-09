@@ -112,7 +112,7 @@
 }
 /* The New conversations fact value, also used for status, build, and totals.
    Keep muted/supporting text and semantic badge colors where they convey state. */
-.settings-page :is(.settings-fact-value, .settings-kv-value, .settings-agent-fact-row .settings-row-value, .model-selector__model-name, .context-display-plan-percent, .provider-usage-label > :last-child, .capability-heading .capability-status, .provider-device-code) {
+.settings-page :is(.settings-fact-value, .settings-kv-value, .settings-agent-fact-row .settings-row-value, .model-selector__model-name, .context-display-plan-percent, .provider-usage-label > :last-child, .provider-device-code) {
   font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); font-variant-numeric: tabular-nums;
 }
 .settings-page .settings-fact-value { min-width: 0; overflow-wrap: anywhere; }
@@ -302,29 +302,11 @@ h1.settings-directory-title { outline: 0; }
   --settings-detail-type: 11px;
   --settings-detail-help: 10.5px;
 }
-.settings-page .capability-section-title { margin: 6px 0 0; }
-.capability-report-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .settings-page[data-leaf="capabilities"] .settings-pane > .settings-notice { margin: 0; }
 @media (min-width: 901px) {
   /* Override the legacy Capabilities pane width from the two-column layout. */
   .settings-page[data-leaf="capabilities"] > .settings-content > .settings-pane { max-width: 680px; }
 }
-.settings-page .capability-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
-.settings-page .capability-card { padding: 12px 0; }
-.settings-page .capability-card + .capability-card { border-top: 1px solid var(--line); }
-.settings-page .capability-grid > .capability-card:first-child { padding-top: 0; }
-.settings-page .capability-heading { gap: 6px 10px; flex-wrap: wrap; }
-.settings-page .capability-heading h3 { font-size: var(--settings-item-title); font-weight: 650; line-height: 1.3; }
-.settings-page .capability-card h4 { margin: 12px 0 3px; font-size: var(--settings-detail-type); font-weight: 650; }
-.settings-page .capability-card :is(p, li, summary), .settings-page .capability-choice { font-size: var(--settings-detail-type); line-height: 1.45; }
-.settings-page .capability-card :is(.capability-purpose, .capability-next), .settings-page .capability-status { font-size: var(--settings-detail-help); }
-.settings-page .capability-card .capability-purpose { margin-block: 4px 6px; }
-.settings-page .capability-card pre { margin: 6px 0; padding: 8px 10px; font-size: 10.5px; }
-.settings-page .capability-details { margin-top: 4px; padding-top: 0; border-top: 0; }
-.settings-page .capability-details > summary { min-height: var(--settings-action-height); }
-.settings-page .capability-card :is(summary, select) { color: var(--text-soft); }
-.settings-page .capability-card summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.settings-page .capability-card :is(input, select) { min-width: 0; max-width: 100%; }
 .settings-page[data-leaf="capabilities"] :is(.settings-pane > details, .settings-pane > p:not([class]), .settings-pane > .settings-notice) { font-size: var(--settings-detail-type); line-height: 1.45; }
 .settings-page[data-leaf="capabilities"] .settings-pane > p:not([class]) { margin: 0; }
 
@@ -336,12 +318,11 @@ h1.settings-directory-title { outline: 0; }
   .settings-page .settings-related-link { font-size: 12px; }
 }
 
-.settings-page .settings-pane > .capability-scope.settings-notice { padding: 0; color: var(--text-muted); background: none; border: 0; border-radius: 0; font-size: var(--settings-detail-help); }
 .settings-page .credential-form { max-width: var(--settings-field-width); gap: 8px; }
 .settings-page .capability-action > .settings-button { margin-top: 8px; }
 .settings-page .capability-action > p:not([role]), .settings-page .credential-form > p { margin-block: 6px; color: var(--text-muted); font-size: var(--settings-detail-help); }
 .settings-page .capability-action > p:not([role]) strong { color: var(--text); }
-.settings-page :is(.capability-card, .usage-content) summary::marker { color: var(--text-muted); font-size: 9px; }
+.settings-page .usage-content summary::marker { color: var(--text-muted); font-size: 9px; }
 
 /* Browser-local fields use the same rows and touch targets as the other scopes. */
 .settings-scope-flag { color: var(--text-muted); }
@@ -386,7 +367,6 @@ h1.settings-directory-title { outline: 0; }
   .settings-page .appearance-swatches { max-width: var(--settings-field-width); grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: calc(var(--settings-hit-height) - var(--settings-chip-height) + 2px); margin-block: 9px; }
   .settings-page .appearance-themes legend { margin-bottom: 12px; }
   .settings-page .settings-related-link, .settings-page .settings-group > button.settings-row { min-height: var(--settings-hit-height); }
-  .settings-page .capability-details > summary { min-height: var(--settings-hit-height); }
   .settings-page :is(.capability-choice select, .usage-bucket-select select, .settings-provider-flow :is(textarea, select)) { font-size: var(--settings-field-type); }
   .settings-page .settings-provider-flow select { min-height: var(--settings-field-height); }
   .settings-page .browser-data-modes { width: min(100%, 300px); border-radius: 10px; }

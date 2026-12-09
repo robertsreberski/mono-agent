@@ -1,5 +1,5 @@
 import { availableNightly, restartPending, view as hostUpdateView } from "../src/test/host-update-fixtures";
-import { capabilitySnapshot, capabilityActions, credentialSnapshot } from "../src/test/capability-fixtures";
+import { treeReviewSnapshot, treeReviewActions, credentialSnapshot } from "../src/test/capability-fixtures";
 import { usageAnalyticsFixture } from "../src/test/usage-analytics-fixtures";
 import type { Preview } from "@storybook/react-vite";
 import { useEffect } from "react";
@@ -43,9 +43,9 @@ window.fetch = (input, init) => {
     const { data, history } = usageAnalyticsFixture();
     return Promise.resolve(Response.json(settingsUsage[2] === "usage-analytics" ? { ...data, sourceId: settingsUsage[1] } : history));
   }
-  if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capability-actions" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(capabilityActions));
+  if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capability-actions" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(treeReviewActions));
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/credentials" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(credentialSnapshot));
-  if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capabilities" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(capabilitySnapshot));
+  if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capabilities" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(treeReviewSnapshot));
   if (pathname === "/api/v1/agents/atlas/cron/jobs/garden-daily/run" && init?.method === "POST") {
     return Promise.resolve(Response.json({ kind: "confirmation_required", confirmation: { token: "fictional-confirmation", expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(), message: "Run the fictional garden schedule now?" } }, { status: 428 }));
   }

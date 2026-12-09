@@ -195,32 +195,33 @@ Open `http://127.0.0.1:5050`. **You should see** the console with your agent in 
 
 Open **Settings → Agent → Advanced → Capabilities** using the sliders icon next to **New conversation**. With the agent selected, you can also open `http://127.0.0.1:5050/?settings=capabilities` directly; to open a specific agent's page, use `http://127.0.0.1:5050/?agent=<source-id>&settings=capabilities`, the link shape the `init` console handoff opens.
 
-**You should see** one card per optional feature: memory, webhook, Telegram, Slack, the OpenAI-compatible API, scheduled jobs (cron), the A2A provider, the sandbox, MCP / tools, built-in tracing, and a separate Subagents card. Each card shows a status (**Ready**, **Waiting**, **Disabled**, or **Needs attention**), a short **Next:** hint, and **Details & manual setup** with the exact config and `.env` steps.
-
-![The Capabilities page for a synthetic agent, showing a grid of feature cards with Ready, Waiting and Disabled statuses.](../assets/getting-started/capabilities-overview.png)
-
-The statuses come from the agent's own local configuration checks. **Ready** means the configuration checks passed, not that a provider or channel was contacted; run `mono-agent validate` for live checks. An agent from an older version shows `This agent version doesn't report capabilities.` instead of cards.
+**You should see** six capability groups. Expand a group and then a capability
+to see reported settings, supported setup actions, and **Manual setup** for
+terminal-owned settings. **Checks passed** means the agent's local configuration
+checks passed, not that a provider or channel was contacted. Run
+`mono-agent validate` for live checks. **Not reported** is different from
+**Disabled**. An older version may say it doesn't report capabilities.
 
 Now turn on Memory Lite, which keeps useful information across conversations with local full-text recall and needs no extra service:
 
-1. On the **Memory** card, select **Enable Memory Lite…**.
+1. Expand **Memory & context**, then **Memory**, and select **Enable Memory Lite…**.
 2. Review the preview. It shows only the `memory` block that will be written. Unrelated settings are kept, and a private backup of the previous file is saved.
 3. Select **Confirm Save**, or **Cancel** to write nothing.
 
-![The Memory card after selecting Enable Memory Lite, showing the memory block that will be saved and the Cancel and Confirm Save buttons.](../assets/getting-started/capabilities-enable-memory-lite.png)
+![An earlier console view after selecting Enable Memory Lite, showing the memory block that will be saved and the Cancel and Confirm Save buttons.](../assets/getting-started/capabilities-enable-memory-lite.png)
 
-Saving changes the config file but does not change the running agent. The card says **Saved; applies on next start**:
+Saving changes the config file but does not change the running agent. The row says **Saved; applies on next start**:
 
-- **Background agent:** select **Restart to apply…**, then **Confirm restart** in the Restart section. After the agent is back, select **Refresh capability status**. The card shows **Active** once the new start has loaded the setting.
+- **Background agent:** select **Restart to apply…**, then **Confirm restart** in the Restart section. After the agent is back, select **Refresh capability status**. The Memory controls show **Active** once the new start has loaded the setting.
 - **Foreground agent:** press Ctrl-C in terminal 1 and run `mono-agent start --foreground` again.
 
-![The Memory card after a confirmed save, showing Saved; applies on next start and a Restart to apply button.](../assets/getting-started/capabilities-restart-to-apply.png)
+![An earlier console view after a confirmed save, showing Saved; applies on next start and a Restart to apply button.](../assets/getting-started/capabilities-restart-to-apply.png)
 
-Changed your mind? While nothing else has edited the file since, the **Configuration recovery** panel at the top of Capabilities offers **Undo last console save…**, which restores the exact previous file. Restart again to apply the undo.
+Changed your mind? While nothing else has edited the file since, the **Configuration recovery** panel below the capability groups offers **Undo last console save…**, which restores the exact previous file. Restart again to apply the undo.
 
 **If it fails:**
 
-| Message on the card | What to do |
+| Message in the Memory row | What to do |
 | --- | --- |
 | `Memory is configured. Tier changes require manual preparation; no migration is offered.` | Memory is already set up (for example by a preset). Nothing to enable. |
 | `The standard memory root is not empty or verified Lite.` | Existing data is in `./.mono-agent/memory`. The console never moves or deletes it; inspect it in a terminal. |

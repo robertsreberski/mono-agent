@@ -8,7 +8,8 @@ import { api, ApiError } from "./api";
 import { AgentSettingsScreen } from "./components/agent-settings/AgentSettingsScreen";
 import { Dashboard } from "./components/dashboard/Dashboard";
 import { NotificationsProvider } from "./notifications";
-import { capabilitySnapshot, capabilityActions, eligibleCronSnapshot, eligibleCronActions } from "./test/capability-fixtures";
+import { capabilitySnapshot, capabilityActions, eligibleCronSnapshot, eligibleCronActions, treeReviewSnapshot, treeReviewActions, credentialSnapshot } from "./test/capability-fixtures";
+import { capabilityGroup, capabilityNode, expandCapability } from "./test/capability-tree-queries";
 import { agent } from "./test/fixtures";
 import { capabilityConsoleStore as storyStore } from "./test/capability-console-store";
 import "./styles.css";
@@ -31,14 +32,16 @@ afterEach(async () => { cleanup(); Object.assign(storyStore, initialStore); vi.r
 function Preview({ width, older = false, degraded = false, managed = false, credentials = false }: { readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
   const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
-  const selected = agent("garden", { label: "Garden Agent · synthetic", status: degraded ? "degraded" : "online", restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
-  Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected], visibleAgents: [selected], selectedThread: null, selectedThreadId: null });
+  const [sourceId, setSourceId] = useState("atlas");
+  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: degraded ? "degraded" : "online", restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
+  const grove = agent("grove", { label: "Grove" });
+  Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected, grove], visibleAgents: [selected, grove], selectedThread: null, selectedThreadId: null });
   // Same shell, actual Dashboard navigation, header, scrollport and settings
   // screen as the console. Only store/API display data are synthetic.
   return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
     <div className="dashboard-panel" aria-hidden={width <= 900 || undefined} inert={width <= 900}><Dashboard /></div>
     <div className="chat-region" aria-hidden="true" inert />
-    <div className="settings-region"><AgentSettingsScreen section={leaf} onNavigate={setLeaf} onBack={() => setLeaf("capabilities")} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
+    <div className="settings-region"><AgentSettingsScreen section={leaf} sourceId={sourceId} onSelectAgent={setSourceId} onNavigate={setLeaf} onBack={() => setLeaf("capabilities")} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
   </div></NotificationsProvider></AssistantRuntimeProvider>;
 }
 async function settleAndReveal(width: number) {
@@ -53,7 +56,7 @@ async function settleAndReveal(width: number) {
   scroller.scrollTop = 0;
   await waitFor(() => {
     const content = within(scroller);
-    const target = content.queryByRole("heading", { name: "Memory" })
+    const target = content.queryByRole("heading", { name: "Identity & models" })
       ?? content.getByText(/connection is degraded|doesn't report capabilities/);
     const viewport = scroller.getBoundingClientRect();
     const rect = target.getBoundingClientRect();
@@ -62,61 +65,29 @@ async function settleAndReveal(width: number) {
   });
 }
 for (const width of [390, 1440]) describe(`Capabilities in console settings at ${width}px`, () => {
-  it("shows a compact mixed-status overview and real catalog setup, without horizontal overflow", async () => {
-    await page.viewport(width, width === 390 ? 1900 : 1100);
+  it("shows six groups and bounded manual guidance at console density", async () => {
+    await page.viewport(width, 900);
     render(<Preview width={width} />);
-    await screen.findByRole("heading", { name: "MCP / tools" });
-    expect(screen.getByRole("heading", { name: "Capabilities", level: 1 })).toBeVisible();
-    expect(screen.getByText("Agent · Garden Agent · synthetic")).toBeVisible();
-    expect(screen.getByRole("button", { name: width === 390 ? "Back to settings" : "Close settings" })).toBeVisible();
-    for (const status of ["Ready", "Waiting", "Disabled", "Needs attention"]) expect(screen.getAllByText(status, { exact: false }).length).toBeGreaterThan(0);
     await settleAndReveal(width);
-    // Subagents stays within the same ruled list as catalog entries. The
-    // synthetic snapshot reports subagents unconfigured, so it stays a refusal.
-    expect(screen.getAllByRole("article")).toHaveLength(capabilitySnapshot.cards.length + 1);
-    expect(screen.getByRole("article", { name: "Subagents" })).toBeVisible();
-    const cards = within(document.querySelector(".capability-grid")!).getAllByRole("article");
-    expect(cards).toHaveLength(capabilitySnapshot.cards.length + 1);
-    expect(cards[0]).toHaveAccessibleName("Subagents");
-    const activeMemory = screen.getByRole("article", { name: "Memory" });
-    expect(within(activeMemory).getAllByText(/Loaded at this start/)).toHaveLength(1);
-    await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width));
-    for (const card of cards) expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(width);
-    const first = cards[0]!.getBoundingClientRect(); const second = cards[1]!.getBoundingClientRect();
-    expect(second.left).toBe(first.left);
-    expect(second.width).toBe(first.width);
-    expect(second.top).toBe(first.bottom);
-    expect(getComputedStyle(cards[1]!).borderTopWidth).toBe("1px");
-    expect(getComputedStyle(cards[1]!).boxShadow).toBe("none");
-    expect(first.width).toBeLessThanOrEqual(680);
-    expect(cards.every((card) => !card.querySelector("details")!.open)).toBe(true);
-    expect(getComputedStyle(cards[0]!.querySelector(".capability-purpose")!).webkitLineClamp).toBe("2");
-    if (shots) await page.screenshot({ path: `${shots}/capabilities-synthetic-${width}-mixed.png` });
-
-    const telegram = screen.getByRole("article", { name: "Telegram" });
-    await userEvent.click(within(telegram).getByText("Details & manual setup"));
-    telegram.scrollIntoView({ block: "start" });
-    expect(within(telegram).getByRole("heading", { name: "How to enable / next steps" })).toBeVisible();
-    expect(within(telegram).getByText(capabilitySnapshot.cards.find((card) => card.id === "channel:telegram")!.requirements[0]!)).toBeVisible();
-    expect(within(telegram).getByText(/MONO_AGENT_TELEGRAM_BOT_TOKEN=/)).toBeVisible();
-    const json = within(telegram).getByLabelText("JSON configuration example");
-    const env = within(telegram).getByLabelText(".env placeholders");
-    expect(getComputedStyle(json).fontFamily).toContain("mono");
-    expect(env.querySelector("code")!.textContent).toContain("# Telegram bot token from @BotFather\nMONO_AGENT_TELEGRAM_BOT_TOKEN=");
-    expect(telegram.querySelectorAll(".capability-steps > li")).toHaveLength(3);
-    if (shots) {
-      await page.viewport(width, width === 390 ? 1900 : 1600);
-      await page.screenshot({ path: `${shots}/capabilities-synthetic-${width}-expanded.png` });
-    }
-    await userEvent.click(within(telegram).getByText("Details & manual setup"));
-
-    const memory = screen.getByRole("article", { name: "Memory" });
-    const details = within(memory).getByText("Details & manual setup");
-    details.focus(); await userEvent.keyboard("{Enter}");
-    const select = within(memory).getByRole("combobox", { name: "Inspect memory tier (read-only)" });
-    select.focus(); await userEvent.selectOptions(select, "memory:journal");
-    expect(within(memory).getByText(capabilitySnapshot.cards[0]!.variants![1]!.purpose)).toBeVisible();
-    expect(within(memory).getByText(/Embedding\/model liveness is not probed here/)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Capabilities", level: 1 })).toBeVisible();
+    expect(width === 390 ? screen.getByRole("button", { name: "Settings agent: Atlas, online" }) : screen.getByText("Agent · Atlas")).toBeVisible();
+    expect(screen.getByRole("button", { name: width === 390 ? "Back to settings" : "Close settings" })).toBeVisible();
+    expect(document.querySelectorAll(".cap-group")).toHaveLength(6);
+    expect(document.querySelectorAll(".cap-node")).toHaveLength(30);
+    expect(document.querySelectorAll(".cap-node[open]")).toHaveLength(0);
+    expect(capabilityGroup("identity-models").open).toBe(true);
+    expect(capabilityGroup("tools-web").open).toBe(true);
+    const summary = capabilityNode("model-routes").querySelector("summary")!;
+    expect(summary.getBoundingClientRect().height).toBeGreaterThanOrEqual(width <= 900 ? 48 : 45);
+    expect(capabilityGroup("identity-models").querySelector("summary")!.getBoundingClientRect().height).toBe(width <= 900 ? 44 : 28);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    const telegram = await expandCapability("telegram");
+    await userEvent.click(within(telegram).getByText("Manual setup"));
+    expect(within(telegram).getByRole("link", { name: "Telegram setup" })).toBeVisible();
+    expect(within(telegram).getByText(capabilitySnapshot.cards.find(card => card.id === "channel:telegram")!.requirements[0]!)).toBeVisible();
+    expect(getComputedStyle(within(telegram).getByLabelText("JSON configuration example").querySelector("code")!).fontFamily).toContain("Mono");
+    expect(telegram.querySelectorAll(".cap-manual ol > li")).toHaveLength(3);
+    expect(telegram.querySelectorAll(".cap-manual pre")).toHaveLength(1);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
   it("distinguishes a degraded connection from a known older agent", async () => {
@@ -135,7 +106,7 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     expect(screen.queryByRole("article")).toBeNull();
     expect(api.capabilitySetup).not.toHaveBeenCalled();
     expect(screen.getByRole("heading", { name: "Capabilities", level: 1 })).toBeVisible();
-    expect(screen.getByText("Agent · Garden Agent · synthetic")).toBeVisible();
+    expect(width === 390 ? screen.getByRole("button", { name: "Settings agent: Atlas, online" }) : screen.getByText("Agent · Atlas")).toBeVisible();
     if (shots) await page.screenshot({ path: `${shots}/capabilities-synthetic-${width}-older-agent.png` });
   });
 });
@@ -145,16 +116,17 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
   vi.mocked(api.capabilitySetup).mockResolvedValue(eligibleCronSnapshot);
   vi.mocked(api.capabilityActions).mockResolvedValue(eligibleCronActions);
   const preview = { action: "cron-controls" as const, process: capabilityActions.process, expectedVersion: "a".repeat(64), changes: [{ field: "cron.operatorActions.enabled" as const, value: "true" }], normalizesFormatting: true as const, exactBytes: false as const, noOp: false };
-  vi.spyOn(api, "previewCapabilityAction").mockImplementation(async (sourceId, input) => { expect(sourceId).toBe("garden"); expect(input).toEqual({ action: preview.action, process: preview.process }); return preview; });
+  vi.spyOn(api, "previewCapabilityAction").mockImplementation(async (sourceId, input) => { expect(sourceId).toBe("atlas"); expect(input).toEqual({ action: preview.action, process: preview.process }); return preview; });
   const save = vi.spyOn(api, "saveCapabilityAction").mockImplementation(async () => {
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...eligibleCronActions, actions: eligibleCronActions.actions.map((action) => action.id === "cron-controls" ? { ...action, reason: "already-configured" as const } : action) });
     return { action: preview.action, process: preview.process, version: "b".repeat(64), changed: true };
   });
-  const operation = { id: "synthetic-restart", sourceId: "garden", stage: "restarting" as const, requestedAt: "2026-08-01T10:00:00Z", deadline: "2026-08-01T10:02:00Z" };
+  const operation = { id: "synthetic-restart", sourceId: "atlas", stage: "restarting" as const, requestedAt: "2026-08-01T10:00:00Z", deadline: "2026-08-01T10:02:00Z" };
   let resolveRequest!: (result: typeof operation) => void;
   const request = vi.spyOn(api, "requestAgentRestart").mockImplementation(() => new Promise(resolve => { resolveRequest = resolve; }));
   vi.spyOn(api, "restartStatus").mockResolvedValue(operation);
   render(<Preview width={1440} managed={managed} />);
+  await expandCapability("cron");
   const enable = await screen.findByRole("button", { name: "Enable cron controls…" });
   await userEvent.click(enable);
   expect(screen.getByLabelText("Owned-field preview").textContent).toBe("true");
@@ -162,31 +134,31 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
   expect(save).not.toHaveBeenCalled(); expect(request).not.toHaveBeenCalled();
   await userEvent.click(enable); await userEvent.click(screen.getByRole("button", { name: "Confirm Save" }));
   await screen.findByText("Saved; applies on next start");
-  expect(save).toHaveBeenCalledWith("garden", { action: "cron-controls", process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
+  expect(save).toHaveBeenCalledWith("atlas", { action: "cron-controls", process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
   expect(request).not.toHaveBeenCalled();
   if (managed) {
     await userEvent.click(screen.getByRole("button", { name: "Restart & status" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Restart Garden Agent · synthetic" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart Atlas" }));
     expect(await screen.findByText(/Restarting may interrupt active conversations/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-    await screen.findByText("Restarting Garden Agent · synthetic");
+    await screen.findByText("Restarting Atlas");
     await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
-    expect(await screen.findByText("Restarting Garden Agent · synthetic")).toBeVisible();
+    expect(await screen.findByText("Restarting Atlas")).toBeVisible();
     expect(screen.getByText("Requesting").getAttribute("aria-current")).toBe("step");
     expect(screen.queryByRole("button", { name: "Confirm restart" })).toBeNull();
     expect(request).toHaveBeenCalledTimes(1);
     resolveRequest(operation);
     vi.mocked(api.restartStatus).mockResolvedValue({ ...operation, stage: "back_online", outcome: "success" });
-    await screen.findByText(/Garden Agent · synthetic is back online/, {}, { timeout: 5000 });
+    await screen.findByText(/Atlas is back online/, {}, { timeout: 5000 });
     await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
     await screen.findByText(/Back online\. Refresh capability status/);
     // A fresh generation plus agent-owned loaded-state evidence, not a saved DTO, proves activation.
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...capabilityActions, process: { ...preview.process, startedAt: "2026-08-01T10:01:00Z" }, actions: eligibleCronActions.actions.map((action) => action.id === "cron-controls" ? { ...action, active: true, reason: "already-configured" as const } : action) });
     await userEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
     await waitFor(() => expect(screen.queryByText("Saved; restarting…")).toBeNull());
-    const cron = screen.getByRole("article", { name: "Scheduled jobs (cron)" });
+    const cron = capabilityNode("cron");
     expect(within(cron).getByText("Active")).toBeVisible();
   } else expect(screen.queryByRole("button", { name: "Restart to apply…" })).toBeNull();
 });
@@ -197,6 +169,7 @@ it("refreshes on conflicts and requires another explicit preview instead of retr
   vi.spyOn(api, "previewCapabilityAction").mockResolvedValue({ action: "cron-controls", process: capabilityActions.process, expectedVersion: "a".repeat(64), changes: [], normalizesFormatting: true, exactBytes: false, noOp: false });
   const save = vi.spyOn(api, "saveCapabilityAction").mockRejectedValue(new ApiError("conflict", 409, "capability_action_conflict"));
   render(<Preview width={390} />);
+  await expandCapability("cron");
   await userEvent.click(await screen.findByRole("button", { name: "Enable cron controls…" }));
   await userEvent.click(await screen.findByRole("button", { name: "Confirm Save" }));
   await screen.findByRole("alert");
@@ -209,13 +182,14 @@ it("leaves confirmed settings pending after a managed restart refusal, with no a
   vi.mocked(api.capabilitySetup).mockResolvedValue(eligibleCronSnapshot);
   vi.mocked(api.capabilityActions).mockResolvedValue(eligibleCronActions);
   const preview = { action: "cron-controls" as const, process: capabilityActions.process, expectedVersion: "a".repeat(64), changes: [], normalizesFormatting: true as const, exactBytes: false as const, noOp: false };
-  vi.spyOn(api, "previewCapabilityAction").mockImplementation(async (sourceId, input) => { expect(sourceId).toBe("garden"); expect(input).toEqual({ action: preview.action, process: preview.process }); return preview; });
+  vi.spyOn(api, "previewCapabilityAction").mockImplementation(async (sourceId, input) => { expect(sourceId).toBe("atlas"); expect(input).toEqual({ action: preview.action, process: preview.process }); return preview; });
   const save = vi.spyOn(api, "saveCapabilityAction").mockImplementation(async () => {
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...eligibleCronActions, actions: eligibleCronActions.actions.map((action) => action.id === "cron-controls" ? { ...action, reason: "already-configured" as const } : action) });
     return { action: preview.action, process: preview.process, version: "b".repeat(64), changed: true };
   });
   vi.spyOn(api, "requestAgentRestart").mockRejectedValue(new ApiError("Synthetic refusal", 409));
   render(<Preview width={1440} managed />);
+  await expandCapability("cron");
   await userEvent.click(await screen.findByRole("button", { name: "Enable cron controls…" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm Save" }));
   await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
@@ -248,14 +222,14 @@ for (const width of [390, 1440]) for (const managed of [true, false]) it(`captur
   const lite = capabilitySnapshot.cards.find((card) => card.id === "memory")!.variants!.find((variant) => variant.id === "memory:lite")!;
   const example = JSON.parse(lite.steps.find((step) => step.trimStart().startsWith("{"))!) as { memory: unknown };
   const preview = { action: "memory-lite" as const, process: eligible.process, expectedVersion: "a".repeat(64), changes: [{ field: "memory" as const, value: JSON.stringify(example.memory, null, 2) }], normalizesFormatting: true as const, exactBytes: false as const, noOp: false };
-  vi.spyOn(api, "previewCapabilityAction").mockImplementation(async (sourceId, input) => { expect(sourceId).toBe("garden"); expect(input).toEqual({ action: preview.action, process: preview.process }); return preview; });
+  vi.spyOn(api, "previewCapabilityAction").mockImplementation(async (sourceId, input) => { expect(sourceId).toBe("atlas"); expect(input).toEqual({ action: preview.action, process: preview.process }); return preview; });
   const save = vi.spyOn(api, "saveCapabilityAction").mockImplementation(async () => {
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...eligible, actions: eligible.actions.map((action) => action.id === "memory-lite" ? { ...action, reason: "already-configured" as const } : action) });
     return { action: preview.action, process: preview.process, version: "b".repeat(64), changed: true };
   });
   const restart = vi.spyOn(api, "requestAgentRestart");
   render(<Preview width={width} managed={managed} />);
-  const memory = await screen.findByRole("article", { name: "Memory" });
+  const memory = await expandCapability("memory");
   const capture = async (state: string) => {
     await settleAndReveal(width);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
@@ -263,7 +237,7 @@ for (const width of [390, 1440]) for (const managed of [true, false]) it(`captur
   };
   const enable = await within(memory).findByRole("button", { name: "Enable Memory Lite…" });
   expect(enable).toBeVisible();
-  expect(within(memory).getByRole("heading", { name: "Memory" }).parentElement).toHaveTextContent("Disabled");
+  expect(memory.querySelector("summary")).toHaveTextContent("Disabled");
   expect(within(memory).queryByText("Active")).toBeNull();
   if (managed) await capture("eligible");
   await userEvent.click(enable);
@@ -274,7 +248,7 @@ for (const width of [390, 1440]) for (const managed of [true, false]) it(`captur
   if (managed) await capture("preview");
   await userEvent.click(confirm);
   await within(memory).findByText("Saved; applies on next start");
-  expect(save).toHaveBeenCalledWith("garden", { action: "memory-lite", process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
+  expect(save).toHaveBeenCalledWith("atlas", { action: "memory-lite", process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
   expect(restart).not.toHaveBeenCalled();
   if (managed) await waitFor(() => expect(within(memory).getByRole("button", { name: "Restart to apply…" })).toBeEnabled());
   else expect(within(memory).queryByRole("button", { name: "Restart to apply…" })).toBeNull();
@@ -304,7 +278,7 @@ for (const width of [390, 1440]) for (const state of ["empty", "set-status", "co
     return { card: "telegram", process: view.process, outcome: "saved" };
   });
   render(<Preview width={width} credentials managed={state === "saved-restart"} />);
-  const telegram = await screen.findByRole("article", { name: "Telegram" });
+  const telegram = await expandCapability("telegram");
   await within(telegram).findByRole("form", { name: "Save telegram credentials" });
   const password = within(telegram).getByLabelText("Bot credential") as HTMLInputElement;
   expect(password.type).toBe("password"); expect(password.value).toBe("");
@@ -332,13 +306,12 @@ for (const width of [390, 1440]) for (const state of ["empty", "set-status", "co
   }
   cleanup();
   render(<Preview width={width} credentials />);
-  const fresh = await screen.findByRole("article", { name: "Telegram" });
+  const fresh = await expandCapability("telegram");
   await waitFor(() => expect((within(fresh).getByLabelText("Bot credential") as HTMLInputElement).value).toBe(""));
   expect(save).toHaveBeenCalledTimes(["empty", "set-status"].includes(state) ? 0 : 1);
 });
 
 for (const width of [390, 1440]) for (const card of ["a2a", "embeddings", "parallel-search", "parallel-fetch", "ollama-search"] as const) for (const state of ["not-set", "set", "pending"] as const) it(`captures synthetic S2b ${card} ${state} at ${width}px`, async () => {
-  const { credentialSnapshot } = await import("./test/capability-fixtures");
   vi.mocked(api.capabilitySetup).mockResolvedValue({ ...capabilitySnapshot, cards: capabilitySnapshot.cards.map((item) => {
     if (item.id !== "memory") return item;
     const journal = item.variants!.find((variant) => variant.id === "memory:journal")!;
@@ -356,6 +329,7 @@ for (const width of [390, 1440]) for (const card of ["a2a", "embeddings", "paral
     return { card, process: view.process, outcome: "saved-config-pending" };
   });
   render(<Preview width={width} credentials />);
+  await expandCapability(({ a2a: "channel-plugins", embeddings: "memory", "parallel-search": "web-search", "parallel-fetch": "web-fetch", "ollama-search": "web-search" })[card]);
   const input = await screen.findByLabelText(fieldLabel) as HTMLInputElement;
   const section = input.closest(".capability-action") as HTMLElement;
   const controls = within(section);
@@ -408,7 +382,7 @@ for (const width of [390, 1440]) it(`offers one-level Undo and consumes the slot
   expect(within(recovery).getByLabelText("Owned-field preview").textContent).toContain("exact prior file");
   if (shots) { recovery.scrollIntoView({ block: "start" }); await page.screenshot({ path: `${shots}/e2-undo-preview-${width}.png` }); }
   await userEvent.click(within(recovery).getByRole("button", { name: "Confirm Save" }));
-  expect(save).toHaveBeenCalledWith("garden", { action: "config-undo", process: undoPreview.process, expectedVersion: undoPreview.expectedVersion, confirmed: true });
+  expect(save).toHaveBeenCalledWith("atlas", { action: "config-undo", process: undoPreview.process, expectedVersion: undoPreview.expectedVersion, confirmed: true });
   await within(recovery).findByText("Saved; applies on next start");
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 });
@@ -437,7 +411,7 @@ for (const width of [390, 1440]) it(`previews subagents Enable without touching 
     return { action: "subagents-enable", process: capabilityActions.process, version: "b".repeat(64), changed: true };
   });
   render(<Preview width={width} />);
-  const subagents = await screen.findByRole("article", { name: "Subagents" });
+  const subagents = await expandCapability("subagents");
   await userEvent.click(within(subagents).getByRole("button", { name: "Enable subagents…" }));
   const previews = within(subagents).getAllByLabelText("Owned-field preview");
   expect(previews.map((node) => node.textContent)).toEqual(["true", "Append \"Agent\"; existing entries and deny rules are unchanged."]);
@@ -460,13 +434,114 @@ for (const width of [390, 1440]) it(`reports saved-not-active after a new start 
     return { action: "cron-controls", process: capabilityActions.process, version: "b".repeat(64), changed: true };
   });
   render(<Preview width={width} />);
+  await expandCapability("cron");
   await userEvent.click(await screen.findByRole("button", { name: "Enable cron controls…" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm Save" }));
   await screen.findByText("Saved; applies on next start");
   vi.mocked(api.capabilityActions).mockResolvedValue({ ...eligibleCronActions, process: { ...capabilityActions.process, startedAt: "2026-08-01T10:01:00Z" }, actions: eligibleCronActions.actions.map((item) => item.id === "cron-controls" ? { ...item, active: false, reason: "already-configured" as const } : item) });
   await userEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
-  const cron = await screen.findByRole("article", { name: "Scheduled jobs (cron)" });
+  const cron = await expandCapability("cron");
   expect(within(cron).getByText("Saved, but not active at this start — check evidence")).toBeVisible();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   if (shots) { cron.scrollIntoView({ block: "start" }); await page.screenshot({ path: `${shots}/e2-saved-not-active-${width}.png` }); }
+});
+
+it("uses native keyboard disclosure and tab order for every group, row and retained action", async () => {
+  vi.mocked(api.capabilitySetup).mockResolvedValue(treeReviewSnapshot);
+  vi.mocked(api.capabilityActions).mockResolvedValue({ ...undoableActions, actions: undoableActions.actions.map(action =>
+    action.id === "memory-lite" || action.id === "cron-controls" ? { ...action, available: true, active: false, reason: "eligible" } : action) });
+  vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
+  await page.viewport(1440, 900);
+  render(<Preview width={1440} credentials />);
+  await screen.findByRole("heading", { name: "Identity & models" });
+  for (const group of document.querySelectorAll<HTMLDetailsElement>(".cap-group")) {
+    const summary = group.querySelector("summary")!;
+    summary.focus();
+    if (group.open) await userEvent.keyboard("{Enter}");
+    expect(group.open).toBe(false);
+    await userEvent.keyboard(" ");
+    expect(group.open).toBe(true);
+    for (const row of group.querySelectorAll<HTMLDetailsElement>(".cap-node")) {
+      row.querySelector("summary")!.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(row.open).toBe(true);
+    }
+  }
+  const focusNext = async (id: string, label: string) => {
+    const row = capabilityNode(id);
+    row.querySelector("summary")!.focus();
+    await userEvent.tab();
+    expect(within(row).getByRole("button", { name: label })).toHaveFocus();
+  };
+  await focusNext("memory", "Enable Memory Lite…");
+  await userEvent.tab();
+  expect(within(capabilityNode("memory")).getByLabelText("Journal / BuJo embeddings key")).toHaveFocus();
+  await focusNext("subagents", "Enable subagents…");
+  await focusNext("cron", "Enable cron controls…");
+  const recovery = screen.getByRole("article", { name: "Configuration recovery" });
+  expect(recovery.closest("details")).toBeNull();
+  expect(within(recovery).getByRole("button", { name: "Undo last console save…" })).toBeVisible();
+});
+
+it("keeps native expansion for the visit but not after closing Settings", async () => {
+  await page.viewport(1440, 900);
+  render(<Preview width={1440} />);
+  const memory = await expandCapability("memory");
+  await userEvent.click(within(memory).getByText("Manual setup"));
+  await userEvent.click(screen.getByRole("button", { name: "Providers" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
+  const summary = await screen.findByRole("heading", { name: "Memory" });
+  expect(summary.closest("details")).toHaveAttribute("open");
+  expect(capabilityNode("memory").querySelector(".cap-manual")).toHaveAttribute("open");
+  cleanup();
+  render(<Preview width={1440} />);
+  await screen.findByRole("heading", { name: "Identity & models" });
+  expect(capabilityGroup("memory-context").open).toBe(false);
+});
+
+for (const width of [1440, 390, 901]) it(`captures tree review frames at ${width}px`, async () => {
+  await page.viewport(width, width === 390 ? 844 : 960);
+  vi.mocked(api.capabilitySetup).mockResolvedValue(treeReviewSnapshot);
+  vi.mocked(api.capabilityActions).mockResolvedValue(treeReviewActions);
+  vi.spyOn(api, "credentials").mockResolvedValue(credentialSnapshot);
+  render(<Preview width={width} credentials />);
+  await settleAndReveal(width);
+  const content = document.querySelector<HTMLElement>(".settings-content")!;
+  const capture = async (name: string) => {
+    expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth + 1);
+    if (shots) await page.screenshot({ path: `${shots}/${name}.png` });
+  };
+  await capture(width === 1440 ? "01-desktop-overview" : width === 390 ? "06-phone-overview" : "08-split-901");
+  if (width === 901) return;
+  const closeGroup = async (id: string) => {
+    const group = capabilityGroup(id);
+    if (group.open) await userEvent.click(group.querySelector("summary")!);
+  };
+  await closeGroup("identity-models");
+  const telegram = await expandCapability("telegram");
+  await within(telegram).findByRole("form", { name: "Save telegram credentials" });
+  expect(telegram.querySelector("summary")).toHaveTextContent("Needs attention");
+  content.scrollTop = 0;
+  await capture(width === 390 ? "07-phone-expanded" : "04-desktop-attention");
+  if (width === 390) {
+    expect(within(telegram).getByLabelText("Bot credential").getBoundingClientRect().height).toBe(44);
+    expect(within(telegram).getByRole("button", { name: "Confirm Save credentials" }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    return;
+  }
+  await closeGroup("channels-automation");
+  const memory = await expandCapability("memory");
+  await within(memory).findByLabelText("Journal / BuJo embeddings key");
+  expect(within(memory).getByRole("button", { name: "Enable Memory Lite…" })).toBeVisible();
+  content.scrollTop = 0;
+  await capture("02-desktop-action-credential");
+  await closeGroup("memory-context");
+  const sandbox = await expandCapability("sandbox");
+  await userEvent.click(within(sandbox).getByText("Manual setup"));
+  content.scrollTop = 0;
+  await capture("03-desktop-terminal");
+  await closeGroup("tools-web");
+  await expandCapability("model-routes");
+  await commands.emulateColorScheme("dark");
+  content.scrollTop = 0;
+  await capture("05-desktop-dark");
 });

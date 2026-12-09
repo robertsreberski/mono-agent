@@ -52,7 +52,7 @@ const leaves = {
   "new-conversations": { scope: "Agent", title: "New conversations", summary: "The model and effort new conversations start with. Existing conversations keep theirs." },
   providers: { scope: "Agent", title: "Providers", summary: "Sign-in and subscription usage for this agent." },
   usage: { scope: "Agent", title: "Usage analytics", summary: "Review quota history, model usage and conversation costs for this agent." },
-  capabilities: { scope: "Agent", title: "Capabilities", summary: "Check readiness and configure the features this agent supports." },
+  capabilities: { scope: "Agent", title: "Capabilities", summary: null },
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
   "agent-about": { scope: "Agent", title: "About this agent", summary: "The running agent build, source and supported features." },
   console: { scope: "Console", title: "Appearance", summary: null },
@@ -76,7 +76,7 @@ function NavBadge({ badge }: { badge: SettingsBadge }) {
   return <span className={`settings-nav-badge is-${badge.tone}`}>{badge.text}</span>;
 }
 function RelatedSettingsLink({ sourceId, leaf, children, onNavigate }: {
-  readonly sourceId: string; readonly leaf: "providers" | "usage"; readonly children: string;
+  readonly sourceId: string; readonly leaf: "providers" | "usage" | "new-conversations" | "console" | "browser-data"; readonly children: string;
   readonly onNavigate: (leaf: SettingsLeaf) => void;
 }) {
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -355,7 +355,11 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
           {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
-          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} />}
+          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart}
+            link={(leaf, label) => leaf === "automations" ? (agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
+              ? <button className="settings-button" type="button" onClick={() => { store.setNavigationDestination("automations"); onClose(); }}>Open Automations</button>
+              : <span className="settings-row-note">For live job controls, open Automations from this agent’s dashboard.</span>)
+              : <RelatedSettingsLink sourceId={agent.sourceId} leaf={leaf} onNavigate={navigate}>{label}</RelatedSettingsLink>} />}
           {section === "agent-about" && agent && <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />}
           {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} embedded /></div>}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
