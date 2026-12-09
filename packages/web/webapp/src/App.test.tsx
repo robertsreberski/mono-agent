@@ -743,7 +743,7 @@ describe("App command palette", () => {
     render(<App />);
     fireEvent.keyDown(window, { key: "k", metaKey: true });
 
-    expect(screen.getByRole("option", { name: /New conversation/iu })).toBeDisabled();
+    expect(screen.getByRole("option", { name: /^New conversation\b/iu })).toBeDisabled();
   });
 
   it("gives the operator a way to clear what this browser has stored", async () => {

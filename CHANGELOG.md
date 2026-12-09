@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Find settings from the command palette by searching for sign-in, quota history,
+  restart, build, theme, or updates. Navigate between Providers and Usage
+  analytics without changing agents. Both Usage analytics and Capabilities use
+  the same compact layout as other settings pages.
+- Flag Capabilities with **Needs attention** when a credential save's outcome
+  is uncertain or the current capability report shows a configuration error.
+  Settings badges distinguish an available update from a pending restart and
+  omit stale or unverified status without running extra checks.
+
 - Switch the agent you are configuring without changing your Dashboard or
   conversation. Switch directly from an Agent settings page on phones, and see
   that agent’s models in New conversations. Keep unsaved Appearance edits when

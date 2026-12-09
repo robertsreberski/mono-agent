@@ -20,9 +20,9 @@ Catalog responsibility: Serves the always-on browser operator console for persis
 User Stop also marks a running `AskUser` question as interrupted; answer in a new message.
 
 - Discover local agents through the shared trace-source registry and probe their
-  loopback operator endpoints. Agent settings shows the live generation's
+  loopback operator endpoints. **Settings → Agent → Providers** shows the live generation's
   build identity alongside the host-injected console server build, when known.
-- Serve the host-level Console updates view: `GET /api/v1/host/update` (cached,
+- Serve **Settings → Console → Updates**: `GET /api/v1/host/update` (cached,
   read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
   through a host-injected `WebHostUpdateAdapter`; without one the routes answer
   an explicit `unsupported` status. The web package never imports the app.
@@ -128,10 +128,11 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   remain stack-only.
 ## Install / Usage
 
-### Capabilities in agent settings
+### Capabilities in Settings
 
-**Capabilities** combines read-only discovery with separately advertised typed
-Enable actions on supporting agents. The console
+**Settings → Agent → Advanced → Capabilities** combines read-only discovery with
+separately advertised Enable actions on supporting agents. A current configuration
+error or an uncertain write can flag the page without an extra status check. The console
 feature-detects the selected live agent's `capabilitySetup.version: 1` read claim
 and proxies `GET /api/v1/agents/:id/capabilities` to its operator endpoint. Reads
 require exact origin (native clients can use the existing claimed-origin
@@ -184,8 +185,9 @@ credential access or exfiltration. There is no new authentication layer.
 
 ### Usage analytics screen
 
-Open **Settings → Agent → Usage analytics**, the context popover's **View history**,
-or the existing `?agent=<id>&settings=usage` handoff. The responsive screen has
+Open **Settings → Agent → Usage analytics**, follow **View usage history** from
+**Settings → Agent → Providers**, choose **View history** in the context popover,
+or use the existing `?agent=<id>&settings=usage` handoff. The responsive screen has
 6h/24h/7d/30d/90d ranges, per-window quota lines/reset/account markers and measured
 pace, stacked model token/cost bars, accessible observation/bucket tables, and
 top conversations/projects. Empty/partial/stale states keep unknown cost distinct

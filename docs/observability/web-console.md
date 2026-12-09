@@ -250,7 +250,7 @@ colors. Theme choice is explicit rather than inferred from the hostname.
 
 ## Console updates
 
-Settings → **Console updates** (or **Console updates** in the command
+**Settings → Console → Updates** (or **Console updates** in the command
 palette, which works even when no agent is discovered or selected) opens a
 host-level, read-only view of what the managed console's install offers:
 channel and source, installed build, target, last check, what changed (nightly
@@ -535,6 +535,14 @@ Open **Settings → Agent → Providers** to manage provider access. On desktop
 the directory stays beside the selected page; on mobile, Back returns to the
 directory after opening a page from it. Pin remains beside the agent identity.
 
+Search the command palette for “sign in”, “quota history”, “restart”, “build”,
+“theme”, or “updates” to open the corresponding settings page. A settings command
+opens a page; it does not restart an agent, sign in, or check for updates.
+Directory badges report known issues or unsaved edits, not a live health check.
+For example, **Sign-in required** indicates missing credentials, while an
+unverified provider does not get a badge. Updates distinguish **Update available**
+from **Restart pending** for an owned service.
+
 ### Subscription usage
 
 Agents with the `providerUsage` v1 capability show subscription meters under
@@ -621,8 +629,9 @@ no quota purchase/reset endpoint is called.
 
 ### Usage analytics
 
-Open **Settings → Agent → Usage analytics**, or **View history** in the context
-popover. `?agent=<source-id>&settings=usage` is the existing settings handoff
+Open **Settings → Agent → Usage analytics**. **View usage history** on Providers
+and **View history** in the context popover also open this page. From analytics,
+**Manage provider access** returns to Providers for the same Settings agent. `?agent=<source-id>&settings=usage` is the existing settings handoff
 shape. Opening analytics reads local history and retained console accounting;
 it does not mount the live quota polling owner or add vendor checks. **Refresh
 analytics** re-reads those datasets. **Refresh usage** alone requests an explicit
@@ -774,7 +783,7 @@ spend, personal Credits counts or Extra Usage are requested or projected.
 
 ### Authentication and live checks
 
-For every current app-owned agent, **Agent settings** includes one compact
+For each current app-owned agent, **Settings → Agent → Providers** includes one compact
 provider-authentication row for providers declared and enabled in `providers`, or
 used by the agent's effective routes: primary, fallback, continuity upkeep,
 agent-host memory, enabled subagents, and enabled static trigger routes. An enabled
@@ -787,7 +796,7 @@ proven. Static credential presence is **Not verified**. Unusable material and a
 later credential rejection are
 **Needs action**; keyless providers are **Not applicable**. Availability,
 network, quota, and model-entitlement failures do not become false auth claims.
-Usage reads while Agent settings is open, or a `ProviderUsage` tool call, feed
+Usage reads in the agent settings workspace, or a `ProviderUsage` tool call, feed
 this passive evidence without extra vendor requests or spending inference quota.
 A mapped success using the agent’s Pi credential records credential acceptance; a final authentication rejection
 records **Needs action**. Entitlement, rate-limit, timeout, network, malformed

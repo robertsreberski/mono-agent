@@ -147,9 +147,8 @@ function QuotaHistorySection(props: Pick<
         </div>
       </div>
       <p className="usage-muted">
-        Quota history for this agent's sign-in. A marker shows where a different account was
-        detected. Anthropic account changes cannot be detected. Samples are on demand, not
-        background monitoring; percentages are not dollars.
+        Samples come from on-demand checks, not background monitoring. Markers flag detected
+        account changes (not detectable for Anthropic). Percentages are quota, not cost.
       </p>
       {props.historyError && <p className="usage-warning">{props.historyError}</p>}
       {history?.storage === "unavailable" && (
@@ -262,9 +261,8 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
       <Body className="usage-content">
         <RangeToolbar {...props} />
         <p className="usage-muted">
-          Retained conversations for this agent, across sign-ins. Day buckets use the viewer
-          timezone ({timeZone}); hourly boundaries are UTC and labels use local time. Deleted
-          conversations and non-console runs are not included.
+          Retained console conversations across sign-ins, excluding deleted conversations.
+          Days use {timeZone}; hours use UTC boundaries and local labels.
         </p>
         <div className="usage-status" role="status" aria-live="polite">{status}</div>
         {props.dataError && (

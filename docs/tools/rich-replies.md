@@ -127,7 +127,7 @@ agent target, source id or process generation is model-supplied. The tool
 reports **proposed**, never **restarted**. The web service binds the stored
 part to its real conversation, source and process generation. An operator sees
 it directly beneath the answer, reviews the interruption warning, and clicks
-Confirm to use the same restart flow as selected-agent settings. Old, used,
+Confirm to use the same restart flow as **Settings → Agent → Advanced → Restart & status**. Old, used,
 offline and unsupported proposals remain readable but cannot start a second
 request. Read [restart one agent](../observability/web-console.md#restart-one-agent)
 for outcomes and the trust boundary.

@@ -602,7 +602,7 @@ required arguments; optional `provider` accepts only `anthropic`, `openai-codex`
 (absent or `false` keeps the cached read; `true` forces a current read). It works on permitted agent turns on any channel, independently
 of the web console's writable-turn tools. It returns the same
 `mono-agent.provider-usage.v1` JSON snapshot as
-[Agent settings usage meters](/observability/web-console/#subscription-usage):
+[Provider subscription meters in Settings](/observability/web-console/#subscription-usage):
 `providers[]` with provider id/label, optional plan, core windows
 (`kind`, `label`, `usedPercent`, optional `resetsAt`, nominal `periodMs`),
 `fetchedAt`, `stale`, and optional fixed `error.code`/`error.message`.

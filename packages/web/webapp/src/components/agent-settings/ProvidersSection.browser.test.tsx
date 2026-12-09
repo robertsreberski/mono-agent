@@ -58,6 +58,8 @@ describe("settings provider density", () => {
           expect(button.closest(".settings-hit")!.contains(document.elementFromPoint(cx + dx, cy + dy))).toBe(true);
         }
       }
+      const related = screen.getByRole("link", { name: "View usage history" });
+      expect(related.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       const close = screen.getByRole("button", { name: "Back to settings" });
       expect(close.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       await page.viewport(320, 720);

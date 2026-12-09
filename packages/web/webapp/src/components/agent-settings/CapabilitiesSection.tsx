@@ -97,11 +97,20 @@ type CredentialEntry = { identity: string; notice: CredentialNotice | null; save
 const noSaves: Record<string, CapabilitySavedState> = {};
 const noCredentials: Record<string, CredentialEntry> = {};
 
+const capabilityIdentity = (agent: AgentSummary) => JSON.stringify([agent.sourceId, agent.generation]);
+
 /** Retain outcomes by source during the visit; never retain write-only form fields. */
 export function useCapabilitySession() {
   const [savedBySource, setSavedBySource] = useState<ReadonlyMap<string, Record<string, CapabilitySavedState>>>(() => new Map());
   const [credentialsBySource, setCredentialsBySource] = useState<ReadonlyMap<string, Record<string, CredentialEntry>>>(() => new Map());
-  return { savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource };
+  const [errorsBySource, setErrorsBySource] = useState<ReadonlyMap<string, string>>(() => new Map());
+  return { savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource, errorsBySource, setErrorsBySource };
+}
+
+export function capabilityNeedsAttention(agent: AgentSummary, session: ReturnType<typeof useCapabilitySession>): boolean {
+  return (agent.status === "online" && agent.supportsCapabilitySetup === true && session.errorsBySource.get(agent.sourceId) === capabilityIdentity(agent)) ||
+    Object.values(session.savedBySource.get(agent.sourceId) ?? {}).some(value => value.uncertain) ||
+    Object.values(session.credentialsBySource.get(agent.sourceId) ?? {}).some(entry => entry.notice?.outcome === "unknown" && !entry.notice.inFlight);
 }
 
 export function CapabilitiesSection({ session, ...props }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session?: ReturnType<typeof useCapabilitySession> }) {
@@ -110,7 +119,7 @@ export function CapabilitiesSection({ session, ...props }: { readonly agent: Age
 }
 
 function CapabilityContent({ agent, restart = null, active = true, session }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session: ReturnType<typeof useCapabilitySession> }) {
-  const identity = JSON.stringify([agent.sourceId, agent.generation]);
+  const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
   const [report, setReport] = useState<{ identity: string; snapshot: WebCapabilitySetupSnapshot } | null>(null);
@@ -145,13 +154,24 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     const controller = new AbortController();
     if (identityRef.current !== identity) { setReport(null); identityRef.current = identity; }
     setError(false);
-    if (active && agent.status === "online" && agent.supportsCapabilitySetup === true) {
-      void api.capabilitySetup(agent.sourceId, controller.signal).then((result) => {
-        if (!controller.signal.aborted) setReport({ identity, snapshot: result });
+    const supported = agent.status === "online" && agent.supportsCapabilitySetup === true;
+    const publishError = (hasError: boolean) => session.setErrorsBySource(previous => {
+      if (hasError ? previous.get(agent.sourceId) === identity : !previous.has(agent.sourceId)) return previous;
+      const next = new Map(previous);
+      if (hasError) next.set(agent.sourceId, identity);
+      else next.delete(agent.sourceId);
+      return next;
+    });
+    if (active || !supported) publishError(false);
+    if (active && supported) {
+      void api.capabilitySetup(agent.sourceId, controller.signal).then(result => {
+        if (controller.signal.aborted) return;
+        setReport({ identity, snapshot: result });
+        publishError(result.cards.some(card => card.status === "error"));
       }).catch(() => { if (!controller.signal.aborted) setError(true); });
     }
     return () => controller.abort();
-  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilitySetup, revision, active]);
+  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilitySetup, revision, active, session.setErrorsBySource]);
   useEffect(() => {
     const controller = new AbortController(); setActionsError(false); setActions(null);
     if (active && agent.status === "online" && agent.supportsCapabilityActions === true) {
@@ -172,12 +192,16 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
   if (snapshot === null) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}</>;
   return <>
     {error && errorNotice}
-    <p className="settings-section-summary">Explore optional features. Eligible Memory Lite, cron controls and subagent delegation can be previewed and saved. A recovery panel offers one-level Undo when a console save is available. Supported cards also offer write-only credential entry; other setup uses manual instructions.</p>
-    <p className="settings-notice capability-scope">Provider, embedding, browser and server liveness is not probed here. Ready means local configuration checks passed, not live readiness or message delivery. Run <code>mono-agent validate</code> in the owner terminal for live checks.</p>
-    <p className="settings-section-summary">Checked <time dateTime={snapshot.observedAt}>{new Date(snapshot.observedAt).toLocaleTimeString()}</time>. {snapshot.observation === "loaded-snapshot" ? "Uses settings from the agent’s last start, not later edits." : "Uses saved settings."} Restart the agent after editing settings or .env. <button type="button" className="settings-button" onClick={() => setRevision((value) => value + 1)}>Refresh capability status</button></p>
+    <p className="settings-section-summary">Preview and save supported setup changes, or follow manual instructions. The recovery panel can undo the last available console save. Credential values are write-only.</p>
+    <p className="settings-notice capability-scope">Ready means local configuration checks passed, not that providers, embeddings, browsers or servers respond. Run <code>mono-agent validate</code> in the agent folder for live checks.</p>
+    <div className="capability-report-status">
+      <p className="settings-section-summary">Checked <time dateTime={snapshot.observedAt}>{new Date(snapshot.observedAt).toLocaleTimeString()}</time>. {snapshot.observation === "loaded-snapshot" ? "Uses settings from the agent’s last start, not later edits." : "Uses saved settings."} Restart after editing settings or .env.</p>
+      <button type="button" className="settings-button" onClick={() => setRevision((value) => value + 1)}>Refresh capability status</button>
+    </div>
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some((value) => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}
+    <h2 className="settings-section-title capability-section-title">Setup &amp; readiness</h2>
     {actionSnapshot && (() => {
       const undo = actionSnapshot.actions.find((item) => item.id === "config-undo");
       if (undo === undefined || (undo.reason === "undo-unavailable" && saved[undo.id] == null)) return null;

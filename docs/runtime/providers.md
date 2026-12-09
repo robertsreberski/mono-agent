@@ -84,7 +84,7 @@ A route that names a provider in none of `providers`, Pi's built-in catalog, nor
 ### Provider authentication in Agent Settings
 
 Every current app-owned running agent advertises provider auth by default. The
-web console's **Agent settings** dialog lists only providers used by its effective
+web console’s **Settings → Agent → Providers** page lists only providers used by its effective
 primary/fallback routes, agent-host memory LLM, and enabled static cron/webhook
 overrides. Each row distinguishes credential detection (`present`, `expired`,
 `missing`, or keyless `not applicable`) from proof by a successful live model
@@ -114,7 +114,7 @@ The headless login flow is provider-owned by the bundled Pi version (0.99.2):
   providers unchanged; cancellation leaves it intact. The ChatGPT callback
   listens on the agent host at `127.0.0.1:1455`. In a remote browser, or when
   that port is busy, paste the **entire** final redirect URL from the browser's
-  address bar into Agent settings. A code alone is not accepted, and a bad paste
+  address bar into **Settings → Agent → Providers**. A code alone is not accepted, and a bad paste
   ends the attempt: restart sign-in. The authorization URL carries an
   installation identifier to OpenAI; it is not stored in console history.
 - OpenCode-Go and other Pi API-key providers render their provider-owned prompts

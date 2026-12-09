@@ -97,3 +97,26 @@
 /* Keep labels readable when numeric columns overflow into the scoped scroller. */
 .usage-content table th:first-child { min-width: 130px; }
 .usage-content table thead th { white-space: nowrap; }
+
+/* Workspace presentation. Chart geometry, axis labels, and standalone analytics stay intact. */
+.settings-page .usage-screen { container: embedded-usage / inline-size; }
+.settings-page .usage-content h2 { font-size: 13px; font-weight: 650; line-height: 1.3; }
+.settings-page .usage-content :is(h3, h4) { font-size: var(--settings-detail-type); font-weight: 650; }
+.settings-page .usage-content :is(p, .usage-rankings li) { font-size: var(--settings-detail-type); line-height: 1.45; }
+.settings-page .usage-content :is(p.usage-muted, .usage-status, small, caption) { font-size: var(--settings-detail-help); }
+.settings-page .usage-content :is(.usage-summary, .usage-quota-grid, .usage-rankings) { gap: 12px; margin-block: 12px; }
+.settings-page .usage-content :is(.usage-card, .usage-summary article) { padding: 12px; border-color: var(--line); border-radius: 12px; background: var(--surface-raised); box-shadow: var(--shadow-sm); }
+.settings-page .usage-summary strong { font-size: 13px; overflow-wrap: anywhere; }
+.settings-page .usage-content th, .settings-page .usage-content td { padding: 7px 8px; }
+.settings-page .usage-toolbar legend { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button, summary) { font-size: 11px; font-weight: 650; }
+.settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button) { min-height: 32px; border-radius: 9px; }
+.settings-page .usage-content .usage-warning { font-size: var(--settings-detail-type); }
+@container embedded-usage (max-width: 600px) {
+  .settings-page .usage-content :is(.usage-quota-grid, .usage-rankings) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse), (hover: none) {
+  .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button, summary, select) { min-height: 44px; }
+  .settings-page .usage-content summary { align-content: center; }
+  .settings-page .usage-content select { font-size: 16px; }
+}
