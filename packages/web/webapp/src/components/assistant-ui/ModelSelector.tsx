@@ -261,7 +261,7 @@ export function ModelSelector({
         type="button"
         ref={triggerRef}
         data-slot="model-selector-trigger"
-        className="model-selector__trigger"
+        className={editor?.add ? "settings-button is-ghost cap-drawn cap-add-trigger" : "model-selector__trigger"}
         aria-label={editor?.label ?? "Model and reasoning effort"}
         aria-invalid={editor?.invalid || undefined}
         aria-describedby={editor?.descriptionId}
@@ -275,7 +275,7 @@ export function ModelSelector({
           setOpen(true);
         }}
       >
-        <span data-slot="model-selector-value" className="model-selector__value">
+        {editor?.add ? <><Icon name="new" size={14} />{editor.label}</> : <><span data-slot="model-selector-value" className="model-selector__value">
           <span className={`model-selector__model-name${editor && selectedModel?.retained ? " is-retained" : ""}`} title={editor && selectedModel?.retained ? selectedModel.id : undefined}>
             {conciseValue
               ? selectedModel?.name.replace(/^Default · /u, "") ?? "Select model"
@@ -289,7 +289,7 @@ export function ModelSelector({
           {editor && context1M === true && <span className="model-selector__badge">1M</span>}
           {badge !== undefined && <span className={`model-selector__badge is-${badge}`}>{badge}</span>}
         </span>
-        <Icon name="arrow-down" size={14} />
+        <Icon name="arrow-down" size={14} /></>}
       </Popover.Trigger>
 
       <Popover.Portal>

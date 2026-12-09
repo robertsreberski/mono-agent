@@ -85,3 +85,30 @@ it.each([true, false])("after an uncertain write, refresh clears the draft only 
   }
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+it("ignores a late matching Refresh after a newer mismatch was reconciled and edited", async () => {
+  const backend = createSettingsFixture();
+  const read = vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_source, input) => backend.preview(input));
+  const save = vi.spyOn(api, "saveAgentSettings").mockRejectedValue(new ApiError("Unconfirmed", 502, "agent_settings_outcome_unknown"));
+  const { result } = renderHook(() => useAgentSettingsEditor(atlas, true));
+  await waitFor(() => expect(result.current.current).toBeDefined());
+  act(() => result.current.change("agent.name", { state: "value", value: "Atlas Research" }));
+  await act(() => result.current.reviewChanges());
+  const matching = (backend.save(), backend.read());
+  await act(() => result.current.save());
+  let finishOlder!: (next: typeof matching) => void;
+  const mismatch = fixtureSettings({ revision: "d".repeat(64) });
+  read.mockImplementationOnce(() => new Promise((resolve) => { finishOlder = resolve; })).mockResolvedValueOnce(mismatch);
+  act(() => result.current.refresh());
+  act(() => result.current.refresh());
+  await waitFor(() => expect(result.current.flight?.refreshed).toBe(true));
+  act(() => result.current.acceptReconciliation());
+  act(() => result.current.change("agent.name", { state: "value", value: "Grove Research" }));
+  await act(async () => finishOlder(matching));
+  expect(result.current.changes["agent.name"]).toEqual({ state: "value", value: "Grove Research" });
+  expect(result.current.current).toBe(mismatch);
+  expect(result.current.complete).toBeUndefined();
+  expect(result.current.loading).toBe(false);
+  expect(save).toHaveBeenCalledTimes(1);
+});

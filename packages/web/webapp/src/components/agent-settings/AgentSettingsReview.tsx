@@ -3,8 +3,9 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { AgentSettingsChange, AgentSettingsEffect, AgentSettingsIssue, AgentSettingsRoute, FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import type { AgentSummary } from "../../types";
 import { Icon } from "../Icon";
-import { editorEffort, editorGroups, issueText, settingDisplay, settingLabels } from "./agent-settings-presentation";
-import { rows, sameAuthored, type AgentSettingsEditor } from "./use-agent-settings-editor";
+import { ModelName, SettingValue, type SettingsCatalog } from "./AgentSettingsField";
+import { attemptText, canonicalRef, editorEffort, editorGroups, issueText, settingLabels } from "./agent-settings-presentation";
+import { rows, sameAuthored, value, type AgentSettingsEditor } from "./use-agent-settings-editor";
 
 const effectText: Record<AgentSettingsEffect["code"], string> = {
   "provider-changed": "Requests using this route may go to a different provider.",
@@ -16,10 +17,12 @@ const effectText: Record<AgentSettingsEffect["code"], string> = {
   "upkeep-provider-changed": "Upkeep will send retained conversation evidence to a different extraction provider.",
   "continuity-disabled": "New continuity evidence will no longer be recorded or replayed. Existing data is not deleted.",
 };
-function routeDetails(route: AgentSettingsRoute) {
-  return `${route.model} · ${route.effort === undefined ? "Provider default" : `${editorEffort(route.effort)} (explicit)`}${route.context1M === undefined ? "" : route.context1M ? " · 1M" : " · Standard"} · ${route.attempts ?? 1} ${route.attempts === undefined ? "attempt (default)" : "attempt(s)"}`;
+function RouteDetails({ route, catalog }: { readonly route: AgentSettingsRoute; readonly catalog: SettingsCatalog }) {
+  return <><ModelName model={route.model} canonical={route.canonical} catalog={catalog} /> · {route.effort === undefined
+    ? <span className="cap-before">Provider default</span> : <>{editorEffort(route.effort)}{route.effort === "none" ? " (explicit)" : ""}</>}
+    {route.context1M === undefined ? "" : route.context1M ? " · 1M" : " · Standard"} · <span className={route.attempts === undefined ? "cap-before" : undefined}>{attemptText(route.attempts ?? 1)}</span></>;
 }
-function FallbackDiff({ change }: { readonly change: AgentSettingsChange }) {
+function FallbackDiff({ change, catalog }: { readonly change: AgentSettingsChange; readonly catalog: SettingsCatalog }) {
   const before = rows(change.before), after = rows(change.after);
   return <ol className="cap-review-routes">
     {change.after.state === "unset" && <li><span>Default · No fallbacks</span> <span className="settings-chip">Reset</span></li>}
@@ -27,13 +30,30 @@ function FallbackDiff({ change }: { readonly change: AgentSettingsChange }) {
       const previous = before.findIndex((entry) => row.handle !== undefined && entry.handle === row.handle);
       const old = before[previous];
       return <li key={row.handle ?? `${row.model}-${i}`}>
-        <span>{i + 1}. </span>{old !== undefined && routeDetails(old) !== routeDetails(row) && <span className="cap-before">{routeDetails(old)} → </span>}
-        <strong>{routeDetails(row)}</strong>
+        <span>{i + 1}. </span>{old !== undefined && !sameAuthored({ state: "value", value: [old] }, { state: "value", value: [row] }) && <span className="cap-before"><RouteDetails route={old} catalog={catalog} /> → </span>}
+        <strong><RouteDetails route={row} catalog={catalog} /></strong>
         {previous < 0 ? <span className="settings-chip">Added</span> : previous !== i && <span className="settings-chip">Moved from {previous + 1}</span>}
       </li>;
     })}
-    {before.filter((row) => !after.some(({ handle }) => handle !== undefined && handle === row.handle)).map((row, i) => <li key={row.handle ?? `${row.model}-${i}`}><s>{routeDetails(row)}</s> <span className="settings-chip is-warning">Removed</span></li>)}
+    {before.filter((row) => !after.some(({ handle }) => handle !== undefined && handle === row.handle)).map((row, i) => <li key={row.handle ?? `${row.model}-${i}`}><s><RouteDetails route={row} catalog={catalog} /></s> <span className="settings-chip is-warning">Removed</span></li>)}
   </ol>;
+}
+function warningText(warning: AgentSettingsEffect, change: AgentSettingsChange, catalog: SettingsCatalog) {
+  if (warning.code === "provider-changed") {
+    const after = warning.row === undefined ? undefined : rows(change.after)[warning.row];
+    const before = after?.handle === undefined ? undefined : rows(change.before).find((row) => row.handle === after.handle);
+    const provider = (ref: string) => catalog.providerLabels.get(canonicalRef(ref).split(":", 1)[0]!);
+    const a = before?.model ?? (typeof value(change.before) === "string" ? String(value(change.before)) : undefined);
+    const b = after?.model ?? (typeof value(change.after) === "string" ? String(value(change.after)) : undefined);
+    const from = a === undefined ? undefined : provider(a), to = b === undefined ? undefined : provider(b);
+    if (from && to) return `Requests go to ${to} instead of ${from}.`;
+  }
+  return effectText[warning.code];
+}
+function issueLabel(field: FieldIdV1, row?: number) {
+  const group = editorGroups.find(({ fields, ...group }) => (fields as readonly FieldIdV1[]).includes(field)
+    || ("advanced" in group && (group.advanced.fields as readonly FieldIdV1[]).includes(field)));
+  return `${group ? `${group.title} · ` : ""}${row === undefined ? settingLabels[field] : `Fallback ${row + 1}`}`;
 }
 
 export function SettingsDiscardDialog({ count, label, leaving, cancel, discard }: { readonly count: number; readonly label: string; readonly leaving?: boolean; readonly cancel: () => void; readonly discard: () => void }) {
@@ -50,7 +70,7 @@ export function SettingsDiscardDialog({ count, label, leaving, cancel, discard }
   </Dialog.Root>;
 }
 
-export function AgentSettingsReview({ editor, label, onIssue }: { readonly editor: AgentSettingsEditor; readonly label: string; readonly onIssue: (issue: AgentSettingsIssue) => void }) {
+export function AgentSettingsReview({ editor, label, catalog, onIssue }: { readonly editor: AgentSettingsEditor; readonly label: string; readonly catalog: SettingsCatalog; readonly onIssue: (issue: AgentSettingsIssue) => void }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const review = editor.review;
@@ -82,32 +102,32 @@ export function AgentSettingsReview({ editor, label, onIssue }: { readonly edito
           {review.mode === "expired" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review expired.</strong> A review is valid for five minutes. Nothing was saved.</div>}
           {review.mode === "refused" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>Nothing was saved.</strong> {label} refused the operation. Your edits are kept.</div>}
           {result?.kind === "no-op" && <p>Your edits match the saved configuration. The last save and its Undo are unchanged.</p>}
-          {result?.kind === "blocked" && <div role="alert" className="cap-error"><strong>{result.issues.length} {result.issues.length === 1 ? "issue" : "issues"} to fix. Nothing was saved.</strong>
-            <ul>{result.issues.map((issue, i) => <li key={i}>{issue.field && <button className="settings-button" type="button" onClick={() => { editor.closeReview(); onIssue(issue); }}>
-              {issue.row === undefined ? settingLabels[issue.field] : `Fallback ${issue.row + 1}`}</button>} {issueText(issue)}</li>)}</ul></div>}
+          {result?.kind === "blocked" && <div role="alert" className="cap-blocked"><strong className="cap-error">{result.issues.length} {result.issues.length === 1 ? "issue" : "issues"} to fix. Nothing was saved.</strong>
+            <ul>{result.issues.map((issue, i) => <li key={i}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onIssue(issue); }}>
+              {issueLabel(issue.field, issue.row)}</button>} <span>{issueText(issue, issue.field === undefined ? undefined : ref(issue.field))}</span></li>)}</ul></div>}
           {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}.</p>}
           {result?.kind === "ready" && (undo ? <>
             <p>{label}’s config file will be restored exactly as it was before the last console save, including its formatting.</p>
             <dl className="cap-undo-facts"><dt>Restored</dt><dd>Every setting that save changed</dd><dt>Not changed</dt><dd>Credentials and environment files</dd><dt>Afterwards</dt><dd>Undo is used up until the next console save</dd></dl>
-            <p className="sheet-footnote">The agent keeps running its current settings until restart. Plugin declarations must match and their factories are checked on the next start, not by Preview.</p>
+            <p className="sheet-footnote">Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. If the file has changed since that save, Undo is refused and nothing is written.</p>
           </> : <>
             {editorGroups.map((group) => {
               const ids: readonly FieldIdV1[] = [...group.fields, ...("advanced" in group ? group.advanced.fields : [])];
-              const scoped = result.changes.filter(({ field }) => ids.includes(field));
+              const scoped = ids.flatMap((id) => result.changes.filter(({ field }) => field === id));
               if (scoped.length === 0) return null;
               return <section className="cap-review-group" key={group.id}><h3>{group.title}</h3>{scoped.map((change) => <div key={change.field} className="cap-change">
                 <div>{settingLabels[change.field]}</div>
-                <div>{change.field === "runtime.fallbacks" ? <FallbackDiff change={change} /> : <div className="cap-diff-line"><span className="cap-before">{settingDisplay(change.field, change.before, ref(change.field))}</span><span aria-hidden="true">→</span>
-                  <strong>{settingDisplay(change.field, change.after, ref(change.field))}</strong>{change.after.state === "unset" && <span className="settings-chip">Reset</span>}</div>}
-                  {result.warnings.filter(({ field }) => field === change.field).map((warning) => <p key={`${warning.code}-${warning.row ?? "field"}`} className="cap-effect">{warning.row === undefined ? "" : `Fallback ${warning.row + 1}: `}{effectText[warning.code]}</p>)}
+                <div>{change.field === "runtime.fallbacks" ? <FallbackDiff change={change} catalog={catalog} /> : <div className="cap-diff-line"><span className="cap-before"><SettingValue id={change.field} state={change.before} hint={ref(change.field)} catalog={catalog} /></span><span aria-hidden="true">→</span>
+                  <strong><SettingValue id={change.field} state={change.after} hint={ref(change.field)} catalog={catalog} /></strong>{change.after.state === "unset" && <span className="settings-chip">Reset</span>}</div>}
+                  {result.warnings.filter(({ field }) => field === change.field).map((warning) => <p key={`${warning.code}-${warning.row ?? "field"}`} className="cap-effect">{warning.row === undefined ? "" : `Fallback ${warning.row + 1}: `}{warningText(warning, change, catalog)}</p>)}
                 </div>
               </div>)}</section>;
             })}
-            <p className="sheet-footnote">Saving changes this agent’s config file. Formatting may change and required ignore entries may be added. Other settings are kept. Plugin declarations are checked at the next start, not by Preview. The agent keeps running its current settings until restart.</p>
+            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.</p>
           </>)}
         </div>
-        <footer className="cap-review-actions"><button className="settings-button" type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
-          {review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
+        <footer className="cap-review-actions"><button className={`settings-button${result?.kind === "blocked" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
+          {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
             : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(undo ? "undo" : "edit")}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
             : <button className="settings-button is-primary" type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit} onClick={() => void editor.save()}>{saving ? "Saving…" : undo ? "Confirm Undo" : "Save only"}</button>}
@@ -117,28 +137,33 @@ export function AgentSettingsReview({ editor, label, onIssue }: { readonly edito
   </Dialog.Root>;
 }
 
-export function AgentSettingsNotices({ editor }: { readonly editor: AgentSettingsEditor }) {
+function ObservedValue({ id, state, hint, catalog }: Parameters<typeof SettingValue>[0]) {
+  if (id !== "runtime.fallbacks" || state?.state !== "value") return <SettingValue id={id} state={state} hint={hint} catalog={catalog} />;
+  return rows(state).map((route, i) => <span key={route.handle ?? i}>{i > 0 && " → "}<RouteDetails route={route} catalog={catalog} /></span>);
+}
+
+export function AgentSettingsNotices({ editor, catalog }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog }) {
   const uncertain = useRef<HTMLDivElement>(null);
   useEffect(() => { if (editor.flight && !editor.flight.refreshed) uncertain.current?.focus(); }, [editor.flight]);
-  if (!editor.canSubmit && editor.count > 0) return <p className="settings-notice" role="status">Edits kept — reconnect to review or save</p>;
   if (editor.flight) return <div ref={uncertain} tabIndex={-1} className="settings-notice cap-reconcile" role="alert"><strong>{editor.flight.intent === "undo" ? "Undo not confirmed." : "Save not confirmed."}</strong>
     <p>The agent did not confirm the write. Refresh to see what is saved now. The console will not retry it automatically.</p>
     <button className="settings-button" type="button" disabled={!editor.canSubmit || editor.loading} onClick={editor.refresh}>Refresh settings</button>
     {editor.flight.refreshed && <><p>{editor.flight.intent === "undo" ? "Current settings can’t prove that the entire file was restored. Inspect the file before trying Undo again." : "Not all the reviewed settings match the file. Compare the differences before reviewing again."}</p>
       {editor.flight.intent === "edit" && editor.flight.changes.filter((change) => !sameAuthored(editor.current?.fields.find(({ id }) => id === change.field)?.saved, change.after)).map((change) => {
         const field = editor.current?.fields.find(({ id }) => id === change.field);
-        return <p key={change.field}>{settingLabels[change.field]}: File {change.field === "runtime.fallbacks" && field?.saved.state === "value" ? rows(field.saved).map(routeDetails).join(" → ") : settingDisplay(change.field, field?.saved, field?.hint)} · Reviewed {change.field === "runtime.fallbacks" && change.after.state === "value" ? rows(change.after).map(routeDetails).join(" → ") : settingDisplay(change.field, change.after, field?.hint)}</p>;
+        return <p key={change.field}>{settingLabels[change.field]}: File <ObservedValue id={change.field} state={field?.saved} hint={field?.hint} catalog={catalog} /> · Reviewed <ObservedValue id={change.field} state={change.after} hint={field?.hint} catalog={catalog} /></p>;
       })}
       <button className="settings-button" type="button" onClick={() => editor.acceptReconciliation()} disabled={!editor.reconcilePossible}>{editor.flight.intent === "edit" ? "Keep edits and review again" : "Acknowledge, without retrying"}</button>
       {!editor.reconcilePossible && <><p>The fallback list changed. To reconcile, use its current order and keep the other edits.</p>
         <button className="settings-button" type="button" onClick={() => editor.acceptReconciliation(true)}>Use current fallbacks, keep other edits</button></>}</>}
   </div>;
+  if (!editor.canSubmit && editor.count > 0) return <p className="settings-notice" role="status">Edits kept — reconnect to review or save</p>;
   if (editor.drift) return <div className="settings-notice cap-reconcile" role="alert"><strong>The saved config or agent process changed.</strong>
     <p>Your edits are kept. Compare them with the current file before reviewing again.</p>
     {Object.entries(editor.changes).map(([field, draft]) => {
       const current = editor.current?.fields.find(({ id }) => id === field);
       const id = field as FieldIdV1;
-      return <p key={id}>{settingLabels[id]}: File {settingDisplay(id, current?.saved, current?.hint)} · Your edit {settingDisplay(id, draft, current?.hint)}</p>;
+      return <p key={id}>{settingLabels[id]}: File <ObservedValue id={id} state={current?.saved} hint={current?.hint} catalog={catalog} /> · Your edit <ObservedValue id={id} state={draft} hint={current?.hint} catalog={catalog} /></p>;
     })}
     <button className="settings-button" type="button" disabled={!editor.canSubmit || !editor.reconcilePossible} onClick={() => editor.acceptReconciliation()}>Keep edits on this revision</button>
     {!editor.reconcilePossible && <p>Revert the fallback edits first. The list changed in the file.</p>}
@@ -179,11 +204,12 @@ export function AgentSettingsRecovery({ editor }: { readonly editor: AgentSettin
   const undone = editor.complete?.kind === "undone";
   useEffect(() => { if (undone) title.current?.focus(); }, [undone]);
   const undo = editor.current?.undo;
-  const reason = editor.count ? "Review or discard your unsaved changes before using Undo." : editor.saving ? "Wait for the current write to finish." : editor.flight ? "Refresh and inspect the last write before using Undo."
+  const reason = editor.saving ? "Wait for the current write to finish." : editor.flight ? "Refresh and inspect the last write before using Undo."
+    : editor.count ? "Review or discard your unsaved changes before using Undo."
     : !editor.canSubmit ? "Reconnect before using Undo." : undo === "stale" ? "The config file changed after the last console save." : undo === "missing" ? "There is no eligible backup to restore."
-      : undo === "plugin-declarations-changed" ? "Plugin declarations changed. Restore this file in the owner terminal." : undo === "invalid" ? "The backup could not be verified." : undefined;
+      : undo === "plugin-declarations-changed" ? "Plugin declarations changed. Restore this file in the owner terminal." : undo === "invalid" ? "The backup could not be verified." : (editor.error || undo === undefined) ? "Refresh saved settings to verify whether Undo is available." : undefined;
   return <article className="capability-recovery cap-recovery" aria-labelledby="capability-recovery"><h2 ref={title} tabIndex={-1} id="capability-recovery">Configuration recovery</h2>
     <p className="settings-row-note">{undone ? <><strong>Undone.</strong> Applies after restart. </> : null}Undo restores the config file exactly as it was before the last console save.{reason && ` ${reason}`}</p>
-    <button className="settings-button cap-drawn" id="capability-undo" type="button" disabled={reason !== undefined || undo !== "eligible"} onClick={() => void editor.reviewChanges("undo")}>Undo…</button>
+    <button className="settings-button cap-drawn" id="capability-undo" type="button" disabled={editor.loading || reason !== undefined || undo !== "eligible"} onClick={() => void editor.reviewChanges("undo")}>Undo…</button>
   </article>;
 }

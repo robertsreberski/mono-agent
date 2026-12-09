@@ -344,9 +344,12 @@ On supporting agents, **Identity & models** lets you edit Name, primary and
 ordered fallback models, ordinary sessions, compaction, and runtime limits.
 **Default** means no authored value; **Use default** removes an explicit value.
 For model thinking, **Provider default** removes the effort selection, whereas
-**None** explicitly sets it. Up to 32 fallback routes can be edited. Provider
-setup, credentials, tool policies, workspace and storage roots, channels, memory,
-and native model switching are not part of this editor.
+**None** explicitly sets it. Up to 32 fallback routes can be edited; removing all
+of them restores the default of no fallbacks. An ambiguous model name or alias
+cannot be selected. A provider discovered at start can supply selectable models
+only if that provider is already used by the saved primary or fallback chain.
+Provider setup, credentials, tool policies, workspace and storage roots,
+channels, memory, and native model switching are not part of this editor.
 
 **Review changes** checks the full candidate's built-in configuration and shows
 what would change. It does not write the file, contact a model, or load plugin
@@ -357,9 +360,11 @@ review expired, refresh and review again. If Save wasn't confirmed, refresh and
 compare the current file instead of trying the same write again.
 
 Edits stay in memory while navigating Settings for the same agent or while it
-reconnects. Closing Settings or switching agents asks before losing edits, and
-reloading uses your browser's unsaved-changes warning. **Restart & status** only
-opens the existing Settings page; the edit takes effect after a separate restart
+reconnects. Closing Settings or switching agents asks before discarding unsent
+edits. An unconfirmed write remains available for inspection when you return to
+that agent's Settings. Reloading uses the browser's unsaved-changes warning for
+both. **Restart & status** only opens the existing Settings page; the edit takes
+effect after a separate restart
 or owner-controlled start. **Undo…** restores the exact prior config bytes from
 the single shared backup, if the file and backup still match. It does not roll
 back credentials, conversation data, or agent activity.

@@ -47,7 +47,7 @@ it("does not forward foreign, malformed or predispatch stale writes; preserves o
     expect(write).toHaveBeenCalledTimes(2);
   } finally { await web.stop(); }
 });
-it.each([false, true])("same-PID connection refresh (new start=%s) fences an in-flight save", async (changed) => {
+it.each([[false, false], [true, false], [false, true], [true, true]] as const)("same-PID refresh (new start=%s) fences an in-flight save (refusal=%s)", async (changed, refused) => {
   const root = await temporaryRoot(); roots.push(root);
   let agent = discovered();
   let release: ((response: Response) => void) | undefined;
@@ -55,11 +55,11 @@ it.each([false, true])("same-PID connection refresh (new start=%s) fences an in-
     discoverImpl: async () => [agent], fetchImpl: async (url) => String(url).endsWith("/info") ? info(AGENT_SETTINGS_CLAIM, { pid: processIdentity.pid, startedAt: agent.source.startedAt }) : new Promise((resolve) => { release = resolve; }) });
   try {
     const work = service.agentSettings("agent-one", "save", save);
-    const checked = changed ? expect(work).rejects.toMatchObject({ code: "agent_settings_outcome_unknown" }) : expect(work).resolves.toEqual(saved);
+    const checked = changed ? expect(work).rejects.toMatchObject({ code: "agent_settings_outcome_unknown" }) : refused ? expect(work).rejects.toMatchObject({ code: "agent_settings_blocked" }) : expect(work).resolves.toEqual(saved);
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     if (changed) agent = { ...agent, source: { ...agent.source, startedAt: "2030-01-02T13:00:00.000Z" } };
     await service.refreshAgents();
-    release!(Response.json(saved));
+    release!(refused ? Response.json({ error: { code: "agent_settings_blocked" } }, { status: 409 }) : Response.json(saved));
     await checked;
   } finally { await service.stop(); }
 });

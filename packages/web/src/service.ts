@@ -1,4 +1,4 @@
-import { parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
+import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
 import type { WebUsageAnalyticsQuery } from "./contracts.js";
 import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
@@ -2220,14 +2220,24 @@ export class WebService {
       || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) {
       throw new WebConsoleError("agent_settings_conflict", "Refresh and review again.", 409);
     }
-    const result = await connection.client.agentSettings(operation, input);
-    const currentAgent = this.store.getAgent(sourceId);
-    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || currentAgent?.status !== "online"
-      || this.connections.get(sourceId)?.generation !== connection.generation || currentAgent.generation !== connection.processGeneration
+    const changed = () => {
+      const code = operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict";
+      const [status, message] = AGENT_SETTINGS_ERRORS[code];
+      throw new WebConsoleError(code, message, status);
+    };
+    const assertConnection = () => {
+      const currentAgent = this.store.getAgent(sourceId);
+      if (currentAgent?.status !== "online" || this.connections.get(sourceId)?.generation !== connection.generation
+        || currentAgent.generation !== connection.processGeneration) changed();
+    };
+    const result = await connection.client.agentSettings(operation, input).catch((error: unknown) => {
+      assertConnection();
+      throw error;
+    });
+    assertConnection();
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt
       || (operation === "preview" && input !== undefined && "intent" in input
-        && (!("intent" in result) || result.intent !== input.intent.kind || result.revision !== input.revision))) {
-      throw new WebConsoleError(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict", "Agent changed. Refresh and inspect its settings.", operation === "save" ? 502 : 409);
-    }
+        && (!("intent" in result) || result.intent !== input.intent.kind || result.revision !== input.revision))) changed();
     return result;
   }
 

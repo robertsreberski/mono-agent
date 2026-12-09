@@ -11,21 +11,34 @@ const initial = {
   "runtime.compaction.triggerRatio": known(0.8), "runtime.compaction.maxInputTokens": known(0),
   "runtime.retry.primaryAttempts": known(3), "runtime.retry.backoffMs": known(500), "concurrency.maxConcurrentRuns": known(4),
 } satisfies Partial<Record<FieldIdV1, AgentSettingsValue>>;
-const defaults = {
-  "agent.name": "Use the host’s name", "runtime.session.mode": "Continuous", "runtime.session.rollover": "Off", "runtime.session.rolloverTimezone": "Host-local time",
+const defaults: Record<FieldIdV1, string> = {
+  "agent.name": "Use the host’s name", "runtime.model": "Required", "runtime.model.context1M": "Model default", "runtime.effort": "Provider default", "runtime.fallbacks": "No fallbacks",
+  "runtime.session.mode": "Continuous", "runtime.session.rollover": "Off", "runtime.session.rolloverTimezone": "Host-local time",
   "runtime.session.rolloverNotice": "No stock notice unless enabled", "runtime.session.idleTimeoutMs": "30 minutes", "runtime.session.isolateProactive": "Off",
-  "runtime.compaction.triggerRatio": "90%", "runtime.compaction.maxInputTokens": "400,000 tokens", "runtime.retry.backoffMs": "1 second", "runtime.retry.maxBackoffMs": "15 seconds",
-} satisfies Partial<Record<FieldIdV1, string>>;
+  "runtime.session.continuity.enabled": "On", "runtime.session.continuity.packEnabled": "On", "runtime.session.continuity.ledgerEnabled": "Off; upkeep can enable ledger reading",
+  "runtime.session.continuity.upkeep.enabled": "Off", "runtime.session.continuity.upkeep.requireRequestCap": "Off",
+  "runtime.session.continuity.upkeep.extractionModel": "Effective primary model", "runtime.compaction.enabled": "On", "runtime.compaction.effort": "Auto",
+  "runtime.compaction.triggerRatio": "90% (headroom may trigger sooner)", "runtime.compaction.maxInputTokens": "400,000 tokens", "runtime.compaction.keepRecentTokens": "Adaptive",
+  "runtime.compaction.summaryMaxTokens": "Adaptive", "runtime.compaction.minSavingsTokens": "Adaptive", "runtime.compaction.fixedOverheadEnabled": "On",
+  "runtime.compaction.contextWindowOverride": "Automatic", "runtime.compaction.failureCooldownMs": "15 minutes", "runtime.retry.primaryAttempts": "2 attempts",
+  "runtime.retry.backoffMs": "1 second", "runtime.retry.maxBackoffMs": "15 seconds", "runtime.maxTurns": "No configured cap", "concurrency.maxConcurrentRuns": "Unbounded per channel", "concurrency.maxPendingRuns": "Unbounded per channel",
+};
 function hint(id: FieldIdV1): AgentSettingsHint {
-  const defaultLabel = (defaults as Partial<Record<FieldIdV1, string>>)[id] ?? "Default value";
-  if (id === "runtime.fallbacks") return { control: "routes", defaultLabel: "No fallbacks" };
-  if (id === "runtime.model" || id.endsWith("extractionModel")) return { control: "model", defaultLabel: "Effective primary model" };
+  const defaultLabel = defaults[id];
+  if (id === "runtime.fallbacks") return { control: "routes", defaultLabel };
+  if (id === "runtime.model" || id.endsWith("extractionModel")) return { control: "model", defaultLabel };
   if (id === "agent.name" || id.endsWith("Timezone")) return { control: "text", defaultLabel };
-  if (id.endsWith("effort") || id.endsWith(".mode") || id.endsWith(".rollover")) return { control: "select", defaultLabel };
+  if (id === "runtime.model.context1M" || id.endsWith("effort") || id.endsWith(".mode") || id.endsWith(".rollover")) return { control: "select", defaultLabel };
   if (id.endsWith("Enabled") || id.endsWith(".enabled") || id.endsWith("rolloverNotice") || id.endsWith("requireRequestCap") || id.endsWith("isolateProactive")) return { control: "checkbox", defaultLabel };
-  if (id.endsWith("Ms")) return { control: "duration", unit: "ms", defaultLabel, min: 0, max: 86_400_000, ...(id === "runtime.retry.backoffMs" ? { zeroLabel: "No configured router wait" } : {}) };
-  if (id.endsWith("Ratio")) return { control: "percent", unit: "ratio", defaultLabel, min: 0.2, max: 0.95 };
-  return { control: "integer", defaultLabel, min: 0, max: id === "runtime.maxTurns" ? 100 : 400_000 };
+  if (id.endsWith("Ms")) {
+    const durations = { "runtime.session.idleTimeoutMs": 1_800_000, "runtime.compaction.failureCooldownMs": 900_000, "runtime.retry.backoffMs": 1_000, "runtime.retry.maxBackoffMs": 15_000 } as Partial<Record<FieldIdV1, number>>;
+    return { control: "duration", unit: "ms", defaultLabel, defaultValue: durations[id]!, min: 0, max: 86_400_000, ...(id === "runtime.retry.backoffMs" ? { zeroLabel: "No configured router wait" } : {}) };
+  }
+  if (id.endsWith("Ratio")) return { control: "percent", unit: "ratio", defaultLabel, defaultValue: 0.9, min: 0.2, max: 0.95 };
+  if (id === "runtime.retry.primaryAttempts") return { control: "integer", unit: "attempts", defaultLabel, defaultValue: 2, min: 1, max: 10 };
+  if (id === "runtime.compaction.maxInputTokens") return { control: "integer", unit: "tokens", defaultLabel, defaultValue: 400_000, min: 0, nonzeroMin: 32_000, max: 10_000_000 };
+  if (id === "runtime.maxTurns") return { control: "integer", defaultLabel, min: 0, max: 100, zeroLabel: "No configured cap" };
+  return { control: "integer", defaultLabel, min: 0, max: 400_000 };
 }
 export function fixtureSettings(overrides: Partial<AgentSettingsSnapshot> = {}): AgentSettingsSnapshot {
   return { version: 1, process, revision: "a".repeat(64), catalog: "current", eligibleProviders: ["morgan", "harbor"], undo: "eligible",

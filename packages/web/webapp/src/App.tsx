@@ -441,7 +441,7 @@ export function App() {
     if (editor.saving || leavingRef.current) { cancel?.(); return; }
     // Uncertain writes are separately retained by source. Only unsent editor
     // changes are discarded by a Settings transition.
-    if (editor.count === 0 || !editor.draft) { run(); return; }
+    if (editor.discardableCount === 0) { run(); return; }
     leavingRef.current = true;
     setLeavingSettings({ run, cancel });
   }, []);
@@ -452,11 +452,11 @@ export function App() {
     else if (settings === null) settingsHistory.current = null;
   }, [settings]);
   useEffect(() => {
-    if (settingsEditor.count === 0) return;
+    if (!settingsEditor.reloadLossRisk) return;
     const confirmReload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", confirmReload);
     return () => window.removeEventListener("beforeunload", confirmReload);
-  }, [settingsEditor.count]);
+  }, [settingsEditor.reloadLossRisk]);
 
   const capabilityAnchor = useCapabilityFragment(settings?.section === "capabilities", settings?.sourceId ?? selectedAgent?.sourceId);
   const [tagSettings, setTagSettings] = useState<TagSettingsState | null>(null);
@@ -728,6 +728,8 @@ export function App() {
         landOnAutomations(entry);
         return;
       }
+      // Source-less history entries predate a qualified picker. Within
+      // Settings they inherit the current workspace owner, not Dashboard.
       const nextSource = entry?.surface === "settings" ? entry.sourceId ?? settingsSource : undefined;
       const prior = settingsHistory.current;
       const cancel = () => {
@@ -738,7 +740,7 @@ export function App() {
       };
       guardSettingsLoss(nextSource, () => {
         if (entry?.surface === "settings") {
-          setSettings(current => ({ section: entry.section, intent: (current?.intent ?? 0) + 1, ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }) }));
+          setSettings(current => ({ section: entry.section, intent: (current?.intent ?? 0) + 1, ...(nextSource === undefined ? {} : { sourceId: nextSource }) }));
           return;
         }
         setSettings(null);
@@ -1147,7 +1149,7 @@ export function App() {
             onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} settingsEditor={settingsEditor} />
         </div>
       )}
-      {leavingSettings && <SettingsDiscardDialog count={settingsEditor.count} label={settingsAgent?.label ?? "this agent"} leaving
+      {leavingSettings && <SettingsDiscardDialog count={settingsEditor.discardableCount} label={settingsAgent?.label ?? "this agent"} leaving
         cancel={() => { leavingRef.current = false; setLeavingSettings(null); leavingSettings.cancel?.(); }}
         discard={() => {
           leavingRef.current = false;

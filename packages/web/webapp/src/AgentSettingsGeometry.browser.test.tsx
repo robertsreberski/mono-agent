@@ -34,6 +34,27 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
   const coarse = matchMedia("(pointer: coarse)").matches;
   const expected = coarse ? 26 : 28;
   expect([input, select, trigger, button].map((element) => element.getBoundingClientRect().height)).toEqual([expected, expected, expected, expected]);
+  expect(getComputedStyle(select).appearance).toBe("none");
+  expect(select.parentElement?.querySelector(".cap-select-chevron")).toBeVisible();
+  const addFallback = screen.getByRole("button", { name: "Add fallback" });
+  expect(addFallback).toHaveClass("settings-button", "is-ghost");
+  expect(addFallback.querySelectorAll("svg")).toHaveLength(1);
+  const move = screen.getByRole("button", { name: "Move Atlas Fast down" });
+  expect(move.getBoundingClientRect().width).toBe(expected);
+  expect(move.querySelector("svg")).toHaveAttribute("width", "14");
+  expect(screen.queryByRole("button", { name: "Use default for Fallbacks" })).not.toBeInTheDocument();
+  if (width === 1440) {
+    expect(trigger.getBoundingClientRect().width).toBe(300);
+    expect(input.getBoundingClientRect().left).toBe(trigger.getBoundingClientRect().left);
+    const fallback = screen.getByRole("button", { name: "Fallback 1 model" });
+    expect(fallback.getBoundingClientRect().width).toBe(280);
+    expect(fallback.getBoundingClientRect().left).toBe(trigger.getBoundingClientRect().left);
+  }
+  const limits = document.querySelector<HTMLDetailsElement>("#capability-runtime-limits")!;
+  if (!limits.open) await expandCapability("runtime-limits");
+  expect(screen.getByRole("textbox", { name: "Longest wait" })).toHaveAttribute("placeholder", "15");
+  expect(screen.getByRole("combobox", { name: "Longest wait unit" })).toHaveValue("seconds");
+  expect(screen.queryByText(/Default: 15 seconds/)).not.toBeInTheDocument();
   if (coarse) {
     input.scrollIntoView({ block: "center" });
     const testBand = (element: HTMLElement, owner: HTMLElement) => {

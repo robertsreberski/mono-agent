@@ -76,7 +76,7 @@ export function CapabilitiesSection({ session, ...props }: CapabilityContentProp
   return <CapabilityContent {...props} editor={props.editor ?? localEditor} session={session ?? ownSession} />;
 }
 
-const noCatalog: SettingsCatalog = { options: [], providers: [], status: "loading" };
+const noCatalog: SettingsCatalog = { options: [], providers: [], status: "loading", labels: new Map(), providerLabels: new Map() };
 function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink, catalog = noCatalog }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
   const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
@@ -162,14 +162,16 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   useEffect(() => { if (editor.settled > 0) setRevision((value) => value + 1); }, [editor.settled]);
   if (!active) return null;
   const showEditor = editor.snapshot !== undefined && (agent.agentSettingsVersion === 1 || editor.count > 0 || editor.flight !== undefined);
+  const showB1aRecovery = agent.agentSettingsVersion === 1 || editor.flight !== undefined || editor.saving;
+  const b1aRecovery = showB1aRecovery ? <AgentSettingsRecovery editor={editor} /> : null;
   const display = agent.status === "online" ? snapshot : null;
   const notice = agent.status === "offline" ? "This agent is offline. Capability status is unavailable; no readiness is assumed."
     : agent.status === "degraded" ? "This agent’s connection is degraded. Capability status cannot be confirmed; check the connection and try again. No readiness is assumed."
     : agent.supportsCapabilitySetup !== true ? "This agent version doesn't report capabilities. Update the agent to view readiness and manual setup steps." : null;
   const actionSnapshot = agent.supportsCapabilityActions === true && actions?.identity === identity ? actions.snapshot : null;
-  if (notice && !showEditor) return <>{credentialWarning}<div className="settings-notice">{notice}</div><AgentSettingsNotices editor={editor} /></>;
+  if (notice && !showEditor) return <>{credentialWarning}<div className="settings-notice">{notice}</div><AgentSettingsNotices editor={editor} catalog={catalog} />{b1aRecovery}</>;
   const errorNotice = <div className="settings-notice">Capability validation is unavailable. {snapshot !== null && "Showing the last report below, not a fresh check. "}Run <code>mono-agent validate</code> in the agent folder. <button className="settings-button" type="button" onClick={() => setRevision((value) => value + 1)}>Retry capability status</button></div>;
-  if (display === null && !showEditor) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}<AgentSettingsNotices editor={editor} /></>;
+  if (display === null && !showEditor) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}<AgentSettingsNotices editor={editor} catalog={catalog} />{b1aRecovery}</>;
   const refresh = () => { setRevision(value => value + 1); editor.refresh(); };
   const renderAction = (action: CapabilityAction) => actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={refresh}
     saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity}
@@ -220,7 +222,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const content = <>
     {notice && <div className="settings-notice">{notice}</div>}
     {error && errorNotice}
-    <AgentSettingsNotices editor={editor} />
+    <AgentSettingsNotices editor={editor} catalog={catalog} />
     <p className="settings-section-summary">What {agent.label} can do and how it is configured.</p>
     {display && <div className="capability-report-status">
       <p className="settings-row-note"><strong>Checked <time dateTime={display.observedAt}>{new Date(display.observedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></strong> {display.observation === "loaded-snapshot" ? "against the startup snapshot, not later edits." : "against the saved config."} Passing checks do not prove that a provider or server responds.</p>
@@ -245,14 +247,14 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
         return <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0}
           onReportedConfigPending={(pending) => recordConfigPending(card, pending)} setNotice={(value, settled) => retainCredentialNotice(card, value, settled)} />;
       }} />
-    {showEditor ? <AgentSettingsRecovery editor={editor} /> : undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">
+    {showB1aRecovery ? b1aRecovery : undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">
       <h2 id="capability-recovery">Configuration recovery</h2>
       <p className="settings-row-note">One-level Undo of the last console save.{undo.available ? " A console save is on record and Undo is available." : ""}</p>
       {renderAction(undo)}
     </article>}
     <p className="settings-row-note"><Terminal /> means these settings are changed in the agent folder, not in the console.</p>
     {showEditor && <><AgentSettingsBar editor={editor} agent={agent} restartLink={restartLink} onDiscard={() => requestAnimationFrame(() => document.querySelector<HTMLElement>("#capability-identity > summary")?.focus())} />
-      <AgentSettingsReview editor={editor} label={agent.label} onIssue={focusIssue} /></>}
+      <AgentSettingsReview editor={editor} label={agent.label} catalog={catalog} onIssue={focusIssue} /></>}
   </>;
   return showEditor ? <div className="cap-editor">{content}</div> : content;
 }

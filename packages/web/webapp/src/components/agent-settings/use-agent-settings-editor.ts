@@ -86,10 +86,14 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const [completion, setCompletion] = useState<{ readonly source: string; readonly generation: string | undefined; readonly kind: "saved" | "undone" | "match"; readonly dismissed?: true; readonly fields: readonly FieldIdV1[] }>();
   const [settled, setSettled] = useState(0);
   const call = useRef(0);
+  const readCall = useRef(0);
   const writeInFlight = useRef(false);
 
   const flight = source === undefined ? undefined : uncertain.get(source);
-  const draft = (draftState?.source === source ? draftState : undefined) ?? flight?.draft;
+  const visibleDraft = draftState?.source === source ? draftState : undefined;
+  const draft = visibleDraft ?? flight?.draft;
+  const discardableCount = visibleDraft === undefined || flight !== undefined ? 0 : Object.keys(visibleDraft.values).length;
+  const reloadLossRisk = draftState !== undefined || uncertain.size > 0 || savingSource !== undefined;
   const view = snapshot?.source === source ? snapshot : undefined;
   const current = view?.generation === generation ? view : undefined;
   const changes = draft?.values ?? {};
@@ -100,14 +104,16 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const sameOwner = (id: string, gen: string | undefined) => owner.current.canSubmit && owner.current.source === id && owner.current.generation === gen;
   const load = useCallback(async (explicit = false, signal?: AbortSignal) => {
     if (source === undefined || !canSubmit) return;
+    const sequence = ++readCall.current;
     const sampledFlight = latest.current.flight;
+    const isLatest = () => sequence === readCall.current && !signal?.aborted && owner.current.active && sameOwner(source, generation);
     setPending(source);
     setError(false);
     try {
       const next = await api.agentSettings(source, signal);
-      if (signal?.aborted || !sameOwner(source, generation)) return;
+      if (!isLatest()) return;
       setSnapshot({ source, generation, snapshot: next });
-      if (explicit && sampledFlight !== undefined) {
+      if (explicit && sampledFlight !== undefined && latest.current.flight === sampledFlight) {
         const matched = sampledFlight.intent === "edit" && reviewedChangesMatch(next, sampledFlight.changes);
         setUncertain((current) => {
           if (current.get(source) !== sampledFlight) return current;
@@ -116,23 +122,24 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
           return map;
         });
         if (matched) {
-          setDraft((prior) => prior?.source === source ? undefined : prior);
           setCompletion({ source, generation, kind: "match", fields: sampledFlight.changes.map(({ field }) => field) });
         }
       }
       setReview((prior) => prior?.mode === "review" && prior.result.revision !== next.revision ? { mode: "stale", intent: prior.result.intent } : prior);
-    } catch { if (!signal?.aborted && sameOwner(source, generation)) setError(true); }
-    finally { if (!signal?.aborted && sameOwner(source, generation)) setPending(undefined); }
+    } catch { if (isLatest()) setError(true); }
+    finally { if (isLatest()) setPending(undefined); }
   }, [source, generation, canSubmit]);
 
   useEffect(() => {
     ++call.current;
+    ++readCall.current;
+    setPending(undefined);
     setReview((prior) => prior?.mode === "saving" ? prior : undefined);
     setIssues([]);
     if (!active || !canSubmit) return;
     const controller = new AbortController();
     void load(false, controller.signal);
-    return () => controller.abort();
+    return () => { ++readCall.current; controller.abort(); };
   }, [active, canSubmit, generation, source, load]);
   useEffect(() => {
     if (review?.mode !== "review" || review.result.kind !== "ready") return;
@@ -142,7 +149,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   }, [review]);
 
   const closeReview = () => { if (!writeInFlight.current) { ++call.current; setReview(undefined); } };
-  const discard = useCallback(() => { ++call.current; setDraft(undefined); setReview(undefined); setIssues([]); }, []);
+  const discard = useCallback(() => { ++call.current; ++readCall.current; setPending(undefined); setDraft(undefined); setReview(undefined); setIssues([]); }, []);
   const change = (field: FieldIdV1, next?: DraftValue) => {
     if (source === undefined || writeInFlight.current || flight !== undefined) return;
     ++call.current;
@@ -158,7 +165,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     setReview(undefined);
     setIssues((prior) => prior.filter((issue) => issue.field !== field));
   };
-  const refresh = () => { closeReview(); void load(true); };
+  const refresh = () => { if (!writeInFlight.current) { closeReview(); void load(true); } };
   const acceptReconciliation = (useCurrentRoutes = false) => {
     if (source === undefined || current === undefined || !canSubmit || writeInFlight.current || flight !== undefined && !flight.refreshed) return;
     if (draft !== undefined) {
@@ -166,6 +173,8 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       if (next === null) return;
       setDraft(Object.keys(next.values).length ? next : undefined);
     }
+    ++readCall.current;
+    setPending(undefined);
     if (flight) setUncertain((prior) => { const next = new Map(prior); next.delete(source); return next; });
     setReview(undefined);
   };
@@ -199,18 +208,23 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift || review?.mode !== "review" || review.result.kind !== "ready") return;
     const result = review.result;
     if (result.revision !== current.snapshot.revision || Date.now() >= Date.parse(result.expiresAt)) { setReview({ mode: "expired", intent: result.intent }); return; }
+    ++readCall.current;
+    setPending(undefined);
     writeInFlight.current = true;
     setSavingSource(source);
     setReview({ mode: "saving", result });
     const packet: Flight = { generation, intent: result.intent, changes: result.changes, ...(draft === undefined ? {} : { draft }) };
     const settleUnknown = () => {
       setUncertain((prior) => new Map(prior).set(source, packet));
+      // Move the immutable submitted copy into recovery, not the discardable
+      // workspace draft. A Refresh must never clear a later unsent edit.
+      setDraft((prior) => prior === packet.draft ? undefined : prior);
       if (owner.current.source === source) setReview(undefined);
     };
     try {
       const receipt = await api.saveAgentSettings(source, { version: result.version, process: result.process, receipt: result.receipt, confirmed: true });
       if (!sameOwner(source, generation) || receipt.kind !== (result.intent === "undo" ? "undone" : "saved")) { settleUnknown(); return; }
-      setDraft((prior) => prior?.source === source ? undefined : prior);
+      setDraft((prior) => prior === packet.draft ? undefined : prior);
       setReview(undefined);
       setIssues([]);
       setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
@@ -218,12 +232,12 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       await load();
     } catch (error) {
       const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
-      if (mode === undefined) settleUnknown();
+      if (mode === undefined || !sameOwner(source, generation)) settleUnknown();
       else if (owner.current.source === source) setReview({ mode, intent: result.intent });
     } finally { writeInFlight.current = false; setSavingSource(undefined); }
   };
   const reconcilePossible = draft === undefined || current === undefined || reconcileDraft(draft, current) !== null;
-  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, changes, count, draft, drift, issues, review,
+  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, changes, count, discardableCount, reloadLossRisk, drift, issues, review,
     saving: savingSource === source && savingSource !== undefined, flight, complete, settled, error, loading: pending === source && pending !== undefined,
     canSubmit, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,
     dismiss: () => setCompletion((prior) => prior === undefined ? undefined : { ...prior, dismissed: true }) };

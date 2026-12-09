@@ -4,6 +4,8 @@ import { api, ApiError } from "../../api";
 import type { CapabilityRestartState } from "./CapabilityActionControls";
 import { capabilitySnapshot, capabilityActions, eligibleCronSnapshot, eligibleCronActions } from "../../test/capability-fixtures";
 import { agent } from "../../test/fixtures";
+import { createSettingsFixture } from "../../test/agent-settings-fixture";
+
 import { capabilityGroup, capabilityNode, expandCapability } from "../../test/capability-tree-queries";
 import { CapabilitiesSection } from "./CapabilitiesSection";
 
@@ -268,4 +270,34 @@ it("renders no recovery panel for a snapshot without the Undo action", async () 
   await screen.findByRole("button", { name: "Enable cron controls…" });
   expect(screen.queryByRole("article", { name: "Configuration recovery" })).toBeNull();
   expect(capabilityNode("subagents")).toBeInTheDocument();
+});
+
+it("never offers legacy Undo for a B1a claim with a failed read or after an unconfirmed B1a write", async () => {
+  const older = agent("atlas", { supportsCapabilitySetup: true, supportsCapabilityActions: true });
+  const legacy = { ...capabilityActions, actions: capabilityActions.actions.map((action) => action.id === "config-undo" ? { ...action, reason: "eligible" as const, available: true } : action) };
+  expect(legacy.actions.some((action) => action.id === "config-undo")).toBe(true);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(legacy);
+  const backend = createSettingsFixture();
+  const read = vi.spyOn(api, "agentSettings").mockRejectedValue(new Error("fixture read failed"));
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_source, input) => backend.preview(input));
+  vi.spyOn(api, "saveAgentSettings").mockRejectedValue(new ApiError("Unconfirmed", 502, "agent_settings_outcome_unknown"));
+  const view = render(<CapabilitiesSection agent={older} />);
+  expect(await screen.findByText(/A console save is on record/)).toBeVisible();
+  const upgraded = { ...older, agentSettingsVersion: 1 as const };
+  view.rerender(<CapabilitiesSection agent={upgraded} />);
+  await screen.findByText(/Saved settings are unavailable/);
+  expect(screen.queryByText(/A console save is on record/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
+  read.mockImplementation(async () => backend.read());
+  fireEvent.click(screen.getByRole("button", { name: "Refresh settings" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Undo…" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Undo…" }));
+  const confirm = await screen.findByRole("button", { name: "Confirm Undo" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  expect(await screen.findByText("Undo not confirmed.")).toBeVisible();
+  view.rerender(<CapabilitiesSection agent={older} />);
+  expect(screen.queryByText(/A console save is on record/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
 });

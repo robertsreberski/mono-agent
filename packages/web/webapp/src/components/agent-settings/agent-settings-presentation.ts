@@ -81,13 +81,28 @@ export function settingDisplay(id: FieldIdV1, state: DraftValue | undefined, hin
   if (id === "runtime.session.rollover") return raw === "daily" ? "Daily" : "Off";
   return raw;
 }
-export const issueText = (issue: AgentSettingsIssue): string => ({
+export const attemptText = (count: number) => `${count} ${count === 1 ? "attempt" : "attempts"}`;
+export const isModelField = (id: FieldIdV1) => id === "runtime.model" || id === "runtime.session.continuity.upkeep.extractionModel";
+export function issueText(issue: AgentSettingsIssue, hint?: AgentSettingsHint): string {
+  if (issue.code === "invalid-value") {
+    if (issue.field === "runtime.fallbacks" && issue.row !== undefined) return "Enter 1 to 10 attempts.";
+    if (hint?.min !== undefined && hint.max !== undefined) {
+      const min = issue.field === "runtime.maxTurns" ? 1 : hint.nonzeroMin ?? hint.min;
+      if (issue.field === "runtime.maxTurns") return `Enter ${min} to ${hint.max}, or choose No limit.`;
+      const durationBound = (ms: number) => { const { text, unit } = exactDuration(ms, naturalUnit(ms)); return `${text} ${unit}`; };
+      const range = hint.unit === "ms" ? `${durationBound(min)} to ${durationBound(hint.max)}` : hint.unit === "ratio" ? `${percentText(min)}% to ${percentText(hint.max)}%`
+        : `${min.toLocaleString()} to ${hint.max.toLocaleString()}${hint.unit ? ` ${hint.unit}` : ""}`;
+      return `Enter ${range}${issue.field === "runtime.compaction.maxInputTokens" ? ", or choose No ceiling" : ""}.`;
+    }
+  }
+  return ({
   "invalid-value": "Enter a value in the accepted range or format.", inapplicable: "This setting isn’t used with the other selected settings.", "unknown-row": "This row no longer matches the original config. Refresh and review again.",
   "too-many-routes": "The console edits up to 32 fallback routes.", "catalog-stale": "The model list is out of date. Restart the agent before changing the model.",
-  "model-unavailable": "This model is not selectable in the agent’s catalog.", "duplicate-model": "This model is already used by another route.", "effort-unsupported": "Use an effort this model supports or choose Provider default.",
+  "model-unavailable": "This model is not selectable in the agent’s catalog.", "model-ambiguous": "This reference matches more than one configured model. Choose an unambiguous model.", "duplicate-model": "This model is already used by another route.", "effort-unsupported": "Use an effort this model supports or choose Provider default.",
   "context-unsupported": "This model does not support a custom 1M context setting.", "candidate-invalid": "The complete configuration didn’t pass validation. Run mono-agent validate in the owner terminal.",
   "undo-unavailable": "The last console save is no longer eligible for Undo.", "plugin-declarations-changed": "The file’s plugin declarations differ. Restore the file from the owner terminal.",
-})[issue.code];
+  })[issue.code];
+}
 export const fieldValue = (raw: string | number | boolean | readonly import("@mono-agent/channel-operator/agent-settings").AgentSettingsRoute[]): AgentSettingsValue => ({ state: "value", value: raw });
 
 export const canonicalRef = (ref: string) => ref.trim().replace(/^pi:/u, "").replace(/^codex:/u, "openai-codex:");
