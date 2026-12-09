@@ -1,0 +1,231 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError } from "../../api";
+import type { AgentSummary } from "../../types";
+import type {
+  AgentSettingsChange, AgentSettingsEdit, AgentSettingsIntent, AgentSettingsIssue, AgentSettingsPreview,
+  AgentSettingsRoute, AgentSettingsSnapshot, AgentSettingsValue, FieldIdV1,
+} from "@mono-agent/channel-operator/agent-settings";
+
+export const unset = { state: "unset" } as const;
+export const unknown = { state: "unknown" } as const;
+export type EditorRows = readonly AgentSettingsRoute[];
+export type DraftValue = AgentSettingsValue | { readonly state: "invalid"; readonly text: string };
+export type DraftEdits = Partial<Record<FieldIdV1, DraftValue>>;
+type Base = { readonly generation: string | undefined; readonly snapshot: AgentSettingsSnapshot };
+interface Draft { readonly source: string; readonly base: Base; readonly values: DraftEdits }
+interface Flight { readonly generation: string | undefined; readonly intent: AgentSettingsIntent["kind"]; readonly changes: readonly AgentSettingsChange[]; readonly draft?: Draft; readonly refreshed?: true }
+type Notice = "stale" | "expired" | "refused" | "offline";
+export type ReviewState =
+  | { readonly mode: "checking" | Notice; readonly intent: AgentSettingsIntent["kind"] }
+  | { readonly mode: "review" | "saving"; readonly result: AgentSettingsPreview };
+type Snapshot = Base & { readonly source: string };
+
+export const value = (raw: DraftValue | undefined): string | number | boolean | EditorRows | undefined => raw?.state === "value" ? raw.value : undefined;
+export const rows = (state: DraftValue | undefined): EditorRows => { const raw = value(state); return Array.isArray(raw) ? raw : []; };
+const plainRoute = ({ model, context1M, effort, attempts }: AgentSettingsRoute) => ({ model, context1M, effort, attempts });
+export function sameAuthored(a: DraftValue | undefined, b: DraftValue | undefined): boolean {
+  if (a?.state !== b?.state) return false;
+  if (a?.state === "invalid" && b?.state === "invalid") return a.text === b.text;
+  const l = value(a), r = value(b);
+  return Array.isArray(l) && Array.isArray(r)
+    ? JSON.stringify(l.map(plainRoute)) === JSON.stringify(r.map(plainRoute)) : l === r;
+}
+const authored = (snapshot: AgentSettingsSnapshot, field: FieldIdV1) => snapshot.fields.find(({ id }) => id === field)?.saved;
+export function reviewedChangesMatch(snapshot: AgentSettingsSnapshot, changes: readonly AgentSettingsChange[]): boolean {
+  return changes.length > 0 && changes.every(({ field, after }) => sameAuthored(authored(snapshot, field), after));
+}
+export function settingsEdits(base: AgentSettingsSnapshot, values: DraftEdits): readonly AgentSettingsEdit[] {
+  const edits: AgentSettingsEdit[] = [];
+  for (const [k, draft] of Object.entries(values)) {
+    const field = k as FieldIdV1;
+    if (draft.state === "unset" && field !== "runtime.model") edits.push({ kind: "unset", field });
+    if (draft.state !== "value") continue;
+    if (field !== "runtime.fallbacks") { edits.push({ kind: "set", field, value: draft.value } as AgentSettingsEdit); continue; }
+    const initial = new Map(rows(authored(base, field)).map((row) => [row.handle, row]));
+    const next = rows(draft).map(({ handle, model, effort, context1M, attempts }) => {
+      if (handle === undefined || !initial.has(handle)) return { model, ...(effort === undefined ? {} : { effort }), ...(context1M === undefined ? {} : { context1M }), ...(attempts === undefined ? {} : { attempts }) };
+      const old = initial.get(handle)!;
+      return { handle, ...(old.model === model ? {} : { model }), ...(old.effort === effort ? {} : { effort: effort ?? null }),
+        ...(old.context1M === context1M ? {} : { context1M: context1M ?? null }), ...(old.attempts === attempts ? {} : { attempts: attempts ?? null }) };
+    });
+    edits.push({ kind: "routes", field, rows: next });
+  }
+  return edits;
+}
+export function reconcileDraft(old: Draft, fresh: Base, useCurrentRoutes = false): Draft | null {
+  const values = { ...old.values };
+  if (useCurrentRoutes) delete values["runtime.fallbacks"];
+  if (values["runtime.fallbacks"]?.state === "value") {
+    const oldRows = rows(authored(old.base.snapshot, "runtime.fallbacks"));
+    const newRows = rows(authored(fresh.snapshot, "runtime.fallbacks"));
+    // Do not guess which row the operator acted on after external changes.
+    if (oldRows.length !== newRows.length || oldRows.some((route, index) => JSON.stringify(plainRoute(route)) !== JSON.stringify(plainRoute(newRows[index]!)))) return null;
+    values["runtime.fallbacks"] = { state: "value", value: rows(values["runtime.fallbacks"]).map((route) => {
+      const i = route.handle === undefined ? -1 : oldRows.findIndex(({ handle }) => handle === route.handle);
+      if (i < 0 || newRows[i]?.handle === undefined) return route;
+      return { ...route, handle: newRows[i]!.handle };
+    }) };
+  }
+  return { ...old, base: fresh, values };
+}
+
+/** One workspace draft; uncertainty is separately retained by source, not a replay queue. */
+export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
+  const generation = agent?.generation;
+  const canSubmit = agent?.status === "online" && agent.agentSettingsVersion === 1;
+  const owner = useRef({ source, generation, canSubmit, active });
+  owner.current = { source, generation, canSubmit, active };
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [draftState, setDraft] = useState<Draft>();
+  const [uncertain, setUncertain] = useState<ReadonlyMap<string, Flight>>(() => new Map());
+  const [pending, setPending] = useState<string>();
+  const [review, setReview] = useState<ReviewState>();
+  const [issues, setIssues] = useState<readonly AgentSettingsIssue[]>([]);
+  const [error, setError] = useState(false);
+  const [savingSource, setSavingSource] = useState<string>();
+  const [completion, setCompletion] = useState<{ readonly source: string; readonly generation: string | undefined; readonly kind: "saved" | "undone" | "match"; readonly dismissed?: true; readonly fields: readonly FieldIdV1[] }>();
+  const [settled, setSettled] = useState(0);
+  const call = useRef(0);
+  const writeInFlight = useRef(false);
+
+  const flight = source === undefined ? undefined : uncertain.get(source);
+  const draft = (draftState?.source === source ? draftState : undefined) ?? flight?.draft;
+  const view = snapshot?.source === source ? snapshot : undefined;
+  const current = view?.generation === generation ? view : undefined;
+  const changes = draft?.values ?? {};
+  const count = Object.keys(changes).length;
+  const drift = draft !== undefined && current !== undefined && (draft.base.generation !== generation || draft.base.snapshot.revision !== current.snapshot.revision);
+  const complete = completion && completion.source === source && completion.generation === generation ? completion : undefined;
+  const latest = useRef({ flight }); latest.current = { flight };
+  const sameOwner = (id: string, gen: string | undefined) => owner.current.canSubmit && owner.current.source === id && owner.current.generation === gen;
+  const load = useCallback(async (explicit = false, signal?: AbortSignal) => {
+    if (source === undefined || !canSubmit) return;
+    const sampledFlight = latest.current.flight;
+    setPending(source);
+    setError(false);
+    try {
+      const next = await api.agentSettings(source, signal);
+      if (signal?.aborted || !sameOwner(source, generation)) return;
+      setSnapshot({ source, generation, snapshot: next });
+      if (explicit && sampledFlight !== undefined) {
+        const matched = sampledFlight.intent === "edit" && reviewedChangesMatch(next, sampledFlight.changes);
+        setUncertain((current) => {
+          if (current.get(source) !== sampledFlight) return current;
+          const map = new Map(current);
+          if (matched) map.delete(source); else map.set(source, { ...sampledFlight, refreshed: true });
+          return map;
+        });
+        if (matched) {
+          setDraft((prior) => prior?.source === source ? undefined : prior);
+          setCompletion({ source, generation, kind: "match", fields: sampledFlight.changes.map(({ field }) => field) });
+        }
+      }
+      setReview((prior) => prior?.mode === "review" && prior.result.revision !== next.revision ? { mode: "stale", intent: prior.result.intent } : prior);
+    } catch { if (!signal?.aborted && sameOwner(source, generation)) setError(true); }
+    finally { if (!signal?.aborted && sameOwner(source, generation)) setPending(undefined); }
+  }, [source, generation, canSubmit]);
+
+  useEffect(() => {
+    ++call.current;
+    setReview((prior) => prior?.mode === "saving" ? prior : undefined);
+    setIssues([]);
+    if (!active || !canSubmit) return;
+    const controller = new AbortController();
+    void load(false, controller.signal);
+    return () => controller.abort();
+  }, [active, canSubmit, generation, source, load]);
+  useEffect(() => {
+    if (review?.mode !== "review" || review.result.kind !== "ready") return;
+    const result = review.result;
+    const timer = window.setTimeout(() => setReview({ mode: "expired", intent: result.intent }), Math.max(0, Date.parse(result.expiresAt) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [review]);
+
+  const closeReview = () => { if (!writeInFlight.current) { ++call.current; setReview(undefined); } };
+  const discard = useCallback(() => { ++call.current; setDraft(undefined); setReview(undefined); setIssues([]); }, []);
+  const change = (field: FieldIdV1, next?: DraftValue) => {
+    if (source === undefined || writeInFlight.current || flight !== undefined) return;
+    ++call.current;
+    setDraft((prior) => {
+      const existing = prior?.source === source ? prior : undefined;
+      const base = existing?.base ?? current ?? view;
+      if (base === undefined) return prior;
+      const nextValues = { ...existing?.values };
+      if (next === undefined || sameAuthored(next, authored(base.snapshot, field))) delete nextValues[field];
+      else nextValues[field] = next;
+      return Object.keys(nextValues).length ? { source, base, values: nextValues } : undefined;
+    });
+    setReview(undefined);
+    setIssues((prior) => prior.filter((issue) => issue.field !== field));
+  };
+  const refresh = () => { closeReview(); void load(true); };
+  const acceptReconciliation = (useCurrentRoutes = false) => {
+    if (source === undefined || current === undefined || !canSubmit || writeInFlight.current || flight !== undefined && !flight.refreshed) return;
+    if (draft !== undefined) {
+      const next = reconcileDraft(draft, current, useCurrentRoutes);
+      if (next === null) return;
+      setDraft(Object.keys(next.values).length ? next : undefined);
+    }
+    if (flight) setUncertain((prior) => { const next = new Map(prior); next.delete(source); return next; });
+    setReview(undefined);
+  };
+  const reviewChanges = async (intent: AgentSettingsIntent["kind"] = "edit") => {
+    if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift) return;
+    if (intent === "undo" && (count !== 0 || current.snapshot.undo !== "eligible")) return;
+    const sequence = ++call.current;
+    setIssues([]);
+    if (intent === "edit") {
+      if (count === 0 || draft === undefined) return;
+      const invalid = Object.entries(draft.values).flatMap(([field, next]) => next.state === "invalid" ? [{ field: field as FieldIdV1, code: "invalid-value" as const }] : []);
+      if (invalid.length) {
+        setIssues(invalid);
+        setReview({ mode: "review", result: { version: 1, revision: current.snapshot.revision, process: current.snapshot.process, kind: "blocked", intent, changes: [], issues: invalid, warnings: [] } });
+        return;
+      }
+    }
+    setReview({ mode: "checking", intent });
+    const { version, revision, process } = current.snapshot;
+    try {
+      const result = await api.previewAgentSettings(source, { version, revision, process, intent: intent === "undo" ? { kind: "undo" } : { kind: "edit", edits: settingsEdits(draft!.base.snapshot, draft!.values) } });
+      if (sequence !== call.current || !sameOwner(source, generation) || !owner.current.active) return;
+      setIssues(result.issues);
+      setReview({ mode: "review", result });
+    } catch (error) {
+      if (sequence !== call.current || !sameOwner(source, generation) || !owner.current.active) return;
+      setReview({ mode: error instanceof ApiError && error.code === "agent_settings_conflict" ? "stale" : "refused", intent });
+    }
+  };
+  const save = async () => {
+    if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift || review?.mode !== "review" || review.result.kind !== "ready") return;
+    const result = review.result;
+    if (result.revision !== current.snapshot.revision || Date.now() >= Date.parse(result.expiresAt)) { setReview({ mode: "expired", intent: result.intent }); return; }
+    writeInFlight.current = true;
+    setSavingSource(source);
+    setReview({ mode: "saving", result });
+    const packet: Flight = { generation, intent: result.intent, changes: result.changes, ...(draft === undefined ? {} : { draft }) };
+    const settleUnknown = () => {
+      setUncertain((prior) => new Map(prior).set(source, packet));
+      if (owner.current.source === source) setReview(undefined);
+    };
+    try {
+      const receipt = await api.saveAgentSettings(source, { version: result.version, process: result.process, receipt: result.receipt, confirmed: true });
+      if (!sameOwner(source, generation) || receipt.kind !== (result.intent === "undo" ? "undone" : "saved")) { settleUnknown(); return; }
+      setDraft((prior) => prior?.source === source ? undefined : prior);
+      setReview(undefined);
+      setIssues([]);
+      setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
+      setSettled((previous) => previous + 1);
+      await load();
+    } catch (error) {
+      const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
+      if (mode === undefined) settleUnknown();
+      else if (owner.current.source === source) setReview({ mode, intent: result.intent });
+    } finally { writeInFlight.current = false; setSavingSource(undefined); }
+  };
+  const reconcilePossible = draft === undefined || current === undefined || reconcileDraft(draft, current) !== null;
+  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, changes, count, draft, drift, issues, review,
+    saving: savingSource === source && savingSource !== undefined, flight, complete, settled, error, loading: pending === source && pending !== undefined,
+    canSubmit, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,
+    dismiss: () => setCompletion((prior) => prior === undefined ? undefined : { ...prior, dismissed: true }) };
+}
+export type AgentSettingsEditor = ReturnType<typeof useAgentSettingsEditor>;

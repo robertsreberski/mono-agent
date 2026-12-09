@@ -1,3 +1,5 @@
+import { createSettingsFixture, fixtureSettings } from "../src/test/agent-settings-fixture";
+import { parseAgentSettingsPreviewInput } from "@mono-agent/channel-operator/agent-settings";
 import { availableNightly, restartPending, view as hostUpdateView } from "../src/test/host-update-fixtures";
 import { treeReviewSnapshot, treeReviewActions, credentialSnapshot } from "../src/test/capability-fixtures";
 import { usageAnalyticsFixture } from "../src/test/usage-analytics-fixtures";
@@ -27,6 +29,8 @@ document.head.append(style);
 
 // Refuse all console API requests in previews. Storybook's own static assets
 // still load normally; a new component effect cannot contact a live console.
+let editingStory: string | null = null;
+let editorFixture = createSettingsFixture();
 const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -37,6 +41,19 @@ window.fetch = (input, init) => {
     const hostStatus = story.endsWith("--updates-restart-pending") ? restartPending : availableNightly;
     if (pathname === "/api/v1/host/update" && method === "GET") return Promise.resolve(Response.json(hostUpdateView(hostStatus)));
     if (pathname === "/api/v1/host/update/check" && method === "POST") return Promise.resolve(Response.json({ ...hostUpdateView(hostStatus), checkError: null }));
+  }
+  const settingsEditor = /^\/api\/v1\/agents\/atlas-story-settings-capabilities-editor\/(capabilities|agent-settings)(?:\/(preview|save))?$/.exec(pathname);
+  if (settingsEditor) {
+    if (editingStory !== story) {
+      editorFixture = createSettingsFixture(); editingStory = story;
+      if (story?.endsWith("--editor-stale-catalog")) editorFixture.replace(fixtureSettings({ catalog: "stale" }));
+    }
+    if (method === "GET") return Promise.resolve(Response.json(settingsEditor[1] === "capabilities" ? treeReviewSnapshot : editorFixture.read()));
+    if (method === "POST" && settingsEditor[2] === "preview") return Promise.resolve(Response.json(editorFixture.preview(parseAgentSettingsPreviewInput(JSON.parse(String(init?.body))))));
+    if (method === "POST" && settingsEditor[2] === "save") {
+      if (story?.endsWith("--editor-unconfirmed")) return Promise.reject(new TypeError("Synthetic response lost"));
+      return Promise.resolve(Response.json(editorFixture.save()));
+    }
   }
   const settingsUsage = /^\/api\/v1\/agents\/(atlas-story-settings-[a-z-]+)\/(usage-analytics|provider-usage\/history)$/.exec(pathname);
   if (settingsUsage && method === "GET") {

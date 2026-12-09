@@ -1,9 +1,12 @@
+import { SettingsDiscardDialog } from "./components/agent-settings/AgentSettingsReview";
+import { useAgentSettingsEditor } from "./components/agent-settings/use-agent-settings-editor";
 import {
   type RefObject,
   type TouchEvent as ReactTouchEvent,
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -400,6 +403,7 @@ export function App() {
     bootstrap,
     error,
     actionError,
+    agents,
     clearActionError,
     clearError,
     closeProject,
@@ -424,6 +428,36 @@ export function App() {
     return requested === undefined ? null : { section: requested, ...(sourceId === undefined ? {} : { sourceId }) };
   });
   const settingsOpen = settings !== null;
+  const settingsSource = settings === null ? undefined : settings.sourceId ?? selectedAgent?.sourceId;
+  const settingsAgent = selectedAgent?.sourceId === settingsSource ? selectedAgent : agents?.find(({ sourceId }) => sourceId === settingsSource);
+  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities", settingsSource);
+  const currentEditor = useRef(settingsEditor); currentEditor.current = settingsEditor;
+  const [leavingSettings, setLeavingSettings] = useState<{ run: () => void; cancel?: (() => void) | undefined } | null>(null);
+  const leavingRef = useRef(false);
+  const authorizedTransition = useRef(false);
+  const guardSettingsLoss = useCallback((nextSource: string | undefined, run: () => void, cancel?: () => void) => {
+    const editor = currentEditor.current;
+    if (authorizedTransition.current || editor.source === undefined || nextSource === editor.source) { run(); return; }
+    if (editor.saving || leavingRef.current) { cancel?.(); return; }
+    // Uncertain writes are separately retained by source. Only unsent editor
+    // changes are discarded by a Settings transition.
+    if (editor.count === 0 || !editor.draft) { run(); return; }
+    leavingRef.current = true;
+    setLeavingSettings({ run, cancel });
+  }, []);
+  const settingsHistory = useRef<{ state: unknown; href: string; index: number | undefined } | null>(null);
+  const navigationIndex = () => (window as Window & { navigation?: { currentEntry?: { index: number } } }).navigation?.currentEntry?.index;
+  useLayoutEffect(() => {
+    if (settings !== null && !leavingRef.current) settingsHistory.current = { state: window.history.state, href: window.location.href, index: navigationIndex() };
+    else if (settings === null) settingsHistory.current = null;
+  }, [settings]);
+  useEffect(() => {
+    if (settingsEditor.count === 0) return;
+    const confirmReload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", confirmReload);
+    return () => window.removeEventListener("beforeunload", confirmReload);
+  }, [settingsEditor.count]);
+
   const capabilityAnchor = useCapabilityFragment(settings?.section === "capabilities", settings?.sourceId ?? selectedAgent?.sourceId);
   const [tagSettings, setTagSettings] = useState<TagSettingsState | null>(null);
   const tagSettingsRef = useRef<HTMLElement>(null);
@@ -453,7 +487,7 @@ export function App() {
     setConversationVisible(documentVisible && !settingsOpen && (!mobile || conversationOpen));
   }, [conversationOpen, documentVisible, mobile, settingsOpen, setConversationVisible]);
 
-  const openConversation = useCallback(() => {
+  const openConversation = useCallback(() => guardSettingsLoss(undefined, () => {
     const wasSettingsOpen = settings !== null;
     setSettings(null);
     if (isMobileViewport()) {
@@ -472,7 +506,7 @@ export function App() {
     }
     setScreen("conversation");
     if (!isMobileViewport() && wasSettingsOpen) window.setTimeout(() => chatRef.current?.focus(), 0);
-  }, [settings]);
+  }), [guardSettingsLoss, settings]);
   const showDashboard = useCallback(() => {
     if (isMobileViewport() && mobileHistoryEntry(window.history.state)?.surface === "conversation") {
       setScreen("dashboard");
@@ -494,33 +528,35 @@ export function App() {
       }
     }, 0);
   }, [screen]);
-  const closeAgentSettings = useCallback(() => {
+  const closeAgentSettings = useCallback(() => guardSettingsLoss(undefined, () => {
     setSettings(null);
     closeSettingsHistory();
     restoreSettingsFocus();
-  }, [restoreSettingsFocus]);
+  }), [guardSettingsLoss, restoreSettingsFocus]);
   const backAgentSettings = useCallback(() => {
     if (ownedSettingsEntry()?.directoryChild === true) window.history.back();
     else closeAgentSettings();
   }, [closeAgentSettings]);
   const navigateSettings = useCallback((section: SettingsLeaf | null, kind: "internal" | "external", requestedSource?: string) => {
     const sourceId = requestedSource ?? settings?.sourceId ?? selectedAgent?.sourceId;
-    const owned = ownedSettingsEntry();
-    if (isMobileViewport() || owned !== null) {
-      navigateSettingsHistory(section, isMobileViewport() ? kind : "external", sourceId);
-      if (section === null && owned?.depth === 2) return; // popstate owns the directory.
-    }
-    setSettings(current => ({ section, intent: (current?.intent ?? 0) + 1, ...(sourceId === undefined ? {} : { sourceId }) }));
-  }, [selectedAgent?.sourceId, settings?.sourceId]);
+    guardSettingsLoss(sourceId, () => {
+      const owned = ownedSettingsEntry();
+      if (isMobileViewport() || owned !== null) {
+        navigateSettingsHistory(section, isMobileViewport() ? kind : "external", sourceId);
+        if (section === null && owned?.depth === 2) return; // popstate owns the directory.
+      }
+      setSettings(current => ({ section, intent: (current?.intent ?? 0) + 1, ...(sourceId === undefined ? {} : { sourceId }) }));
+    });
+  }, [guardSettingsLoss, selectedAgent?.sourceId, settings?.sourceId]);
   const openSettingsFromPalette = useCallback((leaf: SettingsLeaf | null) => {
     if (settings === null && document.activeElement instanceof HTMLElement) settingsInvokerRef.current = document.activeElement;
     navigateSettings(leaf, "external");
   }, [navigateSettings, settings]);
-  const selectSettingsAgent = useCallback((sourceId: string) => {
+  const selectSettingsAgent = useCallback((sourceId: string) => guardSettingsLoss(sourceId, () => {
     const owned = ownedSettingsEntry();
     if (owned) replaceMobileHistoryEntry({ ...owned, sourceId });
     setSettings(current => current === null ? null : { ...current, sourceId });
-  }, []);
+  }), [guardSettingsLoss]);
   useEffect(() => {
     // Bootstrap and older history entries may arrive before discovery chooses an agent.
     if (settings !== null && settings.sourceId === undefined && selectedAgent) selectSettingsAgent(selectedAgent.sourceId);
@@ -543,18 +579,18 @@ export function App() {
       window.history.replaceState(routeWriteState(window.history.state, href, "replace"), "", href);
     }
   }, []);
-  const openUsageConversation = useCallback((id: string) => {
+  const openUsageConversation = useCallback((id: string) => guardSettingsLoss(undefined, () => {
     prepareUsageDestination();
     // selectThread may push a cron route; openConversation reuses that owned destination.
     selectThread(id);
     openConversation();
-  }, [prepareUsageDestination, selectThread, openConversation]);
-  const openUsageProject = useCallback((id: string) => {
+  }), [guardSettingsLoss, prepareUsageDestination, selectThread, openConversation]);
+  const openUsageProject = useCallback((id: string) => guardSettingsLoss(undefined, () => {
     prepareUsageDestination();
     if (isMobileViewport()) pushMobileHistoryEntry({ version: 1, surface: "project", projectId: id });
     setSettings(null);
     openProjectById(id);
-  }, [prepareUsageDestination, openProjectById]);
+  }), [guardSettingsLoss, prepareUsageDestination, openProjectById]);
 
   const previousProjectIdRef = useRef<string | null>(openProjectId);
   const projectHistoryCloseRef = useRef(false);
@@ -619,7 +655,7 @@ export function App() {
       dashboardRef.current?.focus();
     }, 0);
   }, [closeProject, openProjectId, setNavigationDestination]);
-  const openSettingsAutomations = useCallback(() => {
+  const openSettingsAutomations = useCallback(() => guardSettingsLoss(undefined, () => {
     if (automationsExit.current !== null) return;
     if (!isMobileViewport()) {
       setNavigationDestination("automations");
@@ -631,7 +667,7 @@ export function App() {
       automationsExit.current = "under-settings";
       window.history.go(-owned.depth);
     } else landOnAutomations(mobileHistoryEntry(window.history.state));
-  }, [closeAgentSettings, landOnAutomations, setNavigationDestination]);
+  }), [guardSettingsLoss, closeAgentSettings, landOnAutomations, setNavigationDestination]);
 
   useEffect(() => {
     if (!mobile) {
@@ -692,27 +728,37 @@ export function App() {
         landOnAutomations(entry);
         return;
       }
-      if (entry?.surface === "settings") {
-        setSettings(current => ({ section: entry.section, intent: (current?.intent ?? 0) + 1, ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }) }));
-        return;
-      }
-      setSettings(null);
-      if (settingsOpen) restoreSettingsFocus();
-      if (!mobile || entry === null) return;
-      if (entry.surface === "project") {
-        setScreen("dashboard");
-        if (openProjectId !== entry.projectId) openProjectById(entry.projectId);
-        return;
-      }
-      if (openProjectId !== null) {
-        projectHistoryCloseRef.current = true;
-        closeProject();
-      }
-      setScreen(entry.surface);
+      const nextSource = entry?.surface === "settings" ? entry.sourceId ?? settingsSource : undefined;
+      const prior = settingsHistory.current;
+      const cancel = () => {
+        if (!prior) return;
+        const index = navigationIndex();
+        if (index !== undefined && prior.index !== undefined && index !== prior.index) window.history.go(prior.index - index);
+        else if (prior.href !== window.location.href || entry?.surface !== "settings") window.history.pushState(prior.state, "", prior.href);
+      };
+      guardSettingsLoss(nextSource, () => {
+        if (entry?.surface === "settings") {
+          setSettings(current => ({ section: entry.section, intent: (current?.intent ?? 0) + 1, ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }) }));
+          return;
+        }
+        setSettings(null);
+        if (settingsOpen) restoreSettingsFocus();
+        if (!mobile || entry === null) return;
+        if (entry.surface === "project") {
+          setScreen("dashboard");
+          if (openProjectId !== entry.projectId) openProjectById(entry.projectId);
+          return;
+        }
+        if (openProjectId !== null) {
+          projectHistoryCloseRef.current = true;
+          closeProject();
+        }
+        setScreen(entry.surface);
+      }, cancel);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [closeProject, landOnAutomations, mobile, openProjectById, openProjectId, restoreSettingsFocus, settingsOpen]);
+  }, [closeProject, guardSettingsLoss, landOnAutomations, mobile, openProjectById, openProjectId, restoreSettingsFocus, settingsOpen, settingsSource]);
 
   // A notification names a conversation, not a screen: selecting its thread
   // without pushing it leaves the chat behind the mobile dashboard. The
@@ -1098,9 +1144,18 @@ export function App() {
             onNavigate={section => navigateSettings(section, "internal")} onSelectAgent={selectSettingsAgent}
             directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
             {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
-            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} />
+            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} settingsEditor={settingsEditor} />
         </div>
       )}
+      {leavingSettings && <SettingsDiscardDialog count={settingsEditor.count} label={settingsAgent?.label ?? "this agent"} leaving
+        cancel={() => { leavingRef.current = false; setLeavingSettings(null); leavingSettings.cancel?.(); }}
+        discard={() => {
+          leavingRef.current = false;
+          setLeavingSettings(null);
+          settingsEditor.discard();
+          authorizedTransition.current = true;
+          try { leavingSettings.run(); } finally { authorizedTransition.current = false; }
+        }} />}
       <TagSettingsSheet sheet={tagSettings} onClose={closeTagSettings} dialogRef={tagSettingsRef} />
       <ProjectSettingsSheet sheet={projectSettings} onClose={closeProjectSettings} dialogRef={projectSettingsRef} />
       {(notice || actionError) && (

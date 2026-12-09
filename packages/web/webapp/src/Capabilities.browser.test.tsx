@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { SettingsLeaf } from "./mobile-history";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
@@ -12,6 +12,7 @@ import { capabilitySnapshot, capabilityActions, eligibleCronSnapshot, eligibleCr
 import { capabilityGroup, capabilityNode, expandCapability } from "./test/capability-tree-queries";
 import { agent } from "./test/fixtures";
 import { capabilityConsoleStore as storyStore } from "./test/capability-console-store";
+import { createSettingsFixture, fixtureCatalog, fixtureProviders } from "./test/agent-settings-fixture";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
@@ -19,6 +20,7 @@ declare module "@vitest/browser/context" {
   interface BrowserCommands { prepareCapabilityScreenshots(): Promise<void>; }
 }
 const shots = import.meta.env.VITE_CAPABILITY_SHOTS as string | undefined;
+const editorShots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
 const initialStore = { ...storyStore };
 beforeEach(async () => {
   await commands.prepareCapabilityScreenshots();
@@ -29,13 +31,14 @@ beforeEach(async () => {
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
 });
 afterEach(async () => { cleanup(); Object.assign(storyStore, initialStore); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
-function Preview({ width, older = false, degraded = false, managed = false, credentials = false }: { readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean }) {
+function Preview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false }: { readonly editable?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
   const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
   const [sourceId, setSourceId] = useState("atlas");
-  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: degraded ? "degraded" : "online", restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
+  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: degraded ? "degraded" : "online", ...(editable ? { agentSettingsVersion: 1, providers: fixtureProviders } : {}), restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
   const grove = agent("grove", { label: "Grove" });
   Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected, grove], visibleAgents: [selected, grove], selectedThread: null, selectedThreadId: null });
+  if (editable) Object.assign(storyStore, { catalogBySource: { atlas: fixtureCatalog } });
   // Same shell, actual Dashboard navigation, header, scrollport and settings
   // screen as the console. Only store/API display data are synthetic.
   return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
@@ -606,4 +609,76 @@ for (const width of [1440, 390, 901]) it(`captures tree review frames at ${width
   await commands.emulateColorScheme("dark");
   content.scrollTop = 0;
   await capture("05-desktop-dark");
+});
+
+for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${width}px`, async () => {
+  await page.viewport(width, 900);
+  const capture = editorShots && ((width === 390) === matchMedia("(pointer: coarse)").matches);
+  const backend = createSettingsFixture();
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_id, input) => backend.preview(input));
+  const save = vi.spyOn(api, "saveAgentSettings").mockImplementation(async () => backend.save());
+  const restart = vi.spyOn(api, "requestAgentRestart");
+  render(<Preview width={width} editable />);
+  await waitFor(() => expect(capabilityNode("runtime-limits")).toBeTruthy());
+  const identity = await expandCapability("identity");
+  const models = await expandCapability("model-routes");
+  const name = within(identity).getByRole("textbox", { name: "Name" });
+  name.focus();
+  expect(within(models).getByText("Configured", { exact: true })).toBeVisible();
+  expect(within(models).queryByText("Active now")).toBeNull();
+  if (capture) await page.screenshot({ path: `${editorShots}/${width}-fields.png` });
+  fireEvent.change(name, { target: { value: "Atlas Research" } });
+  expect(await screen.findByRole("region", { name: "Unsaved changes" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
+  if (capture) await page.screenshot({ path: `${editorShots}/${width}-dirty.png` });
+  await userEvent.click(within(models).getByRole("button", { name: "Fallback 1 model" }));
+  const picker = await screen.findByRole("dialog", { name: "Fallback 1 model" });
+  const used = within(picker).getByRole("option", { name: /Atlas Standard.*Already Primary/i });
+  expect(used).toHaveAttribute("aria-disabled", "true");
+  if (capture && width === 1440) await page.screenshot({ path: `${editorShots}/${width}-picker.png` });
+  await userEvent.click(within(picker).getByRole("button", { name: "Close" }));
+  await userEvent.click(within(models).getByRole("button", { name: "Move Atlas Fast down" }));
+  if (capture && width === 1440) await page.screenshot({ path: `${editorShots}/${width}-fallbacks.png` });
+  await userEvent.click(within(models).getByRole("button", { name: "Primary" }));
+  const primary = await screen.findByRole("dialog", { name: "Primary" });
+  await userEvent.click(within(primary).getByRole("option", { name: /Harbor Deep/ }));
+  expect(within(primary).getByRole("radio", { name: "Default" })).toBeChecked();
+  await userEvent.click(within(primary).getByRole("radio", { name: "1M" }));
+  await userEvent.click(within(primary).getByRole("button", { name: "Close" }));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  expect(await screen.findByText(/Requests using this route may go to a different provider/)).toBeVisible();
+  if (capture) await page.screenshot({ path: `${editorShots}/${width}-review.png` });
+  await userEvent.click(screen.getByRole("button", { name: "Back to edits" }));
+  expect(save).not.toHaveBeenCalled();
+  if (width === 1440) {
+    const limit = await expandCapability("runtime-limits");
+    fireEvent.change(within(limit).getByRole("combobox", { name: "Max turns mode" }), { target: { value: "limit" } });
+    const turns = within(limit).getByRole("textbox", { name: "Max turns" });
+    fireEvent.change(turns, { target: { value: "400" } });
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await screen.findByText("1 issue to fix. Nothing was saved.");
+    expect(screen.getByRole("button", { name: "Save only" })).toBeDisabled();
+    if (capture) await page.screenshot({ path: `${editorShots}/${width}-blocked.png` });
+    await userEvent.click(screen.getByRole("button", { name: "Back to edits" }));
+    await waitFor(() => expect(turns).toHaveFocus());
+    fireEvent.change(turns, { target: { value: "40" } });
+  }
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save only" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Save only" }));
+  const link = await screen.findByRole("link", { name: "Restart & status" });
+  if (capture) await page.screenshot({ path: `${editorShots}/${width}-saved.png` });
+  await userEvent.click(link);
+  expect(screen.getByRole("heading", { level: 1, name: "Restart & status" })).toBeVisible();
+  expect(restart).not.toHaveBeenCalled();
+  if (width === 1440) {
+    await userEvent.click(screen.getByRole("button", { name: /^Capabilities/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Undo…" }));
+    expect(await screen.findByRole("dialog", { name: "Undo the last console save" })).toBeVisible();
+    if (capture) await page.screenshot({ path: `${editorShots}/${width}-undo.png` });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm Undo" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Confirm Undo" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Configuration recovery" })).toHaveFocus());
+  }
 });

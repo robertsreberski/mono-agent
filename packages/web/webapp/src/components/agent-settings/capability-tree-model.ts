@@ -1,3 +1,6 @@
+import type { FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
+import { editorGroups, knownLoadedDifferent, settingLabels } from "./agent-settings-presentation";
+import { type AgentSettingsEditor } from "./use-agent-settings-editor";
 import type { AgentSummary, WebCapabilityActionsSnapshot, WebCapabilitySetupSnapshot, WebCredentialSaveRequest } from "../../types";
 
 export type CapabilityCard = WebCapabilitySetupSnapshot["cards"][number];
@@ -13,6 +16,7 @@ export const stateLabel: Record<CapabilityState, string> = {
 // recipe, config path, or positive doctor status is not a read of that field.
 export type CapabilityField = { readonly id: string; readonly label: string } & (
   | { readonly disposition: "read-only"; readonly value?: string; readonly provenance?: string; readonly modelRef?: string }
+  | { readonly disposition: "setting"; readonly fieldId: FieldIdV1; readonly value?: string }
   | { readonly disposition: "terminal"; readonly value?: string }
   | { readonly disposition: "action"; readonly value: CapabilityAction["id"] }
   | { readonly disposition: "credential"; readonly value: WebCredentialSaveRequest["card"] }
@@ -33,6 +37,9 @@ export interface CapabilityNode {
   readonly checks?: CapabilityCard["evidence"];
   readonly state: CapabilityState;
   readonly next?: string;
+  readonly rollup?: string;
+  readonly pending?: true;
+  readonly disclosure?: { readonly id: string; readonly title: string; readonly fields: readonly CapabilityField[]; readonly rollup?: string | undefined };
 }
 
 type NodeSpec = Omit<CapabilityNode, "card" | "state" | "next"> & { readonly cardId?: string; readonly evidenceId?: string };
@@ -99,8 +106,8 @@ const checkState: Record<CapabilityCard["status"], CapabilityState> = {
   ok: "checked", waiting: "waiting", disabled: "disabled", error: "attention",
 };
 
-export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySetupSnapshot, actions: WebCapabilityActionsSnapshot | null) {
-  const cards = new Map(snapshot.cards.map(card => [card.id, card]));
+export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySetupSnapshot | null, actions: WebCapabilityActionsSnapshot | null) {
+  const cards = new Map(snapshot?.cards.map(card => [card.id, card]));
   const memory = cards.get("memory");
   const tier = memory?.variants?.find(variant => variant.id === memory.selectedVariant)?.title;
   const model = agent.defaultModel;
@@ -111,7 +118,7 @@ export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySet
       "model-routes.primary-model": { value: modelLabel ?? model, modelRef: model, provenance: "Agent default" },
       ...(agent.defaultEffort === undefined ? {} : { "model-routes.primary-effort": { value: agent.defaultEffort, provenance: "Agent default" } }),
     } : {}),
-    ...(tier ? { "memory.tier": { value: tier, provenance: snapshot.observation === "loaded-snapshot" ? "Startup snapshot" : "Saved configuration" } } : {}),
+    ...(tier ? { "memory.tier": { value: tier, provenance: snapshot?.observation === "loaded-snapshot" ? "Startup snapshot" : "Saved configuration" } } : {}),
   };
   return inventory.map(group => ({ ...group, nodes: group.nodes.map((spec): CapabilityNode => {
     const card = spec.cardId ? cards.get(spec.cardId) : undefined;
@@ -130,4 +137,36 @@ export function capabilityGroups(agent: AgentSummary, snapshot: WebCapabilitySet
       return { ...field, ...values[`${spec.id}.${field.id}`] };
     }) };
   }) }));
+}
+
+const setting = (id: FieldIdV1): CapabilityField => ({ id, fieldId: id, label: settingLabels[id], disposition: "setting" });
+export function editableCapabilityGroups(groups: ReturnType<typeof capabilityGroups>, editor: AgentSettingsEditor): ReturnType<typeof capabilityGroups> {
+  const snapshot = editor.snapshot;
+  if (!snapshot) return groups;
+  const rollup = (fields: readonly FieldIdV1[]) => {
+    const issues = editor.issues.filter(({ field }) => field !== undefined && fields.includes(field)).length;
+    if (issues > 0) return `${issues} to fix`;
+    const dirty = fields.filter((id) => editor.changes[id] !== undefined).length;
+    return dirty > 0 ? `${dirty} unsaved` : undefined;
+  };
+  return groups.map((group) => group.id !== "identity-models" ? group : { ...group, nodes: editorGroups.map((layout): CapabilityNode => {
+    const prior = group.nodes.find(({ id }) => id === layout.id);
+    const more = "advanced" in layout ? layout.advanced : undefined;
+    const ids: readonly FieldIdV1[] = [...layout.fields, ...(more?.fields ?? [])];
+    const branchRollup = rollup(ids);
+    const fields = (layout.fields as readonly FieldIdV1[]).filter((id) => id !== "runtime.effort" && id !== "runtime.model.context1M").map(setting);
+    if (layout.id === "identity") fields.push({ disposition: "read-only", id: "display-name", label: "Display name", ...(prior?.fields.find(({ id }) => id === "display-name")?.value === undefined ? {} : { value: prior.fields.find(({ id }) => id === "display-name")!.value }), provenance: "A trace source label takes precedence over Name; set it in the owner terminal." }, terminal("role", "Role", "IDENTITY.md"));
+    if (layout.id === "sessions") fields.push(terminal("session-root", "Session root"), terminal("model-switching", "Model switching"));
+    const pending = editor.complete?.fields.some((id) => ids.includes(id)) || (editor.canSubmit && ids.some((id) => {
+      const field = snapshot.fields.find((item) => item.id === id);
+      return field !== undefined && knownLoadedDifferent(field);
+    }));
+    return {
+      ...prior, id: layout.id, label: layout.title,
+      purpose: layout.id === "runtime-limits" ? "Retries, turn limits and per-channel admission." : layout.id === "compaction" ? "Summarizes earlier context near the model’s limit." : prior?.purpose ?? "",
+      fields, state: editor.flight?.changes.some(({ field }) => ids.includes(field)) ? "attention" : "configured",
+      ...(pending ? { pending: true } : {}), ...(branchRollup === undefined ? {} : { rollup: branchRollup }),
+      ...(more === undefined ? {} : { disclosure: { id: more.id, title: more.title, fields: more.fields.map(setting), rollup: rollup(more.fields) } }),
+    };
+  }) });
 }

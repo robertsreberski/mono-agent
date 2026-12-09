@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { useState } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import "../../styles.css";
 import { ModelSelector } from "./ModelSelector";
 import { selectorModels, smallSelectorModels } from "./ModelSelector.fixtures";
@@ -249,4 +249,23 @@ it("keeps search height stable until cleared and suppresses only the popup focus
   const provider = within(popup).getByRole("radio", { name: "Atlas" });
   fireEvent.click(provider);
   await waitFor(() => expect(popup.getBoundingClientRect().height).toBeLessThan(initialHeight - 20));
+});
+
+it("keeps used routes visible but skips them during keyboard selection", async () => {
+  await page.viewport(1440, 900);
+  const choose = vi.fn();
+  render(<ModelSelector models={[
+    { id: "morgan:standard", name: "Atlas Standard", provider: "morgan", unavailableReason: "Already Primary", efforts: [] },
+    { id: "morgan:mini", name: "Atlas Mini", provider: "morgan", efforts: [] },
+  ]} value="" effort="" onValueChange={choose} onEffortChange={() => {}} editor={{ label: "Add fallback", catalog: "current", add: true }} />);
+  const trigger = screen.getByRole("button", { name: "Add fallback" });
+  trigger.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  const popup = await screen.findByRole("dialog");
+  const used = within(popup).getByRole("option", { name: /Already Primary/ });
+  expect(used).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(used);
+  expect(choose).not.toHaveBeenCalled();
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(choose).toHaveBeenCalledExactlyOnceWith("morgan:mini");
 });

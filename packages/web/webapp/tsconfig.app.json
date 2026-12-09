@@ -13,6 +13,7 @@
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "paths": {
+      "@mono-agent/channel-operator/agent-settings": ["../../channel-operator/src/agent-settings.ts"],
       "@mono-agent/contracts/provider-usage": ["../../contracts/src/provider-usage.ts"],
       "@mono-agent/contracts/upkeep-accounting": ["../../contracts/src/upkeep-accounting.ts"]
     },
@@ -40,6 +41,7 @@
         "../src/contracts.ts",
         "../src/appearance-contract.ts",
 
+        "../../channel-operator/src/agent-settings.ts",
         "../../contracts/src/provider-usage.ts",
         "../../contracts/src/upkeep-accounting.ts"
       ],

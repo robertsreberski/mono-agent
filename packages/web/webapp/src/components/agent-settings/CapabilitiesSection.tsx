@@ -1,8 +1,13 @@
+import { AgentSettingsField, useSettingsCatalog } from "./AgentSettingsField";
+import { AgentSettingsBar, AgentSettingsNotices, AgentSettingsRecovery, AgentSettingsReview } from "./AgentSettingsReview";
+import { editorGroups } from "./agent-settings-presentation";
+import { useAgentSettingsEditor, type AgentSettingsEditor } from "./use-agent-settings-editor";
+import type { AgentSettingsIssue, FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import { CredentialControls, CREDENTIAL_SAVE_UNCERTAIN, type CredentialNotice } from "./CredentialControls";
 import type { ReactNode } from "react";
 import { Icon } from "../Icon";
 import { CapabilityTree, Terminal, type CapabilityExpansion, type CapabilityAnchor } from "./CapabilityTree";
-import { capabilityGroups, subagentsStatus, type CapabilityAction, type CapabilityLink, type CapabilityNode } from "./capability-tree-model";
+import { capabilityGroups, editableCapabilityGroups, subagentsStatus, type CapabilityAction, type CapabilityLink, type CapabilityNode } from "./capability-tree-model";
 import { CapabilityActionControls, CAPABILITY_SAVE_UNCERTAIN, type CapabilityRestartState, type CapabilitySavedState } from "./CapabilityActionControls";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
@@ -59,12 +64,18 @@ export function capabilityNeedsAttention(agent: AgentSummary, session: ReturnTyp
 }
 
 type CapabilityLinkRenderer = (leaf: CapabilityLink, label: string) => ReactNode;
-export function CapabilitiesSection({ session, ...props }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session?: ReturnType<typeof useCapabilitySession>; readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined }) {
+interface CapabilityContentProps {
+  readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean;
+  readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined;
+  readonly editor?: AgentSettingsEditor | undefined; readonly restartLink?: (() => void) | undefined;
+}
+export function CapabilitiesSection({ session, ...props }: CapabilityContentProps & { readonly session?: ReturnType<typeof useCapabilitySession> }) {
   const ownSession = useCapabilitySession();
-  return <CapabilityContent {...props} session={session ?? ownSession} />;
+  const localEditor = useAgentSettingsEditor(props.agent, props.editor === undefined && (props.active ?? true));
+  return <CapabilityContent {...props} editor={props.editor ?? localEditor} session={session ?? ownSession} />;
 }
 
-function CapabilityContent({ agent, restart = null, active = true, session, link, anchor }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session: ReturnType<typeof useCapabilitySession>; readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined }) {
+function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
   const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
@@ -146,21 +157,26 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     }
     return () => controller.abort();
   }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision, active, session.setErrorsBySource]);
+  const catalog = useSettingsCatalog(agent, editor, active && editor.snapshot !== undefined);
+  useEffect(() => { if (editor.settled > 0) setRevision((value) => value + 1); }, [editor.settled]);
   if (!active) return null;
+  const showEditor = editor.snapshot !== undefined && (agent.agentSettingsVersion === 1 || editor.count > 0 || editor.flight !== undefined);
+  const display = agent.status === "online" ? snapshot : null;
+  const notice = agent.status === "offline" ? "This agent is offline. Capability status is unavailable; no readiness is assumed."
+    : agent.status === "degraded" ? "This agent’s connection is degraded. Capability status cannot be confirmed; check the connection and try again. No readiness is assumed."
+    : agent.supportsCapabilitySetup !== true ? "This agent version doesn't report capabilities. Update the agent to view readiness and manual setup steps." : null;
   const actionSnapshot = agent.supportsCapabilityActions === true && actions?.identity === identity ? actions.snapshot : null;
-  if (agent.status === "offline") return <>{credentialWarning}<div className="settings-notice">This agent is offline. Capability status is unavailable; no readiness is assumed.</div></>;
-  if (agent.status === "degraded") return <>{credentialWarning}<div className="settings-notice">This agent’s connection is degraded. Capability status cannot be confirmed; check the connection and try again. No readiness is assumed.</div></>;
-  if (agent.supportsCapabilitySetup !== true) return <>{credentialWarning}<div className="settings-notice">This agent version doesn't report capabilities. Update the agent to view readiness and manual setup steps.</div></>;
+  if (notice && !showEditor) return <>{credentialWarning}<div className="settings-notice">{notice}</div><AgentSettingsNotices editor={editor} /></>;
   const errorNotice = <div className="settings-notice">Capability validation is unavailable. {snapshot !== null && "Showing the last report below, not a fresh check. "}Run <code>mono-agent validate</code> in the agent folder. <button className="settings-button" type="button" onClick={() => setRevision((value) => value + 1)}>Retry capability status</button></div>;
-  if (snapshot === null) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}</>;
-  const refresh = () => setRevision(value => value + 1);
+  if (display === null && !showEditor) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}<AgentSettingsNotices editor={editor} /></>;
+  const refresh = () => { setRevision(value => value + 1); editor.refresh(); };
   const renderAction = (action: CapabilityAction) => actionSnapshot && <CapabilityActionControls agent={agent} action={action} process={actionSnapshot.process} restart={restart} refresh={refresh}
     saved={saved[action.id] ?? null} isCurrent={() => currentIdentity.current === identity}
     setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />;
-  const toolsReported = snapshot.cards.some(card => card.id === "tools");
+  const toolsReported = display?.cards.some(card => card.id === "tools");
   const showsCredentials = (node: CapabilityNode) => agent.supportsCredentialSetup === true &&
     Boolean(node.card || (node.id === "web-search" || node.id === "web-fetch") && toolsReported);
-  const groups = capabilityGroups(agent, snapshot, actionSnapshot).map(group => ({ ...group, nodes: group.nodes.map((node): CapabilityNode => {
+  const readOnlyGroups = capabilityGroups(agent, display, actionSnapshot).map(group => ({ ...group, nodes: group.nodes.map((node): CapabilityNode => {
     const action = actionSnapshot?.actions.find(item => node.fields.some(field => field.disposition === "action" && field.value === item.id));
     const outcome = action && saved[action.id];
     const credentialFields = node.fields.filter(field => field.disposition === "credential");
@@ -179,24 +195,46 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     if (action?.available && !action.active && !node.next) return { ...node, next: "Review and Save below, or use manual setup. Saving does not activate the feature." };
     return node;
   }) }));
+  const groups = showEditor ? editableCapabilityGroups(readOnlyGroups, editor) : readOnlyGroups;
   const undo = actionSnapshot?.actions.find(item => item.id === "config-undo");
   const setOpen = (id: string, open: boolean) => session.setExpansionBySource(prior => {
     const entry = prior.get(agent.sourceId);
     if (entry?.[id] === open) return prior;
     return new Map(prior).set(agent.sourceId, { ...entry, [id]: open });
   });
-  return <>
+  const focusIssue = (issue: AgentSettingsIssue) => {
+    if (issue.field === undefined) return;
+    const id = issue.field;
+    const group = editorGroups.find((group) => (group.fields as readonly FieldIdV1[]).includes(id) || ("advanced" in group && (group.advanced.fields as readonly FieldIdV1[]).includes(id)));
+    if (!group) return;
+    setOpen("capability-group-identity-models", true);
+    setOpen(`capability-${group.id}`, true);
+    if ("advanced" in group && (group.advanced.fields as readonly FieldIdV1[]).includes(id)) setOpen(`capability-${group.advanced.id}`, true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const node = document.getElementById(`agent-setting-${id === "runtime.effort" || id === "runtime.model.context1M" ? "runtime.model" : id}`);
+      const target = issue.row === undefined ? (node?.querySelector<HTMLElement>("input:not(:disabled)") ?? node?.querySelector<HTMLElement>("select:not(:disabled),button:not(:disabled)")) : node?.querySelector<HTMLElement>(`[aria-label="Fallback ${issue.row + 1} model"]`);
+      target?.focus();
+    }));
+  };
+  const content = <>
+    {notice && <div className="settings-notice">{notice}</div>}
     {error && errorNotice}
+    <AgentSettingsNotices editor={editor} />
     <p className="settings-section-summary">What {agent.label} can do and how it is configured.</p>
-    <div className="capability-report-status">
-      <p className="settings-row-note"><strong>Checked <time dateTime={snapshot.observedAt}>{new Date(snapshot.observedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></strong> {snapshot.observation === "loaded-snapshot" ? "against the startup snapshot, not later edits." : "against the saved config."} Passing checks do not prove that a provider or server responds.</p>
+    {display && <div className="capability-report-status">
+      <p className="settings-row-note"><strong>Checked <time dateTime={display.observedAt}>{new Date(display.observedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></strong> {display.observation === "loaded-snapshot" ? "against the startup snapshot, not later edits." : "against the saved config."} Passing checks do not prove that a provider or server responds.</p>
       <button type="button" className="settings-button" aria-label="Refresh capability status" onClick={refresh}><Icon name="refresh" size={12} />Refresh</button>
-    </div>
+    </div>}
+    {agent.status === "online" && agent.agentSettingsVersion !== 1 && <p className="settings-row-note">This version can show these settings but not edit them here. Update the agent to use the editor.</p>}
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some(value => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}
-    <CapabilityTree agent={agent} groups={groups} expansion={session.expansionBySource.get(agent.sourceId)} onOpen={setOpen} link={link} preflight={snapshot.hostPreflight} anchor={anchor}
+    <CapabilityTree agent={agent} groups={groups} expansion={session.expansionBySource.get(agent.sourceId)} onOpen={setOpen} link={link} preflight={display?.hostPreflight} anchor={anchor}
       control={(node, field) => {
+        if (field.disposition === "setting") {
+          const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);
+          return setting ? <AgentSettingsField field={setting} editor={editor} catalog={catalog} /> : null;
+        }
         if (field.disposition === "action") {
           const action = actionSnapshot?.actions.find(item => item.id === field.value);
           return action ? renderAction(action) : null;
@@ -206,11 +244,14 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
         return <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0}
           onReportedConfigPending={(pending) => recordConfigPending(card, pending)} setNotice={(value, settled) => retainCredentialNotice(card, value, settled)} />;
       }} />
-    {undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">
+    {showEditor ? <AgentSettingsRecovery editor={editor} /> : undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">
       <h2 id="capability-recovery">Configuration recovery</h2>
       <p className="settings-row-note">One-level Undo of the last console save.{undo.available ? " A console save is on record and Undo is available." : ""}</p>
       {renderAction(undo)}
     </article>}
     <p className="settings-row-note"><Terminal /> means these settings are changed in the agent folder, not in the console.</p>
+    {showEditor && <><AgentSettingsBar editor={editor} agent={agent} restartLink={restartLink} onDiscard={() => requestAnimationFrame(() => document.querySelector<HTMLElement>("#capability-identity > summary")?.focus())} />
+      <AgentSettingsReview editor={editor} label={agent.label} onIssue={focusIssue} /></>}
   </>;
+  return showEditor ? <div className="cap-editor">{content}</div> : content;
 }

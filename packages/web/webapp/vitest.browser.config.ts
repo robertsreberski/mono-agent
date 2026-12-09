@@ -15,7 +15,18 @@ type EmulatedColorScheme = "light" | "dark" | null;
 // tall runner to avoid scaling the 1900px iframe below its requested CSS width.
 const prepareCapabilityScreenshots: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  if (process.env.VITE_CAPABILITY_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+  if (process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+};
+
+const tapSettingsInputBand: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const input = context.iframe.getByRole("textbox", { name: "Name", exact: true });
+  await input.evaluate((element) => (element as { scrollIntoView: (options: { block: string; inline: string }) => void }).scrollIntoView({ block: "center", inline: "center" }));
+  const box = await input.boundingBox();
+  if (!box) throw new Error("Settings input missing");
+  // Vitest may scale the iframe to fit the surrounding runner. Use a
+  // proportional band offset derived from the transformed drawn box.
+  await context.page.touchscreen.tap(box.x + box.width / 2, box.y - box.height * (7 / 26));
 };
 
 const prepareUsageAnalyticsScreenshots: BrowserCommand<[]> = async (context) => {
@@ -203,18 +214,23 @@ export default defineConfig({
           exclude: ["src/**/!(Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
+        ...(process.env.WEBAPP_AGENT_SETTINGS_TOUCH_CAPTURE === "1" ? [{
+          browser: "chromium" as const, name: "chromium-settings-capture",
+          include: ["src/Capabilities.browser.test.tsx"], exclude: ["src/**/!(Capabilities).browser.test.tsx"],
+          context: { viewport: { width: 1440, height: 1000 }, hasTouch: true },
+        }] : []),
         // Instance include patterns merge with the suite's include; explicitly
         // exclude other files so only the touch regressions get a second context.
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
-          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies).browser.test.tsx"],
+          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx"],
+          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { prepareCapabilityScreenshots, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { prepareCapabilityScreenshots, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });
