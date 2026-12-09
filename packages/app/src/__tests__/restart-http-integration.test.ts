@@ -27,7 +27,7 @@ import { resolveInstanceTarget } from "../service/background/target.js";
 import { defaultBackgroundDeps } from "../service/background/deps.js";
 import { restartBackground } from "../service/background/background.js";
 import { withLaunchdMaintenanceControllerLock } from "../service/launchd/launchd-maintenance-gate.js";
-import { prepareManagedSettingsOperation, readManagedSettingsOperation, type ManagedSettingsBinding } from "../service/launchd/managed-settings-operation.js";
+import { managedSettingsOperationWriter, readManagedSettingsOperation, type ManagedSettingsBinding } from "../service/launchd/managed-settings-operation.js";
 
 const CONFIG = "/work/demo/mono-agent.config.json";
 
@@ -198,7 +198,7 @@ async function compoundFixture(options: {
   const prepare = async (preview: AgentSettingsPreview, changes: Partial<ManagedSettingsBinding> = {}) => {
     if (preview.kind !== "ready") throw new Error("Expected a ready fixture");
     const request = { version: 1, process: preview.process, operationId: opId, receipt: preview.receipt, confirmed: true } as const;
-    await withManagedSettingsLifecycle(target, (held) => prepareManagedSettingsOperation(held, { operationId: opId, binding: {
+    await withManagedSettingsLifecycle(target, (held) => managedSettingsOperationWriter.prepare(held, { operationId: opId, binding: {
       sourceId, configPath, cwd, definitionDigest: "1".repeat(64), runtimeDigest: "2".repeat(64), helperDigest: "3".repeat(64),
       workerVersion: 1, helperVersion: 1, loadedSnapshot: encoded,
       process: preview.process, expiresAt: preview.expiresAt, revision: preview.revision, receiptDigest: managedSettingsDigest(preview.receipt), ...changes,

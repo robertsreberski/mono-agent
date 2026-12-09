@@ -12,7 +12,7 @@ import {
 import type { BackgroundLifecycleTarget } from "../service/launchd/launchd-lifecycle-lock.js";
 import { withManagedSettingsLifecycle } from "../service/launchd/managed-settings-lifecycle.js";
 import {
-  checkpointManagedSettingsOperation, readManagedSettingsOperation, type ManagedSettingsBinding, type ManagedSettingsSave,
+  managedSettingsOperationWriter, readManagedSettingsOperation, type ManagedSettingsBinding, type ManagedSettingsSave,
 } from "../service/launchd/managed-settings-operation.js";
 
 const ADMISSION_MS = 25_000;
@@ -71,9 +71,9 @@ export async function saveAndRestartManagedSettings(input: {
     const assertStartupInputs = await worker.verifyBinding(b, admission.signal).catch(() => { throw conflict(); });
     const reviewCurrent = () => !cancelled() && Date.now() < Date.parse(b.expiresAt);
     if (!reviewCurrent()) throw conflict();
-    await checkpointManagedSettingsOperation(held, id, { phase: "saving" });
-    const checkpoint = async (update: Parameters<typeof checkpointManagedSettingsOperation>[2]) => {
-      try { await checkpointManagedSettingsOperation(held, id, update); return true; } catch { return false; }
+    await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
+    const checkpoint = async (update: Parameters<typeof managedSettingsOperationWriter.checkpoint>[2]) => {
+      try { await managedSettingsOperationWriter.checkpoint(held, id, update); return true; } catch { return false; }
     };
     let committed: { configDigest: string; backupDigest: string; savedAt: string; fileIdentity: FileIdentity } | undefined;
     let failed = false;

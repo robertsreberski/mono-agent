@@ -21,7 +21,7 @@ import * as maintenanceRuntime from "../service/managed-runtime/managed-runtime-
 import { managedLaunchdLogMaintenanceEnvironment } from "../service/background/target.js";
 import { inspectManagedSettingsTarget } from "../service/launchd/managed-settings-target.js";
 import { withManagedSettingsLifecycle } from "../service/launchd/managed-settings-lifecycle.js";
-import { prepareManagedSettingsOperation, checkpointManagedSettingsOperation } from "../service/launchd/managed-settings-operation.js";
+import { managedSettingsOperationWriter } from "../service/launchd/managed-settings-operation.js";
 
 const state = vi.hoisted(() => ({ home: "", root: "", packages: "none" }));
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
@@ -267,14 +267,14 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
     const identity = await inspectManagedSettingsTarget({ target, definition, runner, uid: 501, signal });
     const assertion = await withManagedSettingsLifecycle(target, async (heldLifecycle) => {
       const operationId = "fixture-op";
-      await prepareManagedSettingsOperation(heldLifecycle, { operationId, binding: { ...identity, sourceId: "fixture-source", configPath, cwd: dir,
+      await managedSettingsOperationWriter.prepare(heldLifecycle, { operationId, binding: { ...identity, sourceId: "fixture-source", configPath, cwd: dir,
         workerVersion: 1, helperVersion: 1, process: { pid: 4321, startedAt: new Date().toISOString() },
         loadedSnapshot: args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
       } });
-      await checkpointManagedSettingsOperation(heldLifecycle, operationId, { phase: "saving" });
+      await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saving" });
       await writeFile(configPath, `${config()}\n`);
       const snapshot = await captureBackgroundSnapshot({ cwd: dir, configPath, env });
-      await checkpointManagedSettingsOperation(heldLifecycle, operationId, { phase: "saved", save: {
+      await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saved", save: {
         configDigest: "3".repeat(64), backupDigest: "4".repeat(64), savedAt: new Date().toISOString(), changeCount: 1,
         expectedConfigFingerprint: snapshot.configFingerprint,
       } });

@@ -120,7 +120,7 @@ export async function readManagedSettingsOperation(target: BackgroundLifecycleTa
 }
 
 /** App controller only. Replacing an existing operation requires its exact retained ID/phase. */
-export async function prepareManagedSettingsOperation(held: object, input: {
+async function prepare(held: object, input: {
   readonly operationId: string;
   readonly binding: ManagedSettingsBinding;
   readonly expected?: { readonly operationId: string; readonly phase: Phase };
@@ -133,7 +133,7 @@ export async function prepareManagedSettingsOperation(held: object, input: {
 }
 
 /** Worker only. No path back to prepared, and no retry after dispatch-start. */
-export async function checkpointManagedSettingsOperation(held: object, id: string, checkpoint: WorkerCheckpoint): Promise<void> {
+async function checkpoint(held: object, id: string, checkpoint: WorkerCheckpoint): Promise<void> {
   await publish(held, (record) => {
     if (record?.operationId !== id) throw unavailable();
     switch (checkpoint.phase) {
@@ -162,6 +162,9 @@ export async function checkpointManagedSettingsOperation(held: object, id: strin
     throw unavailable();
   });
 }
+
+/** The two writers share the same checked publication but own disjoint fields. */
+export const managedSettingsOperationWriter = { prepare, checkpoint } as const;
 
 async function publish(held: object, next: (record: ManagedSettingsOperation | undefined, label: string) => ManagedSettingsOperation): Promise<void> {
   try {
