@@ -86,6 +86,18 @@ confirmation, expected config version and process identity; the adapter never
 resolves paths or writes config itself. Older/custom hosts omit the claim and
 return 501. Client helpers export the same strict decoders from `@mono-agent/channel-operator/client`.
 
+### Save-only agent settings
+
+The app-owned settings service adds `capabilities.agentSettings: { version: 1,
+preview: true, save: true, undo: true }`. `GET /v1/agent-settings` projects only
+allowlisted fields, process identity, an opaque durable revision, and single-slot
+Undo eligibility. `POST /v1/agent-settings/preview` takes typed edits or Undo.
+`POST /v1/agent-settings/save` takes only the process identity, ready review
+receipt and explicit confirmation. Review receipts expire after five minutes
+and never authorize restart. Requests use bounded, uncompressed JSON (32 KiB);
+responses are no-store, bounded to 96 KiB, and exclude raw diagnostics. The
+adapter never owns a config path or the backup. Older agents omit the claim.
+
 ### Write-only credential setup
 
 An optional app-owned `CredentialSetupService` advertises

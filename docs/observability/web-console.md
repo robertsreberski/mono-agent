@@ -330,13 +330,39 @@ Inspecting a memory tier doesn't select it for the agent.
 On supporting agents, eligible rows still offer **Enable Memory Lite…**,
 **Enable cron controls…** or **Enable subagents…**. **Configuration recovery**,
 below the groups, offers **Undo last console save…** while the save fence holds.
-The tree doesn't add general-purpose config editing. Older agents with read-only
+The tree doesn't accept arbitrary config patches. Older agents with read-only
 discovery retain manual guidance; versions that don't report capabilities show
 an explicit unsupported notice. Tracing is already enabled; removed exporters
 can't be enabled here. For an Enable walkthrough, see
 [tutorial step 5](/getting-started/tutorial/#5-turn-on-one-feature-from-the-capabilities-page).
 Use the [feature tour](/getting-started/feature-tour/) to find a feature's owning
 console or config surface.
+
+### Review and save agent settings
+
+On supporting agents, **Identity & models** lets you edit Name, primary and
+ordered fallback models, ordinary sessions, compaction, and runtime limits.
+**Default** means no authored value; **Use default** removes an explicit value.
+For model thinking, **Provider default** removes the effort selection, whereas
+**None** explicitly sets it. Up to 32 fallback routes can be edited. Provider
+setup, credentials, tool policies, workspace and storage roots, channels, memory,
+and native model switching are not part of this editor.
+
+**Review changes** checks the full candidate's built-in configuration and shows
+what would change. It does not write the file, contact a model, or load plugin
+factories. Plugin declarations stay unchanged and are checked at the next
+start. **Save only** makes a guarded edit to the agent's config file; formatting
+may change and required ignore rules may be added. If the file changed or the
+review expired, refresh and review again. If Save wasn't confirmed, refresh and
+compare the current file instead of trying the same write again.
+
+Edits stay in memory while navigating Settings for the same agent or while it
+reconnects. Closing Settings or switching agents asks before losing edits, and
+reloading uses your browser's unsaved-changes warning. **Restart & status** only
+opens the existing Settings page; the edit takes effect after a separate restart
+or owner-controlled start. **Undo…** restores the exact prior config bytes from
+the single shared backup, if the file and backup still match. It does not roll
+back credentials, conversation data, or agent activity.
 
 Supporting agents also advertise write-only credential entry for Telegram, Slack
 and the OpenAI-compatible channel’s **client bearer**, not model-provider auth.

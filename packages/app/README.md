@@ -410,7 +410,11 @@ channel has delivered a message. External MCP tools bypass built-in allow/deny
 rules; validation does not connect to those servers. Tracing needs no enable
 step, and removed exporters remain unsupported. Host-preflight evidence can be
 optionally injected as a versioned projection; its absence implies nothing.
-There is no proposal/apply route, credential form or config writer.
+The discovery route is read-only. App-owned operator drivers separately offer a
+Save-only settings editor with guarded preview, an exact config revision, and
+one-level Undo. The editor never activates settings or restarts the agent. Its
+candidate validator loads built-in configuration without invoking plugin factories;
+plugin declarations must stay unchanged and are checked at the next start.
 
 After successful guided route/config checks, init offers an optional console
 handoff, defaulting to **Not now**, after explaining its no-login/network

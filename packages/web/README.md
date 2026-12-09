@@ -153,6 +153,22 @@ patches, paths, commands or credentials. The agent owns the durable write and pr
 backup. Managed agents reuse Restart confirmation/tracking and fresh startup
 verification; foreground/embedded saves remain pending until next start. Restart
 failure never automatically rolls back. Older agents retain manual guidance.
+An agent advertising `agentSettingsVersion: 1` also supports **Review changes →
+Save only** for Name, primary/fallback routes, session behavior, compaction, and
+runtime limits. The editor retains an unsent draft when moving among the same
+agent's Settings pages. Changes made to the file outside the editor require
+refresh and a new review. A missing Save response never triggers a replay.
+Restart & status is a link to the separate Settings page, not a restart command.
+One-level Undo restores the exact former config file, not credentials or data.
+
+The Web routes are exact-origin, no-store proxies under
+`/api/v1/agents/:id/agent-settings`. They fence the live source and process before
+forwarding and after the reply. The app owns the allowlist, validation, receipts,
+and shared private backup; Web never resolves config paths. Review checks the
+candidate and built-in configuration without importing channel plugins; plugin
+declarations are preserved and checked on the next start. Older agents keep the
+read-only tree and their separate advertised Enable, credential and Undo routes.
+
 Supporting agents additionally offer write-only Telegram/Slack credential fields
 and an OpenAI-compatible client bearer field. These are not model-provider
 credentials. Values are cleared before dispatch, after errors and on navigation,

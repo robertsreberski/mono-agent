@@ -23,6 +23,10 @@
   shows unknown with its known cost, or a `≥` lower bound, instead of a plain
   sum that dropped those markers.
 
+- Edit agent names, model routes, sessions, compaction, and runtime limits in
+  web console Capabilities. Review the changes, save without restarting, or
+  undo the last eligible config save without touching credentials or data.
+
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
 
