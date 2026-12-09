@@ -78,6 +78,6 @@ it("preserves an observed child zero without inventing a zero for no observation
   if (tool === null) throw new Error("Expected Agent tool");
   await tool.execute("synthetic-zero-child", { name: "helper", prompt: "Synthetic task" });
   const own = { cost: null, input: 1, output: 0, cacheRead: 0, cacheWrite: 0 };
-  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-zero"), null)).toMatchObject({ cost: null, knownCostUsd: 0 });
-  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-empty"), null)).not.toHaveProperty("knownCostUsd");
+  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-zero"))).toMatchObject({ cost: null, knownCostUsd: 0 });
+  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-empty"))).not.toHaveProperty("knownCostUsd");
 });

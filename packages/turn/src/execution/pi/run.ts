@@ -39,7 +39,7 @@ import { registerPiSupplementModels } from "../../providers/pi/builtin-models.js
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { randomUUID } from "node:crypto";
 import { estimateTokens } from "../../engine/compaction-kit/compaction.js";
-import { estimateCost } from "../../telemetry/cost.js";
+import { billingFromMessages, billingUsage } from "./billing.js";
 import { retryableProviderFailureInfo } from "../../telemetry/failure.js";
 import { runtimeCapabilities } from "../../runtime/capabilities.js";
 import {
@@ -71,8 +71,6 @@ import {
   failureKindForPiError,
   emitCapabilitiesResolved,
   emitUsageCostEvents,
-  usageFromMessages,
-  hasMeasuredUsage,
   withSubagentUsage,
 } from "./result-builder.js";
 import { captureSessionRecovery, cleanupSessionOnThrow, commitSession, discardUncommittedSession, resolveSession, rollbackAbortedTurn } from "./session-results.js";
@@ -84,7 +82,7 @@ import {
   runProactiveCompaction,
   runReactiveCompaction,
 } from "./compaction/compaction-driver.js";
-import { armMidRunCompaction } from "./compaction/mid-run-compaction.js";
+import { armMidRunCompaction, carriedBillingFor } from "./compaction/mid-run-compaction.js";
 import {
   activateTurnHarness,
   buildTurnHarness,
@@ -475,11 +473,12 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       policy: null,
       diagnostics: {},
       // Usage of this run's own transcript that a mid-run compaction summarized
-      // away. Those tokens were billed to this run, so they are added back to
-      // the sliced transcript usage (see mid-run-compaction.js).
+      // away. Those requests were billed to this run; their per-request billing
+      // is carried beside this state (see mid-run-compaction.js carriedBillingFor).
       carriedUsage: null,
       carriedUsageMeasured: false,
     },
+
     session: null,
     // Fresh stateless calls own a private repo, even when attribution matches a
     // live primary session. Cleanup must never delete that primary's record.
@@ -1203,29 +1202,21 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // part of this run's own transcript into a summary, so the usage of the
     // messages it removed is carried forward (and the baseline re-anchored) by
     // the mid-run controller instead of being silently lost here.
-    const ownUsage = usageFromMessages(runTranscript, runState.compaction.carriedUsage);
-    // Priced from this agent's own tokens: it is the fallback for a run the
-    // provider did not price, and only these tokens are this model's.
-    const estimatedCost = estimateCost({
-      resolveCustomPricing: options.resolveCustomPricing,
-      model: reference,
-      inputTokens: ownUsage.input,
-      outputTokens: ownUsage.output,
-      cachedTokens: ownUsage.cacheRead,
-      cacheWriteTokens: ownUsage.cacheWrite,
-    });
+    // Each request is priced on its own tokens (measured price, else this
+    // model's tariff for that request, else explicit unknown) before anything
+    // is added; see execution/pi/billing.ts.
+    const ownBilling = billingFromMessages(runTranscript, { reference, resolveCustomPricing: options.resolveCustomPricing },
+      carriedBillingFor(runState));
     // Keyed by the same parentRunId the Agent tool stamps its budget under, the
     // way `subagentInvoked` below reads its count.
     const usage = withSubagentUsage(
-      ownUsage,
+      billingUsage(ownBilling),
       subagentUsageForRun(options.subagents, options.toolContext?.runId),
-      estimatedCost,
     );
     emitUsageCostEvents({
       onEvent,
       reference,
       usage,
-      estimatedCost,
       start,
       externalAbort: runState.externalAbort,
     });
@@ -1346,7 +1337,6 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       finalThinking,
       events,
       usage,
-      estimatedCost,
       start,
       turnCount: runState.turnCount,
       runAssistantCount,
@@ -1360,7 +1350,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       providerSessionId,
       runtimeWarnings,
       capabilitiesUsed,
-      usageMeasured: hasMeasuredUsage(runTranscript) || runState.compaction.carriedUsageMeasured === true,
+      usageMeasured: ownBilling.requests > 0,
       structuredResult: runState.structuredResult,
       effectiveEffort: harness!.getEffectiveEffort?.(),
     });

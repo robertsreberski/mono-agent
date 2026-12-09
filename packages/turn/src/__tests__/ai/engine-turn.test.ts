@@ -621,27 +621,35 @@ describe("withSubagentUsage", () => {
   const none = { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   it("adds a delegation's cost and tokens to the run that asked for it", () => {
-    // A subagent keeps its own transcript, so `usageFromMessages` never sees
+    // A subagent keeps its own transcript, so the run's own billing never sees
     // this — every consumer of the run's usage was short by the whole amount.
-    expect(withSubagentUsage(own, { costUsd: 0.03, input: 400, output: 60, cacheRead: 5, cacheWrite: 1 }, 0.019))
+    expect(withSubagentUsage(own, { costUsd: 0.03, input: 400, output: 60, cacheRead: 5, cacheWrite: 1 }))
       .toEqual({ input: 1_400, output: 260, cacheRead: 55, cacheWrite: 11, cost: 0.05 });
   });
 
-  it("sums onto the estimate when the provider priced nothing", () => {
-    // Subscription auth reports no cost, so the estimate is what gets shown;
-    // adding to the raw field alone would report only the subagent's spend.
-    expect(withSubagentUsage({ ...own, cost: 0 }, { ...none, costUsd: 0.03 }, 0.019).cost)
+  it("sums onto the run's own per-request estimate", () => {
+    // Subscription auth reports no provider price, so the own cost arrives
+    // already estimated request by request; the child is added to it.
+    expect(withSubagentUsage({ ...own, cost: 0.019 }, { ...none, costUsd: 0.03 }).cost)
       .toBeCloseTo(0.049, 10);
   });
 
   it("leaves a run that delegated nothing exactly as it was", () => {
-    expect(withSubagentUsage(own, none, 0.019)).toEqual(own);
-    expect(withSubagentUsage({ ...own, cost: 0 }, none, 0.019).cost).toBe(0.019);
+    expect(withSubagentUsage(own, none)).toEqual(own);
+    expect(withSubagentUsage({ ...own, cost: 0 }, none).cost).toBe(0);
   });
 
   it("keeps an unpriced delegation's tokens without inventing a price for them", () => {
-    expect(withSubagentUsage(own, { ...none, input: 400, output: 60 }, 0.019))
+    expect(withSubagentUsage(own, { ...none, input: 400, output: 60 }))
       .toEqual({ ...own, input: 1_400, output: 260 });
+  });
+
+  it("keeps no own observation distinct from a measured zero", () => {
+    expect(withSubagentUsage({ ...own, cost: undefined }, none).cost).toBeUndefined();
+    expect(withSubagentUsage({ ...own, cost: undefined }, { ...none, costUsd: 0, knownCostUsd: 0 }).cost).toBe(0);
+    expect(withSubagentUsage({ ...own, cost: undefined }, { ...none, costUsd: 0.03 }).cost).toBe(0.03);
+    expect(withSubagentUsage({ ...own, cost: undefined }, { ...none, costUsd: null, knownCostUsd: 0.01 }))
+      .toMatchObject({ cost: null, knownCostUsd: 0.01 });
   });
 });
 

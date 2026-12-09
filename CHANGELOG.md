@@ -29,6 +29,15 @@
   Reorder or remove fallback models with visible controls on desktop and phone.
   The floating changes bar keeps its border and shadow while you scroll.
 
+- Fix Pi run cost estimates for requests the provider did not price. Each
+  request is now priced on its own tokens, cache categories and long-input
+  tier, so two below-tier requests are no longer billed at the long-input rate
+  and one priced request no longer stands in for every unpriced one. A
+  request without a tariff keeps the run total unknown with the priced part in
+  `known_cost_usd`. A failed request that reported no usage is no longer
+  recorded as a measured `$0`: a run without any measured request omits
+  `cost_usd` instead.
+
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
 

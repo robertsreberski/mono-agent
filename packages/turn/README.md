@@ -1979,6 +1979,16 @@ sandbox subtree and its adjacent runner.
 
 ### Cost completeness
 
+Pi own cost is computed per provider request before anything is added: the
+provider's positive price for that request, else the model's tariff estimate on
+that request's own tokens, cache categories and long-input tier (a free model
+is a true zero), else unknown. Summing tokens across a run before pricing would
+cross tiers no single request crossed. A failed request whose usage is Pi's
+all-zero placeholder is no observation, not a measured `$0`; a run with no
+measured request omits `usage.cost_usd` and its `cost_accumulated` event omits
+`cumulativeUsd`. Requests summarized away by mid-run compaction keep the price
+they had.
+
 An executed unpriced model request makes the inclusive run total unknown
 (`usage.cost_usd: null`), even when every child is priced or there are no
 children. `usage.known_cost_usd` retains separately observed spend for an unknown
