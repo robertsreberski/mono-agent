@@ -309,22 +309,33 @@ describe("in-place build — corrections", () => {
     const competitor = await acquireFilesystemLifecycleLock(agent, { purpose: "lifecycle" });
     expect(competitor).toBeDefined();
     let drained = false;
+    let drainEntered!: () => void;
+    const waitingOnHelper = new Promise<void>((resolve) => { drainEntered = resolve; });
     const final = runPlannedApply({
       ...deps(f, plan, { calls: [] }),
       mutate,
       drain: async (label, timeoutMs) => {
+        drainEntered();
         const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, f.home) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
         drained = release !== undefined;
         await release?.();
         return drained;
       },
     });
-    // While the updater waits on the helper's lock: the hold is already written, and the owner switches branch (same commit).
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect((await readUpdateHoldRecord(paths)).kind).toBe("valid");
-    f.git(f.checkout, "checkout", "-q", "-b", "elsewhere");
-    await competitor!();
+    // While the updater waits on the helper's lock (synchronized on the drain
+    // itself, not a sleep): the hold is already written, and the owner
+    // switches branch (same commit). The competitor is released and the run
+    // awaited on every path, so nothing outlives the fixture.
+    let holdWhileDraining: string | undefined;
+    try {
+      await waitingOnHelper;
+      holdWhileDraining = (await readUpdateHoldRecord(paths)).kind;
+      f.git(f.checkout, "checkout", "-q", "-b", "elsewhere");
+    } finally {
+      await competitor!();
+    }
     const journal = await final;
+    expect(holdWhileDraining).toBe("valid");
     expect(drained).toBe(true);
     expect(journal).toMatchObject({ state: "terminal", outcome: { result: "failed" } });
     expect(journal.phases.find((entry) => entry.name === "build:failed")?.detail).toBe("verify-plan: the checkout's branch changed since the preflight");
