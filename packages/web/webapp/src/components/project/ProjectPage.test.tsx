@@ -30,7 +30,7 @@ vi.mock("@assistant-ui/react", () => ({
   useAuiState: () => false,
 }));
 
-import { ProjectPage } from "./ProjectPage";
+import { PROJECT_MONTH_COST_BASIS, ProjectPage } from "./ProjectPage";
 
 const web = project("web", "alpha", {
   name: "Web console",
@@ -60,6 +60,7 @@ const createStore = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const store = () => storeMock.current as ReturnType<typeof createStore>;
+const metaLine = () => document.querySelector(".project-title-block .project-meta")?.textContent;
 
 beforeEach(() => {
   storeMock.current = createStore();
@@ -71,16 +72,36 @@ describe("ProjectPage", () => {
 
     expect(screen.getByRole("button", { name: "Back to Alpha conversations" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Web console" })).toBeVisible();
-    expect(screen.getByText("2 conversations · 1 running · $3.12 this month")).toBeVisible();
+    expect(metaLine()).toBe("2 conversations · 1 running · $3.12 this month");
     expect(screen.getByText("Stay sharp.")).toBeVisible();
     expect(screen.getByText("Prepended to every conversation in this project")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open First" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Open Second" })).toBeVisible();
   });
 
-  it("omits the cost segment without a priced observation", () => {
+  it("omits the cost segment and its basis without a cost observation", () => {
     render(<ProjectPage project={{ ...web, monthUsd: undefined }} />);
     expect(screen.getByText("2 conversations · 1 running")).toBeVisible();
+    expect(document.querySelector(".project-month-cost")).toBeNull();
+    expect(screen.queryByText(/Cost basis/u)).toBeNull();
+  });
+
+  it.each([
+    ["an exact total alone", { monthUsd: 3.12 }, "2 conversations · 1 running · $3.12 this month"],
+    ["a measured zero", { monthUsd: 0 }, "2 conversations · 1 running · $0.00 this month"],
+    ["an unknown total with nothing priced", { monthUsd: null }, "2 conversations · 1 running · cost unknown this month"],
+    ["an unknown total with its priced part", { monthUsd: null, monthKnownUsd: 3 }, "2 conversations · 1 running · cost unknown this month ($3.00 priced so far)"],
+    ["a zero priced part", { monthUsd: null, monthKnownUsd: 0 }, "2 conversations · 1 running · cost unknown this month ($0.00 priced so far)"],
+    ["the stale-browser unknown marker", { monthUsd: undefined, monthCostUnknown: true as const, monthKnownUsd: 0.5 }, "2 conversations · 1 running · cost unknown this month ($0.50 priced so far)"],
+  ])("states the month's cost as one statement: %s", (_label, cost, text) => {
+    render(<ProjectPage project={{ ...web, ...cost }} />);
+    expect(metaLine()).toBe(text);
+    // The priced part never appears as a second, competing line.
+    expect(screen.queryByText(/Known cost/u)).toBeNull();
+    const statement = document.querySelector(".project-month-cost");
+    expect(statement).toHaveAttribute("title", PROJECT_MONTH_COST_BASIS);
+    expect(PROJECT_MONTH_COST_BASIS).toMatch(/background jobs.*UTC month/u);
+    expect(screen.getByText(`Cost basis: ${PROJECT_MONTH_COST_BASIS}`)).toHaveClass("sr-only");
   });
 
   it("names an empty context instead of claiming one", () => {

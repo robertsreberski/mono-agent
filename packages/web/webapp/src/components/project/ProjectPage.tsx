@@ -13,6 +13,24 @@ import { flattenCatalogModels } from "../route-label";
 const conversationCountLabel = (count: number): string =>
   `${String(count)} conversation${count === 1 ? "" : "s"}`;
 
+/** What the month figure covers; the same basis as each conversation's own usage. */
+export const PROJECT_MONTH_COST_BASIS =
+  "Active conversations in this project and their background jobs, by message date in the current UTC month. Archived conversations are not included.";
+
+/**
+ * One statement for the month's cost. A total with any unknown part is
+ * unknown; the priced part, when there is one, belongs to that same statement
+ * instead of reading as a second, competing total.
+ */
+export function projectMonthCost(project: Pick<ProjectSummary, "monthUsd" | "monthKnownUsd" | "monthCostUnknown">): string | undefined {
+  if (project.monthCostUnknown === true || project.monthUsd === null) {
+    return project.monthKnownUsd === undefined
+      ? "cost unknown this month"
+      : `cost unknown this month (${formatUsd(project.monthKnownUsd)} priced so far)`;
+  }
+  return project.monthUsd === undefined ? undefined : `${formatUsd(project.monthUsd)} this month`;
+}
+
 const EXTERNAL_STATE_LABEL: Record<Exclude<ExternalConversation["state"], "open">, string> = {
   closed: "Closed in Telegram",
   gone: "Telegram topic gone",
@@ -95,9 +113,8 @@ export function ProjectPage({
   const meta = [
     conversationCountLabel(project.conversationCount + (project.external === undefined ? 0 : 1)),
     `${String(project.runningCount)} running`,
-    ...(project.monthCostUnknown === true || project.monthUsd === null ? ["cost unknown this month"]
-      : project.monthUsd === undefined ? [] : [`${formatUsd(project.monthUsd)} this month`]),
   ].join(" · ");
+  const monthCost = projectMonthCost(project);
   const editSettings = (): void => {
     window.dispatchEvent(new CustomEvent("mono-agent:project-settings", {
       detail: { mode: "edit", projectId: project.id },
@@ -151,8 +168,14 @@ export function ProjectPage({
             Project
           </span>
           <h1 className="project-name">{project.name}</h1>
-          <p className="project-meta">{meta}</p>
-          {project.monthKnownUsd !== undefined && <p className="project-meta">Known cost {formatUsd(project.monthKnownUsd)} this month</p>}
+          <p className="project-meta">
+            {meta}
+            {monthCost !== undefined && <>
+              {" · "}
+              <span className="project-month-cost" title={PROJECT_MONTH_COST_BASIS}>{monthCost}</span>
+            </>}
+          </p>
+          {monthCost !== undefined && <p className="sr-only">Cost basis: {PROJECT_MONTH_COST_BASIS}</p>}
         </div>
         <div className="project-context-card">
           <div className="project-context-head">
