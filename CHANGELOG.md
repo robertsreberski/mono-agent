@@ -29,6 +29,15 @@
   Reorder or remove fallback models with visible controls on desktop and phone.
   The floating changes bar keeps its border and shadow while you scroll.
 
+- Keep spend that a run already reported when it is cancelled, interrupted or
+  fails before its final cost. Pi now streams a "so far" cost receipt as each
+  provider request ends and when a synchronous subagent settles. A run that
+  stops early is recorded as cost unknown with the spend it reported kept as
+  known, instead of losing its cost or showing a partial amount as complete.
+  Running cards label that amount as "so far". `mono-agent runs report` also
+  lists how many runs had an unknown cost or reported none, and which runs an
+  average covers; its `--json` output is unchanged.
+
 - Fix subagent cost when a child needs a max-turns wrap-up. The parent run,
   the completed subagent row, detached job progress and the instance lifetime
   now count the main run and the wrap-up once each (for example `$3` + `$0.50`

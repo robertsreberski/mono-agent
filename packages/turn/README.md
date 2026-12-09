@@ -1989,6 +1989,16 @@ measured request omits `usage.cost_usd` and its `cost_accumulated` event omits
 `cumulativeUsd`. Requests summarized away by mid-run compaction keep the price
 they had.
 
+Billing is recorded as each request ends, independently of the transcript. Pi
+streams a provisional `cost_accumulated` receipt (`provisional: true`,
+`cumulativeUsd: null`, everything priced so far in `knownCostUsd`, including
+settled synchronous children and summary requests) after every billed request
+and after each synchronous subagent settles. The final receipt replaces it;
+latest-wins consumers never add both. A host that seals a cancelled turn before
+the final receipt therefore keeps an explicit unknown with the known floor. A
+run that throws after billed requests returns and streams the same incomplete
+receipt (`usage.cost_usd: null`, `usage.known_cost_usd`) instead of empty usage.
+
 An executed unpriced model request makes the inclusive run total unknown
 (`usage.cost_usd: null`), even when every child is priced or there are no
 children. `usage.known_cost_usd` retains separately observed spend for an unknown

@@ -22,3 +22,55 @@ export function recordedCost(summary: { readonly cost?: unknown; readonly usage?
 function price(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
+
+/**
+ * The run's own cost receipt recovered from its recorded `cost_accumulated`
+ * events, for a terminal summary whose result carried none (a cancellation
+ * sealed before the runtime's final receipt, or a thrown failure). The latest
+ * receipt wins, as for every cumulative consumer. A provisional ("so far")
+ * receipt is never certified complete, so it settles as explicit unknown with
+ * its amount kept as known. Without any priced receipt there is no evidence
+ * and nothing is returned: absence is not a $0.
+ */
+export function usageFromRecordedEvents(events: readonly unknown[]): Record<string, number | null> | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (!isRecord(event) || event.type !== "cost_accumulated") continue;
+    const total = event.cumulativeUsd === null ? null : price(event.cumulativeUsd);
+    if (total === undefined) return undefined;
+    const known = total ?? price(event.knownCostUsd);
+    const tokens = isRecord(event.tokens) ? event.tokens : {};
+    const counters = {
+      input_tokens: tokenCount(tokens.input),
+      output_tokens: tokenCount(tokens.output),
+      cache_read_tokens: tokenCount(tokens.cacheReadTokens),
+      cache_write_tokens: tokenCount(tokens.cacheCreationTokens),
+    };
+    const usage: Record<string, number | null> = {};
+    for (const [key, value] of Object.entries(counters)) if (value !== undefined) usage[key] = value;
+    if (counters.cache_write_tokens !== undefined) usage.cache_creation_tokens = counters.cache_write_tokens;
+    if (event.provisional === true || total === null) {
+      usage.cost_usd = null;
+      if (known !== undefined) usage.known_cost_usd = known;
+    } else usage.cost_usd = total;
+    return usage;
+  }
+  return undefined;
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** Whether a terminal result carries its own cost evidence (including an explicit unknown or zero). */
+export function hasRecordedCost(result: { readonly cost?: unknown; readonly usage?: unknown }): boolean {
+  return result.cost !== undefined || (isRecord(result.usage) && Object.hasOwn(result.usage, "cost_usd"));
+}
+
+/** Merge a recovered receipt under a result's own usage: reported counters win, nulls never erase evidence. */
+export function withRecordedReceipt(usage: unknown, events: readonly unknown[]): unknown {
+  const receipt = usageFromRecordedEvents(events);
+  if (receipt === undefined) return usage;
+  if (!isRecord(usage)) return receipt;
+  return { ...receipt, ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== null && value !== undefined)) };
+}

@@ -1,6 +1,6 @@
 import { sumKnownSummaryUsage } from "../../engine/compaction-kit/usage.js";
 import { expect, it } from "vitest";
-import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting } from "../../telemetry/compaction-usage.js";
+import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, withProvisionalCompaction } from "../../telemetry/compaction-usage.js";
 const request = (requestId: string, costUsd: number | null, status = "rejected") => ({ requestId, model: "faux:summary", status,
   input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costUsd });
 it("dedupes lifecycle snapshots and bills rejected and failed summaries exactly once", () => {
@@ -65,4 +65,19 @@ it("does not mark complete native usage sums partial", () => {
   const usage = sumKnownSummaryUsage(nativeUsage, nativeUsage);
   expect(usage).toMatchObject({ input: 20, output: 4, totalTokens: 38, cost: { total: 7.4 } });
   expect(usage).not.toHaveProperty("partial");
+});
+
+it("folds observed summary requests into a provisional receipt only, once per snapshot", () => {
+  const usage = createCompactionUsage();
+  const provisional = { type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5, tokens: { input: 10, output: 2, cacheReadTokens: 0, cacheCreationTokens: 0 } };
+  expect(withProvisionalCompaction(provisional, usage)).toBe(provisional);
+  const event = { type: "context_compaction", accounting: { requests: [request("summary:1", 1.25)] } };
+  usage.observe(event); usage.observe(event);
+  expect(withProvisionalCompaction(provisional, usage)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 1.75, tokens: { input: 110, output: 22 } });
+  // A final receipt is folded by withCompactionUsage, never here.
+  const final = { type: "cost_accumulated", cumulativeUsd: 0.5 };
+  expect(withProvisionalCompaction(final, usage)).toBe(final);
+  // An unpriced summary adds no known amount; the receipt is already unknown.
+  usage.add([request("summary:2", null)]);
+  expect(withProvisionalCompaction(provisional, usage)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 1.75 });
 });

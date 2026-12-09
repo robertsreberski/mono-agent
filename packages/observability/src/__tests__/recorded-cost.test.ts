@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { recordedCost } from "../recorded-cost.js";
+import { recordedCost, usageFromRecordedEvents } from "../recorded-cost.js";
 
 it.each([
   { summary: { usage: { cost_usd: 3 } }, expected: { total: 3 } },
@@ -19,4 +19,20 @@ it.each([
   { name: "legacy", summary: { usage: { input_tokens: 0, output_tokens: 0 } } },
 ])("keeps omitted $name prices unobserved", ({ summary }) => {
   expect(recordedCost(summary)).toEqual({ total: undefined });
+});
+
+it.each([
+  { name: "no receipt", events: [{ type: "context_usage", providerCostUsd: 2 }], expected: undefined },
+  { name: "receipt without a price", events: [{ type: "cost_accumulated", tokens: { input: 3 } }], expected: undefined },
+  { name: "final receipt", events: [{ type: "cost_accumulated", cumulativeUsd: 1.5, tokens: { input: 3 } }],
+    expected: { cost_usd: 1.5, input_tokens: 3 } },
+  { name: "provisional receipt", events: [{ type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 1.5 }],
+    expected: { cost_usd: null, known_cost_usd: 1.5 } },
+  { name: "provisional known zero", events: [{ type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 0 }],
+    expected: { cost_usd: null, known_cost_usd: 0 } },
+  { name: "explicit unknown", events: [{ type: "cost_accumulated", cumulativeUsd: null }], expected: { cost_usd: null } },
+  { name: "latest wins", events: [{ type: "cost_accumulated", cumulativeUsd: 4 }, { type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 1 }],
+    expected: { cost_usd: null, known_cost_usd: 1 } },
+])("recovers a recorded run receipt: $name", ({ events, expected }) => {
+  expect(usageFromRecordedEvents(events)).toEqual(expected);
 });

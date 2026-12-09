@@ -217,6 +217,11 @@ describe("runningCardStatus", () => {
       .toBe("Working · 2 tool calls · $0.0042");
   });
 
+  it("labels a running turn's incomplete price as so far", () => {
+    expect(runningCardStatus(working({ toolCallCount: 2, phase: "working", cumulativeUsd: null, knownCostUsd: 0.5 })))
+      .toBe("Working · 2 tool calls · cost unknown so far");
+  });
+
   it("keeps the shared wording while a turn has reported nothing", () => {
     expect(runningCardStatus(working())).toBe("Working…");
     expect(runningCardPending(working())).toBe(true);

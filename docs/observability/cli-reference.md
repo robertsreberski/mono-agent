@@ -1003,7 +1003,7 @@ Aggregates run summaries into latency, cost, and failure-rate numbers over the w
 | `--include-memory` | Include memory-maintenance summaries in addition to agent runs. |
 | `--json` | Print the full machine-readable metrics report as `{ ok: true, …report }`; a read/aggregation error prints `{ ok: false, error: { code: "metrics_failed", message } }` and exits `1`. |
 
-It reports total runs, status counts/rates, failure-kind rates, `durationMs` p50/p90/p99/max, and cost totals. Cost prefers `cost.cumulativeUsd`, then `cost.totalUsd`, then `usage.cost_usd`; malformed or redacted non-numeric values are ignored. Channel grouping is derived from the `conversationId` prefix before `:`, so treat it as best-effort until summaries persist a first-class channel field. See [Artifacts & traces](/observability/artifacts-and-traces/#artifact-metrics) for the full report contract and window semantics.
+It reports total runs, status counts/rates, failure-kind rates, `durationMs` p50/p90/p99/max, and cost totals. Cost prefers `cost.cumulativeUsd`, then `cost.totalUsd`, then `usage.cost_usd`; malformed or redacted non-numeric values are ignored. The text report also lists runs with an unknown cost and runs without any cost report, and names the run count a priced average divides by; the `--json` report is unchanged. Channel grouping is derived from the `conversationId` prefix before `:`, so treat it as best-effort until summaries persist a first-class channel field. See [Artifacts & traces](/observability/artifacts-and-traces/#artifact-metrics) for the full report contract and window semantics.
 
 ### `runs audit`
 

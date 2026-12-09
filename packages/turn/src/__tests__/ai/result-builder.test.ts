@@ -2,7 +2,7 @@ import { expect, expectTypeOf, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createModels, fauxProvider } from "@earendil-works/pi-ai";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { generateEngineTurnResponse } from "../../execution/pi/run.js";
 import { createMetricsObserver } from "../../telemetry/observer.js";
 import { estimateCost } from "../../telemetry/cost.js";
@@ -83,11 +83,112 @@ it("does not price an unmeasured provider failure stub as a measured $0 in the r
     expect(result.usage).not.toHaveProperty("known_cost_usd");
     const costs = events.filter((event) => event.type === "cost_accumulated");
     expect(costs.length).toBeGreaterThan(0);
-      expect(costs.every((event) => !Object.hasOwn(event, "cumulativeUsd"))).toBe(true);
+    // No provisional receipt either: nothing was measured.
+    expect(costs.some((event) => event.provisional === true)).toBe(false);
+    expect(costs.every((event) => !Object.hasOwn(event, "cumulativeUsd"))).toBe(true);
     // The observer keeps its pre-observation default; no receipt replaced it.
     expect(observer.snapshot().cost).toEqual({ cumulativeUsd: 0 });
   } finally {
     failure.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("streams a provisional so-far receipt per request that the final receipt replaces, all from the same evidence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "synthetic-provisional-"));
+  const faux = fauxProvider({ models: [{ id: "synthetic-priced", contextWindow: 100000, maxTokens: 4096 }] });
+  faux.setResponses([fauxAssistantMessage("Synthetic reply")]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const events: Array<{ type: string; cumulativeUsd?: number | null; knownCostUsd?: number; provisional?: boolean }> = [];
+  try {
+    const result = await generateEngineTurnResponse("Synthetic rules", {
+      model: { provider: "faux", model: "synthetic-priced", reference: "faux:synthetic-priced" },
+      piResolvedModel: faux.getModel(), piResolvedModels: models, cwd: root, allowedTools: [],
+      // A host tariff: $1 per million input and output tokens.
+      resolveCustomPricing: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1, source: "synthetic", priced: true }),
+      messages: [{ role: "user", content: "Synthetic input" }], compaction: { enabled: false }, piMaxRetries: 0,
+      onEvent(event: { type: string }) { events.push(event); },
+    });
+    const costs = events.filter((event) => event.type === "cost_accumulated");
+    const provisional = costs.filter((event) => event.provisional === true);
+    const final = costs.at(-1)!;
+    expect(provisional).toHaveLength(1);
+    expect(costs.indexOf(provisional[0]!)).toBeLessThan(costs.indexOf(final));
+    expect(final.provisional).toBeUndefined();
+    expect(typeof result.usage.cost_usd).toBe("number");
+    expect(result.usage.cost_usd).toBeGreaterThan(0);
+    expect(final.cumulativeUsd).toBe(result.usage.cost_usd);
+    // While working, the run has not certified a total: unknown + known.
+    expect(provisional[0]).toMatchObject({ cumulativeUsd: null, knownCostUsd: result.usage.cost_usd });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps spend observed before a throw as an incomplete receipt in the result and the stream", async () => {
+  const root = await mkdtemp(join(tmpdir(), "synthetic-throw-"));
+  const faux = fauxProvider({ models: [{ id: "synthetic-priced", contextWindow: 100000, maxTokens: 4096 }] });
+  faux.setResponses([fauxAssistantMessage("Synthetic reply")]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const events: Array<{ type: string; cumulativeUsd?: number | null; knownCostUsd?: number; provisional?: boolean }> = [];
+  try {
+    const result = await generateEngineTurnResponse("Synthetic rules", {
+      model: { provider: "faux", model: "synthetic-priced", reference: "faux:synthetic-priced" },
+      piResolvedModel: faux.getModel(), piResolvedModels: models, cwd: root, allowedTools: [],
+      resolveCustomPricing: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1, source: "synthetic", priced: true }),
+      messages: [{ role: "user", content: "Synthetic input" }], compaction: { enabled: false }, piMaxRetries: 0,
+      // A host-side failure after the request was billed.
+      onEvent(event: { type: string }) {
+        if (event.type === "capabilities_resolved") throw new Error("Synthetic host failure");
+        events.push(event);
+      },
+    });
+    expect(result.error).toContain("Synthetic host failure");
+    const costs = events.filter((event) => event.type === "cost_accumulated");
+    const provisional = costs.find((event) => event.provisional === true)!;
+    const last = costs.at(-1)!;
+    expect(provisional.knownCostUsd).toBeGreaterThan(0);
+    // Completion is uncertain after a throw: unknown, with the billed part known.
+    expect(last).toMatchObject({ cumulativeUsd: null, knownCostUsd: provisional.knownCostUsd });
+    expect(last.provisional).toBeUndefined();
+    expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: provisional.knownCostUsd });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("refreshes the so-far receipt when a synchronous child settles, before the next request ends", async () => {
+  const root = await mkdtemp(join(tmpdir(), "synthetic-child-receipt-"));
+  const faux = fauxProvider({ models: [{ id: "synthetic-priced", contextWindow: 100000, maxTokens: 4096 }] });
+  faux.setResponses([fauxAssistantMessage([fauxToolCall("Agent", { prompt: "Synthetic delegated task" }, { id: "delegate" })]),
+    fauxAssistantMessage([fauxText("Synthetic reply")])]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const events: Array<{ type: string; phase?: string; cumulativeUsd?: number | null; knownCostUsd?: number; provisional?: boolean }> = [];
+  try {
+    const result = await generateEngineTurnResponse("Synthetic rules", {
+      model: { provider: "faux", model: "synthetic-priced", reference: "faux:synthetic-priced" },
+      piResolvedModel: faux.getModel(), piResolvedModels: models, cwd: root, allowedTools: ["Agent"],
+      resolveCustomPricing: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1, source: "synthetic", priced: true }),
+      subagents: { definitions: [{ name: "helper", description: "Synthetic helper", systemPrompt: "Synthetic work" }],
+        run: async ({ onEvent }: { onEvent?: (event: unknown) => void }) => {
+          onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0.25, tokens: { input: 7, output: 1 } });
+          return { text: "Synthetic child answer", usage: { input_tokens: 7, output_tokens: 1, cost_usd: 0.25 }, events: [] };
+        } },
+      messages: [{ role: "user", content: "Synthetic input" }], compaction: { enabled: false }, piMaxRetries: 0,
+      onEvent(event: { type: string }) { events.push(event); },
+    } as Parameters<typeof generateEngineTurnResponse>[1]);
+    const completed = events.findIndex((event) => event.type === "subagent_activity" && event.phase === "agent_completed");
+    expect(completed).toBeGreaterThan(-1);
+    const afterChild = events.slice(completed + 1).find((event) => event.type === "cost_accumulated")!;
+    const beforeChild = events.slice(0, completed).filter((event) => event.type === "cost_accumulated").at(-1)!;
+    expect(afterChild).toMatchObject({ provisional: true, cumulativeUsd: null });
+    expect(afterChild.knownCostUsd).toBeCloseTo(beforeChild.knownCostUsd! + 0.25, 10);
+    expect(typeof result.usage.cost_usd).toBe("number");
+    expect(events.filter((event) => event.type === "cost_accumulated").at(-1)?.cumulativeUsd).toBe(result.usage.cost_usd);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

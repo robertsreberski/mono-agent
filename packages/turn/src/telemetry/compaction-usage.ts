@@ -117,6 +117,25 @@ export function compactionCostEvent(result: { usage?: import("../contracts/runti
       cacheReadTokens: usage.cache_read_tokens ?? 0, cacheCreationTokens: usage.cache_write_tokens ?? 0 } };
 }
 
+/**
+ * Fold summary requests observed so far into a provisional ("so far") run
+ * receipt. The receipt is already explicit unknown + known, so a summary only
+ * raises the known floor and its tokens; a summary request without a price
+ * changes nothing that is not already unknown.
+ */
+export function withProvisionalCompaction<T extends { provisional?: unknown; cumulativeUsd?: unknown; knownCostUsd?: unknown; tokens?: Record<string, unknown> }>(event: T, collector: ReturnType<typeof createCompactionUsage>): T {
+  if (event?.provisional !== true) return event;
+  const slice = collector.slice();
+  if (!slice) return event;
+  const summaryKnown = finite(slice.cost_usd) ? slice.cost_usd : finite(slice.known_cost_usd) ? slice.known_cost_usd : 0;
+  const known = finite(event.knownCostUsd) ? event.knownCostUsd : 0;
+  const tokens = event.tokens ?? {};
+  const add = (value: unknown, extra: number | null | undefined) => (finite(value) ? value : 0) + (finite(extra) ? extra : 0);
+  return { ...event, cumulativeUsd: null, knownCostUsd: known + summaryKnown,
+    tokens: { ...tokens, input: add(tokens.input, slice.input_tokens), output: add(tokens.output, slice.output_tokens),
+      cacheReadTokens: add(tokens.cacheReadTokens, slice.cache_read_tokens), cacheCreationTokens: add(tokens.cacheCreationTokens, slice.cache_write_tokens) } };
+}
+
 /** Only a bounded billing projection crosses the manual operator boundary. */
 export function manualCompactionAccounting(slice: CompactionSlice | null | undefined): {
   version: number;

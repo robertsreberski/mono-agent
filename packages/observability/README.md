@@ -97,6 +97,17 @@ stream.
 | `src/artifact-retention.ts` / `src/tool-output-path.ts` | Terminal-run and raw tool-output retention with shared canonical containment and run-directory naming. |
 | `src/trace-sources.ts` | File-backed source manifests, heartbeat updates, discovery, and per-source run reads. |
 
+### Terminal cost receipts
+
+A terminal summary takes `usage`/`cost` from its runtime result first. When the
+result carries no cost (a cancellation sealed before the runtime's final
+receipt, or a thrown failure with no result), the JSONL and no-op recorders
+recover the run's latest recorded `cost_accumulated` receipt: a final receipt
+as reported, a provisional one as `usage.cost_usd: null` with its amount in
+`usage.known_cost_usd`. Events after the terminal seal are ignored, a result's
+own counters win, and without a priced receipt no usage is invented. Context
+occupancy events are never summed as billing.
+
 ### Separate upkeep evidence
 
 `readRecordedRun().upkeepAccounting` exposes validated, non-aggregate continuity

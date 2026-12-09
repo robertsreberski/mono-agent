@@ -13,6 +13,7 @@ import {
 } from "./artifact-fs.js";
 import { errorFailureKind, errorToJson, redactJsonValue } from "./redaction.js";
 import { normalizeFailoverHistory } from "./failover-history.js";
+import { hasRecordedCost, withRecordedReceipt } from "./recorded-cost.js";
 import type { JsonlRunRecorderOptions, RunRecorder, RunSummary, RuntimeEventLike, RuntimeResultLike } from "./types.js";
 
 // System prompts are bounded by their OWN cap, not the per-event `maxStringBytes`
@@ -297,6 +298,11 @@ class JsonlRunRecorder implements RunRecorder {
     const cancellationReason = result.cancellationReason === undefined
       ? undefined
       : redactArtifactValue(result.cancellationReason, this.maxStringBytes);
+    // Terminal result first; else the run's own recorded cost receipt. A
+    // cancellation can seal this summary before the runtime's final receipt,
+    // and a thrown failure carries no result at all: spend the run already
+    // reported must not vanish with it.
+    const usage = status === "running" || hasRecordedCost(result) ? result.usage : withRecordedReceipt(result.usage, this.events);
     const summary: RunSummary = {
       runId: this.runId,
       conversationId: this.conversationId,
@@ -313,7 +319,7 @@ class JsonlRunRecorder implements RunRecorder {
       ...(status === "running" ? {} : { endedAt: nowIso }),
       updatedAt: nowIso,
       durationMs: Math.max(0, now - this.startedAt),
-      ...(result.usage === undefined ? {} : { usage: redactArtifactValue(result.usage, this.maxStringBytes) }),
+      ...(usage === undefined ? {} : { usage: redactArtifactValue(usage, this.maxStringBytes) }),
       ...(result.cost === undefined ? {} : { cost: redactArtifactValue(result.cost, this.maxStringBytes) }),
       ...(typeof result.model === "string" && result.model.length > 0
         ? { model: redactArtifactValue(result.model, this.maxStringBytes) }

@@ -86,6 +86,46 @@ describe("runCli runs report", () => {
     }
   });
 
+  it("discloses unknown and unreported run counts in text without changing the JSON report", async () => {
+    const cwd = await tempDir();
+    const artifacts = join(cwd, "artifacts");
+    await mkdir(artifacts, { recursive: true });
+    await writeFile(join(cwd, "mono-agent.config.json"), JSON.stringify({ artifacts: { dir: "./artifacts" } }), "utf8");
+    const base = { conversationId: "web:fictional", startedAt: "2026-06-24T10:00:00.000Z", endedAt: "2026-06-24T10:00:01.000Z",
+      durationMs: 1000, eventCount: 0, artifactPaths: [] };
+    await writeSummary(artifacts, "priced.summary.json", { ...base, runId: "priced", status: "succeeded", usage: { cost_usd: 0.5 } });
+    await writeSummary(artifacts, "free.summary.json", { ...base, runId: "free", status: "succeeded", usage: { cost_usd: 0 } });
+    await writeSummary(artifacts, "cancelled.summary.json", { ...base, runId: "cancelled", status: "cancelled", usage: { cost_usd: null, known_cost_usd: 0.25 } });
+    await writeSummary(artifacts, "legacy.summary.json", { ...base, runId: "legacy", status: "failed" });
+
+    const text = await captureCli(() => withCwd(cwd, () => withCleanMonoAgentEnv(() => runCli(["runs", "report"]))));
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain("  total: unknown\n");
+    expect(text.stdout).toContain("  Known cost $0.75\n");
+    expect(text.stdout).toContain("  runs with cost: 2\n");
+    expect(text.stdout).toContain("  runs with unknown cost: 1\n");
+    expect(text.stdout).toContain("  runs without a cost report: 1\n");
+
+    const json = await captureCli(() => withCwd(cwd, () => withCleanMonoAgentEnv(() => runCli(["runs", "report", "--json"]))));
+    const report = JSON.parse(json.stdout) as { readonly overall: { readonly cost: unknown } };
+    expect(report.overall.cost).toEqual({ totalUsd: null, averageUsdPerRun: null, runsWithCost: 2, runsWithUnknownCost: 1, knownUsd: 0.75 });
+  });
+
+  it("names the denominator of a priced average", async () => {
+    const cwd = await tempDir();
+    const artifacts = join(cwd, "artifacts");
+    await mkdir(artifacts, { recursive: true });
+    await writeFile(join(cwd, "mono-agent.config.json"), JSON.stringify({ artifacts: { dir: "./artifacts" } }), "utf8");
+    const base = { conversationId: "web:fictional", startedAt: "2026-06-24T10:00:00.000Z", endedAt: "2026-06-24T10:00:01.000Z",
+      durationMs: 1000, eventCount: 0, artifactPaths: [] };
+    await writeSummary(artifacts, "priced.summary.json", { ...base, runId: "priced", status: "succeeded", usage: { cost_usd: 0.5 } });
+    await writeSummary(artifacts, "legacy.summary.json", { ...base, runId: "legacy", status: "failed" });
+    const text = await captureCli(() => withCwd(cwd, () => withCleanMonoAgentEnv(() => runCli(["runs", "report"]))));
+    expect(text.stdout).toContain("  average/run: $0.25 (over all 2 runs)\n");
+    expect(text.stdout).toContain("  runs without a cost report: 1\n");
+    expect(text.stdout).not.toContain("runs with unknown cost");
+  });
+
   it("defaults to agent metrics and includes memory metrics only with --include-memory", async () => {
     const cwd = await tempDir();
     const artifacts = join(cwd, "artifacts");
