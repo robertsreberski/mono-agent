@@ -9,7 +9,7 @@ import { writeUpdateHold } from "./apply-hold.js";
 import type { ApplyPlan } from "./apply-plan.js";
 import { inspectCheckout, MAIN_REF, pnpmPinAt } from "./apply-preflight.js";
 import type { ApplyRoster } from "./apply-preflight.js";
-import { acquireBuildLock, releaseBuildLock } from "./build-lock.js";
+import { acquireBuildLock, reclaimAbandonedBuildLock, releaseBuildLock } from "./build-lock.js";
 import type { BuildLockHandle } from "./build-lock.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
 import type { CutoverResult } from "./apply-cutover.js";
@@ -120,6 +120,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
   };
   const gitOptions = { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 64 * 1024 };
   const child = async (name: "install" | "build", argv: readonly string[], timeoutMs: number): Promise<void> => {
+    const startedMs = Date.now();
     const result = await deps.run(argv, {
       cwd: checkout, env: buildChildEnvironment(plan, deps.homeDir), timeoutMs, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
@@ -127,8 +128,11 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     noteTail(note, name, result);
     const label = name === "install" ? "pnpm install" : "pnpm run build";
     // A timeout or a stop is a failure whatever the exit code says.
-    if (deps.signal?.aborted === true) throw new StepFailure(name, `the updater was told to stop; ${label}'s process group was killed`);
-    if (result.timedOut) throw new StepFailure(name, `${label} timed out (its process group was killed)`);
+    const killed = deps.signal?.aborted === true || result.timedOut;
+    // The killed root build cannot release the build lock it took; reclaim exactly that lock.
+    const lockNote = killed && name === "build" ? await abandonedBuildLockNote(checkout, startedMs, note) : "";
+    if (deps.signal?.aborted === true) throw new StepFailure(name, `the updater was told to stop; ${label}'s process group was killed${lockNote}`);
+    if (result.timedOut) throw new StepFailure(name, `${label} timed out (its process group was killed)${lockNote}`);
     if (result.code !== 0) throw new StepFailure(name, `${label} exited ${String(result.code)}`);
   };
 
@@ -342,6 +346,15 @@ async function checkoutAt(git: GitRunner, checkout: string, commit: string, ref?
     if (status.stdout.trim().length > 0) return "the checkout was changed during the update; it has uncommitted or untracked changes";
   }
   return undefined;
+}
+
+/** After killing the root build: remove the lock it left, or name the stale lock in the failure. */
+async function abandonedBuildLockNote(checkout: string, startedMs: number, note: (message: string) => void): Promise<string> {
+  const reclaimed = await reclaimAbandonedBuildLock(checkout, { createdAtOrAfterMs: startedMs });
+  note(`build lock after the killed build: ${reclaimed.state}${reclaimed.state === "kept" ? ` (${reclaimed.detail})` : ""}`);
+  if (reclaimed.state === "reclaimed") return "; the build lock it left was removed";
+  if (reclaimed.state === "absent") return "";
+  return `; a stale build lock remains (${reclaimed.detail}): once no build is running, remove .mono-agent-build.lock from the checkout`;
 }
 
 function noteTail(note: (message: string) => void, step: string, result: BoundedProcessResult): void {

@@ -260,6 +260,36 @@ describe.skipIf(process.platform === "win32")("bounded build children", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("cancelling the root build", () => {
+  it("a stop after the root build took the build lock: the group is killed, the lock it left is reclaimed, and a manual build can run", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.publish("feat: newer main");
+    const plan = await planFor(f);
+    const stop = new AbortController();
+    const moduleUrl = new URL("../../../../scripts/lib/build-provenance.mjs", import.meta.url).href;
+    const run: BuildCommandRunner = async (argv, options) => {
+      if (argv[2] === "install") return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+      // The root build: takes the lock with the script's own code, then works until it is killed.
+      const lockPath = join(f.checkout, ".mono-agent-build.lock");
+      const watcher = setInterval(() => { if (existsSync(lockPath)) { clearInterval(watcher); stop.abort(); } }, 20);
+      try {
+        return await runBoundedProcess(process.execPath, ["--input-type=module", "-e",
+          `const { acquireBuildLock } = await import(${JSON.stringify(moduleUrl)}); acquireBuildLock(${JSON.stringify(f.checkout)}); setInterval(() => {}, 1000);`],
+        { ...options, env: { PATH: "/usr/bin:/bin" } });
+      } finally {
+        clearInterval(watcher);
+      }
+    };
+    const result = await runApplyBuild({ ...deps(f, plan, { calls: [] }), run, signal: stop.signal });
+    expect(result).toMatchObject({ ok: false, step: "build", detail: expect.stringMatching(/told to stop; pnpm run build's process group was killed; the build lock it left was removed/u) });
+    expect(existsSync(join(f.checkout, ".mono-agent-build.lock"))).toBe(false);
+    // The documented recovery (a manual root build) can take the lock again.
+    const provenance = await import(moduleUrl) as { acquireBuildLock(repo: string): unknown; releaseBuildLock(repo: string, lock: unknown): void };
+    provenance.releaseBuildLock(f.checkout, provenance.acquireBuildLock(f.checkout));
+  });
+});
+
 describe("hold file stays outside the checkout", () => {
   it("writes the hold only under the private update state directory", async () => {
     const f = fixture = createUpdateFixture();

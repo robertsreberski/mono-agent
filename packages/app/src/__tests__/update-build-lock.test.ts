@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +12,7 @@ import {
   buildLockPath,
   describeBuildLock,
   inspectBuildLock,
+  reclaimAbandonedBuildLock,
   releaseBuildLock,
 } from "../service/update/build-lock.js";
 import { readBuildAttestation } from "../service/update/install.js";
@@ -80,5 +83,49 @@ describe("build lock (TypeScript twin of scripts/lib/build-provenance.mjs)", () 
     await writeFile(buildLockPath(root), "someone else\n", { mode: 0o600 });
     expect(() => releaseBuildLock(root, lock)).toThrow(/identity changed/u);
     expect(await readFile(buildLockPath(root), "utf8")).toBe("someone else\n");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("reclaiming the lock of a root build the update killed", () => {
+  /** A child that takes the build lock with the SCRIPT's own code and then hangs, as a killed root build would. */
+  async function scriptLockHolder(root: string): Promise<{ readonly pid: number; kill(): Promise<void> }> {
+    const moduleUrl = new URL("../../../../scripts/lib/build-provenance.mjs", import.meta.url).href;
+    const child = spawn(process.execPath, ["--input-type=module", "-e",
+      `const { acquireBuildLock } = await import(${JSON.stringify(moduleUrl)}); acquireBuildLock(${JSON.stringify(root)}); setInterval(() => {}, 1000);`],
+    { stdio: "ignore", detached: true });
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(buildLockPath(root))) {
+      if (Date.now() > deadline) throw new Error("the script did not take the lock");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return {
+      pid: child.pid!,
+      kill: async () => {
+        const exited = new Promise((resolve) => child.once("exit", resolve));
+        process.kill(-child.pid!, "SIGKILL");
+        await exited;
+      },
+    };
+  }
+
+  it("removes exactly the script lock whose writer is proven gone, and keeps a live, older or foreign one", async () => {
+    const root = await freshRepo();
+    const started = Date.now();
+    const holder = await scriptLockHolder(root);
+    // Still running: kept (after the bounded wait).
+    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started, waitMs: 200 })).toMatchObject({ state: "kept", detail: expect.stringMatching(/still running/u) });
+    await holder.kill();
+    // A lock created before this build step started is never this build's: kept.
+    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: Date.now() + 60_000 })).toMatchObject({ state: "kept", detail: expect.stringMatching(/predates/u) });
+    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toEqual({ state: "reclaimed", pid: holder.pid });
+    expect(inspectBuildLock(root)).toEqual({ state: "absent" });
+    // The script (and the TypeScript twin) can build again.
+    const provenance = await script();
+    provenance.releaseBuildLock(root, provenance.acquireBuildLock(root));
+    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toEqual({ state: "absent" });
+    // A legacy or foreign file is never removed.
+    await writeFile(buildLockPath(root), "legacy\n", { mode: 0o600 });
+    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toMatchObject({ state: "kept", detail: expect.stringMatching(/legacy or foreign/u) });
+    expect(existsSync(buildLockPath(root))).toBe(true);
   });
 });

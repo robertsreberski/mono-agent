@@ -8,7 +8,10 @@ import process from "node:process";
  * `<repo>/.mono-agent-build.lock`, created O_EXCL|O_NOFOLLOW 0600, holding
  * exactly `{"schemaVersion":1,"pid":<pid>}\n`. Release proves the same inode
  * is still at the path before unlinking it. A foreign or legacy lock is never
- * removed on PID evidence alone: it is reported, not repaired.
+ * removed on PID evidence alone: it is reported, not repaired. The one
+ * exception is `reclaimAbandonedBuildLock`: update apply removing the lock
+ * of the very root build it started and killed (proven by creation time,
+ * wire format and a dead writer PID).
  */
 export const BUILD_LOCK_FILENAME = ".mono-agent-build.lock";
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -91,6 +94,71 @@ export function releaseBuildLock(repo: string, lock: BuildLockHandle): void {
     try { closeSync(lock.fd); } catch (error) { releaseError ??= error; }
   }
   if (releaseError !== undefined) throw releaseError instanceof Error ? releaseError : new Error(String(releaseError));
+}
+
+export type BuildLockReclaim =
+  | { readonly state: "absent" }
+  | { readonly state: "reclaimed"; readonly pid: number }
+  | { readonly state: "kept"; readonly detail: string };
+
+/**
+ * Update apply only, after it killed the process group of the root build it
+ * started: remove the lock THAT build left, and nothing else. The lock must
+ * be the scripts' wire format (`{"schemaVersion":1,"pid":N}`), created no
+ * earlier than this build step started, and its writer PID must be proven
+ * gone (ESRCH; waited for up to `waitMs`, since a killed group dies
+ * asynchronously). The same inode must still be at the path when it is
+ * unlinked. Any other lock is kept and reported.
+ */
+export async function reclaimAbandonedBuildLock(repo: string, input: {
+  readonly createdAtOrAfterMs: number;
+  readonly waitMs?: number;
+  readonly isAlive?: (pid: number) => boolean | undefined;
+  readonly sleep?: (ms: number) => Promise<void>;
+}): Promise<BuildLockReclaim> {
+  const path = buildLockPath(repo);
+  const isAlive = input.isAlive ?? probeAlive;
+  const sleep = input.sleep ?? (async (ms: number) => { await new Promise((resolve) => { setTimeout(resolve, ms); }); });
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    return (error as { code?: unknown }).code === "ENOENT" ? { state: "absent" } : { state: "kept", detail: "the build lock cannot be opened safely" };
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.size > BigInt(MAX_LOCK_BYTES)) return { state: "kept", detail: "the build lock is not a small regular file" };
+    // Birth time where the filesystem records it (APFS), else the change time; 2 s of timestamp slack.
+    const createdMs = Number((stat.birthtimeNs > 0n ? stat.birthtimeNs : stat.ctimeNs) / 1_000_000n);
+    if (createdMs < input.createdAtOrAfterMs - 2_000) return { state: "kept", detail: "the build lock predates this update's build" };
+    const buffer = Buffer.alloc(MAX_LOCK_BYTES);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    let record: { schemaVersion?: unknown; pid?: unknown };
+    try { record = JSON.parse(buffer.subarray(0, length).toString("utf8")) as typeof record; } catch {
+      return { state: "kept", detail: "the build lock is a legacy or foreign file" };
+    }
+    const pid = record?.pid;
+    if (typeof record !== "object" || record === null || record.schemaVersion !== 1 || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+      return { state: "kept", detail: "the build lock is a legacy or foreign file" };
+    }
+    const deadline = Date.now() + (input.waitMs ?? 5_000);
+    for (;;) {
+      const alive = isAlive(pid);
+      if (alive === false) break;
+      if (alive === undefined) return { state: "kept", detail: `the build lock's process ${String(pid)} cannot be probed` };
+      if (Date.now() >= deadline) return { state: "kept", detail: `the build lock's process ${String(pid)} is still running` };
+      await sleep(100);
+    }
+    const named = lstatSync(path, { bigint: true });
+    if (!named.isFile() || named.dev !== stat.dev || named.ino !== stat.ino) return { state: "kept", detail: "the build lock was replaced meanwhile" };
+    unlinkSync(path);
+    syncDirectory(repo);
+    return { state: "reclaimed", pid };
+  } catch (error) {
+    return { state: "kept", detail: `the build lock could not be removed (${error instanceof Error ? error.message : String(error)})` };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Diagnostics only: never used to decide removal. */
