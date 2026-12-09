@@ -181,8 +181,8 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
     "enabled": true,                       // default false
     "unsafeAllowUnprotectedState": false, // JSON-only; true exposes ProcessJobs state + operator secret to the model
     "stateDir": ".mono-agent/process-jobs", // relative child of the agent root
-    "maxConcurrent": 4,                   // cap 32
-    "maxActivePerConversation": 2,        // cap 8
+    "maxConcurrent": 8,                   // cap 32
+    "maxActivePerConversation": 4,        // cap 8
     "maxQueued": 8,                       // cap 64
     // Omit maxRuntimeMs: 30 min for Bash/Exec and PeerAgent, turn budget plus
     // settlement for detached native children. Set it to hard-cap all jobs.

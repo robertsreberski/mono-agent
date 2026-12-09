@@ -2490,13 +2490,13 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 32,
-          "default": 4
+          "default": 8
         },
         "maxActivePerConversation": {
           "type": "integer",
           "minimum": 1,
           "maximum": 8,
-          "default": 2
+          "default": 4
         },
         "maxQueued": {
           "type": "integer",
