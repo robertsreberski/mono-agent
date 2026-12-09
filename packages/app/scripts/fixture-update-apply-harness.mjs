@@ -67,6 +67,8 @@ const { scrubRunnerLogMessage } = await import(dist("service/update/apply-runner
 const TEMP_PARENT_INPUT = "/tmp";
 const READ_ONLY_LAUNCHCTL = new Set(["print", "list"]);
 const DEFAULT_DEADLINE_MINUTES = 40;
+/** Each helper's load pass waits a label-derived dispersion delay of at most 120 s, then runs. */
+const HELPER_FIRST_PASS_WAIT_MS = 180_000;
 const AGENT_FOLDER = "fixture-agent";
 const PROVIDER_ID = "fixtureloop";
 const PROVIDER_MODEL = "fixture-model";
@@ -86,6 +88,7 @@ const EXPECTED_RUNTIME = [
   ["pnpm install --frozen-lockfile --offline (fixture store)", "~5 s"],
   ["pnpm run build (initial)", "~40 s"],
   ["web start + agent start (runtime closures staged)", "~20–60 s"],
+  ["wait for both recovery helpers' first pass (label-derived dispersion ≤ 120 s; must not restart anything)", "≤ ~2 min"],
   ["update #1 (fetch, build ~35 s under launchd, busy agent + console cutover)", "~1–2 min (up to ~5 min if launchd throttles the build)"],
   ["update #2 (nothing to do)", "~5–15 s"],
   ["update #3 --agent (second candidate: build again + agent restart)", "~1–2 min"],
@@ -486,6 +489,7 @@ function stepsFor(allow, uid, inputs) {
         `worker: OpenAI-compatible channel on 127.0.0.1:${String(allow.ports.agentApi)}; model calls only to the loopback provider`,
       ],
     },
+    helpersFirstPass: { kind: "launchctl", args: ["print", target(`${allow.webMaintenanceLabel} and ${allow.helperLabel}`)], detail: `read-only: record the modes of both services' log files (0600 expected), then wait (≤ ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s) until each recovery helper finished its load pass (not running, last exit recorded); fail if either exited non-zero or restarted its service (PID changed); record their status files` },
     record: { kind: "launchctl", args: ["print", target("<web and agent labels>")], detail: "record old PIDs (+ UTC ps lstart), the console's served build and appearance (GET /api/v1/bootstrap, redirect: error), the agent's manifest build (--probe-child agent)" },
     probes: { kind: "launchctl", args: ["print", target(allow.webLabel)], detail: "GET http://127.0.0.1:<console>/healthz every ~250 ms through updates #1–#3 (web PID after each success) and about once a second sample all five fixture labels + the console's log/maintenance files; every console outage is classified (replacement | web-maintenance-pass | unexplained → fail)" },
     candidate1: {
@@ -793,6 +797,41 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       return scrubJson(JSON.parse(readFileSync(path, "utf8")), scrubRunnerLogMessage);
     } catch { return undefined; }
   };
+  /** Modes of the four launchd log files (owner-only 0600 expected from the first start, #1523). */
+  const logModes = () => Object.fromEntries([
+    ["console stdout", join(webState, "logs", "web.out.log")], ["console stderr", join(webState, "logs", "web.err.log")],
+    ["agent stdout", join(home, ".mono-agent", "logs", `${allow.agentLabel}.out.log`)], ["agent stderr", join(home, ".mono-agent", "logs", `${allow.agentLabel}.err.log`)],
+  ].map(([name, path]) => {
+    try { return [name, (lstatSync(path).mode & 0o777).toString(8)]; } catch { return [name, "missing"]; }
+  }));
+  /**
+   * The recovery helpers log to /dev/null; their evidence is their status
+   * files (scrubbed, bounded): the console helper's log-maintenance status and
+   * the agent helper's private maintenance-decision and log-monitor records,
+   * plus the agent worker's own log tails.
+   */
+  const helperEvidence = () => {
+    const key = createHash("sha256").update(allow.agentLabel).digest("hex").slice(0, 24);
+    const logTail = (path) => {
+      try {
+        const details = lstatSync(path);
+        if (!details.isFile()) return undefined;
+        const bytes = Math.min(details.size, 64 * 1024);
+        const buffer = Buffer.alloc(bytes);
+        const fd = openSync(path, "r");
+        try { readSync(fd, buffer, 0, bytes, details.size - bytes); } finally { closeSync(fd); }
+        return boundedTail(buffer.toString("utf8"), scrubRunnerLogMessage);
+      } catch { return undefined; }
+    };
+    return {
+      consoleHelperStatus: readSmallJson(join(webState, "log-maintenance-status.json")) ?? null,
+      agentHelperMaintenanceDecision: readSmallJson(join(home, ".mono-agent", "launchd-maintenance", `${key}.json`)) ?? null,
+      agentLogMonitor: readSmallJson(join(home, ".mono-agent", "launchd-log-monitor", `${key}.json`)) ?? null,
+      agentStdoutTail: logTail(join(home, ".mono-agent", "logs", `${allow.agentLabel}.out.log`)) ?? null,
+      agentStderrTail: logTail(join(home, ".mono-agent", "logs", `${allow.agentLabel}.err.log`)) ?? null,
+      logModes: logModes(),
+    };
+  };
   const consoleEvidence = () => {
     const logTail = (name) => {
       const path = join(webState, "logs", name);
@@ -898,6 +937,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       }
     } catch (error) { transcript.runnerLogError = String(error); }
     try { transcript.consoleEvidence = consoleEvidence(); } catch (error) { transcript.consoleEvidenceError = String(error); }
+    try { transcript.helperEvidence = helperEvidence(); } catch (error) { transcript.helperEvidenceError = String(error); }
     transcript.cleanup = await cleanup();
     if (Object.values(transcript.cleanup.labels).some((entry) => entry.state !== "absent")) {
       transcript.failures.push("a fixture label could not be proven absent; the fixture root was kept");
@@ -1023,6 +1063,34 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       if (Date.now() > agentUp) throw new Error("the fixture agent's OpenAI-compatible channel did not answer");
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
     }
+    // Both recovery helpers run one pass at load, after a label-derived
+    // dispersion delay (up to 120 s). Record it and wait for it before the
+    // busy turn, so its lifecycle work can never overlap the update: in run 2
+    // the agent helper's permission repair (launchd-created 0644 logs, #1523)
+    // restarted the busy agent mid-update. Since the fix the pass must find
+    // owner-only logs and leave both services' PIDs alone.
+    await timed("helpers' first pass", async () => {
+      transcript.logModesAfterStart = logModes();
+      const services = [[allow.webMaintenanceLabel, allow.webLabel], [allow.helperLabel, allow.agentLabel]];
+      const pidsBefore = Object.fromEntries(await Promise.all(services.map(async ([, label]) => [label, (await printLabel(label)).pid])));
+      transcript.helperFirstPass = {};
+      const until = Date.now() + HELPER_FIRST_PASS_WAIT_MS;
+      for (const [helper, service] of services) {
+        let pass;
+        for (;;) {
+          const printed = await launchctl(["print", `gui/${String(uid)}/${helper}`]);
+          const excerpt = printed.code === 0 ? printExcerpt(printed.stdout) : { state: "absent" };
+          if (excerpt.pid === undefined && excerpt.lastExit !== undefined && excerpt.lastExit !== "(never exited)") { pass = excerpt; break; }
+          if (Date.now() > until) throw new Error(`the recovery helper ${helper} did not finish its first pass within ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s`);
+          await new Promise((resolvePromise) => { setTimeout(resolvePromise, 1_000); });
+        }
+        const pidAfter = (await printLabel(service)).pid;
+        transcript.helperFirstPass[helper] = { observedDoneAt: new Date().toISOString(), lastExit: pass.lastExit, runs: pass.runs, servicePidBefore: pidsBefore[service], servicePidAfter: pidAfter };
+        if (pass.lastExit !== "0") transcript.failures.push(`the recovery helper ${helper} ended its first pass with exit ${String(pass.lastExit)}`);
+        if (pidAfter === undefined || pidAfter !== pidsBefore[service]) transcript.failures.push(`the first pass of ${helper} restarted its service (PID ${String(pidsBefore[service])} → ${String(pidAfter)})`);
+      }
+      transcript.helperStatusAfterFirstPass = helperEvidence();
+    });
     const oldWeb = await printLabel(allow.webLabel);
     const consoleBefore = await bootstrapConsole();
     const oldAgent = await probe({ op: "agent", label: allow.agentLabel });
