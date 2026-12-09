@@ -346,7 +346,7 @@ function splitUserContent(content: any) {
   return { text: texts.join("\n"), images };
 }
 
-import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, withProvisionalCompaction } from "../../telemetry/compaction-usage.js";
+import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, provisionalCompactionRelay } from "../../telemetry/compaction-usage.js";
 
 export function generateEngineTurnResponse(systemPrompt: any, options?: {}): Promise<any>;
 export async function generateEngineTurnResponse(systemPrompt: string, options: PiOptions = {}) {
@@ -370,7 +370,8 @@ async function executePiNativeResponse(systemPrompt: string, options: PiOptions 
     const compactionUsage = createCompactionUsage();
     // A provisional "so far" receipt includes the summary requests already
     // observed in this run, the way the final receipt includes them.
-    const observed = { ...options, onEvent: (event: any) => { compactionUsage.observe(event); options.onEvent?.(withProvisionalCompaction(event, compactionUsage)); } };
+    const observed = { ...options, onEvent: provisionalCompactionRelay(compactionUsage, options.onEvent,
+      options.model?.reference || `${options.model?.provider}:${options.model?.model}`) };
     const result = withCompactionUsage(await executeTrackedPiNativeResponse(systemPrompt, observed, control, dispatchProgress), compactionUsage);
     if (options.manualCompaction && result.usage?.compaction) {
       const accounting = manualCompactionAccounting(result.usage.compaction)!;
@@ -1218,8 +1219,15 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // Each request is priced on its own tokens (measured price, else this
     // model's tariff for that request, else explicit unknown) before anything
     // is added; see execution/pi/billing.ts.
-    const ownBilling = billingFromMessages(runTranscript, { reference, resolveCustomPricing: options.resolveCustomPricing },
+    const transcriptBilling = billingFromMessages(runTranscript, { reference, resolveCustomPricing: options.resolveCustomPricing },
       carriedBillingFor(runState));
+    // The request ledger billed every request as it ended. A reactive overflow
+    // recovery re-anchors the slice after its compacted context, so requests
+    // billed before the overflow are no longer in it: when the ledger covers
+    // more requests than the slice, it is the run's complete own billing.
+    const ownBilling = runState.streamBilling && runState.streamBilling.requests > transcriptBilling.requests
+      ? runState.streamBilling
+      : transcriptBilling;
     // Keyed by the same parentRunId the Agent tool stamps its budget under, the
     // way `subagentInvoked` below reads its count.
     const usage = withSubagentUsage(

@@ -1724,6 +1724,54 @@ describe("Agent tool max-turns wrap-up", () => {
     expect(subagentUsageForRun(options, "unpriced-wrap")).toMatchObject({ costUsd: null, knownCostUsd: 3, input: 350 });
   });
 
+  it("makes the parent total unknown when a child measurably worked without any price", async () => {
+    const activity: any[] = [];
+    const options = subagentOptions({ run: async () => ({ text: "ok", usage: { input_tokens: 50, output_tokens: 5 }, events: [] }) });
+    const tool = createAgentTool(options, { parentRunId: "token-only", onEvent: (event: any) => activity.push(event) });
+    await tool.execute("c1", { prompt: "x" });
+    // Executed work without a price is an explicit unknown, not a $0.
+    expect(subagentUsageForRun(options, "token-only")).toEqual({ costUsd: null, input: 50, output: 5, cacheRead: 0, cacheWrite: 0 });
+    const completed = activity.find((event) => event.phase === "agent_completed");
+    expect(completed.subagent.costUsd).toBeNull();
+    expect(completed.subagent.usage).toMatchObject({ input: 50, output: 5 });
+    // An empty child reported nothing and stays unobserved.
+    const empty = subagentOptions({ run: async () => ({ text: "ok", events: [] }) });
+    await createAgentTool(empty, { parentRunId: "empty-child" }).execute("c1", { prompt: "x" });
+    expect(subagentUsageForRun(empty, "empty-child")).toEqual({ costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
+
+  it("hands a late foreground instance finish the child's settled receipt", async () => {
+    vi.useFakeTimers();
+    try {
+      const finished: any[] = [];
+      let releaseWrap!: (value: any) => void;
+      const run = scripted(
+        eventful([3], mainTokens, maxTurnsResult(), asResultUsage(mainTokens, 3)),
+        // The wrap-up ignores its abort and settles after the deadline.
+        async (request: any) => {
+          request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0.25, tokens: { input: 50, output: 5, cacheReadTokens: 500, cacheCreationTokens: 4 } });
+          return await new Promise((resolve) => { releaseWrap = resolve; });
+        },
+      );
+      const options = subagentOptions({ run, timeoutMs: 500, instances: persistentInstances(finished) });
+      const tool = createAgentTool(options, { parentRunId: "late-finish" });
+      const pending = tool.execute("c1", { prompt: "x", persist: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const result = await pending;
+      expect(result.details.subagent.status).toBe("timeout");
+      // The parent keeps its deadline snapshot.
+      expect(subagentUsageForRun(options, "late-finish")).toEqual({ costUsd: 3.25, input: 350, output: 35, cacheRead: 3_500, cacheWrite: 44 });
+      expect(finished).toHaveLength(0);
+      releaseWrap({ text: "wrapped", usage: asResultUsage(wrapTokens, 0.5), events: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished).toHaveLength(1);
+      expect(finished[0].usage).toEqual({ costUsd: 3.5, input: 350, output: 35, cacheRead: 3_500, cacheWrite: 44 });
+      expect(subagentUsageForRun(options, "late-finish").costUsd).toBe(3.25);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an observed zero on the completed bookend", async () => {
     const activity: any[] = [];
     const options = subagentOptions({ run: async (request: any) => { request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0 }); return { text: "ok", events: [] }; } });

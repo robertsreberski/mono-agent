@@ -121,19 +121,64 @@ export function compactionCostEvent(result: { usage?: import("../contracts/runti
  * Fold summary requests observed so far into a provisional ("so far") run
  * receipt. The receipt is already explicit unknown + known, so a summary only
  * raises the known floor and its tokens; a summary request without a price
- * changes nothing that is not already unknown.
+ * changes nothing that is not already unknown. A known amount is reported only
+ * when the receipt or a dispatched summary observed a price (a measured zero
+ * included); a never-dispatched summary is no spend.
  */
 export function withProvisionalCompaction<T extends { provisional?: unknown; cumulativeUsd?: unknown; knownCostUsd?: unknown; tokens?: Record<string, unknown> }>(event: T, collector: ReturnType<typeof createCompactionUsage>): T {
   if (event?.provisional !== true) return event;
   const slice = collector.slice();
   if (!slice) return event;
-  const summaryKnown = finite(slice.cost_usd) ? slice.cost_usd : finite(slice.known_cost_usd) ? slice.known_cost_usd : 0;
-  const known = finite(event.knownCostUsd) ? event.knownCostUsd : 0;
+  const dispatched = slice.requests.some((row) => row.providerInvoked !== false);
+  const summaryKnown = !dispatched ? undefined
+    : finite(slice.cost_usd) ? slice.cost_usd : finite(slice.known_cost_usd) ? slice.known_cost_usd : undefined;
+  const ownKnown = finite(event.knownCostUsd) ? event.knownCostUsd : undefined;
+  const { knownCostUsd: _ownKnown, ...rest } = event;
   const tokens = event.tokens ?? {};
   const add = (value: unknown, extra: number | null | undefined) => (finite(value) ? value : 0) + (finite(extra) ? extra : 0);
-  return { ...event, cumulativeUsd: null, knownCostUsd: known + summaryKnown,
+  return { ...rest, cumulativeUsd: null,
+    ...(ownKnown === undefined && summaryKnown === undefined ? {} : { knownCostUsd: (ownKnown ?? 0) + (summaryKnown ?? 0) }),
     tokens: { ...tokens, input: add(tokens.input, slice.input_tokens), output: add(tokens.output, slice.output_tokens),
-      cacheReadTokens: add(tokens.cacheReadTokens, slice.cache_read_tokens), cacheCreationTokens: add(tokens.cacheCreationTokens, slice.cache_write_tokens) } };
+      cacheReadTokens: add(tokens.cacheReadTokens, slice.cache_read_tokens), cacheCreationTokens: add(tokens.cacheCreationTokens, slice.cache_write_tokens) } } as unknown as T;
+}
+
+/**
+ * The run's live event sink with summary spend folded into its "so far"
+ * receipts. Each provisional receipt is forwarded with the summaries observed
+ * so far; when a lifecycle event changes the deduplicated summary evidence, the
+ * latest receipt is published again with it (or a summary-only receipt before
+ * the first request), so a cancellation that seals the turn before the next
+ * request keeps a paid summary. Nothing provisional follows the run's final
+ * receipt.
+ */
+export function provisionalCompactionRelay(collector: ReturnType<typeof createCompactionUsage>, sink: ((event: any) => void) | undefined, model: unknown): (event: any) => void {
+  let base: any = null;
+  let folded: string | undefined;
+  let settled = false;
+  const evidence = () => {
+    const slice = collector.slice();
+    if (!slice?.requests.some((row) => row.providerInvoked !== false)) return undefined;
+    return JSON.stringify([slice.input_tokens, slice.output_tokens, slice.cache_read_tokens, slice.cache_write_tokens, slice.cost_usd, slice.known_cost_usd ?? null]);
+  };
+  return (event: any) => {
+    collector.observe(event);
+    if (event?.type === "cost_accumulated") {
+      if (event.provisional === true) {
+        base = event;
+        folded = evidence();
+        sink?.(withProvisionalCompaction(event, collector));
+        return;
+      }
+      settled = true;
+    }
+    sink?.(event);
+    if (settled || event?.type !== "context_compaction") return;
+    const now = evidence();
+    if (now === undefined || now === folded) return;
+    folded = now;
+    sink?.(withProvisionalCompaction(base ?? { type: "cost_accumulated", sdk: "pi", model, provisional: true, cumulativeUsd: null,
+      tokens: { input: 0, output: 0, cacheReadTokens: 0, cacheCreationTokens: 0 } }, collector));
+  };
 }
 
 /** Only a bounded billing projection crosses the manual operator boundary. */

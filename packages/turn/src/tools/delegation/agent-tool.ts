@@ -716,9 +716,11 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           if (settled === DEADLINE && instance && !execution?.managed) {
             const pendingId = instance.id;
             // Keep the instance busy until the actual runner settles, even after the tool deadline.
+            // Its lifetime receives everything the child actually settled; the
+            // parent keeps the snapshot it recorded at the deadline.
             void Promise.resolve(running).then(
-              (late) => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(childTimeoutFired && (!signal?.aborted || signal?.reason?.name === "TimeoutError") && late?.failureKind !== "session_continuity_lost" && late?.subagentContinuity?.state === "retained" && late.subagentContinuity.turnToken === instance?.activeTurn?.token ? { certifiedTimeout: true, continuity: late.subagentContinuity } : {}), ...(late?.failureKind === "session_continuity_lost" ? { failureKind: "session_continuity_lost" } : {}), answerHead: late?.text ?? "", ...(detached ? { usage: childReceipt(collector.usage()) } : {}) }),
-              () => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(detached ? { usage: childReceipt(collector.usage()) } : {}) }),
+              (late) => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(childTimeoutFired && (!signal?.aborted || signal?.reason?.name === "TimeoutError") && late?.failureKind !== "session_continuity_lost" && late?.subagentContinuity?.state === "retained" && late.subagentContinuity.turnToken === instance?.activeTurn?.token ? { certifiedTimeout: true, continuity: late.subagentContinuity } : {}), ...(late?.failureKind === "session_continuity_lost" ? { failureKind: "session_continuity_lost" } : {}), answerHead: late?.text ?? "", usage: childReceipt(collector.usage()) }),
+              () => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", usage: childReceipt(collector.usage()) }),
             ).catch(() => undefined);
           }
           if (settled === DEADLINE) {
@@ -1366,17 +1368,17 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
 }
 
 /**
- * Add the phases once. Without any reported cost the receipt carries tokens
- * only (no observation). An explicit unknown — or a phase that measurably
- * worked (tokens) without reporting any price beside a priced one — makes the
- * total unknown while everything priced stays known.
+ * Add the phases once. A child that reported nothing carries no observation.
+ * An explicit unknown — or a phase that measurably worked (tokens) without
+ * reporting any price — makes the total unknown while everything priced stays
+ * known.
  */
 function combineChildPhases(phases: readonly ChildPhase[]): ChildReceipt {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   for (const phase of phases) for (const key of Object.keys(tokens) as ChildTokenKey[]) tokens[key] += phase.tokens[key];
   const observed = phases.filter((phase) => phase.observed);
-  if (observed.length === 0) return tokens;
   const unpricedWork = phases.some((phase) => !phase.observed && Object.values(phase.tokens).some((value) => value > 0));
+  if (observed.length === 0) return unpricedWork ? { costUsd: null, ...tokens } : tokens;
   const unknown = unpricedWork || observed.some((phase) => phase.costUsd === null);
   const known = observed.reduce((sum, phase) => sum + (phase.costUsd ?? phase.knownCostUsd ?? 0), 0);
   if (!unknown) return { costUsd: known, ...tokens };

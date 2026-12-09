@@ -1,6 +1,6 @@
 import { sumKnownSummaryUsage } from "../../engine/compaction-kit/usage.js";
 import { expect, it } from "vitest";
-import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, withProvisionalCompaction } from "../../telemetry/compaction-usage.js";
+import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, withProvisionalCompaction, provisionalCompactionRelay } from "../../telemetry/compaction-usage.js";
 const request = (requestId: string, costUsd: number | null, status = "rejected") => ({ requestId, model: "faux:summary", status,
   input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costUsd });
 it("dedupes lifecycle snapshots and bills rejected and failed summaries exactly once", () => {
@@ -80,4 +80,48 @@ it("folds observed summary requests into a provisional receipt only, once per sn
   // An unpriced summary adds no known amount; the receipt is already unknown.
   usage.add([request("summary:2", null)]);
   expect(withProvisionalCompaction(provisional, usage)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 1.75 });
+});
+
+it("does not create a known zero when neither the receipt nor the summary has a price", () => {
+  const usage = createCompactionUsage();
+  usage.add([request("summary:unpriced", null)]);
+  const provisional = { type: "cost_accumulated", provisional: true, cumulativeUsd: null, tokens: { input: 10, output: 2, cacheReadTokens: 0, cacheCreationTokens: 0 } };
+  const folded = withProvisionalCompaction(provisional, usage);
+  expect(folded).toMatchObject({ cumulativeUsd: null, tokens: { input: 110, output: 22 } });
+  expect(folded).not.toHaveProperty("knownCostUsd");
+  // An observed zero on either side is a known amount.
+  expect(withProvisionalCompaction({ ...provisional, knownCostUsd: 0 }, usage)).toMatchObject({ knownCostUsd: 0 });
+  const local = createCompactionUsage();
+  local.add([{ ...request("local:1", 0), providerInvoked: false, input: 0, output: 0 }]);
+  expect(withProvisionalCompaction(provisional, local)).not.toHaveProperty("knownCostUsd");
+});
+
+it("publishes settled summary spend as a provisional receipt once per change", () => {
+  const sink: Array<Record<string, unknown>> = [];
+  const relay = provisionalCompactionRelay(createCompactionUsage(), (event) => sink.push(event), "faux:fictional");
+  const receipts = () => sink.filter((event) => event.type === "cost_accumulated");
+  // A summary before the first request still leaves a receipt.
+  const summary = { type: "context_compaction", status: "completed", accounting: { requests: [request("summary:1", 0.2, "succeeded")] } };
+  relay(summary);
+  expect(receipts()).toEqual([expect.objectContaining({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.2, tokens: expect.objectContaining({ input: 100, output: 20 }) })]);
+  relay(summary);
+  expect(receipts()).toHaveLength(1);
+  // A request's receipt is folded with the summary seen so far…
+  relay({ type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 0.4, tokens: { input: 10, output: 2, cacheReadTokens: 0, cacheCreationTokens: 0 } });
+  expect(receipts().at(-1)).toMatchObject({ knownCostUsd: expect.closeTo(0.6, 12) });
+  // …and a later summary updates the same snapshot, counting each summary once.
+  relay({ type: "context_compaction", status: "completed", accounting: { requests: [request("summary:2", 0.3, "succeeded")] } });
+  expect(receipts().at(-1)).toMatchObject({ provisional: true, knownCostUsd: expect.closeTo(0.9, 12), tokens: expect.objectContaining({ input: 210 }) });
+  expect(receipts()).toHaveLength(3);
+  // A never-dispatched summary is no spend and publishes nothing.
+  const quiet: unknown[] = [];
+  const local = provisionalCompactionRelay(createCompactionUsage(), (event) => quiet.push(event), "faux:fictional");
+  local({ type: "context_compaction", status: "skipped", accounting: { requests: [{ ...request("local:1", 0), providerInvoked: false, input: 0, output: 0 }] } });
+  expect(quiet).toHaveLength(1);
+  // After the run's final receipt nothing provisional is published.
+  const done: Array<Record<string, unknown>> = [];
+  const settled = provisionalCompactionRelay(createCompactionUsage(), (event) => done.push(event), "faux:fictional");
+  settled({ type: "cost_accumulated", cumulativeUsd: 0.4, tokens: {} });
+  settled(summary);
+  expect(done.filter((event) => event.type === "cost_accumulated")).toHaveLength(1);
 });

@@ -43,7 +43,10 @@
   now count the main run and the wrap-up once each (for example `$3` + `$0.50`
   = `$3.50`) instead of only the wrap-up or the main run. An explicit unknown
   in either part keeps the total unknown with the priced part known, and a
-  subagent's measured `$0` is kept as data instead of being dropped.
+  subagent's measured `$0` is kept as data instead of being dropped. A child
+  that reported tokens but no price now makes the parent total unknown instead
+  of reading as free, and a persistent child that outlives the tool deadline
+  adds its spend to its instance once it settles.
 
 - Fix Pi run cost estimates for requests the provider did not price. Each
   request is now priced on its own tokens, cache categories and long-input
@@ -52,7 +55,8 @@
   request without a tariff keeps the run total unknown with the priced part in
   `known_cost_usd`. A failed request that reported no usage is no longer
   recorded as a measured `$0`: a run without any measured request omits
-  `cost_usd` instead.
+  `cost_usd` instead. A run that recovers from a context overflow keeps the
+  requests it paid for before the overflow in its final cost.
 
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
