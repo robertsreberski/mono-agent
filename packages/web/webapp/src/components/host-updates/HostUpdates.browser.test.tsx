@@ -1,13 +1,14 @@
 import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { api } from "../../api";
+import { api, ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import { NotificationsProvider } from "../../notifications";
-import { availableNightly, checkFailed, upToDate, view } from "../../test/host-update-fixtures";
+import { applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, upToDate, view } from "../../test/host-update-fixtures";
 import type { HostUpdateStatus } from "../../types";
+import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
 import { Dashboard } from "../dashboard/Dashboard";
 import { HostUpdatesScreen } from "./HostUpdatesScreen";
 import "../../styles.css";
@@ -16,12 +17,14 @@ vi.mock("../../console-store", async () => import("../../test/capability-console
 
 const screenshots = import.meta.env.VITE_HOST_UPDATE_SHOTS as string | undefined;
 
-function UpdatesPreview({ layout }: { readonly layout: "split" | "stacked" }) {
+function UpdatesPreview({ layout, productionSettings = false }: { readonly layout: "split" | "stacked"; readonly productionSettings?: boolean }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic example" }] }; } });
   return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
     <div className="dashboard-panel" aria-hidden={layout === "stacked" || undefined} inert={layout === "stacked"}><Dashboard /></div>
     <div className="chat-region" aria-hidden="true" inert />
-    <div className="settings-region"><HostUpdatesScreen layout={layout} onClose={() => undefined} /></div>
+    <div className="settings-region">{productionSettings
+      ? <AgentSettingsScreen section="updates" layout={layout} onClose={() => undefined} onNotice={() => undefined} />
+      : <HostUpdatesScreen layout={layout} onClose={() => undefined} />}</div>
   </div></NotificationsProvider></AssistantRuntimeProvider>;
 }
 
@@ -140,4 +143,120 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       if (screenshots) await page.screenshot({ path: `${screenshots}/updates-unavailable-${width}.png` });
     } finally { vi.useRealTimers(); }
   },
+);
+
+const applyScreenshots = import.meta.env.VITE_HOST_APPLY_SHOTS as string | undefined;
+
+it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
+  "confirms, follows the journal across a simulated console restart and reattaches after remount (%ipx)", async (width, height, layout) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    const capture = async (moment: string) => {
+      if (applyScreenshots) await page.screenshot({ path: `${applyScreenshots}/apply-${moment}-${width}.png` });
+    };
+    // Current Settings reads this endpoint alongside host status; nothing in
+    // the screenshot fixture owns a managed agent settings operation.
+    vi.spyOn(api, "managedSettingsStatus").mockResolvedValue(null);
+    let restarting = false;
+    const status = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(applyAvailable));
+    const progress = vi.spyOn(api, "hostUpdateOperation").mockResolvedValue({ operation: null });
+    const apply = vi.spyOn(api, "applyHostUpdate").mockImplementation(async () => {
+      progress.mockImplementation(async () => {
+        if (restarting) throw new ApiError("Temporary outage", 503);
+        return { operation: applyRestarting };
+      });
+      return { result: "accepted", operationId: applyRestarting.operationId };
+    });
+    const rendered = render(<UpdatesPreview layout={layout} productionSettings />);
+    const update = page.getByRole("button", { name: "Update all", exact: true });
+    expect(await screen.findByRole("heading", { name: "Updates", level: 1 })).toBeVisible();
+    await expect.element(update).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Update atlas" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Update Web console" })).toBeEnabled();
+    const consoleRow = screen.getByRole("button", { name: "Update Web console" }).closest(".settings-row")!;
+    expect(consoleRow.querySelector(".settings-row-title")).toHaveTextContent("Web console");
+    const content = document.querySelector<HTMLElement>('.settings-page[data-leaf="updates"] .settings-content')!;
+    expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth);
+    if (width === 390) {
+      expect(screen.getByRole("button", { name: "Update all" }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      expect(screen.getByRole("button", { name: "Update Web console" }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
+    await capture("available");
+    await update.click();
+    const dialog = await screen.findByRole("alertdialog", { name: "Update all services?" });
+    expect(within(dialog).getByText(/Busy agents being restarted will be interrupted/u)).toBeVisible();
+    expect(within(dialog).getByText(/disconnect for about 10 seconds/u)).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(apply).not.toHaveBeenCalled();
+    await capture("confirm");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(apply).not.toHaveBeenCalled();
+    await update.click();
+    await page.getByRole("button", { name: "Confirm update all" }).click();
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ confirmed: true, selection: { all: true } }), expect.any(AbortSignal));
+    const heading = await screen.findByRole("heading", { name: "Console restarting — reconnecting…" });
+    expect(heading).toBeVisible();
+    await waitFor(() => expect(heading).toHaveFocus());
+    const operations = screen.getByRole("region", { name: "Update progress" });
+    expect(within(operations).getByText("Updated")).toBeVisible();
+    expect(within(operations).getByText("Restarting")).toBeVisible();
+    restarting = true;
+    status.mockRejectedValue(new ApiError("Temporary outage", 503));
+    const reads = progress.mock.calls.length;
+    await waitFor(() => expect(progress.mock.calls.length).toBeGreaterThan(reads), { timeout: 4_000 });
+    expect(screen.getByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+    expect(update.element()).toBeDisabled();
+    await capture("reconnecting");
+    status.mockResolvedValue(view(applyCurrent));
+    progress.mockResolvedValue({ operation: applySucceeded });
+    expect(await screen.findByRole("heading", { name: "Update succeeded" }, { timeout: 5_000 })).toBeVisible();
+    await screen.findByRole("heading", { name: "Up to date" });
+    await capture("success");
+
+    // Reopening after an unavailable console needs only the latest journal,
+    // not in-memory state, a remembered POST reply, or a full app reload.
+    rendered.unmount();
+    resetHostUpdateState();
+    const failureRun = { ...applyFailed, updatedAt: new Date().toISOString(), operationId: "op-0000000000000002" };
+    progress.mockResolvedValue({ operation: { ...failureRun, result: "active" } });
+    const previousBuild = { state: "attested", commit: "a".repeat(40), sourceState: "clean", completedAt: new Date(Date.now() - 3_600_000).toISOString() } as const;
+    status.mockResolvedValue(view({ ...applyAvailable, install: { ...applyAvailable.install, build: previousBuild } }));
+    const remounted = render(<UpdatesPreview layout={layout} productionSettings />);
+    expect(await screen.findByRole("heading", { name: "Restarting services…" })).toBeVisible();
+    progress.mockResolvedValue({ operation: failureRun });
+    expect(await screen.findByRole("heading", { name: "Update failed" }, { timeout: 4_000 })).toBeVisible();
+    const failure = screen.getByRole("region", { name: "Update progress" });
+    expect(within(failure).getByText("Failed")).toBeVisible();
+    expect(within(failure).getByText("Not reached")).toBeVisible();
+    expect(within(failure).getByText("Changed since planning — skipped")).toBeVisible();
+    expect(within(failure).getByText("mono-agent update status")).toBeVisible();
+    expect(within(failure).getByText(/before retrying/u)).toBeVisible();
+    expect(apply).toHaveBeenCalledTimes(1);
+    await capture("failure");
+
+    remounted.unmount();
+    resetHostUpdateState();
+    progress.mockResolvedValue({ operation: { ...failureRun, updatedAt: new Date(Date.now() - 22 * 86_400_000).toISOString() } });
+    const latest = { ...applyAvailable, target: { ...applyAvailable.target!, commit: "d".repeat(40) } };
+    status.mockResolvedValue(view(latest));
+    const historyRender = render(<UpdatesPreview layout={layout} productionSettings />);
+    const history = await screen.findByText(/Last update failed/u);
+    expect(history).toHaveTextContent("3 weeks ago");
+    expect(history.closest("details")).not.toHaveAttribute("open");
+    expect(screen.queryByRole("heading", { name: "Update failed" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/before retrying/u)).not.toBeInTheDocument();
+    if (width === 1280) await capture("history");
+
+    if (width === 390) {
+      historyRender.unmount();
+      resetHostUpdateState();
+      progress.mockResolvedValue({ operation: null });
+      status.mockResolvedValue(view(applyCurrent));
+      render(<UpdatesPreview layout={layout} productionSettings />);
+      expect(await screen.findByText("Everything is up to date.")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
+      await capture("up-to-date");
+    }
+  }, 20_000,
 );

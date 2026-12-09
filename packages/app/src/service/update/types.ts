@@ -224,7 +224,7 @@ export interface UpdateRollout {
 }
 
 export interface UpdateApplyAvailability {
-  readonly available: false;
+  readonly available: boolean;
   readonly reasons: readonly { readonly code: string; readonly message: string }[];
 }
 

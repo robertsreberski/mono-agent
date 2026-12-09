@@ -173,6 +173,20 @@ const MARKER_KEYS = [
   "schemaVersion", "gitSha", "completedAt", "nodeVersion", "nodeAbi", "sourceState", "outputDigest", "dependencyDigest",
 ] as const;
 
+/** Refuse to materialize an updater from a possibly half-written checkout build. */
+export async function runnerSourceRefusal(checkout: string): Promise<{
+  readonly reason: "building" | "unattested";
+  /** Owner-facing CLI recovery instructions; never send checkout paths to the browser. */
+  readonly detail: string;
+} | undefined> {
+  const { attestation } = await readBuildAttestation(checkout);
+  if (attestation.state === "attested") return undefined;
+  const reason = attestation.state === "unattested" && attestation.reason === "building" ? "building" : "unattested";
+  const why = reason === "building" ? "a build is running in the checkout"
+    : "the checkout's build is not attested (a build or an earlier update did not finish)";
+  return { reason, detail: `${why}; the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${checkout}, then \`mono-agent update\` again.` };
+}
+
 function parseBuildMarkerText(text: string): BuildAttestation | undefined {
   let value: unknown;
   try {

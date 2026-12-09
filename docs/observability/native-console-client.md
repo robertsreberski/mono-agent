@@ -121,6 +121,37 @@ outbound check for the same inputs within the last minute and returned the
 latest result without upstream work. Right after the managed console starts,
 both routes answer the fixed `host_update_unavailable` 503 until its first
 snapshot exists; treat it as loading and retry shortly.
+
+`POST /api/v1/host/update/apply` requires a real `Origin` header matching the
+console. `X-Mono-Agent-Web-Origin` alone returns `403 origin_required`. Send
+`Content-Type: application/json`, no query string, and these fields:
+
+- `confirmed: true`, after the operator confirms the displayed target and restart scope.
+- `selection`: `{ "all": true }` or `{ "agents": ["svc_…"], "console": true }`.
+  Use opaque agent IDs from host status (at most 256 distinct IDs). The console
+  flag may be `false`; an empty agent list requires `console: true`.
+- `expectedTarget`: `channel`, the full `commit`, and `checkedAt` from the
+  host status's `lastCheckedAt` (UTC ISO timestamp with milliseconds). For
+  `stable`, include the release `version` as well; the commit is the peeled
+  release-tag commit. For `nightly`, omit `version`. The target only confirms
+  what the host checked; it cannot select a source or ref.
+
+`202` returns `{ "result": "accepted", "operationId": "…" }`; `200` with
+`{ "result": "nothing-to-do" }` means no job was needed. `403` also covers a
+policy-disabled or unsupported host. `409` reports a conflict or preflight
+refusal; if the target changed or expired, check and confirm again. A `503`
+with `update_not_started` is a definite refusal (no job admitted);
+`update_admission_unknown` means admission could not be confirmed.
+
+`GET /api/v1/host/update/operation` (claimed origin, no body or query string)
+returns `{ operation }`, the latest journal projection for this install, or
+`{ "operation": null }`. All host update routes use `no-store`. Follow the
+operation ID through console restarts, or poll the latest journal after an
+uncertain admission or lost response. Do not resubmit an uncertain request.
+Follow progress or confirm on the host that no job started before trying
+again. The Origin guard is not authentication; restrict access to trusted
+clients.
+
 Messages are fixed texts keyed by `code`; commit subjects and release notes are
 untrusted plain text. Validate the envelope and treat an unknown `state`,
 `reason` or enum value as "not available in this client version" rather than

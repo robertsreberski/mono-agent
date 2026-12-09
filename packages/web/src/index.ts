@@ -175,6 +175,10 @@ export type {
   WebTheme,
   WebHostUpdate,
   WebHostUpdateAdapter,
+  WebHostUpdateApplyDecision,
+  WebHostUpdateApplyRequest,
+  WebHostUpdateOperation,
+  WebHostUpdateServiceProgress,
   WebHostUpdateError,
   WebHostUpdateStatus,
 } from "./contracts.js";

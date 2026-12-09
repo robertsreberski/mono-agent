@@ -61,6 +61,12 @@ describe("running builds and rollout", () => {
       .toMatchObject({ needsRestart: false, runningBuild: { matchesInstall: true, matchesTarget: true } });
   });
 
+  it("matches a stable source target only if the release version, commit and clean state agree", () => {
+    const stable = { channel: "stable" as const, ref: "v0.28.0", commit: B, version: "0.28.0" };
+    expect(compareRunning(service({ runningBuild: running(B) }), checkout, stable).runningBuild).toMatchObject({ matchesTarget: false });
+    expect(compareRunning(service({ runningBuild: running(B, "clean", "0.28.0") }), checkout, stable).runningBuild).toMatchObject({ matchesTarget: true });
+  });
+
   it("never matches a source target or build on version-only evidence", () => {
     const versionOnly = { state: "known", version: "0.27.1", matchesInstall: null, matchesTarget: null } as const;
     const nightly = { channel: "nightly" as const, ref: "main", commit: B };

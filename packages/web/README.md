@@ -23,10 +23,27 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   loopback operator endpoints. **Settings → Agent → Advanced → About this agent**
   shows the live generation's build identity. **Settings → Console → About this
   console** shows the host-injected console server build, when known.
-- Serve **Settings → Console → Updates**: `GET /api/v1/host/update` (cached,
-  read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
-  through a host-injected `WebHostUpdateAdapter`; without one the routes answer
-  an explicit `unsupported` status. The web package never imports the app.
+- Serve **Settings → Console → Updates** through a host-injected
+  `WebHostUpdateAdapter`: cached `GET /api/v1/host/update`, exact-origin
+  `POST /api/v1/host/update/check` (empty JSON object), and exact-Origin
+  `POST /api/v1/host/update/apply`. Apply requires a real `Origin` header;
+  `X-Mono-Agent-Web-Origin` alone returns `403 origin_required`. Send JSON with
+  `confirmed: true`, `selection` (`{ "all": true }` or opaque agent IDs plus a
+  `console` boolean), and `expectedTarget` (`channel`, full `commit`,
+  `checkedAt` from `lastCheckedAt`, plus `version` only for stable).
+  Apply returns `202` with an operation ID,
+  `200` for nothing to do, `403` for disabled or unsupported hosts, and `409`
+  for conflicts, including a changed or expired target. A `503` distinguishes
+  `update_not_started` (no job admitted) from `update_admission_unknown`
+  (follow progress before retrying). For a changed target, check and confirm
+  again. Stable binds the release version and the full peeled release-tag
+  commit; the request never chooses a source or ref. The no-store
+  `GET /api/v1/host/update/operation` reads the latest journal, including after
+  a console restart. The browser never retries Apply automatically. Unmanaged
+  and opted-out hosts refuse Apply. The browser's exact Origin is not
+  authentication: a network-reachable operator on an opted-in host can trigger
+  updates. Keep access restricted by the host firewall or tailnet. The web
+  package never imports the app or reads the host journal itself.
 - Publish a separate sanitized ACP import contract with canonical agent-owned
   workspace and compatibility metadata, never operator credentials or paths.
 - Render the host's `degraded_native_context` runtime warning in the existing
@@ -1653,7 +1670,11 @@ WebExternalObservationInput
 WebExternalTurn
 WebHostUpdate
 WebHostUpdateAdapter
+WebHostUpdateApplyDecision
+WebHostUpdateApplyRequest
 WebHostUpdateError
+WebHostUpdateOperation
+WebHostUpdateServiceProgress
 WebHostUpdateStatus
 WebJobActivity
 WebLiveInputReceipt

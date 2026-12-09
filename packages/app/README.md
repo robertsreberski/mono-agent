@@ -898,7 +898,10 @@ CLI `update status` also reports whether a checkout update hold is present or
 unreadable and the last update operation; its JSON reports whether each owned
 agent's loaded recovery helper has the source guard. `mono-agent update`
 builds the target in a source checkout and restarts the owned running
-services onto it (see Update apply below).
+services onto it (see Update apply below). The managed console verifies its
+own controller again before admitting an update, compares the confirmed target
+against the refreshed preflight, and exposes only sanitized progress from the
+same owner-private journal. It does not own the updater process or its lifetime.
 
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker

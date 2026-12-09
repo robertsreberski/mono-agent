@@ -7,7 +7,8 @@ import { voiceFormat, WEB_VOICE_LIMITS } from "./transcription.js";
 import { readVoiceUpload } from "./voice-upload.js";
 import { browserCostWire } from "./cost-wire.js";
 import { type BuildIdentity, parseBuildIdentity, isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
-import type { CreateWebTagInput, PatchWebTagInput, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateView } from "./contracts.js";
+import { isHostUpdateApplyRequest } from "./host-update-request.js";
+import type { CreateWebTagInput, PatchWebTagInput, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateOperationView, WebHostUpdateView } from "./contracts.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { randomUUID } from "node:crypto";
@@ -279,12 +280,17 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     brotli: { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } },
   }));
   app.use(securityHeaders);
+  // Before Host/Origin checks and parsing, so no update response is cached.
+  app.use("/api/v1/host/update", (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    next();
+  });
   app.use(validateLocalRequest(host, allowedHosts));
   // Console state is private to this operator but not secret from their own
   // browser: `no-cache` still forces revalidation on every read, and lets
   // Express answer an unchanged payload with a 304 instead of resending it.
   app.use("/api", (_req, res, next) => {
-    res.setHeader("Cache-Control", "private, no-cache");
+    if (!res.hasHeader("Cache-Control")) res.setHeader("Cache-Control", "private, no-cache");
     next();
   });
   app.use("/api/v1/threads/:id/submissions", (_req, res, next) => {
@@ -331,16 +337,11 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
 
   registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);
   registerAgentSettingsRoutes(app, service, activeOperations, exactRequestOrigin);
-  // Before body parsing, so even a malformed-body rejection is never cached.
-  app.use("/api/v1/host/update", (_req, res, next) => {
-    res.setHeader("Cache-Control", "private, no-store, max-age=0");
-    next();
-  });
   // The update subtree reads every body (any content type) and records the
   // decoded byte count, so strictness is decided on actual bytes, not framing.
   const hostUpdateBodyBytes = new WeakMap<Request, number>();
   app.use("/api/v1/host/update", express.json({
-    limit: "1kb",
+    limit: "8kb",
     strict: true,
     type: () => true,
     verify: (req, _res, body) => { hostUpdateBodyBytes.set(req as Request, body.length); },
@@ -541,23 +542,23 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // Host update view. Reads are cached host state (no network, no git fetch);
   // only the explicit POST refreshes. Same exact-origin rules as restart.
   const hostUpdate = options.hostUpdate;
-  const strictHostUpdateRequest = (req: Request, bodyRequired: boolean): void => {
+  const strictHostUpdateRequest = (req: Request, body: "none" | "check" | "apply"): void => {
     if (req.originalUrl.includes("?")) {
       throw new WebConsoleError("invalid_request", "The host update routes take no query parameters.", 400);
     }
     const bytes = hostUpdateBodyBytes.get(req) ?? 0;
-    if (!bodyRequired) {
+    if (body === "none") {
       if (bytes > 0) throw new WebConsoleError("invalid_request", "A host update read takes no body.", 400);
       return;
     }
     if (bytes === 0 || req.is("application/json") !== "application/json" || req.body === null || typeof req.body !== "object"
-      || Array.isArray(req.body) || Object.keys(req.body as object).length !== 0) {
-      throw new WebConsoleError("invalid_request", "An update check requires an empty JSON object.", 400);
+      || Array.isArray(req.body) || (body === "check" && (bytes > 1_024 || Object.keys(req.body as object).length !== 0))) {
+      throw new WebConsoleError("invalid_request", body === "check" ? "An update check requires an empty JSON object." : "Apply requires a JSON object.", 400);
     }
   };
   app.get("/api/v1/host/update", (req, res, next) => {
     try {
-      strictHostUpdateRequest(req, false);
+      strictHostUpdateRequest(req, "none");
       sameOriginRead(req);
       if (hostUpdate === undefined) {
         res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false } satisfies WebHostUpdateView);
@@ -572,7 +573,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   app.post("/api/v1/host/update/check", (req, res, next) => {
     try {
       exactRequestOrigin(req);
-      strictHostUpdateRequest(req, true);
+      strictHostUpdateRequest(req, "check");
       if (hostUpdate === undefined) {
         res.json({ update: { state: "unsupported", reason: "not_managed" }, checking: false, checkError: null } satisfies WebHostUpdateCheckResult);
         return;
@@ -581,6 +582,59 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         // Another (for example scheduled) check may still be running after this one finished.
         .then((outcome) => res.json({ update: outcome.update, checking: hostUpdate.checking(), checkError: outcome.checkError } satisfies WebHostUpdateCheckResult))
         .catch(() => next(new WebConsoleError("host_update_unavailable", "The host update check could not run.", 503)));
+    } catch (error) { next(error); }
+  });
+
+  app.get("/api/v1/host/update/operation", (req, res, next) => {
+    try {
+      strictHostUpdateRequest(req, "none");
+      sameOriginRead(req);
+      void trackOperation(Promise.resolve().then(async () => await hostUpdate?.operation?.() ?? null), activeOperations)
+        .then((operation) => {
+          if (operation === "unreadable") return next(new WebConsoleError("update_progress_unreadable", "The host could not read update progress.", 503));
+          res.json({ operation } satisfies WebHostUpdateOperationView);
+        }, () => next(new WebConsoleError("host_update_unavailable", "Update progress is temporarily unavailable.", 503)))
+        .catch(next);
+    } catch (error) { next(error); }
+  });
+
+  app.post("/api/v1/host/update/apply", (req, res, next) => {
+    try {
+      if (req.headers.origin === undefined) throw new WebConsoleError("origin_required", "Apply requires the browser's exact Origin header.", 403);
+      exactRequestOrigin(req);
+      strictHostUpdateRequest(req, "apply");
+      const input: unknown = req.body;
+      if (!isHostUpdateApplyRequest(input)) throw new WebConsoleError("invalid_request", "Confirm a current target and a valid service selection.", 400);
+      if (hostUpdate?.apply === undefined) throw new WebConsoleError("console_apply_unsupported", "This console is not managed by an updateable install.", 403);
+      const apply = hostUpdate.apply;
+      const logApplyError = (error: unknown): void => {
+        logger?.error?.("Host update apply diagnostic.", { error: redactWebErrorMessage(error, knownSecrets) });
+      };
+      const notStarted = "The update did not start. Try again, or check update status on the host.";
+      void trackOperation(Promise.resolve().then(async () => await apply.call(hostUpdate, input)), activeOperations)
+        .then((decision) => {
+          if (decision.diagnostic !== undefined) logApplyError(decision.diagnostic);
+          switch (decision.result) {
+            case "accepted":
+              res.status(202).json({ result: "accepted", operationId: decision.operationId });
+              break;
+            case "nothing-to-do":
+              res.status(200).json({ result: "nothing-to-do" });
+              break;
+            case "uncertain":
+              next(new WebConsoleError("update_admission_unknown", "The host could not confirm whether the updater started. Checking progress before trying again.", 503));
+              break;
+            case "refused": {
+              const forbidden = decision.code === "console_apply_disabled" || decision.code === "console_apply_unsupported";
+              next(new WebConsoleError(decision.code, decision.message, forbidden ? 403 : decision.code === "update_not_started" ? 503 : 409));
+              break;
+            }
+          }
+        }, (error: unknown) => {
+          logApplyError(error);
+          next(new WebConsoleError("update_not_started", notStarted, 503));
+        })
+        .catch(next);
     } catch (error) { next(error); }
   });
 

@@ -137,10 +137,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   with its default channel). The policy is bound to one install; another
   install reports a mismatch until it is re-enrolled with `--channel`.
   Background checks are on by default; opt out with `"autoCheck": false` in
-  the policy file. Updates are started from the CLI only: the console's
-  Updates view is read-only in this version. `"allowConsoleApply": false` is
-  kept as the opt-out for console-started updates once the console offers
-  them. This version writes a new policy file version; a console still
+  the policy file. Eligible managed consoles can also apply from
+  **Settings → Console → Updates**; set `"allowConsoleApply": false` to
+  disable console-started updates without disabling the CLI. This version
+  writes a new policy file version; a console still
   running an older build reports the policy as invalid until it is updated.
 - **Background checks.** With `autoCheck` on (the default), the managed
   web console checks shortly after it starts and then about every 6 hours; a
