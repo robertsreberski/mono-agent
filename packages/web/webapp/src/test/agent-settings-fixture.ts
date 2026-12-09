@@ -1,4 +1,4 @@
-import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsChange, type AgentSettingsField, type AgentSettingsHint, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsRoute, type AgentSettingsSaved, type AgentSettingsSnapshot, type AgentSettingsValue, type FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
+import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsEffect, type AgentSettingsChange, type AgentSettingsField, type AgentSettingsHint, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsRoute, type AgentSettingsSaved, type AgentSettingsSnapshot, type AgentSettingsValue, type FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import type { AgentSummary } from "../types";
 
 const process = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
@@ -65,7 +65,10 @@ export function createSettingsFixture() {
       });
       return { field: "runtime.fallbacks", before, after: known(next) } as AgentSettingsChange;
     });
-    const warnings = changes.some((change) => change.field === "runtime.model") ? [{ field: "runtime.model" as const, code: "provider-changed" as const }, { field: "runtime.model" as const, code: "conversation-overrides-kept" as const }] : [];
+    const warnings: AgentSettingsEffect[] = changes.some((change) => change.field === "runtime.model") ? [{ field: "runtime.model" as const, code: "provider-changed" as const }, { field: "runtime.model" as const, code: "conversation-overrides-kept" as const }] : [];
+    if (changes.some((change) => change.field === "runtime.model.context1M" && change.after.state === "value" && change.after.value === true)) warnings.push({ field: "runtime.model.context1M", code: "long-context" });
+    if (changes.some((change) => change.field === "runtime.fallbacks" && change.before.state === "value" && change.before.value.some(({ model }) => model.startsWith("lab:"))
+      && change.after.state === "value" && !change.after.value.some(({ model }) => model.startsWith("lab:")))) warnings.push({ field: "runtime.fallbacks", code: "custom-route-removed" });
     return reviewed = { ...base, kind: "ready", receipt: "b".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(), changes, warnings, issues: [] };
   };
   const save = (): AgentSettingsSaved => {

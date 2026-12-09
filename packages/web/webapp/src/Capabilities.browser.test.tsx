@@ -639,6 +639,14 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   if (capture && width === 1440) await page.screenshot({ path: `${editorShots}/${width}-picker.png` });
   await userEvent.click(within(picker).getByRole("button", { name: "Close" }));
   await userEvent.click(within(models).getByRole("button", { name: "Move Atlas Fast down" }));
+  if (width === 1440) {
+    await userEvent.click(within(models).getByRole("button", { name: "Remove lab:legacy-large" }));
+    expect(within(models).getByRole("button", { name: "Restore" })).toBeVisible();
+    await userEvent.click(within(models).getByRole("button", { name: "Add fallback" }));
+    const add = await screen.findByRole("dialog", { name: "Add fallback" });
+    await userEvent.click(within(add).getByRole("option", { name: /Atlas Mini/ }));
+    expect(within(models).getByRole("button", { name: "Fallback 2 model" })).toHaveTextContent("Atlas Mini");
+  }
   if (capture && width === 1440) await page.screenshot({ path: `${editorShots}/${width}-fallbacks.png` });
   await userEvent.click(within(models).getByRole("button", { name: "Primary" }));
   const primary = await screen.findByRole("dialog", { name: "Primary" });

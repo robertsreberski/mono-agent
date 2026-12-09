@@ -276,14 +276,14 @@ export function ModelSelector({
         }}
       >
         <span data-slot="model-selector-value" className="model-selector__value">
-          <span className="model-selector__model-name">
+          <span className={`model-selector__model-name${editor && selectedModel?.retained ? " is-retained" : ""}`} title={editor && selectedModel?.retained ? selectedModel.id : undefined}>
             {conciseValue
               ? selectedModel?.name.replace(/^Default · /u, "") ?? "Select model"
               : selectedModel?.name ?? (editor?.add ? "Add fallback" : "Select model")}
           </span>
           {activeEffort && selectedModel && (
             <span className={`model-selector__effort-value${editor && activeEffort.id === "" ? " is-provider-default" : ""}`}>
-              {conciseValue ? activeEffort.name.replace(/^Default · /u, "") : activeEffort.name}
+              {editor && activeEffort.id ? activeEffort.id === "xhigh" ? "XHigh" : activeEffort.name.replace(/ · as written$/u, "") : conciseValue ? activeEffort.name.replace(/^Default · /u, "") : activeEffort.name}
             </span>
           )}
           {editor && context1M === true && <span className="model-selector__badge">1M</span>}
