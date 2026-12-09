@@ -464,6 +464,19 @@ For a one-off setup without a global install, use
 `npm create mono-agent@latest init`; the `create-mono-agent` alias delegates to this
 same CLI.
 
+### Dark managed settings operation
+
+A separately wired macOS worker can share its existing restart latch with a
+confirmed settings edit. Shipped startup does not enable this protocol. The
+worker requires an exact owner-private operation bound to the reviewed edit,
+loaded worker inputs and pinned, protocol-capable maintenance helper. It keeps
+one versioned operation per label in `~/.mono-agent/managed-settings-operations/`.
+The record contains private identity and publication evidence, not settings bytes,
+credentials or review receipts. The guarded `.bak` remains the only backup.
+Unknown records fail closed. There is no replay, recovery UI, or maintenance hold
+in this worker-only stage; leave it disabled until the offline controller and
+helper implement the matching lifecycle and cleanup rules.
+
 ### Console restart approvals
 
 A confirmed console restart requires a verified supervised worker. The host

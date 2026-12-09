@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -152,4 +152,17 @@ it.each(["public-mode", "symlink", "file", "unreadable"])("quarantines or repair
       if (name.startsWith("approved-startup.quarantined-")) await chmod(join(binding.managedRoot, name), 0o700);
     }
   }
+});
+
+it("retains the approved config fingerprint, not byte equality for a later replacement", async () => {
+  const bytes = await readFile(binding.configPath);
+  const snapshot = await capture();
+  const prepared = await stageApprovedBackgroundSnapshot(binding, snapshot);
+  try { prepared.publish(); } finally { await prepared.dispose(); }
+  const replacement = `${binding.configPath}.fixture`;
+  await writeFile(replacement, bytes);
+  await rename(replacement, binding.configPath);
+  expect(await readFile(binding.configPath)).toEqual(bytes);
+  expect((await capture()).configFingerprint).not.toBe(snapshot.configFingerprint);
+  expect(resolveApprovedBackgroundSnapshot(binding).configFingerprint).toBe(snapshot.configFingerprint);
 });

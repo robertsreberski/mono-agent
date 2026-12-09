@@ -264,9 +264,18 @@ export interface TuiRestartAuthority {
   verify(): Promise<TuiRestartSupport>;
   /** Fresh, bounded request-time inspection before the host commits acceptance. */
   verifyFresh?(): Promise<TuiRestartSupport>;
+  /** In-process only. The host validates this opaque, already-held lifecycle authority. */
+  prepareHeld?(ownership: object, signal: AbortSignal): Promise<TuiHeldRestartPreparation | undefined>;
   accept(verified: TuiRestartSupport): TuiRestartAcceptance;
   processIdentity(): { readonly pid: number; readonly startedAt: string };
   beginStop(operationId: string): void;
+}
+
+export interface TuiHeldRestartPreparation {
+  readonly configFingerprint: string;
+  /** Synchronous approval and acceptance; caller holds its final input fences. */
+  accept(): TuiRestartAcceptance;
+  dispose(): Promise<void>;
 }
 
 export interface TuiAdapterOptions {

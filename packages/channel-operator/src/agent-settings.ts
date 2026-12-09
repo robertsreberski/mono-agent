@@ -3,6 +3,7 @@ export const AGENT_SETTINGS_REQUEST_BYTES = 32 * 1024;
 export const AGENT_SETTINGS_RESPONSE_BYTES = 96 * 1024;
 export const AGENT_SETTINGS_MAX_EDITS = 64;
 export const AGENT_SETTINGS_MAX_FALLBACKS = 32;
+export const AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM = { version: 1, saveAndRestart: true } as const;
 export const AGENT_SETTINGS_CLAIM = { version: 1, preview: true, save: true, undo: true } as const;
 
 export const AGENT_SETTINGS_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
@@ -132,10 +133,25 @@ export type AgentSettingsPreview = Preview & (
   | { readonly kind: "no-op" | "blocked" }
 );
 export interface AgentSettingsSaved extends Envelope { readonly kind: "saved" | "undone"; readonly revision: string; readonly apply: "next-start" }
+/** Separately negotiated from the Save-only v1 contract. The ID is not a grant. */
+export interface AgentSettingsSaveAndRestartInput extends AgentSettingsSaveInput {
+  readonly operationId: string;
+}
+export interface AgentSettingsSaveAndRestartContext {
+  readonly signal: AbortSignal;
+  /** Register response-finish/fallback shutdown immediately after acceptance. */
+  onAccepted(beginStop: () => void): void;
+}
+export interface AgentSettingsSaveAndRestartResult extends Envelope {
+  readonly operationId: string;
+  readonly save: { readonly kind: "committed"; readonly savedAt: string; readonly changeCount: number };
+  readonly restart: "not_requested" | "refused" | "accepted" | "unknown";
+}
 export interface AgentSettingsService {
   read(): Promise<AgentSettingsSnapshot>;
   preview(input: AgentSettingsPreviewInput): Promise<AgentSettingsPreview>;
   save(input: AgentSettingsSaveInput): Promise<AgentSettingsSaved>;
+  saveAndRestart?(input: AgentSettingsSaveAndRestartInput, context: AgentSettingsSaveAndRestartContext): Promise<AgentSettingsSaveAndRestartResult>;
 }
 export const AGENT_SETTINGS_ERRORS = {
   agent_settings_invalid: [400, "Invalid agent settings request."],
@@ -253,6 +269,23 @@ export function parseAgentSettingsPreviewInput(value: unknown): AgentSettingsPre
 export function parseAgentSettingsSaveInput(value: unknown): AgentSettingsSaveInput {
   const r = object(value, ["version", "process", "receipt", "confirmed"]);
   return r.confirmed === true ? { ...envelope(r), receipt: token(r.receipt), confirmed: true } : invalid();
+}
+export function isAgentSettingsOperationId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(value);
+}
+export function parseAgentSettingsSaveAndRestartInput(value: unknown): AgentSettingsSaveAndRestartInput {
+  const r = object(value, ["version", "process", "operationId", "receipt", "confirmed"]);
+  if (!isAgentSettingsOperationId(r.operationId) || r.confirmed !== true) return invalid();
+  return { ...envelope(r), operationId: r.operationId, receipt: token(r.receipt), confirmed: true };
+}
+export function parseAgentSettingsSaveAndRestartResult(value: unknown): AgentSettingsSaveAndRestartResult {
+  const r = object(value, ["version", "process", "operationId", "save", "restart"]);
+  const save = object(r.save, ["kind", "savedAt", "changeCount"]);
+  if (!isAgentSettingsOperationId(r.operationId) || save.kind !== "committed") return invalid();
+  return { ...envelope(r), operationId: r.operationId,
+    save: { kind: "committed", savedAt: date(save.savedAt), changeCount: int(save.changeCount, 1, AGENT_SETTINGS_FIELD_IDS.length) },
+    restart: choice(r.restart, ["not_requested", "refused", "accepted", "unknown"]),
+  };
 }
 function hint(value: unknown): AgentSettingsHint {
   const h = object(value, ["control", "unit", "defaultLabel", "defaultValue", "min", "max", "zeroLabel", "nonzeroMin"]);

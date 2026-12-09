@@ -157,3 +157,31 @@ it("expires a completed preparation at its input origin deadline even before the
   expect(authority.accept(token).kind).toBe("refused");
   expect(publish).not.toHaveBeenCalled(); expect(latch.exitCode).toBe(0);
 });
+
+it("held preparation uses a separate token but the same acceptance latch as bare restart", async () => {
+  const latch = createSupervisedRestartLatch();
+  const heldPublish = vi.fn(() => { expect(latch.exitCode).toBe(0); });
+  const barePublish = vi.fn();
+  const stop = vi.fn(); latch.onStop(stop);
+  const ownership = {};
+  const signal = new AbortController().signal;
+  const prepareHeldStartupInputs = vi.fn(async () => ({ supported: true, configFingerprint: "fixture-fingerprint", publish: heldPublish, dispose: async () => undefined }));
+  const authority = createSupervisedRestartAuthority({ configPath, startedAt: "fixture", platform: "linux", pid: 777,
+    systemdRun: async () => ({ code: 0, stderr: "", stdout: ["LoadState=loaded", "ActiveState=active", "MainPID=777",
+      `FragmentPath=/tmp/${systemdUnitName(configPath)}`,
+      `ExecStart=argv[]=/node /cli start --foreground --config ${configPath} --expected-background-snapshot proof`, "Restart=on-failure"].join("\n") }),
+    prepareStartupInputs: async () => ({ supported: true, publish: barePublish, dispose: async () => undefined }),
+    prepareHeldStartupInputs,
+  }, latch);
+  const bare = await authority.verifyFresh!();
+  const held = await authority.prepareHeld!(ownership, signal);
+  expect(prepareHeldStartupInputs).toHaveBeenCalledExactlyOnceWith(ownership, signal);
+  expect(held?.configFingerprint).toBe("fixture-fingerprint");
+  const accepted = held?.accept();
+  expect(accepted?.kind).toBe("accepted");
+  expect(held?.accept().kind).toBe("refused");
+  expect(authority.accept(bare).kind).toBe("conflict");
+  if (accepted?.kind === "accepted") { authority.beginStop(accepted.operationId); authority.beginStop(accepted.operationId); }
+  await held?.dispose();
+  expect(heldPublish).toHaveBeenCalledOnce(); expect(barePublish).not.toHaveBeenCalled(); expect(stop).toHaveBeenCalledOnce();
+});

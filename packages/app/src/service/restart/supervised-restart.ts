@@ -31,6 +31,7 @@ export interface SupervisedRestartVerification {
 
 export interface PreparedSupervisedRestartInputs extends SupervisedRestartVerification {
   readonly publish?: () => void;
+  readonly configFingerprint?: string;
   dispose(): Promise<void>;
 }
 
@@ -46,6 +47,7 @@ export interface SupervisedRestartDeps {
   readonly systemdRun?: typeof runSystemdTool;
   /** Fresh input check for POST only; advisory capability checks stay cheap. */
   readonly prepareStartupInputs?: (signal: AbortSignal) => Promise<PreparedSupervisedRestartInputs>;
+  readonly prepareHeldStartupInputs?: (ownership: object, signal: AbortSignal) => Promise<PreparedSupervisedRestartInputs>;
   readonly verifyStartupInputs?: () => Promise<SupervisedRestartVerification>;
   readonly logger?: {
     warn(message: string, metadata?: Record<string, unknown>): void;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { withSettingsJsonLock } from "../settings-json-lock.js";
 import { readSettingsJson, writeSettingsJson } from "../json-source.js";
 const failures = vi.hoisted(() => ({ stage: "" }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -344,4 +345,38 @@ it("fences exact reviewed backup bytes across guarded restore validation", async
   })).rejects.toMatchObject({ code: "config_conflict" });
   expect((await readSettingsJson(f.path)).version).toBe(version);
   expect(await readFile(`${f.path}.bak`, "utf8")).toBe(`${backup} `);
+});
+
+
+it("cancels a queued settings lock waiter without letting a later writer overtake the held lock", async () => {
+  const f = await fixture();
+  const abort = new AbortController();
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  const first = withSettingsJsonLock(f.path, async () => { entered(); await resume; });
+  await ready;
+  const cancelled = vi.fn(async () => undefined);
+  const last = vi.fn(async () => undefined);
+  const second = withSettingsJsonLock(f.path, cancelled, abort.signal);
+  const third = withSettingsJsonLock(f.path, last);
+  abort.abort();
+  try {
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
+    expect(cancelled).not.toHaveBeenCalled(); expect(last).not.toHaveBeenCalled();
+  } finally { release(); await Promise.all([first, third]); }
+  expect(last).toHaveBeenCalledOnce();
+});
+
+it("reports exact guarded publication evidence if directory fsync fails after commit", async () => {
+  const f = await fixture();
+  const onPublished = vi.fn();
+  const abort = new AbortController();
+  await expect(writeSettingsJson({ path: f.path, patch: { newValue: true }, guarded: { expectedVersion: f.version,
+    validate: async () => undefined, commit: { signal: abort.signal, beforePublish: () => { failures.stage = "sync"; }, onPublished },
+  } })).rejects.toThrow("injected sync failure");
+  const digest = async (path: string) => createHash("sha256").update(await readFile(path)).digest("hex");
+  const { dev, ino } = await stat(f.path, { bigint: true });
+  expect(onPublished).toHaveBeenCalledExactlyOnceWith({ version: await digest(f.path), backupDigest: await digest(`${f.path}.bak`), fileIdentity: { dev, ino } });
 });

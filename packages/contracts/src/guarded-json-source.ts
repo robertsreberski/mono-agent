@@ -12,6 +12,19 @@ export interface GuardedSettingsJsonWrite {
   readonly expectedVersion: string;
   /** Must validate the entire rebuilt candidate, not just the owned patch. No runtime starts. */
   readonly validate: (candidate: SettingsJson, candidatePath: string) => Promise<void>;
+  /** Opt-in commit fence. Cancellation before the last rename rolls back the staged backup. */
+  readonly commit?: {
+    readonly signal: AbortSignal;
+    /** Synchronous fence immediately before the final rename. */
+    readonly beforePublish?: () => void;
+    /** Observe the exact publication even if subsequent durability/cleanup fails. Must not throw. */
+    readonly onPublished: (publication: {
+      readonly version: string;
+      readonly backupDigest: string;
+      /** Ephemeral identity of the staged inode that became the config. */
+      readonly fileIdentity: { readonly dev: bigint; readonly ino: bigint };
+    }) => void;
+  };
   /** Fixed, content-free audit line; never pass config values or paths. */
   readonly log?: (message: string) => void;
 }
@@ -45,15 +58,17 @@ export async function writeGuardedSettingsJson(
     if (findDuplicateJsonKeyPaths(serialized).length > 0) refuse();
     const resultHash = digest(serialized);
     // Ignore secret-bearing candidate temps before they exist, not only before backup publication.
-    await protectBackup(path);
+    await protectBackup(path, guard.commit?.signal);
     const temp = await privateTemp(path, serialized);
     try {
       await guard.validate(rebuilt, temp);
+      guard.commit?.signal.throwIfAborted();
       await unchanged(path, before);
-      await protectBackup(path);
+      await protectBackup(path, guard.commit?.signal);
       const backupPath = `${path}.bak`;
       const backupBefore = await snapshot(backupPath);
-      const backupTemp = await privateTemp(path, `${JSON.stringify({ version: 1, previousMissing: before === undefined, previousBase64: (before?.bytes ?? Buffer.alloc(0)).toString("base64"), intendedSha256: resultHash })}\n`);
+      const backup = `${JSON.stringify({ version: 1, previousMissing: before === undefined, previousBase64: (before?.bytes ?? Buffer.alloc(0)).toString("base64"), intendedSha256: resultHash })}\n`;
+      const backupTemp = await privateTemp(path, backup);
       try { await unchanged(backupPath, backupBefore); await rename(backupTemp, backupPath); }
       finally { await unlink(backupTemp).catch(() => undefined); }
       let published = false;
@@ -62,8 +77,16 @@ export async function writeGuardedSettingsJson(
         await unchanged(path, before);
         // Check immediately before rename. Uncooperative editors can still race this
         // final await; the .bak envelope retains the prior bytes for recovery.
+        const fileIdentity = guard.commit === undefined ? undefined : await lstat(temp, { bigint: true });
+        guard.commit?.signal.throwIfAborted();
+        guard.commit?.beforePublish?.();
+        guard.commit?.signal.throwIfAborted();
         await rename(temp, path);
         published = true;
+        if (fileIdentity !== undefined) {
+          try { guard.commit?.onPublished({ version: resultHash, backupDigest: digest(backup), fileIdentity: { dev: fileIdentity.dev, ino: fileIdentity.ino } }); }
+          catch { /* committed */ }
+        }
         await syncDirectory(directoryPath);
       } catch (error) {
         // A save that never publishes its config must not leave a slot for
@@ -87,7 +110,7 @@ export async function writeGuardedSettingsJson(
     // Logging must not turn a committed write into a reported failure.
     try { guard.log?.("Capability configuration saved; activation requires a fresh start."); } catch { /* committed */ }
     return { version: resultHash };
-  });
+  }, guard.commit?.signal);
 }
 
 /** The single private backup slot published by a guarded console save. */

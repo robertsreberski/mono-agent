@@ -7,6 +7,7 @@ export type {
   TuiAdapterOptions,
   TuiAdapterStartResult,
   TuiRestartAuthority,
+  TuiHeldRestartPreparation,
   TuiRestartAcceptance,
   TuiRestartSupport,
   TuiCatalogModel,
