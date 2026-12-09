@@ -366,8 +366,8 @@ checks the channel (at most once a minute); what that contacts depends on the
 install and channel: nightly on a source checkout fetches from the trusted git
 upstream, stable on a source checkout reads the npm registry and fetches the
 release tag, stable on an npm install reads the npm registry, and nightly on an
-npm install makes no upstream request. It reports the channel (`nightly` for a source checkout, `stable` for an npm
-install), the installed build, the target, what changed, and which managed
+npm install makes no upstream request. It reports the channel (by default `nightly` for a source checkout and
+`stable` for an npm install), the installed build, the target, what changed, and which managed
 services need a restart; `--channel <stable|nightly>` selects the channel. On a
 macOS source checkout, `mono-agent update` then builds the target in place and
 restarts every owned running agent that is not already on it (busy ones are

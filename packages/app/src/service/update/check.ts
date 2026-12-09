@@ -511,7 +511,8 @@ function errorDetail(error: unknown): string {
 
 function boundedDetail(text: string): string {
   // Git and registry errors can name a credential-bearing URL: never cached or shown.
-  // scrubCredentials normalizes escapes and controls first; the sanitizer then only bounds.
+  // scrubCredentials normalizes escapes and controls first; the sanitizer then
+  // collapses whitespace, trims and bounds the scrubbed text.
   const detail = sanitizeUntrustedText(scrubCredentials(text), { maxBytes: MAX_ERROR_DETAIL_BYTES, multiline: false }).text.replace(/\.$/u, "");
   return detail.length === 0 ? "unknown error" : detail;
 }
