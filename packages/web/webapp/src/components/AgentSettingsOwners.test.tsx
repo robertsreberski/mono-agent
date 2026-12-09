@@ -55,12 +55,20 @@ function SettingsHarness({ open, onClose, section = "providers", layout = "split
   return open ? <AgentSettingsScreen layout={layout} section={section} onClose={onClose} onNotice={onNotice} /> : null;
 }
 
-const expectSettingsTypography = (element: Element, size: "9px" | "10px" | "11px" | "12px" | "12.5px") => {
-  const style = window.getComputedStyle(element);
-  // jsdom exposes the authored inheritance keyword; a browser resolves it to
-  // the root's existing sans-serif stack.
+const settingsLength = (element: Element, property: "fontSize" | "minHeight"): string => {
+  const value = window.getComputedStyle(element)[property];
+  // jsdom can expose an authored var() without resolving inherited custom
+  // properties. Our fine-pointer settings lengths are declared on the page.
+  const token = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
+  if (!token) return value;
+  const page = element.closest(".settings-page");
+  if (!page) throw new Error(`Missing page for ${token}`);
+  return window.getComputedStyle(page).getPropertyValue(token).trim();
+};
+
+const expectSettingsTypography = (element: Element, size: "10px" | "12px") => {
   expect(window.getComputedStyle(document.documentElement).fontFamily).toContain("sans-serif");
-  expect(style.fontSize).toBe(size);
+  expect(settingsLength(element, "fontSize")).toBe(size);
 };
 
 beforeEach(() => {
@@ -491,7 +499,7 @@ describe("SettingsHarness", () => {
     fireEvent.click(screen.getByRole("button", { name: "Choose other model" }));
     fireEvent.click(screen.getByRole("button", { name: "Choose high effort" }));
     const save = screen.getByRole("button", { name: "Save for new conversations" });
-    expectSettingsTypography(save, "11px");
+    expectSettingsTypography(save, "10px");
     fireEvent.click(save);
     await vi.waitFor(() => {
       expect(storeMock.setAgentRunDefaults).toHaveBeenCalledWith("alpha", "provider/other", "high");
@@ -589,7 +597,7 @@ describe("SettingsHarness", () => {
     const providerName = screen.getByText("OpenCode Go");
     const providerState = screen.getByText("Needs action");
     expect(providerName).toBeVisible();
-    expectSettingsTypography(providerName, "12.5px");
+    expectSettingsTypography(providerName, "12px");
     expectSettingsTypography(providerState, "10px");
     expect(screen.queryByText("opencode-go")).not.toBeInTheDocument();
     expect(screen.queryByText(/Used by/u)).not.toBeInTheDocument();
@@ -956,7 +964,7 @@ describe("SettingsHarness", () => {
     const run = screen.getByRole("button", { name: "Check access" });
     expect(run).toHaveTextContent("Check access");
     expectSettingsTypography(run, "10px");
-    expect(window.getComputedStyle(run).minHeight).toBe("28px");
+    expect(settingsLength(run, "minHeight")).toBe("28px");
     expect(run).toHaveClass("settings-button", "is-compact");
     expect(screen.getByText(/may use quota or refresh OAuth/u)).toBeVisible();
     fireEvent.click(run);
@@ -1078,7 +1086,7 @@ describe("SettingsHarness", () => {
     expect(cancel).toHaveTextContent("Cancel checks");
     expect(cancel).toHaveClass("settings-button", "is-compact");
     expectSettingsTypography(cancel, "10px");
-    expect(window.getComputedStyle(cancel).minHeight).toBe("28px");
+    expect(settingsLength(cancel, "minHeight")).toBe("28px");
     fireEvent.click(cancel);
     await vi.waitFor(() => expect(apiMock.cancelProviderAuthCheck).toHaveBeenCalledWith("alpha", "check-running"));
     expect(await screen.findByText("Checks complete: 0 of 1 passed.")).toBeVisible();

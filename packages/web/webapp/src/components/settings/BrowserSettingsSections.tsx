@@ -48,7 +48,7 @@ export function BrowserDataSection() {
     <div className="settings-group browser-settings-group">
       <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">This session</span><span className="settings-row-note">{usage.measured ? "Browser-measured transfers" : "Estimated data use"}</span></span>
-        <span className="browser-settings-value"><span aria-hidden="true">{meter.text}</span><span className="sr-only">{meter.spoken}</span></span>
+        <span className="settings-fact-value"><span aria-hidden="true">{meter.text}</span><span className="sr-only">{meter.spoken}</span></span>
       </div>
       <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">Cached conversations</span><span className="settings-row-note">Copies kept by this browser for faster reopening.</span></span>
@@ -110,7 +110,7 @@ export function BrowserNotificationsSection() {
       </div>}
       <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">Permission</span><span className="settings-row-note">Controlled by this browser.</span></span>
-        <span className="browser-settings-value">{permissions[permission]}</span>
+        <span className="settings-fact-value">{permissions[permission]}</span>
       </div>
       <div className="settings-row">
         <span className="settings-row-copy"><span className="settings-row-title">Test notification</span><span className="settings-row-note">{canTest ? "Queue a push notification for this device." : "Connect background push to send a test."}</span></span>

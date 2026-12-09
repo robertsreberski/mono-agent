@@ -96,15 +96,16 @@ export function ConsoleAppearanceScreen({ layout, onClose }: { readonly layout: 
   </div>;
 }
 
-export function ConsoleAppearanceFields({ draft }: { readonly draft: AppearanceDraft }) {
+export function ConsoleAppearanceFields({ draft, embedded = false }: { readonly draft: AppearanceDraft; readonly embedded?: boolean }) {
   const { identity, saved, nameInput, theme, monogram, validName, validMonogram, preview, update, save,
     discard, hasDraft, dirty, busy, error, status } = draft;
+  const group = embedded ? "appearance-group" : "settings-group appearance-group";
   return <>
         <p className="settings-section-summary">Personalize this console across all your devices. You don’t need to restart it.</p>
         {saved === undefined ? <p>{identity === undefined ? "Loading appearance…" : "Appearance settings aren’t available on this console version."}</p> :
           <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
             <fieldset className="appearance-fields" disabled={busy}>
-              <div className="settings-group appearance-group">
+              <div className={group}>
                 <label className="appearance-field" htmlFor="console-name">Console name
                   <input id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value, normalizeName)}
                     placeholder={identity?.hostName} aria-describedby="console-name-help" aria-invalid={!validName} />
@@ -121,7 +122,7 @@ export function ConsoleAppearanceFields({ draft }: { readonly draft: AppearanceD
                   </div>
                 </fieldset>
               </div>
-              <div className="settings-group appearance-group appearance-icon">
+              <div className={`${group} appearance-icon`}>
                 <div className="appearance-preview">
                   <img src={`/console-icon-preview.png?${preview}`} alt="Home-screen icon preview" width="88" height="88" />
                 </div>

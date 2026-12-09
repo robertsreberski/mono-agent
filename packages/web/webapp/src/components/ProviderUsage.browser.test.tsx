@@ -90,7 +90,7 @@ describe("compact Agent settings subscription meters", () => {
     ];
     for (const button of actions) {
       expect(getComputedStyle(button).fontSize).toBe("10px");
-      expect(button.getBoundingClientRect().height).toBe(28);
+      expect(button.getBoundingClientRect().height).toBe(touch ? 26 : 28);
     }
     const headerIcons = document.querySelectorAll(".settings-header-actions .icon-button");
     expect(headerIcons).toHaveLength(touch ? 0 : 1);

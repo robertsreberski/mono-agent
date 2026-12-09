@@ -32,7 +32,7 @@ function QuotaWindowChart({ provider, history, window, fetchedAt, showTimeAxis }
     <div className="usage-quota-window">
       <div className="usage-quota-window-heading">
         <h4>{window.label}</h4>
-        <strong>{Number(window.usedPercent.toFixed(1))}% used</strong>
+        <strong className="settings-fact-value">{Number(window.usedPercent.toFixed(1))}% used</strong>
         <span className="usage-quota-pace" data-severity={pace?.severity}>
           {pace ? `${pace.pace.toFixed(2)}× pace${pace.confidence === "low" ? " (early)" : ""}` : "Pace unavailable"}
         </span>

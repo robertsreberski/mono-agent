@@ -167,7 +167,7 @@ function ReadyView({ status, checking, feedback }: {
 }
 
 function Fact({ label, value }: { readonly label: string; readonly value: string }) {
-  return <div className="host-update-fact"><dt>{label}</dt><dd>{value}</dd></div>;
+  return <div className="host-update-fact"><dt>{label}</dt><dd className="settings-fact-value">{value}</dd></div>;
 }
 
 function Changes({ status }: { readonly status: DisplayUpdateStatus }) {

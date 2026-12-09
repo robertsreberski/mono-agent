@@ -29,6 +29,21 @@ it("clears DOM on dispatch/failure/navigation, preserves uncertainty and never r
   expect((await screen.findByLabelText("Bot credential") as HTMLInputElement).value).toBe(""); expect(save).toHaveBeenCalledTimes(1);
 });
 
+it("keeps refresh beside save without submitting the credential form", async () => {
+  const read = vi.spyOn(api, "credentials").mockResolvedValue(view);
+  const save = vi.spyOn(api, "saveCredentials");
+  render(<Controls />);
+  const input = await screen.findByLabelText<HTMLInputElement>("Bot credential");
+  const confirm = screen.getByRole("button", { name: "Confirm Save credentials" });
+  const refresh = screen.getByRole("button", { name: "Refresh credential status" });
+  expect(confirm.closest(".settings-row-actions")).toBe(refresh.closest(".settings-row-actions"));
+  fireEvent.change(input, { target: { value: "fictional-input" } });
+  fireEvent.click(refresh);
+  expect(input.value).toBe("");
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(save).not.toHaveBeenCalled();
+});
+
 it("preserves the snapshot during refresh, reconciles uncertainty only on explicit refresh and allows dismissal", async () => {
   let release!: (value: WebCredentialSnapshot) => void;
   const read = vi.spyOn(api, "credentials").mockResolvedValue(view);

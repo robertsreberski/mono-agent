@@ -3,7 +3,9 @@ import { commands, page } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { agent } from "../../test/fixtures";
 import { discardSettingsDraft, setSettingsDraft } from "../../settings-drafts";
-import type { AgentSummary } from "../../types";
+import { UsageAnalyticsView } from "../usage-analytics/UsageAnalyticsView";
+import { usageAnalyticsFixture } from "../../test/usage-analytics-fixtures";
+import type { AgentSummary, ProviderAuthSessionSnapshot } from "../../types";
 import "../../styles.css";
 
 declare module "@vitest/browser/context" {
@@ -11,7 +13,7 @@ declare module "@vitest/browser/context" {
 }
 
 const store = vi.hoisted(() => ({ bootstrap: { console: { build: { version: "1.2.3", commit: "a".repeat(40) } } }, selectedAgent: null as AgentSummary | null, agents: [] as AgentSummary[], activeThreads: null, catalogByProvider: {}, catalogBySource: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
-const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn() }));
+const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn(), beginProviderAuth: vi.fn(), providerAuthSession: vi.fn(), cancelProviderAuth: vi.fn() }));
 vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mocks }));
 import { AgentSettingsScreen } from "./AgentSettingsScreen";
@@ -29,17 +31,33 @@ beforeEach(() => {
   mocks.providerUsage.mockResolvedValue({ schema: "mono-agent.provider-usage.v1", providers: [{ providerId: "openai-codex", label: "Codex", fetchedAt: new Date(Date.now() - 7_200_000).toISOString(), stale: true, windows: [{ kind: "weekly", label: "Weekly", usedPercent: 50, periodMs: 604800000, resetsAt: new Date(Date.now() + 300000000).toISOString() }] }] });
 });
 const touch = inject("providerUsageTouch");
+function expectTouchTarget(target: HTMLElement) {
+  target.scrollIntoView({ block: "center" });
+  const bounds = target.getBoundingClientRect();
+  const cx = (bounds.left + bounds.right) / 2;
+  const cy = (bounds.top + bounds.bottom) / 2;
+  // Measure 44px on both axes at the center (rounded corners aren't
+  // interactive). The clickable element, not just its wrapper, must be hit.
+  for (const [dx, dy] of [[-21.5, 0], [21.5, 0], [0, -21.5], [0, 21.5]] as const) {
+    const hit = document.elementFromPoint(cx + dx, cy + dy);
+    expect(target.contains(hit), `${target.textContent || target.getAttribute("aria-label") || target.getAttribute("value")} at (${dx}, ${dy})`).toBe(true);
+  }
+}
+
 describe("settings provider density", () => {
-  it("keeps 28px compact visuals within 44px touch slots and labels stale usage", async () => {
+  it("uses Dashboard chips on touch and 28px actions at a fine pointer and labels stale usage", async () => {
     const width = touch ? 390 : 1200;
     await page.viewport(width, 844);
     render(<AgentSettingsScreen section="providers" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
     await screen.findByRole("progressbar", { name: /Codex Weekly used/ });
     expect(screen.getByText(/Last known ·/)).toBeVisible();
     expect(screen.getByText("Check access may use quota")).toBeVisible();
+    const providerTitle = getComputedStyle(screen.getByText("Claude", { selector: ".settings-provider-name" }));
+    expect(providerTitle.fontSize).toBe(touch ? "13px" : "12px");
+    expect(providerTitle.fontWeight).toBe("650");
     const buttons = [screen.getByRole("button", { name: "Refresh usage" }), screen.getByRole("button", { name: "Check access" }), screen.getByRole("button", { name: "Authenticate Claude" })];
     for (const button of buttons) {
-      expect(button.getBoundingClientRect().height).toBe(28);
+      expect(button.getBoundingClientRect().height).toBe(touch ? 26 : 28);
       expect(getComputedStyle(button).fontSize).toBe("10px");
       const slot = button.closest(".settings-hit")!;
       expect(slot.getBoundingClientRect().height).toBeGreaterThanOrEqual(touch ? 44 : 28);
@@ -49,40 +67,85 @@ describe("settings provider density", () => {
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     if (touch) {
       await commands.emulateReducedMotion("reduce");
-      for (const button of buttons) {
-        button.scrollIntoView({ block: "center" });
-        const rect = button.closest(".settings-hit")!.getBoundingClientRect();
-        const cx = (rect.left + rect.right) / 2;
-        const cy = (rect.top + rect.bottom) / 2;
-        for (const dx of [-20, 20]) for (const dy of [-20, 20]) {
-          expect(button.closest(".settings-hit")!.contains(document.elementFromPoint(cx + dx, cy + dy))).toBe(true);
-        }
-      }
-      const related = screen.getByRole("link", { name: "View usage history" });
-      expect(related.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-      const close = screen.getByRole("button", { name: "Back to settings" });
-      expect(close.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      for (const button of buttons) expectTouchTarget(button);
+      expectTouchTarget(screen.getByRole("link", { name: "View usage history" }));
+      expectTouchTarget(screen.getByRole("button", { name: "Back to settings" }));
       await page.viewport(320, 720);
       document.documentElement.style.fontSize = "125%";
       try { await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320)); }
       finally { document.documentElement.style.fontSize = ""; }
     }
-  });  it("keeps save, discard and back controls in 44px coarse-pointer hitboxes", async () => {
+  });
+  it("gives provider authentication selects a full 44px coarse hit target", async () => {
+    if (!touch) return;
+    await commands.emulateReducedMotion("reduce");
+    await page.viewport(390, 844);
+    expect(matchMedia("(pointer: coarse)").matches).toBe(true);
+    const session = {
+      schema: "mono-agent.provider-auth-session.v1", id: "example-session", providerId: "anthropic",
+      authType: "oauth", strategy: "paste_back", state: "awaiting_input",
+      createdAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", expiresAt: "2030-01-02T12:10:00Z",
+      prompt: { id: "route", type: "select", message: "Choose a sign-in route", options: [{ id: "example", label: "Example route" }] },
+    } satisfies ProviderAuthSessionSnapshot;
+    mocks.beginProviderAuth.mockResolvedValueOnce(session);
+    mocks.providerAuthSession.mockResolvedValue(session);
+    mocks.cancelProviderAuth.mockResolvedValue(undefined);
+    render(<AgentSettingsScreen section="providers" layout="stacked" onClose={() => undefined} onNotice={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Authenticate Claude" }));
+    const prompt = await screen.findByRole("combobox", { name: "Choose a sign-in route" });
+    expect(prompt.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(getComputedStyle(prompt).fontSize).toBe("16px");
+    expectTouchTarget(prompt);
+    fireEvent.change(prompt, { target: { value: "example" } });
+    expect(prompt).toHaveValue("example");
+    expect(screen.getByRole("button", { name: "Submit once" })).toBeEnabled();
+  });
+  it("keeps save, discard and back controls in 44px coarse-pointer hitboxes", async () => {
     if (!touch) return;
     await commands.emulateReducedMotion("reduce");
     await page.viewport(360, 780);
     setSettingsDraft("atlas", { model: "grove/fast", effort: "low" });
     try {
       render(<AgentSettingsScreen section="new-conversations" layout="stacked" onClose={() => undefined} onNotice={() => undefined} />);
+      const identifier = document.querySelector(".settings-kv-value code")!;
+      expect(getComputedStyle(identifier).fontSize).toBe("10px");
+      expect(getComputedStyle(identifier.parentElement!).fontSize).toBe("12px");
       for (const button of [screen.getByRole("button", { name: "Discard" }), screen.getByRole("button", { name: "Save for new conversations" }), screen.getByRole("button", { name: "Back to settings" })]) {
-        const bounds = button.getBoundingClientRect();
-        expect(bounds.height).toBeGreaterThanOrEqual(44);
-        expect(bounds.width).toBeGreaterThanOrEqual(44);
-        for (const dx of [-20, 20]) for (const dy of [-20, 20]) {
-          expect(button.contains(document.elementFromPoint((bounds.left + bounds.right) / 2 + dx, (bounds.top + bounds.bottom) / 2 + dy))).toBe(true);
-        }
+        expectTouchTarget(button);
       }
     } finally { discardSettingsDraft("atlas"); }
+  });
+  it("keeps data segments and Usage ranking targets tappable", async () => {
+    if (!touch) return;
+    await commands.emulateReducedMotion("reduce");
+    await page.viewport(320, 780);
+    const props = { layout: "stacked" as const, onClose: () => undefined, onNotice: () => undefined };
+    const preview = render(<AgentSettingsScreen section="browser-data" {...props} />);
+    for (const name of ["Auto", "Lean", "Full"]) {
+      const radio = screen.getByRole("radio", { name });
+      expect(radio.closest("label")!.getBoundingClientRect().height).toBe(44);
+      expectTouchTarget(radio);
+    }
+    preview.unmount();
+
+    const onOpenConversation = vi.fn(), onOpenProject = vi.fn(), onRange = vi.fn();
+    render(<section className="settings-page" style={{ height: "100dvh", overflowY: "auto" }}>
+      <UsageAnalyticsView embedded {...usageAnalyticsFixture()} agentLabel="Atlas" range="24h" onClose={() => undefined}
+        onRefresh={() => undefined} onRange={onRange} onOpenConversation={onOpenConversation} onOpenProject={onOpenProject} />
+    </section>);
+    for (const chip of document.querySelectorAll<HTMLElement>(".usage-actions button[aria-pressed]")) {
+      expect(chip.getBoundingClientRect().height).toBe(26);
+      expectTouchTarget(chip);
+    }
+    const conversation = screen.getByRole("link", { name: "Garden planning" });
+    const project = screen.getByRole("button", { name: "Seed catalog" });
+    expectTouchTarget(conversation);
+    expectTouchTarget(project);
+    fireEvent.click(conversation);
+    fireEvent.click(project);
+    expect(onOpenConversation).toHaveBeenCalledWith("fictional-garden");
+    expect(onOpenProject).toHaveBeenCalledWith("fictional-project");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
   });
   it("stacks phone Agent fact labels above left-aligned values without changing desktop rows", async () => {
     await page.viewport(touch ? 360 : 1200, 780);

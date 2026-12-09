@@ -160,10 +160,11 @@ describe("settings screen navigation", () => {
     expect(screen.getByText("Running now")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "About this agent" }));
     const rows = [...document.querySelectorAll(".settings-agent-fact-row")];
-    expect(rows.map(row => row.querySelector(".settings-row-title")?.textContent)).toEqual(["Agent build", "Source"]);
+    expect(rows.map(row => row.querySelector(".settings-row-title")?.textContent)).toEqual(["Agent build", "Source", "Supports"]);
     const columns = rows.map(row => Math.round(row.querySelector(".settings-row-value")!.getBoundingClientRect().left));
     expect(new Set(columns).size).toBe(1);
     expect(getComputedStyle(rows[1]!.querySelector("code")!).fontFamily).toContain("mono");
+    expect(getComputedStyle(rows[1]!.querySelector("code")!).fontSize).toBe("11px");
     const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
     const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
     expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
@@ -1285,6 +1286,29 @@ it("uses the existing host cache for the restart badge without starting an updat
   } finally { read.mockRestore(); check.mockRestore(); resetHostUpdateState(); }
 });
 
+it.each([390, 1440])("separates Updates service titles and supporting text from facts at %ipx", async width => {
+  await page.viewport(width, 900);
+  window.history.replaceState(null, "", "/?settings=updates");
+  const { availableNightly, view } = await import("./test/host-update-fixtures");
+  const read = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(availableNightly));
+  resetHostUpdateState();
+  try {
+    render(<App />);
+    const title = await screen.findByText("Web console", { selector: ".host-update-service-head b" });
+    const row = title.closest(".host-update-service")!;
+    expect(getComputedStyle(title).fontSize).toBe(width <= 900 ? "13px" : "12px");
+    expect(getComputedStyle(title).fontWeight).toBe("650");
+    for (const selector of [".host-update-service-state", ".host-update-service-build"]) {
+      const supporting = getComputedStyle(row.querySelector(selector)!);
+      expect(supporting.fontSize).toBe("11px");
+      expect(supporting.fontWeight).toBe("400");
+    }
+    const fact = getComputedStyle(document.querySelector(".host-update-fact dd")!);
+    expect(fact.fontSize).toBe("12px");
+    expect(fact.fontWeight).toBe("600");
+  } finally { read.mockRestore(); resetHostUpdateState(); }
+});
+
 it.each([
   ["sign in", "Settings: Providers", "Providers"], ["quota history", "Settings: Usage analytics", "Usage analytics"],
   ["restart", "Settings: Restart & status", "Restart & status"], ["agent build", "Settings: About this agent", "About this agent"],
@@ -1409,7 +1433,9 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     const memoryTitle = capabilities.getByRole("heading", { name: "Memory", level: 3 });
     expect(pageTitle.compareDocumentPosition(setupTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(setupTitle.compareDocumentPosition(memoryTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(getComputedStyle(setupTitle).fontSize).toBe("13px");
+    expect(getComputedStyle(pageTitle).fontSize).toBe(width <= 900 ? "16px" : "14px");
+    expect(getComputedStyle(setupTitle).fontSize).toBe("10px");
+    expect(getComputedStyle(setupTitle).textTransform).toBe("uppercase");
     expect(getComputedStyle(memoryTitle).fontSize).toBe(width <= 900 ? "13px" : "12px");
     fireEvent.click(within(capabilities.getByRole("article", { name: "Memory" })).getByText("Details & manual setup"));
     overflow();
@@ -1420,7 +1446,35 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     fireEvent.click(screen.getByRole("button", { name: "Usage analytics" }));
     const usageTitle = screen.getByRole("heading", { name: "Usage analytics", level: 1 });
     const analytics = within(usageTitle.closest(".settings-page") as HTMLElement);
-    expect(await analytics.findByRole("heading", { name: "Subscription quota history", level: 2 })).toBeVisible();
+    const quotaTitle = await analytics.findByRole("heading", { name: "Subscription quota history", level: 2 });
+    expect(getComputedStyle(quotaTitle).fontSize).toBe("10px");
+    const quotaValue = (await analytics.findAllByText(/% used$/))[0]!;
+    expect(getComputedStyle(quotaValue).fontSize).toBe("12px");
+    expect(getComputedStyle(quotaValue).fontWeight).toBe("600");
+    const quotaHeader = quotaValue.closest(".usage-quota-window-heading")!;
+    const reset = quotaHeader.querySelector(".usage-quota-reset-time")!;
+    expect(getComputedStyle(reset).fontSize).toBe(width <= 900 ? "11.5px" : "10.5px");
+    expect(getComputedStyle(reset).fontWeight).toBe("400");
+    if (width === 1440) {
+      // Some locales or clocks add a longer timezone label. Test the text's
+      // hierarchy here; the static desktop fixture checks the one-line layout.
+      fireEvent.click(analytics.getAllByText("Quota observations and account boundaries")[0]!);
+      const table = analytics.getByRole("region", { name: "Codex quota observations" });
+      const cells = table.querySelectorAll<HTMLTableCellElement>("tbody > tr:first-child td");
+      expect(getComputedStyle(cells[0]!).fontWeight).toBe("600");
+      const supporting = within(cells[0]!).getByText(/checks in stored span/);
+      expect(getComputedStyle(supporting).fontWeight).toBe("400");
+      expect(getComputedStyle(cells[1]!).fontWeight).toBe("400");
+      expect(getComputedStyle(cells[1]!).fontSize).toBe("12px");
+      expect(getComputedStyle(cells[1]!).fontVariantNumeric).toBe("tabular-nums");
+      fireEvent.change(analytics.getByRole("combobox", { name: "Inspect bucket" }), { target: { value: "12" } });
+      const breakdown = within(analytics.getByRole("table", { name: /Model breakdown/ }));
+      const rowHead = getComputedStyle(breakdown.getAllByRole("rowheader")[0]!);
+      expect(rowHead.fontSize).toBe("12px");
+      expect(rowHead.fontWeight).toBe("600");
+      expect(getComputedStyle(breakdown.getAllByRole("cell")[0]!).fontSize).toBe(rowHead.fontSize);
+      expect(getComputedStyle(breakdown.getByRole("columnheader", { name: "Provider / model" })).fontSize).toBe("11px");
+    }
     const card = await analytics.findByRole("heading", { name: "Codex", level: 3 });
     expect(getComputedStyle(card).fontSize).toBe(width <= 900 ? "13px" : "12px");
     const axis = analytics.getAllByRole("img").find(node => node.classList.contains("usage-chart"));

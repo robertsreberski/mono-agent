@@ -71,12 +71,13 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     expect(screen.getByRole("button", { name: width === 390 ? "Back to settings" : "Close settings" })).toBeVisible();
     for (const status of ["Ready", "Waiting", "Disabled", "Needs attention"]) expect(screen.getAllByText(status, { exact: false }).length).toBeGreaterThan(0);
     await settleAndReveal(width);
-    // The catalog grid plus the standalone Subagents delegation card (the
-    // synthetic snapshot reports subagents unconfigured, so it stays a refusal).
+    // Subagents stays within the same ruled list as catalog entries. The
+    // synthetic snapshot reports subagents unconfigured, so it stays a refusal.
     expect(screen.getAllByRole("article")).toHaveLength(capabilitySnapshot.cards.length + 1);
     expect(screen.getByRole("article", { name: "Subagents" })).toBeVisible();
     const cards = within(document.querySelector(".capability-grid")!).getAllByRole("article");
-    expect(cards).toHaveLength(capabilitySnapshot.cards.length);
+    expect(cards).toHaveLength(capabilitySnapshot.cards.length + 1);
+    expect(cards[0]).toHaveAccessibleName("Subagents");
     const activeMemory = screen.getByRole("article", { name: "Memory" });
     expect(within(activeMemory).getAllByText(/Loaded at this start/)).toHaveLength(1);
     await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width));
@@ -84,7 +85,9 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     const first = cards[0]!.getBoundingClientRect(); const second = cards[1]!.getBoundingClientRect();
     expect(second.left).toBe(first.left);
     expect(second.width).toBe(first.width);
-    expect(second.top).toBeGreaterThan(first.bottom);
+    expect(second.top).toBe(first.bottom);
+    expect(getComputedStyle(cards[1]!).borderTopWidth).toBe("1px");
+    expect(getComputedStyle(cards[1]!).boxShadow).toBe("none");
     expect(first.width).toBeLessThanOrEqual(680);
     expect(cards.every((card) => !card.querySelector("details")!.open)).toBe(true);
     expect(getComputedStyle(cards[0]!.querySelector(".capability-purpose")!).webkitLineClamp).toBe("2");

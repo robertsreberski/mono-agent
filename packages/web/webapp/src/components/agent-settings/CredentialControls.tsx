@@ -75,6 +75,13 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
   const hasAllowedIds = card === "telegram" || card === "slack";
   const pending = notice?.outcome === "saved-config-pending" || status?.configPending;
   const disabled = busy || notice?.inFlight === true || loading;
+  const canEdit = Boolean(status?.available && !pending);
+  const refresh = () => {
+    form.current?.reset();
+    manualRefresh.current = true;
+    setRevision((value) => value + 1);
+  };
+  const refreshButton = <button type="button" className="settings-button" disabled={disabled} onClick={refresh}>Refresh credential status</button>;
   return <div className="capability-action" aria-live="polite">
     <h4>{titles[card] ?? "Write-only credentials"}</h4>
     {card === "embeddings" && <p>Optional for prepared Journal/BuJo embeddings only. Local/keyless embeddings remain unchanged; no memory roots are created or migrated.</p>}
@@ -86,11 +93,14 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
       {status.environmentOverrides && <p>Environment overrides some settings. Save stores credentials; overridden settings are not changed. Resolve overrides in the owner terminal to change them.</p>}
       {status.configReady && <p>Configuration prerequisites are satisfied. Check readiness after the next start.</p>}
       {!status.available && <p>{status.reason === "no-reloadable-source" ? "Unavailable: this host has no reloadable dotenv source." : status.reason === "env-shadowed" ? "Unavailable: shell/environment credentials shadow this action. Resolve them in the owner terminal." : status.reason in prerequisites ? prerequisites[status.reason as keyof typeof prerequisites] : "Unavailable: resolve configuration prerequisites in the owner terminal."}</p>}
-      {status.available && !pending && <form className="credential-form" ref={form} autoComplete="off" onSubmit={(event) => { event.preventDefault(); void dispatch(false); }} aria-label={`Save ${card} credentials`}>
+      {canEdit && <form className="credential-form" ref={form} autoComplete="off" onSubmit={(event) => { event.preventDefault(); void dispatch(false); }} aria-label={`Save ${card} credentials`}>
         {status.fields.map((field) => <label className="capability-choice" key={field.id}>{fieldLabel(card, field.id)}<input name={field.id} type="password" autoComplete="new-password" maxLength={4096} spellCheck={false} aria-label={fieldLabel(card, field.id)} /></label>)}
         {hasAllowedIds && <label className="capability-choice">Allowed {card === "telegram" ? "chat" : "channel"} IDs<input name="allowedIds" autoComplete="off" maxLength={4096} placeholder="Comma-separated" /></label>}
         <p>{card === "a2a" ? "Confirm Save stores the bearer and requires it on the prepared provider at the next start, unless an environment override controls that flag. It never enables or installs the provider." : titles[card] ? "Confirm Save replaces this credential and stores its environment reference. Provider selections, tool policy and memory roots are unchanged. No vendor calls are made." : <>Confirm Save to replace entered credentials and save eligible channel settings. Blank credential fields keep existing values.{hasAllowedIds && " Telegram and Slack require an allowlist or an existing explicit allow-all setting. Leave allowed IDs blank to keep the current allowlist."} Environment overrides are not changed. No vendor calls are made.</>}</p>
-        <button className="settings-button" disabled={disabled} type="submit">{busy || notice?.inFlight ? "Saving…" : "Confirm Save credentials"}</button>
+        <div className="settings-row-actions">
+          <button className="settings-button" disabled={disabled} type="submit">{busy || notice?.inFlight ? "Saving…" : "Confirm Save credentials"}</button>
+          {refreshButton}
+        </div>
       </form>}
     </> : !loading && readError ? <p>Credential status unavailable. No saved state is assumed.</p> : !loading && snapshot ? <p>This agent does not report this credential action. Update the agent or use manual setup.</p> : <p>Reading credential status…</p>}
     {loading && status && <p>Refreshing credential status…</p>}
@@ -100,6 +110,6 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     {notice?.outcome === "unknown" && !busy && (notice.reconciliation ? <p role="alert">Previous outcome was uncertain; status now shows {notice.reconciliation}. This confirms presence, not which value was saved. <button type="button" className="settings-button" onClick={() => setNotice(null)}>Dismiss uncertainty note</button></p> : <p role="alert"><strong>{CREDENTIAL_SAVE_UNCERTAIN}</strong> Refresh status and inspect the agent’s dotenv in the owner terminal before choosing whether to replace again.</p>)}
     {notice?.outcome === "refused" && <p role="alert">Save refused; refreshed status. Review prerequisites and enter values again only if needed.</p>}
     {notice?.outcome === "too-long" && <p role="alert">Value too long. Each field must be at most 4096 UTF-8 bytes. Enter shorter values; nothing was sent.</p>}
-    <button type="button" className="settings-button" disabled={disabled} onClick={() => { form.current?.reset(); manualRefresh.current = true; setRevision((value) => value + 1); }}>Refresh credential status</button>
+    {!canEdit && refreshButton}
   </div>;
 }

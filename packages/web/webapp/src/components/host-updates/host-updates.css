@@ -36,6 +36,21 @@
   .host-update-facts { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* The standalone Updates view keeps its own presentation. In the directory's
+   leaf only the status panel is boxed; services share divider rows. */
+.settings-page .host-update-summary { padding: 10px 12px; border-radius: 10px; }
+.settings-page .host-update-headline { font-size: 12px; font-weight: 650; line-height: 1.3; }
+.settings-page .host-update-commits li { font-size: 12px; }
+.settings-page .host-update-commits code { font-size: 10.5px; }
+.settings-page .host-update-note { font-size: 11px; line-height: 1.45; }
+.settings-page .host-update-fact dt { font-weight: 500; letter-spacing: 0; text-transform: none; }
+.settings-page .host-update-group-title { margin-top: 2px; color: var(--text-soft); font-weight: 650; letter-spacing: 0; text-transform: none; }
+.settings-page .host-update-services { gap: 0; }
+.settings-page .host-update-service-head b { font-size: var(--settings-item-title); font-weight: 650; }
+.settings-page .host-update-service-build { font-size: 11px; }
+.settings-page .host-update-service { padding: 7px 0; border: 0; border-radius: 0; }
+.settings-page .host-update-service + .host-update-service { border-top: 1px solid var(--line); }
+
 /* Header indicator: present only when the host has something to offer. */
 .host-update-indicator { position: relative; color: var(--accent); background: var(--surface-subtle); }
 .host-update-indicator .settings-dot { position: absolute; top: 7px; right: 7px; background: var(--accent); }
