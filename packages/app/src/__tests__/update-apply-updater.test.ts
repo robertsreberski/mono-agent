@@ -832,7 +832,7 @@ describe("runner log", () => {
     const text = await readFile(applyPaths(paths).runnerLogPath, "utf8");
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(APPLY_RUNNER_LOG_MAX_BYTES);
     expect(text.trimEnd().endsWith("log capped")).toBe(true);
-    expect(scrubRunnerLogMessage("read /Users/Morgan Example/Projects/mono agent/checkout/package.json failed"))
+    expect(scrubRunnerLogMessage("read /home/example/Morgan Example/mono agent/checkout/package.json failed"))
       .toBe("read <path> failed");
     expect(scrubRunnerLogMessage("token\u001b[31m=escSECRET")).not.toContain("escSECRET");
   });

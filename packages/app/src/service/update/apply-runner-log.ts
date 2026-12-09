@@ -27,7 +27,7 @@ export function scrubRunnerLogMessage(message: string): string {
   return scrubCredentials(message)
     .replace(/\b(Bearer|Basic)\s+(?!<redacted>)\S+/giu, "$1 <redacted>")
     // Absolute paths of two or more segments; a directory segment may hold
-    // single spaces ("/Users/Morgan Example/checkout"), the last one may not.
+    // single spaces ("/home/example/My Projects/checkout"), the last one may not.
     .replace(/\/(?:[A-Za-z0-9._~!$&'()+,;=:@%<>-]+(?: [A-Za-z0-9._~!$&'()+,;=:@%<>-]+)*\/)+[A-Za-z0-9._~!$&'()+,;=:@%<>-]+/gu, "<path>")
     .replace(/\s+/gu, " ")
     .trim()
