@@ -143,9 +143,13 @@
 .cap-route-actions [data-move="-1"] svg { transform: rotate(180deg); }
 .cap-route-add { justify-self: start; }
 .cap-removed { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
-.settings-page[data-leaf="capabilities"] .cap-savebar { position: sticky; bottom: 12px; z-index: 3; background: var(--surface-raised); border-color: var(--line-strong); box-shadow: var(--shadow-sm); margin-top: 4px; }
-.cap-savebar::before { content: ""; position: absolute; inset-inline: -1px; bottom: 100%; height: 22px; background: linear-gradient(to top, var(--panel) 35%, transparent); pointer-events: none; }
-.cap-savebar::after { content: ""; position: absolute; inset-inline: -1px; top: 100%; height: 13px; background: var(--panel); pointer-events: none; }
+.cap-savebar-dock { position: sticky; bottom: 12px; z-index: 3; margin-top: 4px; }
+/* Fade the scrolled content behind the card, not on top of its border or shadow. */
+.cap-savebar-dock::before {
+  content: ""; position: absolute; inset: -22px 0 -12px; z-index: -1;
+  background: linear-gradient(to bottom, transparent, var(--panel) 15px); pointer-events: none;
+}
+.settings-page[data-leaf="capabilities"] .cap-savebar { position: relative; background: var(--surface-raised); border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
 .cap-savebar .settings-savebar-text { min-width: 0; }
 .cap-restart-link { font-size: 11px; color: var(--accent); font-weight: 650; }
 .cap-recovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 12px; }

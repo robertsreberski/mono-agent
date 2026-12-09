@@ -184,18 +184,22 @@ export function AgentSettingsBar({ editor, agent, restartLink, onDiscard }: { re
   if (editor.flight !== undefined) return null;
   const affected = editorGroups.filter((group) => [...group.fields, ...("advanced" in group ? group.advanced.fields : [])].some((id) => editor.changes[id] !== undefined)).map(({ title }) => title).join(", ");
   if (editor.count > 0) return <>
-    <div className="settings-savebar cap-savebar" role="region" aria-label="Unsaved changes">
-      <span className="settings-savebar-text" aria-live="polite"><i className="settings-dot" aria-hidden="true" />{editor.count} unsaved {editor.count === 1 ? "change" : "changes"}{editor.issues.length > 0 && ` · ${editor.issues.length} to fix`}<b className="cap-save-branches">{affected}</b></span>
-      <button type="button" className="settings-button is-ghost cap-drawn" disabled={editor.saving} onClick={() => setConfirm(true)}>Discard</button>
-      <button type="button" className="settings-button is-primary cap-drawn" id="capability-review-changes" disabled={!editor.canSubmit || editor.saving || editor.drift || editor.loading || editor.current === undefined} onClick={() => void editor.reviewChanges()}>Review changes</button>
+    <div className="cap-savebar-dock">
+      <div className="settings-savebar cap-savebar" role="region" aria-label="Unsaved changes">
+        <span className="settings-savebar-text" aria-live="polite"><i className="settings-dot" aria-hidden="true" />{editor.count} unsaved {editor.count === 1 ? "change" : "changes"}{editor.issues.length > 0 && ` · ${editor.issues.length} to fix`}<b className="cap-save-branches">{affected}</b></span>
+        <button type="button" className="settings-button is-ghost cap-drawn" disabled={editor.saving} onClick={() => setConfirm(true)}>Discard</button>
+        <button type="button" className="settings-button is-primary cap-drawn" id="capability-review-changes" disabled={!editor.canSubmit || editor.saving || editor.drift || editor.loading || editor.current === undefined} onClick={() => void editor.reviewChanges()}>Review changes</button>
+      </div>
     </div>
     {confirm && <SettingsDiscardDialog count={editor.count} label={agent.label} cancel={() => setConfirm(false)} discard={() => { setConfirm(false); editor.discard(); onDiscard(); }} />}
   </>;
   if (kind !== "saved" || editor.complete?.dismissed) return null;
-  return <div className="settings-savebar cap-savebar is-saved" role="status" tabIndex={-1} ref={bar}>
-    <span className="settings-savebar-text"><Icon name="check" size={12} /> Saved · <strong>Applies after restart</strong></span>
-    <a className="cap-restart-link" href={`?agent=${encodeURIComponent(agent.sourceId)}&settings=agent`} onClick={navigate}>Restart &amp; status</a>
-    <button type="button" className="settings-button is-ghost cap-drawn" onClick={editor.dismiss}>Dismiss</button>
+  return <div className="cap-savebar-dock">
+    <div className="settings-savebar cap-savebar is-saved" role="status" tabIndex={-1} ref={bar}>
+      <span className="settings-savebar-text"><Icon name="check" size={12} /> Saved · <strong>Applies after restart</strong></span>
+      <a className="cap-restart-link" href={`?agent=${encodeURIComponent(agent.sourceId)}&settings=agent`} onClick={navigate}>Restart &amp; status</a>
+      <button type="button" className="settings-button is-ghost cap-drawn" onClick={editor.dismiss}>Dismiss</button>
+    </div>
   </div>;
 }
 

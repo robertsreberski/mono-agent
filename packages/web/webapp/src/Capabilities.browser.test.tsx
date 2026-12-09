@@ -16,7 +16,7 @@ import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
 declare module "@vitest/browser/context" {
-  interface BrowserCommands { prepareCapabilityScreenshots(): Promise<void>; }
+  interface BrowserCommands { prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; }
 }
 const shots = import.meta.env.VITE_CAPABILITY_SHOTS as string | undefined;
 const editorShots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
@@ -618,8 +618,7 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
   const bar = screen.getByRole("region", { name: "Unsaved changes" });
   expect(getComputedStyle(bar).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-  expect(getComputedStyle(bar, "::before").backgroundImage).toContain("linear-gradient");
-  expect(getComputedStyle(bar, "::after").backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(getComputedStyle(bar.parentElement!, "::before").backgroundImage).toContain("linear-gradient");
   if (capture) await page.screenshot({ path: `${editorShots}/${width}-dirty.png` });
   await userEvent.click(within(models).getByRole("button", { name: "Fallback 1 model" }));
   const picker = await screen.findByRole("dialog", { name: "Fallback 1 model" });

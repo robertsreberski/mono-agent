@@ -11,11 +11,10 @@ import { defineConfig } from "vitest/config";
 
 type EmulatedColorScheme = "light" | "dark" | null;
 
-// Only the capability suite calls this, and only its opt-in captures need a
-// tall runner to avoid scaling the 1900px iframe below its requested CSS width.
-const prepareCapabilityScreenshots: BrowserCommand<[]> = async (context) => {
+// Screenshot artifacts and pixel assertions need an unscaled test iframe.
+const prepareCapabilityScreenshots: BrowserCommand<[unscaled?: boolean]> = async (context, unscaled) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  if (process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+  if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
 };
 
 const tapSettingsInputBand: BrowserCommand<[]> = async (context) => {

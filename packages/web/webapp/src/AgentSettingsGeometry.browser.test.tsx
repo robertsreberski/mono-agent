@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./api";
@@ -11,7 +11,7 @@ import { expandCapability } from "./test/capability-tree-queries";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
-declare module "@vitest/browser/context" { interface BrowserCommands { prepareCapabilityScreenshots(): Promise<void>; tapSettingsInputBand(): Promise<void> } }
+declare module "@vitest/browser/context" { interface BrowserCommands { prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; tapSettingsInputBand(): Promise<void> } }
 const baseline = { ...store };
 afterEach(async () => { Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 const shots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
@@ -127,5 +127,76 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
       expect(document.documentElement.scrollWidth).toBe(width);
       await page.screenshot({ path: `${shots}/${width}-equal-control-heights.png` });
     } finally { stage.remove(); }
+  }
+});
+
+for (const width of [1440, 390]) it(`paints the sticky draft card above its fade at ${width}px`, async () => {
+  await commands.prepareCapabilityScreenshots(true);
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 900);
+  vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  render(<CapabilityBrowserPreview width={width} editable />);
+  const identity = await expandCapability("identity");
+  await expandCapability("model-routes");
+  fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: "Atlas Research" } });
+  const bar = await screen.findByRole("region", { name: "Unsaved changes" });
+  const { top, right, bottom, left, width: barWidth, height: barHeight } = bar.getBoundingClientRect();
+  const x = left + barWidth / 2, y = top + barHeight / 2;
+
+  // Check shadow room within each real overflow clip, including the scrollport.
+  for (let ancestor = bar.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    const style = getComputedStyle(ancestor);
+    const bounds = ancestor.getBoundingClientRect();
+    const x0 = bounds.left + ancestor.clientLeft, y0 = bounds.top + ancestor.clientTop;
+    if (style.overflowX !== "visible") {
+      expect(left - x0).toBeGreaterThanOrEqual(12);
+      expect(x0 + ancestor.clientWidth - right).toBeGreaterThanOrEqual(12);
+    }
+    if (style.overflowY !== "visible") {
+      expect(top - y0).toBeGreaterThanOrEqual(12);
+      expect(y0 + ancestor.clientHeight - bottom).toBeGreaterThanOrEqual(15);
+    }
+  }
+  if (matchMedia("(pointer: coarse)").matches) {
+    for (const name of ["Discard", "Review changes"]) {
+      const button = within(bar).getByRole("button", { name });
+      const rect = button.getBoundingClientRect();
+      for (const hitY of [rect.top - 8, rect.bottom + 7]) {
+        expect(button.contains(document.elementFromPoint(rect.x + rect.width / 2, hitY))).toBe(true);
+      }
+    }
+  }
+
+  // A pointer-transparent overlay can cover the border while passing hit tests.
+  // Sample the painted pixels rather than only testing the card's computed CSS.
+  for (const theme of ["light", "dark"] as const) {
+    await commands.emulateColorScheme(theme);
+    const image = new Image();
+    image.src = `data:image/png;base64,${await page.screenshot({ save: false })}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    const pixel = (px: number, py: number) => Array.from(ctx.getImageData(
+      Math.floor(px * canvas.width / innerWidth), Math.floor(py * canvas.height / innerHeight), 1, 1,
+    ).data);
+    const color = (css: string) => {
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    };
+    const border = color(getComputedStyle(bar).borderTopColor);
+    for (const [px, py] of [[x, top + .5], [x, bottom - .5], [left + .5, y], [right - .5, y]] as const) {
+      expect(pixel(px, py), `${theme} border at ${px}, ${py}`).toEqual(border);
+    }
+    const panel = color(getComputedStyle(bar).getPropertyValue("--panel").trim());
+    for (const py of [top - 1.5, bottom + 2.5]) {
+      expect(pixel(x, py)[0], `${theme} shadow at y=${py}`).toBeLessThan(panel[0]!);
+    }
   }
 });
