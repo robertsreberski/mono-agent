@@ -54,6 +54,20 @@ describe("ContextDisplay", () => {
     expect(within(popup).queryByText("atlas/standard")).not.toBeInTheDocument();
     expect(within(popup).getByText("Summarizes earlier turns to free space.")).toBeVisible();
   });
+  it("folds hidden model rows with the shared rules, keeping unknown, known subtotal and floors", async () => {
+    const rows = (hidden: WebThreadUsage["byModel"]): WebThreadUsage => ({ total: { costUsd: null, knownCostUsd: 10 },
+      byModel: [...[4, 3, 2, 1].map((cost, index) => ({ model: `atlas/model-${String(index)}`, costUsd: cost })), ...hidden], computedAt: "2026-01-01T00:00:00Z" });
+    const { rerender } = render(<ContextDisplay context={context} totals={rows([{ model: "atlas/hidden-a", costUsd: 0.5 }, { model: "atlas/hidden-b", costUsd: null, knownCostUsd: 0.25 }])} />);
+    let popup = await open();
+    const folded = () => within(popup).getByText(/^2 more models$/u).closest(".context-display-cost-row")!;
+    expect(folded()).toHaveTextContent("unknown · Known cost $0.75");
+    rerender(<ContextDisplay context={context} totals={rows([{ model: "atlas/hidden-a", costUsd: 0.5 }, { model: "atlas/hidden-b", costUsd: 0.25, costPartial: true }])} />);
+    popup = await screen.findByRole("dialog", { name: "Context usage" });
+    expect(folded()).toHaveTextContent("≥$0.75");
+    rerender(<ContextDisplay context={context} totals={rows([{ model: "atlas/hidden-a", costUsd: 0.5 }, { model: "atlas/hidden-b", costUsd: 0 }])} />);
+    popup = await screen.findByRole("dialog", { name: "Context usage" });
+    expect(folded().querySelector("dd")?.textContent).toBe("$0.50");
+  });
   it("shows aggregate cache hit alongside Tokens processed without implying a lower bound", async () => {
     const { rerender } = render(<ContextDisplay context={context} totals={typical} />);
     let popup = await open();
