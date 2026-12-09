@@ -17,10 +17,16 @@ describe("settings directory badges", () => {
     expect(providerSettingsBadge(atlas, status({ ...present, state: "missing" }), now)?.text).toBe("Sign-in required");
     expect(providerSettingsBadge(atlas, status(rejected("2030-01-02T18:00:00.000Z")), now)?.text).toBe("Needs attention");
   });
+  it("flags confirmed expiry without refresh but does not turn unreadable credentials into absence", () => {
+    expect(providerSettingsBadge(atlas, status({ ...present, state: "expired", expiresAt: "2030-01-02T18:00:00.000Z" }), now)?.text).toBe("Needs attention");
+    for (const unavailableReason of ["Pi auth store is unsafe (unreadable).", "Ambient credential evidence cannot establish a usable credential.", "Stored OAuth credential has an invalid expiry."]) {
+      expect(providerSettingsBadge(atlas, status({ ...present, state: "missing", unavailableReason }), now)).toBeUndefined();
+    }
+  });
   it("does not infer an issue from unknown, stale, unsupported or transport-only evidence", () => {
     expect(providerSettingsBadge(atlas, null, now)).toBeUndefined();
     expect(providerSettingsBadge(atlas, status(present, rejected("2030-01-01T18:00:00.000Z")), now)).toBeUndefined();
-    expect(providerSettingsBadge(atlas, status({ ...present, state: "expired" }, { ...present, lastFailure: { kind: "provider_unavailable", message: "Example timeout", observedAt: new Date(now).toISOString() } }), now)).toBeUndefined();
+    expect(providerSettingsBadge(atlas, status({ ...present, lastFailure: { kind: "provider_unavailable", message: "Example timeout", observedAt: new Date(now).toISOString() } }), now)).toBeUndefined();
     expect(providerSettingsBadge({ ...atlas, status: "offline" }, status({ ...present, state: "missing" }), now)).toBeUndefined();
     expect(providerSettingsBadge(agent("grove"), status({ ...present, state: "missing" }), now)).toBeUndefined();
   });
@@ -32,8 +38,9 @@ describe("settings directory badges", () => {
     expect(updateSettingsBadge(update(availableNightly))?.text).toBe("Update available");
     expect(updateSettingsBadge(update(restartPending))?.text).toBe("Restart pending");
     expect(updateSettingsBadge(update(upToDate))).toBeUndefined();
-    expect(updateSettingsBadge(update(checkFailed))).toBeUndefined();
-    expect(updateSettingsBadge(update(neverChecked))).toBeUndefined();
+    expect(updateSettingsBadge(update({ ...checkFailed, services: upToDate.services }))).toBeUndefined();
+    expect(updateSettingsBadge(update({ ...checkFailed, services: restartPending.services }))?.text).toBe("Restart pending");
+    expect(updateSettingsBadge(update({ ...neverChecked, services: upToDate.services }))).toBeUndefined();
     expect(updateSettingsBadge(update(availableNightly, true))).toBeUndefined();
     const elsewhere = { ...restartPending, services: restartPending.services.map(service => ({ ...service, ownership: "managed-elsewhere" as const })) };
     expect(updateSettingsBadge(update(elsewhere))).toBeUndefined();

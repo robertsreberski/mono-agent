@@ -250,7 +250,7 @@ colors. Theme choice is explicit rather than inferred from the hostname.
 
 ## Console updates
 
-**Settings → Console → Updates** (or **Console updates** in the command
+**Settings → Console → Updates** (or **Settings: Updates** in the command
 palette, which works even when no agent is discovered or selected) opens a
 host-level, read-only view of what the managed console's install offers:
 channel and source, installed build, target, last check, what changed (nightly
@@ -539,9 +539,11 @@ Search the command palette for “sign in”, “quota history”, “restart”
 “theme”, or “updates” to open the corresponding settings page. A settings command
 opens a page; it does not restart an agent, sign in, or check for updates.
 Directory badges report known issues or unsaved edits, not a live health check.
-For example, **Sign-in required** indicates missing credentials, while an
-unverified provider does not get a badge. Updates distinguish **Update available**
-from **Restart pending** for an owned service.
+For example, **Sign-in required** indicates confirmed missing credentials.
+Confirmed expiry without a refresh credential or a recent authentication
+rejection can show **Needs attention**; unverified status alone does not get a
+badge. Updates distinguish **Update available** from **Restart pending** for an
+owned service, even when the last upstream check is stale.
 
 ### Subscription usage
 
@@ -1341,7 +1343,7 @@ bounded route chain, same-model retries, route effort, and Pi's effective thinki
 level. Failed chains name the last attempt without claiming that it answered.
 Raw provider errors and request identifiers remain outside browser payloads.
 
-Open **Settings → Agent → About this agent** for the running agent build
+Open **Settings → Agent → Advanced → About this agent** for the running agent build
 and **Settings → Console → About this console** for the server build. The display shows the package version, an abbreviated commit when known,
 and **modified** for a build from dirty sources. The agent shows **Differs from
 console** if the package versions differ, if both commits are known and differ,

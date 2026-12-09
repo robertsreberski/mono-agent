@@ -264,7 +264,7 @@ export function UsageAnalyticsView(props: UsageAnalyticsViewProps) {
           Retained console conversations across sign-ins, excluding deleted conversations.
           Days use {timeZone}; hours use UTC boundaries and local labels.
         </p>
-        <div className="usage-status" role="status" aria-live="polite">{status}</div>
+        <div className={props.embedded && !props.busy && !props.loading && !props.feedback && data ? "sr-only" : "usage-status"} role="status" aria-live="polite">{status}</div>
         {props.dataError && (
           <p className="usage-warning" role="alert">
             {props.dataError}{" "}

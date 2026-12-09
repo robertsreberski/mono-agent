@@ -11,8 +11,11 @@ const providerFailureLifetimeMs = 86_400_000;
 
 export function providerSettingsBadge(agent: AgentSummary | null, snapshot: ProviderAuthStatusSnapshot | null, now = Date.now()): SettingsBadge | undefined {
   if (agent?.status !== "online" || agent.supportsProviderAuth !== true || snapshot === null) return;
-  if (snapshot.providers.some(row => row.state === "missing")) return settingsWarning("Sign-in required");
+  // The wire can project `missing` when reading or validating the store
+  // failed. Its explanatory reason is not evidence that a credential is absent.
+  if (snapshot.providers.some(row => row.state === "missing" && row.unavailableReason === undefined)) return settingsWarning("Sign-in required");
   if (snapshot.providers.some(row => {
+    if (row.state === "expired") return true; // Confirmed by the agent: no refresh credential.
     if (row.state === "not_applicable" || row.lastFailure?.kind !== "provider_auth") return false;
     const age = now - Date.parse(row.lastFailure.observedAt);
     return age >= 0 && age < providerFailureLifetimeMs;
@@ -20,9 +23,9 @@ export function providerSettingsBadge(agent: AgentSummary | null, snapshot: Prov
 }
 
 export function updateSettingsBadge({ view, loadError, starting, unavailable }: HostUpdateState): SettingsBadge | undefined {
-  if (view?.update.state !== "ready" || loadError || starting || unavailable || view.update.status.stale) return;
-  const { availability, services } = view.update.status;
-  if (availability?.state === "available") return { text: "Update available", tone: "accent" };
+  if (view?.update.state !== "ready" || loadError || starting || unavailable) return;
+  const { availability, services, stale } = view.update.status;
+  if (!stale && availability?.state === "available") return { text: "Update available", tone: "accent" };
   if (services.some(service => service.ownership === "owned" && service.needsRestart)) return settingsWarning("Restart pending");
 }
 

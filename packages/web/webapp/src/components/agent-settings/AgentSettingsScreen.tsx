@@ -266,7 +266,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
         <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scope}`}
           aria-describedby={badge ? `${id}-badge-${scope}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
           <span className="dashboard-section-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>{scope}
-          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent selected" : "Unavailable") : "Shared by all agents"}</span>}
+          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : "Shared by all agents"}</span>}
         </button>
         {badge && <span id={`${id}-badge-${scope}`}><NavBadge badge={badge} /></span>}
       </div>
@@ -335,7 +335,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === null && <div className="settings-group">
             {(["Agent", "Console"] as const).map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
               onClick={() => navigate(scope === "Agent" ? "new-conversations" : "console")}>
-              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "No agent selected" : "Unavailable") : "Shared by all agents"}</span></span>
+              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : "Shared by all agents"}</span></span>
               <Icon name="chevron" size={14} />
             </button>)}
           </div>}

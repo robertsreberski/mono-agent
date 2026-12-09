@@ -9,7 +9,8 @@
 - Flag Capabilities with **Needs attention** when a credential save's outcome
   is uncertain or the current capability report shows a configuration error.
   Settings badges distinguish an available update from a pending restart and
-  omit stale or unverified status without running extra checks.
+  omit stale update offers and unverified provider status without running extra
+  checks.
 
 - Switch the agent you are configuring without changing your Dashboard or
   conversation. Switch directly from an Agent settings page on phones, and see

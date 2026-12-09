@@ -83,3 +83,5 @@ export const SettingsPalette: Story = {
     await userEvent.type(await within(canvasElement).findByRole("textbox", { name: "Search commands" }), "settings");
   },
 };
+
+export const SettingsPaletteEmpty: Story = { render: SettingsPalette.render };

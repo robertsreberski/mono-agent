@@ -105,6 +105,7 @@ beforeEach(() => {
   storeMock.actionError = null;
   storeMock.setAgentPinned.mockReset();
   storeMock.setAgentRunDefaults.mockReset();
+  storeMock.createThread.mockClear();
   storeMock.selectAgent.mockClear();
   storeMock.setConversationVisible.mockClear();
   latestRestart.mockClear();
@@ -766,7 +767,7 @@ it("restores focus to a visible, non-inert target after palette-opened Updates c
     fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
     const conversation = position();
     window.dispatchEvent(new Event("mono-agent:command"));
-    fireEvent.click(await screen.findByRole("option", { name: "Console updates" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Settings: Updates" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Updates", level: 1 })).toBeVisible());
     fireEvent.click(screen.getByRole("button", { name: "Back from settings" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Updates", level: 1 })).toBeNull());
@@ -1281,8 +1282,8 @@ it("uses the existing host cache for the restart badge without starting an updat
 it.each([
   ["sign in", "Settings: Providers", "Providers"], ["quota history", "Settings: Usage analytics", "Usage analytics"],
   ["restart", "Settings: Restart & status", "Restart & status"], ["agent build", "Settings: About this agent", "About this agent"],
-  ["console version", "Settings: About this console", "About this console"], ["theme", "Console appearance", "Appearance"],
-  ["updates", "Console updates", "Updates"], ["readiness", "Settings: Capabilities", "Capabilities"],
+  ["console version", "Settings: About this console", "About this console"], ["theme", "Settings: Appearance", "Appearance"],
+  ["updates", "Settings: Updates", "Updates"], ["readiness", "Settings: Capabilities", "Capabilities"],
 ])("opens a page, not a mutation, when the palette matches %s", async (query, label, title) => {
   await page.viewport(1440, 900);
   const restart = vi.spyOn(api, "requestAgentRestart");
@@ -1332,8 +1333,8 @@ it("offers console settings but not agent actions when there is no agent", async
   const field = await screen.findByRole("textbox", { name: "Search commands" });
   fireEvent.change(field, { target: { value: "settings" } });
   expect(screen.getByRole("option", { name: "Settings: Providers" })).toBeDisabled();
-  expect(screen.getByRole("option", { name: "Console appearance" })).toBeEnabled();
-  fireEvent.click(screen.getByRole("option", { name: "Console appearance" }));
+  expect(screen.getByRole("option", { name: "Settings: Appearance" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("option", { name: "Settings: Appearance" }));
   expect(await screen.findByRole("heading", { name: "Appearance", level: 1 })).toBeVisible();
 });
 
@@ -1422,4 +1423,79 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     overflow();
     if (width > 900) expect(screen.getByRole("button", { name: "Usage analytics", current: "page" })).toBeVisible();
   } finally { setup.mockRestore(); usage.mockRestore(); history.mockRestore(); }
+});
+
+
+it("keeps everyday commands visible and does not run one for a punctuation-only search", async () => {
+  await page.viewport(1440, 900);
+  render(<App />);
+  window.dispatchEvent(new Event("mono-agent:command"));
+  const field = await screen.findByRole("textbox", { name: "Search commands" });
+  const lastCommonAction = screen.getByRole("option", { name: "Show archived conversations" });
+  expect(lastCommonAction.getBoundingClientRect().bottom).toBeLessThanOrEqual(lastCommonAction.parentElement!.getBoundingClientRect().bottom);
+  fireEvent.change(field, { target: { value: "/" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(screen.getByText("No matching commands")).toBeVisible();
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  expect(storeMock.createThread).not.toHaveBeenCalled();
+});
+
+it.each(["cancelled", "failed"] as const)("keeps a definite provider badge when sign-in is %s without a credential write", async outcome => {
+  await page.viewport(1440, 900);
+  const atlas = agent("atlas", { label: "Atlas", supportsProviderAuth: true });
+  storeMock.agents = [atlas] as never;
+  storeMock.selectedAgent = atlas as never;
+  const method = { authType: "api_key", strategy: "api_key_prompt", label: "Example key", recommended: true } as const;
+  const now = new Date().toISOString();
+  const reads = vi.spyOn(api, "providerAuthStatus").mockResolvedValue({ schema: "mono-agent.provider-auth.v1", generatedAt: now,
+    providers: [{ providerId: "fictional", label: "Fictional provider", state: "missing", verification: "not_verified", methods: [method], usages: [] }] });
+  const start = vi.spyOn(api, "beginProviderAuth").mockResolvedValue({
+    schema: "mono-agent.provider-auth-session.v1", id: "fictional-session", providerId: "fictional", authType: "api_key", strategy: "api_key_prompt",
+    state: outcome === "failed" ? "failed" : "awaiting_input", createdAt: now, updatedAt: now, expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    ...(outcome === "failed" ? {} : { prompt: { id: "key", type: "secret", message: "Example key" } }),
+  });
+  const cancel = vi.spyOn(api, "cancelProviderAuth").mockResolvedValue(undefined);
+  try {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Providers Sign-in required" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Authenticate Fictional provider" }));
+    if (outcome === "cancelled") fireEvent.click(await screen.findByRole("button", { name: "Cancel authentication" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close authentication" }));
+    expect(screen.getByRole("button", { name: "Providers Sign-in required", current: "page" })).toBeVisible();
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(outcome === "cancelled" ? 1 : 0);
+  } finally { reads.mockRestore(); start.mockRestore(); cancel.mockRestore(); }
+});
+
+it("uses the current generation's Subagents card state for the Capabilities badge", async () => {
+  await page.viewport(1440, 900);
+  const atlas = agent("atlas", { label: "Atlas", generation: "first", supportsCapabilitySetup: true, supportsCapabilityActions: true });
+  storeMock.agents = [atlas] as never;
+  storeMock.selectedAgent = atlas as never;
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue({ ...capabilitySnapshot, cards: capabilitySnapshot.cards.filter(card => card.status !== "error") });
+  const actions = vi.spyOn(api, "capabilityActions").mockResolvedValueOnce({ ...capabilityActions,
+    actions: capabilityActions.actions.map(action => action.id === "subagents-enable" ? { ...action, active: false, available: false, reason: "candidate-invalid" } : action) }).mockResolvedValue(capabilityActions);
+  try {
+    const view = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    expect(actions).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    expect(await within(await screen.findByRole("article", { name: "Subagents" })).findByText("Needs attention")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Providers" }));
+    expect(screen.getByRole("button", { name: "Capabilities Needs attention" })).toBeVisible();
+    const next = { ...atlas, generation: "second" };
+    storeMock.selectedAgent = next as never;
+    storeMock.agents = [next] as never;
+    view.rerender(<App />);
+    expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
+    expect(actions).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    expect(await within(await screen.findByRole("article", { name: "Subagents" })).findByText("Disabled")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Capabilities" })).toBeVisible();
+    expect(actions).toHaveBeenCalledTimes(2);
+  } finally { setup.mockRestore(); actions.mockRestore(); }
 });

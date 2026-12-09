@@ -20,8 +20,9 @@ Catalog responsibility: Serves the always-on browser operator console for persis
 User Stop also marks a running `AskUser` question as interrupted; answer in a new message.
 
 - Discover local agents through the shared trace-source registry and probe their
-  loopback operator endpoints. **Settings → Agent → Providers** shows the live generation's
-  build identity alongside the host-injected console server build, when known.
+  loopback operator endpoints. **Settings → Agent → Advanced → About this agent**
+  shows the live generation's build identity. **Settings → Console → About this
+  console** shows the host-injected console server build, when known.
 - Serve **Settings → Console → Updates**: `GET /api/v1/host/update` (cached,
   read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
   through a host-injected `WebHostUpdateAdapter`; without one the routes answer

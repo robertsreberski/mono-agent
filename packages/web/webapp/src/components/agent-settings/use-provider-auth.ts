@@ -53,7 +53,19 @@ export function useProviderAuth(agent: AgentSummary) {
     setRestarting(replacementOperationsRef.current.size > 0);
   };
 
+  const invalidateStatusRefreshes = () => {
+    statusRequestSequenceRef.current += 1;
+    for (const controller of statusRefreshControllersRef.current) controller.abort();
+    statusRefreshControllersRef.current.clear();
+  };
+
   const adoptSession = (next: ProviderAuthSessionSnapshot | null) => {
+    // Admission, cancellation and failure do not replace credentials. Only a
+    // committed sign-in can invalidate the last definite status before a read.
+    if (next?.state === "succeeded") {
+      invalidateStatusRefreshes();
+      setStatusRead("loading");
+    }
     sessionRef.current = next;
     setSession(next);
   };
@@ -70,15 +82,7 @@ export function useProviderAuth(agent: AgentSummary) {
     void cancel(sourceId, id, AbortSignal.timeout(2_000)).catch(() => undefined);
   };
 
-  const invalidateStatusRefreshes = () => {
-    statusRequestSequenceRef.current += 1;
-    for (const controller of statusRefreshControllersRef.current) controller.abort();
-    statusRefreshControllersRef.current.clear();
-  };
-
   const adoptAuthenticatedSession = (next: ProviderAuthSessionSnapshot) => {
-    invalidateStatusRefreshes();
-    setStatusRead("loading");
     const retainedCheck = checkRef.current;
     if (retainedCheck !== null && checkTerminal(retainedCheck.state)) adoptCheck(null);
     adoptSession(next);

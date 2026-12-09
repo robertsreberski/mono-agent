@@ -228,24 +228,19 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
       },
       {
         id: "console-appearance",
-        label: "Console appearance",
+        label: "Settings: Appearance",
         icon: "settings",
-        aliases: "settings appearance theme name icon monogram",
+        aliases: "console appearance theme name icon monogram",
         run: () => onOpenSettings("console"),
       },
       {
         // Console-wide: reachable even when no agent is discovered or selected.
         id: "console-updates",
-        label: "Console updates",
+        label: "Settings: Updates",
         icon: "download",
-        aliases: "settings updates update available host rollout release",
+        aliases: "console updates update available host rollout release",
         run: () => onOpenSettings("updates"),
       },
-      ...settingsCommands.map(({ id, label, aliases, icon, leaf, agent }) => ({
-        id: `settings:${id}`, label, aliases, icon,
-        disabled: agent && !settingsAgent,
-        run: () => onOpenSettings(leaf),
-      })),
       {
         id: "rename",
         label: "Rename conversation",
@@ -317,6 +312,11 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
             run: () => store.setShowOfflineAgents(!store.showOfflineAgents),
           }]
         : []),
+      ...settingsCommands.map(({ id, label, aliases, icon, leaf, agent }) => ({
+        id: `settings:${id}`, label, aliases, icon,
+        disabled: agent && !settingsAgent,
+        run: () => onOpenSettings(leaf),
+      })),
       ...store.visibleAgents.map((agent) => ({
         id: `agent:${agent.sourceId}`,
         label: `Switch to ${agent.label}`,
@@ -327,8 +327,9 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
     ],
     [dataMode, dataModeSetting, dataUsage.bytes, dataUsage.measured, onOpenSettings, settingsAgent, store],
   );
-  const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const visible = actions.filter(action => {
+  const normalized = query.trim().toLowerCase();
+  const terms = normalized.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const visible = normalized !== "" && terms.length === 0 ? [] : actions.filter(action => {
     const searchable = `${action.label} ${action.aliases ?? ""}`.toLowerCase();
     return terms.every(term => searchable.includes(term));
   });
