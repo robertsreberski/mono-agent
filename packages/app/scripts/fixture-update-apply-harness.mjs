@@ -74,12 +74,17 @@ const AGENT_MODEL_ID = "fixture-agent";
 const KEY_ENV = "FIXTURE_LOOPBACK_KEY";
 const CANDIDATE_FILE = "fixture-update-candidate.txt";
 const GIT_IDENTITY = { name: "Fixture Harness", email: "fixture-harness@example.invalid" };
-/** Measured on the reference host (RESULT P2T3): offline install ~4 s, root build ~35 s; the updater build runs under launchd. */
+/**
+ * Measured on the reference host with these exact commands outside launchd
+ * (2026-12): fetch + clone 2.4 s, store clone 17 s (≈65k files), offline
+ * install 4.6 s, build 37.6 s, no-op frozen install 0.2 s. The updater's
+ * build runs under launchd and may be throttled.
+ */
 const EXPECTED_RUNTIME = [
-  ["git: bare upstream fetch of HEAD's history + local clone", "~10–30 s"],
-  ["APFS clone of the owner's pnpm store into the fixture (no data copied)", "~10–60 s"],
-  ["pnpm install --frozen-lockfile --offline (fixture store)", "~4 s"],
-  ["pnpm run build (initial)", "~35 s"],
+  ["git: bare upstream fetch of HEAD's history + local clone", "~3 s"],
+  ["APFS clone of the owner's pnpm store into the fixture (no data copied)", "~20 s"],
+  ["pnpm install --frozen-lockfile --offline (fixture store)", "~5 s"],
+  ["pnpm run build (initial)", "~40 s"],
   ["web start + agent start (runtime closures staged)", "~20–60 s"],
   ["update #1 (fetch, build ~35 s under launchd, busy agent + console cutover)", "~1–2 min (up to ~5 min if launchd throttles the build)"],
   ["update #2 (nothing to do)", "~5–15 s"],
@@ -357,7 +362,8 @@ function lastPathLine(stdout) {
 
 /** The owner's pnpm store: READ only (APFS-cloned into the fixture so offline installs work without touching it). */
 async function ownerPnpmStore(pnpm, realHome) {
-  const printed = await runCapture(pnpm[0], [...pnpm.slice(1), "store", "path"], { cwd: repoRoot });
+  // No update-notifier write into the owner's pnpm cache: the plan writes nothing.
+  const printed = await runCapture(pnpm[0], [...pnpm.slice(1), "store", "path"], { cwd: repoRoot, env: { ...process.env, npm_config_update_notifier: "false" } });
   const store = lastPathLine(printed.stdout);
   if (printed.code !== 0 || !isAbsolute(store) || !existsSync(store) || !lstatSync(store).isDirectory()) fail("the owner's pnpm store could not be located");
   const canonical = realpathSync(store);
