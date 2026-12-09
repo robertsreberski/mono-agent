@@ -6,6 +6,7 @@ export function expectFallbackActions(models: HTMLElement, coarse: boolean) {
   const scroller = models.closest<HTMLElement>(".settings-content")!;
   const scrollTop = scroller.scrollTop;
   const rows = within(models).getAllByRole("listitem").filter((row) => row.classList.contains("cap-route"));
+  const stacked = models.querySelector<HTMLElement>(".cap-route-editor")!.clientWidth <= 440;
   expect(rows).toHaveLength(2);
   try {
     for (const row of rows) {
@@ -54,12 +55,30 @@ export function expectFallbackActions(models: HTMLElement, coarse: boolean) {
       if (coarse) {
         for (let i = 1; i < bands.length; i++) expect(bands[i - 1]!.right).toBeLessThanOrEqual(bands[i]!.left);
       }
-      if (innerWidth <= 560) {
+      // The route row stacks on its own column width (container query), not the window's.
+      if (stacked) {
         expect(attemptBox.left).toBeCloseTo(picker.getBoundingClientRect().left, 0);
         expect(attemptBox.top).toBeGreaterThan(picker.getBoundingClientRect().bottom);
       } else {
+        expect(attemptBox.top).toBeCloseTo(picker.getBoundingClientRect().top, 0);
         expect(controls[0]!.getBoundingClientRect().left - attemptBox.right).toBeLessThan(80);
       }
     }
   } finally { scroller.scrollTop = scrollTop; }
+}
+
+/** Every fallback picker must still show its model name, not only its badge and chevron. */
+export function expectFallbackNames(models: HTMLElement) {
+  const pickers = within(models).getAllByRole("button", { name: /^Fallback \d+ model$/ });
+  expect(pickers.length).toBeGreaterThan(0);
+  return pickers.map((picker) => {
+    const name = picker.querySelector<HTMLElement>(".model-selector__model-name")!;
+    expect(name).toBeVisible();
+    const { width } = name.getBoundingClientRect();
+    expect(width, `${picker.textContent} name width`).toBeGreaterThan(0);
+    // At least the first few characters, or the whole name when it is shorter.
+    expect(name.clientWidth, `${picker.textContent} visible name`).toBeGreaterThanOrEqual(Math.min(name.scrollWidth, 48));
+    expect(picker.getBoundingClientRect().right).toBeLessThanOrEqual(models.getBoundingClientRect().right + 0.5);
+    return { text: name.textContent, width, full: name.scrollWidth };
+  });
 }

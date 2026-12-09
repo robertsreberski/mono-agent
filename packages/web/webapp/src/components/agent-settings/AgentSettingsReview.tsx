@@ -62,7 +62,7 @@ export function SettingsDiscardDialog({ count, label, leaving, cancel, discard }
     <Dialog.Portal><Dialog.Backdrop className="cap-confirm-backdrop" />
       <Dialog.Popup className="browser-cache-confirm" role="alertdialog" initialFocus={initial}>
         <Dialog.Title>Discard {count} unsaved {count === 1 ? "change" : "changes"}?</Dialog.Title>
-        <Dialog.Description>{leaving ? "Leaving this settings workspace discards" : "Discard"} your edits to {label}’s config. No unsent edits will be written.</Dialog.Description>
+        <Dialog.Description>{leaving ? "Leaving Capabilities discards" : "Discard"} your edits to {label}’s settings. Nothing has been saved.</Dialog.Description>
         <div className="browser-cache-actions"><button ref={initial} type="button" className="settings-button" onClick={cancel}>Keep editing</button>
           <button type="button" className="settings-button is-danger" onClick={discard}>Discard changes</button></div>
       </Dialog.Popup>
@@ -95,7 +95,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue }: { reado
       <Dialog.Popup className="sheet cap-review" initialFocus={titleRef}>
         <div aria-hidden="true" className="sheet-handle" />
         <header className="cap-review-head"><Dialog.Title ref={titleRef} tabIndex={-1}>{title}</Dialog.Title>
-          <Dialog.Description>{label} · {undo ? "restores its config file" : "writes to its config file"} · applies after restart</Dialog.Description></header>
+          <Dialog.Description>{result?.kind === "no-op" ? label : `${label} · ${undo ? "restores its config file" : "writes to its config file"} · applies after restart`}</Dialog.Description></header>
         <div className="cap-review-body">
           {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : `${editor.count} changes`} against {label}’s config…</p>}
           {review.mode === "stale" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review is out of date.</strong> Nothing was saved. Refresh and compare your edits with the current file.</div>}
@@ -126,7 +126,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue }: { reado
             <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.</p>
           </>)}
         </div>
-        <footer className="cap-review-actions"><button className={`settings-button${result?.kind === "blocked" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
+        <footer className="cap-review-actions"><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
             : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(undo ? "undo" : "edit")}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
@@ -157,7 +157,7 @@ export function AgentSettingsNotices({ editor, catalog }: { readonly editor: Age
       {!editor.reconcilePossible && <><p>The fallback list changed. To reconcile, use its current order and keep the other edits.</p>
         <button className="settings-button" type="button" onClick={() => editor.acceptReconciliation(true)}>Use current fallbacks, keep other edits</button></>}</>}
   </div>;
-  if (!editor.canSubmit && editor.count > 0) return <p className="settings-notice" role="status">Edits kept — reconnect to review or save</p>;
+  if (!editor.canSubmit && editor.count > 0) return <p className="settings-row-note" role="status">Your {editor.count} unsaved {editor.count === 1 ? "change is" : "changes are"} kept. Reconnect to review or save.</p>;
   if (editor.drift) return <div className="settings-notice cap-reconcile" role="alert"><strong>The saved config or agent process changed.</strong>
     <p>Your edits are kept. Compare them with the current file before reviewing again.</p>
     {Object.entries(editor.changes).map(([field, draft]) => {

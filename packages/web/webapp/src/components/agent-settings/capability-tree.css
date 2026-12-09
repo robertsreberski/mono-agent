@@ -111,23 +111,28 @@
   font: inherit; font-size: var(--settings-field-type); border-radius: var(--settings-action-radius); padding-inline: 8px;
 }
 .cap-editor .cap-input { width: 100%; }
-.cap-editor .cap-select { appearance: none; padding-inline-end: 24px; }
+.cap-editor .cap-select { appearance: none; padding-inline-end: 24px; min-width: 96px; }
+/* Budget mode selects share one width so the number fields beside them line up. */
+.cap-editor .cap-select.is-mode { width: 172px; }
 .cap-select-chevron { position: absolute; inset-inline-end: 7px; color: var(--text-muted); pointer-events: none; }
 .cap-editor input.is-number { width: 76px; font-variant-numeric: tabular-nums; }
 .cap-editor input.is-narrow { width: 48px; text-align: center; }
 .cap-editor :is(input, select):disabled { opacity: .63; }
+.settings-page[data-leaf="capabilities"] .cap-editor .model-selector__trigger:disabled { opacity: .63; }
 .cap-editor [aria-invalid="true"] { border-color: var(--danger); }
 .cap-checkbox { gap: 7px; min-height: var(--cap-drawn-height); color: var(--text-soft); cursor: pointer; }
 .cap-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+/* Not set is neutral; only an explicit On uses the accent. */
+.cap-checkbox input:indeterminate { accent-color: var(--text-muted); }
 .cap-editor-note > div { margin-block: 2px; }
 .cap-editor-note:empty { display: none; }
-.cap-revert { padding: 0; min-height: 0; background: none; border: 0; font: inherit; font-weight: 650; color: var(--accent); cursor: pointer; }
+.cap-revert { margin-inline-start: 6px; padding: 0; min-height: 0; background: none; border: 0; font: inherit; font-weight: 650; color: var(--accent); cursor: pointer; }
 .cap-revert:disabled { opacity: .63; cursor: default; }
 .settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .model-selector__trigger { width: min(100%, 300px); }
 .model-selector__effort-value.is-provider-default { color: var(--text-muted); background: transparent; padding-inline: 0; }
 .cap-editor-more > summary small { color: var(--text-muted); }
 .cap-editor-more > .cap-field:first-of-type { border-top: 0; }
-.cap-route-editor { display: grid; gap: 6px; width: 100%; }
+.cap-route-editor { display: grid; gap: 6px; width: 100%; container: cap-routes / inline-size; }
 .cap-routes { margin: 0; padding: 0; display: grid; gap: 6px; list-style: none; }
 .cap-route { display: grid; grid-template-columns: 12px minmax(0, 280px) max-content max-content; justify-content: start; align-items: center; gap: 6px; }
 .settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .cap-route .model-selector__trigger { width: 100%; }
@@ -141,7 +146,8 @@
 }
 .cap-route-actions svg { flex: none; }
 .cap-route-actions [data-move="-1"] svg { transform: rotate(180deg); }
-.cap-route-add { justify-self: start; }
+/* Align the ghost button's label, not its padding box, with the pickers. */
+.cap-route-add { justify-self: start; margin-inline-start: calc(-1 * var(--settings-action-padding)); }
 .cap-removed { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
 .cap-savebar-dock { position: sticky; bottom: 12px; z-index: 3; margin-top: 4px; }
 /* Fade the scrolled content behind the card, not on top of its border or shadow. */
@@ -156,7 +162,8 @@
 .cap-recovery > :is(h2,p) { grid-column: 1; }
 .cap-recovery > button { grid-column: 2; grid-row: 1 / span 2; }
 .cap-reconcile.settings-notice { display: block; }
-.cap-reconcile p { margin: 5px 0; overflow-wrap: anywhere; }
+.cap-reconcile strong { color: var(--text); font-weight: 650; }
+.cap-reconcile p { margin: 5px 0; color: var(--text-soft); overflow-wrap: anywhere; }
 .cap-confirm-backdrop, .cap-review-backdrop { position: fixed; inset: 0; z-index: 109; background: rgba(7, 10, 8, .42); backdrop-filter: blur(6px); }
 .cap-confirm-backdrop { z-index: 110; }
 .cap-review.sheet { position: fixed; inset: auto 0 0; z-index: 110; gap: 0; padding: 10px 0 0; overflow: hidden; max-height: calc(var(--app-viewport-height, 100dvh) * .92); }
@@ -195,11 +202,16 @@
   .cap-editor-field > .cap-edit { grid-column: 1 / -1; grid-row: 2; }
   .cap-editor-field > .cap-field-aside { grid-column: 2; grid-row: 1; }
 }
-@media (max-width: 560px) {
+/* The route row needs about 440px of its own column, whatever the window width. */
+@container cap-routes (max-width: 440px) {
   .cap-route { grid-template-columns: 12px minmax(0, 1fr) max-content; }
   .cap-route > .model-selector__trigger { grid-area: 1 / 2 / 2 / -1; }
   .cap-route .cap-attempts { grid-area: 2 / 2; }
   .cap-route-actions { grid-area: 2 / 3; }
+}
+@media (max-width: 560px) {
+  .cap-editor .cap-text-wrap, .settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .model-selector__trigger { width: 100%; }
+  .cap-review-routes .settings-chip { display: flex; width: max-content; margin: 2px 0 0 14px; }
   .cap-review .cap-change { grid-template-columns: 1fr; }
   .cap-review-actions > button { flex: 1; min-height: 44px; }
   .cap-savebar .settings-savebar-text { line-height: 1.35; }
@@ -209,6 +221,9 @@
   .cap-editor { --cap-drawn-height: var(--settings-chip-height); --cap-control-row: var(--settings-hit-height); }
   .cap-editor .cap-edit-line, .cap-editor .cap-route, .cap-editor .cap-routes { row-gap: calc(var(--cap-control-row) - var(--cap-drawn-height) + 2px); }
   .cap-editor .cap-editor-field { row-gap: 2px; }
+  /* 16px touch type needs wider mode selects and number fields ("Adaptive"). */
+  .cap-editor .cap-select.is-mode { width: 212px; }
+  .cap-editor input.is-number { width: 96px; }
   .cap-editor .cap-tap { min-width: var(--settings-hit-height); }
   .cap-editor .cap-tap::after, .cap-editor :is(button.cap-drawn, .model-selector__trigger)::after { content: ""; position: absolute; inset: var(--settings-chip-hit-inset) 0; }
   .cap-editor .cap-tap::after { inset-block: calc((var(--cap-drawn-height) - var(--cap-control-row)) / 2); }

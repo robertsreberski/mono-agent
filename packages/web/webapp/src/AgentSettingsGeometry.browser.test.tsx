@@ -6,7 +6,7 @@ import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "./test/capability-console-store";
 import { fixtureCatalog, fixtureSettings } from "./test/agent-settings-fixture";
 import { capabilityActions, capabilitySnapshot } from "./test/capability-fixtures";
-import { expectFallbackActions } from "./test/agent-settings-geometry";
+import { expectFallbackActions, expectFallbackNames } from "./test/agent-settings-geometry";
 import { expandCapability } from "./test/capability-tree-queries";
 import "./styles.css";
 
@@ -95,7 +95,7 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
     subtitle.textContent = `${expected}px drawn height · ${coarse ? "coarse pointer" : "fine pointer"}`;
     Object.assign(subtitle.style, { fontSize: "11px", color: "var(--text-soft)", margin: "-6px 0 0" });
     const strip = document.createElement("div");
-    Object.assign(strip.style, { display: "grid", gridTemplateColumns: width === 390 ? "57px 77px minmax(0,1fr) 62px" : "130px 96px minmax(0,1fr) 76px", gap: width === 390 ? "5px" : "12px", alignItems: "end" });
+    Object.assign(strip.style, { display: "grid", gridTemplateColumns: width === 390 ? "57px 96px minmax(0,1fr) 62px" : "130px 96px minmax(0,1fr) 76px", gap: width === 390 ? "5px" : "12px", alignItems: "end" });
     const copies = samples.map(([label, original]) => {
       const cell = document.createElement("div");
       const caption = document.createElement("div");
@@ -127,6 +127,34 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
       expect(document.documentElement.scrollWidth).toBe(width);
       await page.screenshot({ path: `${shots}/${width}-equal-control-heights.png` });
     } finally { stage.remove(); }
+  }
+});
+
+// Between the phone layout and wide desktops the route column is narrow while
+// the window is not; the row must stack before the picker loses its name.
+for (const width of [901, 1100, 1240]) it(`keeps every fallback model name visible at ${width}px`, async () => {
+  await commands.prepareCapabilityScreenshots();
+  await commands.emulateColorScheme("light");
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 900);
+  vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  render(<CapabilityBrowserPreview width={width} editable />);
+  await waitFor(() => expect(document.querySelector(".cap-editor")).not.toBeNull());
+  const models = await expandCapability("model-routes");
+  await waitFor(() => expect(within(models).getByRole("button", { name: "Fallback 1 model" })).toHaveTextContent("Atlas Fast"));
+  const names = expectFallbackNames(models);
+  expect(names.map(({ text }) => text)).toEqual(["Atlas Fast", "lab:legacy-large"]);
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  expectFallbackActions(models, coarse);
+  const content = models.closest<HTMLElement>(".settings-content")!;
+  expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth + 1);
+  if (shots && !coarse && width === 1100) {
+    const box = models.getBoundingClientRect(), port = content.getBoundingClientRect();
+    content.scrollTop += box.top - port.top - 24;
+    await page.screenshot({ path: `${shots}/1100-fallbacks.png` });
   }
 });
 

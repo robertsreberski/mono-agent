@@ -195,7 +195,7 @@ export function AgentSettingsField({ field, editor, catalog }: { readonly field:
     };
     const hasBudgetMode = ["runtime.maxTurns", "runtime.compaction.maxInputTokens", "runtime.compaction.contextWindowOverride", "concurrency.maxConcurrentRuns", "concurrency.maxPendingRuns"].includes(id);
     const mode = isDefault ? "default" : raw === 0 && hint.zeroLabel ? "zero" : "limit";
-    const budget = hasBudgetMode && <SelectWrap><select className="cap-drawn cap-select" aria-label={`${settingLabels[id]} mode`} aria-describedby={describedBy}
+    const budget = hasBudgetMode && <SelectWrap><select className="cap-drawn cap-select is-mode" aria-label={`${settingLabels[id]} mode`} aria-describedby={describedBy}
       value={mode} disabled={disabled} onChange={(event) => {
         setTyping(undefined);
         if (event.target.value === "default") set(unset);

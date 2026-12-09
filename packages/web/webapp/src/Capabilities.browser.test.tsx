@@ -692,6 +692,41 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   }
 });
 
+for (const width of [1440, 1100, 390]) it(`shows Sessions, Compaction and Runtime limits with the registry's hints at ${width}px`, async () => {
+  await page.viewport(width, 900);
+  const capture = editorShots && ((width === 390) === matchMedia("(pointer: coarse)").matches);
+  const backend = createSettingsFixture();
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+  render(<Preview width={width} editable />);
+  await waitFor(() => expect(capabilityNode("runtime-limits")).toBeTruthy());
+  const content = document.querySelector<HTMLElement>(".settings-content")!;
+  const sessions = await expandCapability("sessions");
+  const compaction = await expandCapability("compaction");
+  const limits = await expandCapability("runtime-limits");
+  // A saved 0 with the registry's zeroLabel is "No ceiling", not "Limit to… 0 tokens".
+  const ceiling = within(compaction).getByRole<HTMLSelectElement>("combobox", { name: "Input ceiling mode" });
+  expect(ceiling.value).toBe("zero");
+  expect(ceiling.selectedOptions[0]).toHaveTextContent("No ceiling");
+  expect(within(compaction).queryByRole("textbox", { name: "Input ceiling" })).toBeNull();
+  expect(within(compaction).getByText("No absolute ceiling; window-based compaction still applies.")).toBeVisible();
+  // Not-set checkboxes are a neutral dash, not the accent used for an explicit On.
+  const unsetBox = within(sessions).getAllByRole("checkbox").find((box) => (box as HTMLInputElement).indeterminate)!;
+  const probe = unsetBox.closest(".cap-editor")!.appendChild(document.createElement("span"));
+  probe.style.color = "var(--text-muted)";
+  expect(getComputedStyle(unsetBox).accentColor).toBe(getComputedStyle(probe).color);
+  probe.remove();
+  // Budget mode selects share one width, so the fields beside them start on one edge.
+  const modes = Array.from(limits.querySelectorAll<HTMLSelectElement>("select.is-mode"));
+  expect(modes.length).toBeGreaterThan(1);
+  expect(new Set(modes.map((select) => select.getBoundingClientRect().width)).size).toBe(1);
+  expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth + 1);
+  if (!capture) return;
+  for (const [name, node] of [["sessions", sessions], ["compaction", compaction], ["limits", limits]] as const) {
+    content.scrollTop += node.getBoundingClientRect().top - content.getBoundingClientRect().top - 8;
+    await page.screenshot({ path: `${editorShots}/${width}-${name}.png` });
+  }
+});
+
 const captureDesktop = async (name: string) => {
   if (editorShots && !matchMedia("(pointer: coarse)").matches) await page.screenshot({ path: `${editorShots}/1440-${name}.png` });
 };
@@ -722,6 +757,11 @@ for (const state of ["stale", "expired", "no-op", "refused", "uncertain"] as con
   expect(await screen.findByText(title)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Save only" })).not.toBeInTheDocument();
   expect(save).toHaveBeenCalledTimes(writes ? 1 : 0);
+  if (state === "no-op") {
+    const sheet = screen.getByRole("dialog", { name: "Nothing to save" });
+    expect(sheet.querySelector(".cap-review-head p")).toHaveTextContent(/^Atlas$/);
+    expect(within(sheet).getByRole("button", { name: "Back to edits" })).toHaveClass("is-primary");
+  }
   await captureDesktop(state);
 });
 
@@ -739,7 +779,7 @@ it("keeps the draft in dark mode and on a disconnect", async () => {
   await captureDesktop("dark-dirty");
   await commands.emulateColorScheme("light");
   view.rerender(<Preview width={1440} editable offline />);
-  expect(await screen.findByText("Edits kept — reconnect to review or save")).toBeVisible();
+  expect(await screen.findByText("Your 1 unsaved change is kept. Reconnect to review or save.")).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Atlas Research");
   expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   await captureDesktop("offline-draft");
@@ -766,7 +806,7 @@ it("asks before discarding actual workspace edits on leave", async () => {
     fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: "Atlas Research" } });
     await userEvent.click(screen.getByRole("button", { name: "Close settings" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Discard 1 unsaved change?" });
-    expect(dialog).toHaveTextContent("Leaving this settings workspace discards your edits to Atlas’s config.");
+    expect(dialog).toHaveTextContent("Leaving Capabilities discards your edits to Atlas’s settings. Nothing has been saved.");
     expect(within(dialog).getByRole("button", { name: "Keep editing" })).toHaveFocus();
     await captureDesktop("leave-confirm");
     await userEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
