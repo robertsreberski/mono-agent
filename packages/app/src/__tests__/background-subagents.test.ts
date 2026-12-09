@@ -2214,7 +2214,7 @@ describe("managed detached production execution", () => {
   }, 30_000);
 
   it.each([
-    { scenario: "token-only zero", price: 0, existingCost: undefined, lateKnown: undefined, existingKnown: undefined },
+    { scenario: "measured zero", price: 0, existingCost: undefined, lateKnown: undefined, existingKnown: undefined },
     { scenario: "price already present", price: 0.08, existingCost: 0.03, lateKnown: undefined, existingKnown: undefined },
     { scenario: "explicit unknown already present", price: 0.08, existingCost: null, lateKnown: undefined, existingKnown: 2 },
     { scenario: "explicit unknown late fill", price: null, existingCost: undefined, lateKnown: 2, existingKnown: undefined },
@@ -2238,7 +2238,8 @@ describe("managed detached production execution", () => {
       { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     const after = (await f.store.get(receipt.details.jobId))!.subagentProgress!;
     expect(after.revision).toBe(before.revision + 1);
-    if (existingCost === undefined && price !== null) expect(after).not.toHaveProperty("costUsd");
+    // A late measured zero fills a missing price as data; an existing price is never overwritten.
+    if (existingCost === undefined && price !== null) expect(after.costUsd).toBe(price);
     else expect(after.costUsd).toBe(existingCost ?? null);
     expect(after.knownCostUsd).toBe(existingKnown ?? lateKnown);
     await vi.waitFor(() => expect(surfaceUpdate.mock.calls.some(([job]) =>
@@ -3380,6 +3381,37 @@ it("round-trips an unknown detached turn through ownership, publication and reop
   const reopened = await openProcessJobStore(f.root, f.options.settings.stateDir);
   expect((await reopened.get(receipt.details.jobId))?.subagentProgress).toMatchObject({ costUsd: null, knownCostUsd: 2 });
   expect(await f.instances.get("helper")).toMatchObject({ turns: 1, usage: { costUsd: null, knownCostUsd: 2 } });
+}, 30_000);
+
+it("settles a detached max-turns child's main and wrap-up phases once across job, ownership and instance", async () => {
+  const f = await managedFixture();
+  let calls = 0;
+  const { agent } = tools(f, async (request: any) => {
+    calls += 1;
+    if (calls === 1) {
+      // Cumulative within the main phase; its result repeats the final figure.
+      request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 1, tokens: { input: 2 } });
+      request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 3, tokens: { input: 4 } });
+      return { text: "", diagnostics: { max_turns_hit: true }, numTurns: 1, usage: { input_tokens: 4, cost_usd: 3 } };
+    }
+    request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0.5, tokens: { input: 1 } });
+    return { text: "Synthetic wrap-up", usage: { input_tokens: 1, cost_usd: 0.5 } };
+  });
+  const receipt = await agent.execute("synthetic-wrap", { persist: true, background: true, id: "helper", prompt: "Synthetic task" });
+  const job = await done(f.service, receipt.details.jobId);
+  expect(calls).toBe(2);
+  expect(job).toMatchObject({ subagentProgress: { costUsd: 3.5, usage: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+  expect((await f.store.get(receipt.details.jobId))?.subagentOwnership?.usage).toMatchObject({ costUsd: 3.5, input: 5 });
+  expect(await f.instances.get("helper")).toMatchObject({ turns: 1, usage: { input: 5, costUsd: 3.5 } });
+}, 30_000);
+
+it("keeps a detached child's measured zero on its job progress", async () => {
+  const f = await managedFixture();
+  const { agent } = tools(f, async () => ({ text: "Synthetic free turn", usage: { input_tokens: 2, cost_usd: 0 } }));
+  const receipt = await agent.execute("synthetic-free", { persist: true, background: true, id: "helper", prompt: "Synthetic task" });
+  const job = await done(f.service, receipt.details.jobId);
+  expect(job).toMatchObject({ subagentProgress: { costUsd: 0, usage: { input: 2 } } });
+  expect(await f.instances.get("helper")).toMatchObject({ turns: 1, usage: { input: 2, costUsd: 0 } });
 }, 30_000);
 
 it.each([undefined, 0])("round-trips legacy job cost %s byte-stably and rejects contradictory known spend", async (costUsd) => {

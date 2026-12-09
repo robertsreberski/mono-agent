@@ -14,7 +14,8 @@ import {
   piSummaryReserveTokens,
   reportGuardedCompactionOutcome,
 } from "./compaction-driver.js";
-import { hasMeasuredUsage, usageFromMessages } from "../result-builder.js";
+import { addBilling, billingFromMessages } from "../billing.js";
+import type { BillingPricing, RunBilling } from "../billing.js";
 
 // Mid-run compactions are reported under the existing proactive trigger: they
 // are the same non-overflow, policy-driven compaction, and every host contract
@@ -88,7 +89,7 @@ function piThresholdWindow(harness: any) {
  * (execution/pi/driver-adapter.js projectContext), so the run-owned messages that
  * survive are the last `min(retained, runOwned)` of them.
  */
-export function midRunBaselineAdjustment(contextBefore: Array<any>, baseline: number, retainedTailLength: number): {
+export function midRunBaselineAdjustment(contextBefore: Array<any>, baseline: number, retainedTailLength: number, pricing: BillingPricing): {
     baselineAfter: number;
     lostMessages: any[];
     carriedUsage: {
@@ -98,6 +99,7 @@ export function midRunBaselineAdjustment(contextBefore: Array<any>, baseline: nu
         cacheWrite: number;
         cost: number;
     };
+    carriedBilling: RunBilling;
 } {
   const before = contextBefore.length;
   const anchor = Math.min(Math.max(0, Number(baseline) || 0), before);
@@ -108,8 +110,30 @@ export function midRunBaselineAdjustment(contextBefore: Array<any>, baseline: nu
   return {
     baselineAfter: 1 + retained - survived,
     lostMessages: lost,
-    carriedUsage: usageFromMessages(lost),
+    carriedUsage: carriedTokenUsage(lost),
+    // Priced request by request now, while each request's own tokens are
+    // still known; the summary that replaces them carries no usage.
+    carriedBilling: billingFromMessages(lost, pricing),
   };
+}
+
+/**
+ * The compaction state's token carry, kept in its released shape (the frozen
+ * runtime projection goldens pin it). Billing does not read it: the carried
+ * per-request billing lives in `carriedBillingFor`.
+ */
+function carriedTokenUsage(messages: Array<any>) {
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  for (const message of messages) {
+    if (message?.role !== "assistant") continue;
+    const next = message.usage || {};
+    usage.input += Number(next.input) || 0;
+    usage.output += Number(next.output) || 0;
+    usage.cacheRead += Number(next.cacheRead) || 0;
+    usage.cacheWrite += Number(next.cacheWrite) || 0;
+    usage.cost += Number(next.cost?.total) || 0;
+  }
+  return usage;
 }
 
 function addCarriedUsage(target: any, addition: any) {
@@ -121,6 +145,16 @@ function addCarriedUsage(target: any, addition: any) {
     cacheWrite: base.cacheWrite + addition.cacheWrite,
     cost: base.cost + addition.cost,
   };
+}
+
+// Per-run billing of requests a mid-run compaction summarized away, held
+// beside (not inside) the run's compaction state so that state keeps its
+// released shape.
+const carriedBillingByRun = new WeakMap<object, RunBilling>();
+
+/** The carried per-request billing of this run's summarized requests, or null. */
+export function carriedBillingFor(runState: object): RunBilling | null {
+  return carriedBillingByRun.get(runState) ?? null;
 }
 
 /**
@@ -429,12 +463,14 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       measured?.contextBefore || [],
       runState.sessionBaselineCount,
       decision.retainedTailLength,
+      { reference, resolveCustomPricing: options?.resolveCustomPricing },
     );
     runState.sessionBaselineCount = adjustment.baselineAfter;
     runState.compaction.carriedUsage = addCarriedUsage(runState.compaction.carriedUsage, adjustment.carriedUsage);
     if (!runState.compaction.carriedUsageMeasured) {
-      runState.compaction.carriedUsageMeasured = hasMeasuredUsage(adjustment.lostMessages);
+      runState.compaction.carriedUsageMeasured = adjustment.carriedBilling.requests > 0;
     }
+    carriedBillingByRun.set(runState, addBilling(carriedBillingByRun.get(runState), adjustment.carriedBilling));
     runState.compaction.applied = true;
     runState.compaction.compactedThisRun = true;
     // Reactive recovery must distinguish an immediate overflow from one after

@@ -1979,15 +1979,55 @@ sandbox subtree and its adjacent runner.
 
 ### Cost completeness
 
+Pi own cost is computed per provider request before anything is added: the
+provider's positive price for that request, else the model's tariff estimate on
+that request's own tokens, cache categories and long-input tier (a free model
+is a true zero), else unknown. Summing tokens across a run before pricing would
+cross tiers no single request crossed. A failed request whose usage is Pi's
+all-zero placeholder is no observation, not a measured `$0`; a run with no
+measured request omits `usage.cost_usd` and its `cost_accumulated` event omits
+`cumulativeUsd`. Requests summarized away by mid-run compaction keep the price
+they had. When a reactive overflow recovery re-anchors the run after its
+compacted context, the requests billed before the overflow stay in the final
+receipt: the run's request ledger is used whenever it covers more requests than
+the transcript slice.
+
+Billing is recorded as each request ends, independently of the transcript. Pi
+streams a provisional `cost_accumulated` receipt (`provisional: true`,
+`cumulativeUsd: null`, everything priced so far in `knownCostUsd`, including
+settled synchronous children and summary requests) after every billed request
+and after each synchronous subagent settles. A settled summary request whose
+spend changes the deduplicated summary evidence republishes the latest receipt
+with it (a summary-only receipt before the first request), so a seal before the
+next request keeps it; `knownCostUsd` is omitted when neither the requests nor
+a dispatched summary observed a price. The final receipt replaces it;
+latest-wins consumers never add both. A host that seals a cancelled turn before
+the final receipt therefore keeps an explicit unknown with the known floor. A
+run that throws after billed requests returns and streams the same incomplete
+receipt (`usage.cost_usd: null`, `usage.known_cost_usd`) instead of empty usage.
+
 An executed unpriced model request makes the inclusive run total unknown
 (`usage.cost_usd: null`), even when every child is priced or there are no
 children. `usage.known_cost_usd` retains separately observed spend for an unknown
 total; it is omitted when the total is fully priced. Cost events/observer metrics
 use nullable `cumulativeUsd` and optional `knownCostUsd`. Cumulative
 snapshots replace earlier observations rather than adding to them. Empty
-delegation budgets are priced zero; executed unpriced children are not.
+delegation budgets are priced zero; executed unpriced children are not: a child
+that reported tokens but no price settles as explicit unknown, so a priced
+parent keeps its own price only as `knownCostUsd`.
 
 Synchronous children and included compaction are counted once in the parent.
+A delegation that needs a max-turns wrap-up settles two phases: each phase's
+cumulative events replace one another, its returned result replaces its last
+event (never both), and the two settled phases are added once. That one
+combined receipt feeds the parent budget, the `agent_completed` bookend,
+detached job settlement and the instance lifetime. An explicit unknown, or a
+phase that reported tokens but no price beside a priced one, keeps the total
+unknown with the priced part in `knownCostUsd`; a wrap-up that never started
+adds nothing. An observed `$0` is kept on the bookend as data. A foreground
+persistent child abandoned at the tool deadline keeps the parent's deadline
+snapshot; its instance lifetime receives the combined receipt once the child
+actually settles.
 Detached children belong to their job/conversation accounting, not the initiating
 turn's budget. Public TypeScript consumers must handle nullable cost totals.
 

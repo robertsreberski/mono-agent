@@ -48,10 +48,11 @@ it.each(["session_busy", "session_not_found"])("does not charge a never-dispatch
 });
 
 it.each([
-  { first: 1, wrap: 2, total: 2, known: undefined },
+  { first: 1, wrap: 2, total: 3, known: undefined },
   { first: 1, wrap: null, total: null, known: 1 },
   { first: null, wrap: 2, total: null, known: 2 },
-])("retains event-sourced wrap-up budgets %j", async ({ first, wrap, total, known }) => {
+  { first: 0, wrap: 0, total: 0, known: 0 },
+])("counts both the main and the wrap-up phase once %j", async ({ first, wrap, total, known }) => {
   let calls = 0;
   const options: Parameters<typeof createAgentTool>[0] = { definitions: [{ name: "helper", description: "Synthetic helper", systemPrompt: "Synthetic work" }],
     run: async ({ onEvent }) => {
@@ -67,7 +68,8 @@ it.each([
   expect(calls).toBe(2);
   const usage = subagentUsageForRun(options, "synthetic-wrap");
   expect(usage.costUsd).toBe(total);
-  expect(usage.input).toBe(2);
+  // Each phase's own tokens, added once: 1 (main) + 2 (wrap-up).
+  expect(usage.input).toBe(3);
   expect(usage.knownCostUsd).toBe(known);
 });
 
@@ -78,6 +80,6 @@ it("preserves an observed child zero without inventing a zero for no observation
   if (tool === null) throw new Error("Expected Agent tool");
   await tool.execute("synthetic-zero-child", { name: "helper", prompt: "Synthetic task" });
   const own = { cost: null, input: 1, output: 0, cacheRead: 0, cacheWrite: 0 };
-  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-zero"), null)).toMatchObject({ cost: null, knownCostUsd: 0 });
-  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-empty"), null)).not.toHaveProperty("knownCostUsd");
+  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-zero"))).toMatchObject({ cost: null, knownCostUsd: 0 });
+  expect(withSubagentUsage(own, subagentUsageForRun(options, "synthetic-empty"))).not.toHaveProperty("knownCostUsd");
 });

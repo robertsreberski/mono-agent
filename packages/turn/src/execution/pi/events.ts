@@ -16,7 +16,10 @@ import {
   jsonSerializable,
   streamContentKey,
 } from "../../providers/pi/events.js";
-import { contextUsageFromAssistantMessage } from "./result-builder.js";
+import { contextUsageFromAssistantMessage, costAccumulatedEvent, withSubagentUsage } from "./result-builder.js";
+import { addBilling, billingUsage, emptyBilling, requestBilling, incompleteUsage } from "./billing.js";
+import type { RunBilling } from "./billing.js";
+import { subagentUsageForRun } from "../../tools/delegation/agent-tool.js";
 import { classifyPiToolResult, toolLifecycleMetadata } from "../../runtime/tool-lifecycle.js";
 import { retryableProviderFailureInfo } from "../../telemetry/failure.js";
 
@@ -158,6 +161,14 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
         }
       }
     } else if (event.type === "message_end" && event.message?.role === "assistant") {
+      // Billing is recorded when each request ends, independently of the
+      // transcript and of whether the run ever reaches its final receipt: a
+      // cancellation can seal the turn before that.
+      const billed = requestBilling(event.message, { reference: model, resolveCustomPricing: options.resolveCustomPricing });
+      if (billed) {
+        runState.streamBilling = addBilling(runState.streamBilling, billed);
+        emitProvisionalCost(runState, { onEvent, options, model });
+      }
       const contextUsage = contextUsageFromAssistantMessage(event.message);
       if (contextUsage) {
         const { costUsd, ...contextTokens } = contextUsage;
@@ -327,6 +338,25 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
 }
 
 /**
+ * Emit the run's "so far" cost receipt: every request billed so far plus every
+ * synchronous delegation that already settled, as explicit unknown + known
+ * (the run has not finished, so no total is certified yet). The final receipt
+ * replaces it; a cancelled turn keeps it as its incomplete receipt.
+ */
+export function emitProvisionalCost(runState: { streamBilling?: RunBilling | null | undefined }, { onEvent, options, model }: {
+    onEvent: (event: any) => void;
+    options: any;
+    model: string;
+}): void {
+  const usage = incompleteUsage(withSubagentUsage(
+    billingUsage(runState.streamBilling ?? emptyBilling()),
+    subagentUsageForRun(options?.subagents, options?.toolContext?.runId),
+  ));
+  if (usage.cost === undefined) return;
+  onEvent(costAccumulatedEvent({ reference: model, usage, provisional: true }));
+}
+
+/**
  * The slice of run state the stream subscriber reads and mutates. A structural
  * subset of the orchestrator's runState.
  */
@@ -356,6 +386,8 @@ export type StreamSubscriberState = {
         liveInputRefusalReason?: () => ("live_input_consumed" | "live_input_uncertain" | null);
     };
     structuredResult: unknown;
+    /** Own requests billed as they ended; see execution/pi/billing.ts. */
+    streamBilling?: RunBilling | null;
     requestRetry?: {
         retries: number;
         failedAttempts: number | null;

@@ -621,27 +621,37 @@ describe("withSubagentUsage", () => {
   const none = { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   it("adds a delegation's cost and tokens to the run that asked for it", () => {
-    // A subagent keeps its own transcript, so `usageFromMessages` never sees
+    // A subagent keeps its own transcript, so the run's own billing never sees
     // this — every consumer of the run's usage was short by the whole amount.
-    expect(withSubagentUsage(own, { costUsd: 0.03, input: 400, output: 60, cacheRead: 5, cacheWrite: 1 }, 0.019))
+    expect(withSubagentUsage(own, { costUsd: 0.03, input: 400, output: 60, cacheRead: 5, cacheWrite: 1 }))
       .toEqual({ input: 1_400, output: 260, cacheRead: 55, cacheWrite: 11, cost: 0.05 });
   });
 
-  it("sums onto the estimate when the provider priced nothing", () => {
-    // Subscription auth reports no cost, so the estimate is what gets shown;
-    // adding to the raw field alone would report only the subagent's spend.
-    expect(withSubagentUsage({ ...own, cost: 0 }, { ...none, costUsd: 0.03 }, 0.019).cost)
+  it("sums onto the run's own per-request estimate", () => {
+    // Subscription auth reports no provider price, so the own cost arrives
+    // already estimated request by request; the child is added to it.
+    expect(withSubagentUsage({ ...own, cost: 0.019 }, { ...none, costUsd: 0.03 }).cost)
       .toBeCloseTo(0.049, 10);
   });
 
   it("leaves a run that delegated nothing exactly as it was", () => {
-    expect(withSubagentUsage(own, none, 0.019)).toEqual(own);
-    expect(withSubagentUsage({ ...own, cost: 0 }, none, 0.019).cost).toBe(0.019);
+    expect(withSubagentUsage(own, none)).toEqual(own);
+    expect(withSubagentUsage({ ...own, cost: 0 }, none).cost).toBe(0);
   });
 
   it("keeps an unpriced delegation's tokens without inventing a price for them", () => {
-    expect(withSubagentUsage(own, { ...none, input: 400, output: 60 }, 0.019))
-      .toEqual({ ...own, input: 1_400, output: 260 });
+    // A child that measurably worked without a price settles as an explicit
+    // unknown: the parent keeps its own price as the known part only.
+    expect(withSubagentUsage(own, { ...none, costUsd: null, input: 400, output: 60 }))
+      .toEqual({ ...own, input: 1_400, output: 260, cost: null, knownCostUsd: 0.02 });
+  });
+
+  it("keeps no own observation distinct from a measured zero", () => {
+    expect(withSubagentUsage({ ...own, cost: undefined }, none).cost).toBeUndefined();
+    expect(withSubagentUsage({ ...own, cost: undefined }, { ...none, costUsd: 0, knownCostUsd: 0 }).cost).toBe(0);
+    expect(withSubagentUsage({ ...own, cost: undefined }, { ...none, costUsd: 0.03 }).cost).toBe(0.03);
+    expect(withSubagentUsage({ ...own, cost: undefined }, { ...none, costUsd: null, knownCostUsd: 0.01 }))
+      .toMatchObject({ cost: null, knownCostUsd: 0.01 });
   });
 });
 
@@ -2882,6 +2892,37 @@ describe("pi-native auto-compaction", () => {
     ]);
   });
 
+  it("publishes a settled summary's spend before the next request ends", async () => {
+    const base = setup();
+    faux!.setResponses([
+      () => fauxAssistantMessage([fauxText("SUMMARY")]),
+      () => fauxAssistantMessage([fauxText("done")]),
+    ]);
+    const streamed: TestEvent[] = [];
+    const result = await generateEngineTurnResponse("system", runOptions(base, {
+      piResolvedModel: { ...base, contextWindow: 200000 },
+      compaction: { contextWindowOverride: 4000 },
+      model: { provider: "faux", model: "summary-receipt", reference: "faux:summary-receipt" },
+      messages: bigHistory(60, 2000),
+      resolvePiApiKey: async () => "faux-key",
+      resolveCustomPricing: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1, source: "fictional", priced: true }),
+      onEvent: (event: TestEvent) => streamed.push(event),
+    }));
+    expect(result.error).toBeNull();
+    expect(result.capabilitiesUsed.context_compaction_applied).toBe(true);
+    const settled = streamed.findIndex((event) => event.type === "context_compaction" && (event.accounting as any)?.requests?.length);
+    expect(settled).toBeGreaterThanOrEqual(0);
+    // The first receipt after the settled summary is the summary-only "so far"
+    // receipt, published before the reply's request ends.
+    const next = streamed.slice(settled + 1).find((event) => event.type === "cost_accumulated");
+    // Faux providers report a measured $0 for the summary request.
+    const summary = result.usage.compaction;
+    expect(summary.output_tokens).toBeGreaterThan(0);
+    expect(next).toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: summary.cost_usd,
+      tokens: { input: summary.input_tokens, output: summary.output_tokens } });
+    expect(streamed.at(-1)).toMatchObject({ type: "cost_accumulated", cumulativeUsd: result.usage.cost_usd });
+  });
+
   it("reactively compacts and re-prompts once when a turn overflows", async () => {
     const base = setup();
     // Huge window so the PROACTIVE trigger never fires; the overflow forces the
@@ -2906,6 +2947,51 @@ describe("pi-native auto-compaction", () => {
     expect(result.capabilitiesUsed.context_compaction_applied).toBe(true);
     expect(result.diagnostics.context_compaction_reactive).toBe(true);
     expect(result.diagnostics.context_compaction_proactive).toBeUndefined();
+  });
+
+  it("keeps requests billed before a reactive overflow recovery in the final receipt", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-reactive-billing-"));
+    try {
+      writeFileSync(join(root, "notes.txt"), "fictional notes\n");
+      const base = setup();
+      const windowed = { ...base, contextWindow: 10_000_000 };
+      faux!.setResponses([
+        fauxAssistantMessage([fauxToolCall("Read", { file_path: "notes.txt" }, { id: "call-1" })]),
+        fauxAssistantMessage([], { stopReason: "error", errorMessage: "Your input exceeds the context window of this model." }),
+        () => fauxAssistantMessage([fauxText("SUMMARY")]),
+        () => fauxAssistantMessage([fauxText("recovered")]),
+      ]);
+      const streamed: TestEvent[] = [];
+      const result = await generateEngineTurnResponse("system", runOptions(base, {
+        cwd: root,
+        allowedTools: ["Read"],
+        piResolvedModel: windowed,
+        // Its own reference: a window learned by another overflow test would
+        // trigger a proactive compaction instead.
+        model: { provider: "faux", model: "reactive-billing", reference: "faux:reactive-billing" },
+        messages: bigHistory(60, 2000),
+        resolvePiApiKey: async () => "faux-key",
+        sessionsRoot: sessionsRoot,
+        // A fictional host tariff so every request has a price.
+        resolveCustomPricing: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1, source: "fictional", priced: true }),
+        onEvent: (event: TestEvent) => streamed.push(event),
+      }));
+      expect(result.error).toBeNull();
+      expect(result.text).toBe("recovered");
+      expect(result.diagnostics.context_compaction_reactive).toBe(true);
+      const receipts = streamed.filter((event) => event?.type === "cost_accumulated");
+      const provisional = receipts.filter((event) => event.provisional === true);
+      const final = receipts.at(-1)!;
+      expect(provisional.length).toBeGreaterThanOrEqual(2);
+      expect(final.provisional).toBeUndefined();
+      // The final receipt covers every request once: the tool round billed
+      // before the overflow, the summary and the recovered reply.
+      const soFar = provisional.at(-1)!.knownCostUsd as number;
+      expect(final.cumulativeUsd).toBeCloseTo(soFar, 12);
+      expect(result.usage.cost_usd).toBeCloseTo(soFar, 12);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("does not re-compact (or loop) when a proactively-compacted turn still overflows", async () => {

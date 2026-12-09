@@ -182,10 +182,14 @@ function routePart(
   return result;
 }
 
-/** Keep only an honestly priced, contract-bounded detached turn cost. */
+/**
+ * Keep only an honestly priced, contract-bounded detached turn cost. A settled
+ * child turn reports a price only when it observed one, so a zero is a
+ * measured free turn and stays data (cards decide whether to show it).
+ */
 function pricedSubagentCostUsd(value: unknown): number | null | undefined {
   if (value === null) return null;
-  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= Number.MAX_SAFE_INTEGER
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
     ? value
     : undefined;
 }

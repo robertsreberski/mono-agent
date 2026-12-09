@@ -29,6 +29,39 @@
   Reorder or remove fallback models with visible controls on desktop and phone.
   The floating changes bar keeps its border and shadow while you scroll.
 
+- Keep spend that a run already reported when it is cancelled or fails before
+  its final cost. Pi now streams a "so far" cost receipt as each provider
+  request ends, when a synchronous subagent settles and when a context summary
+  settles. A cancelled or failed run that is sealed early is recorded as cost
+  unknown with the spend it reported kept as known, instead of losing its cost
+  or showing a partial amount as complete. A process that dies before sealing
+  the run is still marked interrupted without a cost. Running cards label that
+  amount as "so far", and the web console keeps one cost part per run instead
+  of one per receipt. `mono-agent runs report` also lists how many runs had an
+  unknown cost or reported none, and which runs an average covers; its
+  `--json` output is unchanged.
+
+- Fix subagent cost when a child needs a max-turns wrap-up. The parent run,
+  the completed subagent row, detached job progress and the instance lifetime
+  now count the main run and the wrap-up once each (for example `$3` + `$0.50`
+  = `$3.50`) instead of only the wrap-up or the main run. An explicit unknown
+  in either part keeps the total unknown with the priced part known, and a
+  subagent's measured `$0` is kept as data instead of being dropped. A child
+  run that reported tokens without any cost (a Pi child's tariff estimate
+  counts as its cost) now makes the parent total unknown instead of reading as
+  free, and a persistent child that outlives the tool deadline
+  adds its spend to its instance once it settles.
+
+- Fix Pi run cost estimates for requests the provider did not price. Each
+  request is now priced on its own tokens, cache categories and long-input
+  tier, so two below-tier requests are no longer billed at the long-input rate
+  and one priced request no longer stands in for every unpriced one. A
+  request without a tariff keeps the run total unknown with the priced part in
+  `known_cost_usd`. A failed request that reported no usage is no longer
+  recorded as a measured `$0`: a run without any measured request omits
+  `cost_usd` instead. A run that recovers from a context overflow keeps the
+  requests it paid for before the overflow in its final cost.
+
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
 

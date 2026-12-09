@@ -119,6 +119,65 @@ describe("JsonlRunRecorder", () => {
     expect(onDisk.userInput).toBe("What is the capital of France?");
   });
 
+  describe("cost receipts recovered at a terminal seal", () => {
+    const provisional = (known: number, input: number) => ({ type: "cost_accumulated", sdk: "pi", model: "faux:fictional", provisional: true,
+      cumulativeUsd: null, knownCostUsd: known, tokens: { input, output: 1, cacheReadTokens: 0, cacheCreationTokens: 0 } });
+
+    it("keeps spend reported before a cancellation seal as explicit unknown + known", async () => {
+      const recorder = createJsonlRunRecorder({ runId: "cancelled-spend", conversationId: "web:fictional", artifactDir: await tempDir() });
+      recorder.onEvent(provisional(0.2, 10));
+      recorder.onEvent({ type: "context_usage", tokens: { input: 99 }, costUsd: 5, providerCostUsd: 5 });
+      recorder.onEvent(provisional(0.5, 30));
+      const summary = await recorder.finish({ cancelled: true, failureKind: "cancelled_user" });
+      expect(summary.usage).toEqual({ cost_usd: null, known_cost_usd: 0.5, input_tokens: 30, output_tokens: 1,
+        cache_read_tokens: 0, cache_write_tokens: 0, cache_creation_tokens: 0 });
+      const onDisk = JSON.parse(await readFile(summary.artifactPaths[1]!, "utf8")) as { usage?: unknown };
+      expect(onDisk.usage).toEqual(summary.usage);
+      // Late runtime events after the seal never rewrite the summary.
+      recorder.onEvent({ type: "cost_accumulated", cumulativeUsd: 9 });
+      await expect(recorder.finish({ cancelled: true })).resolves.toEqual(summary);
+    });
+
+    it("uses the run's final receipt when a thrown failure seals after it", async () => {
+      const recorder = createJsonlRunRecorder({ runId: "thrown-after-final", conversationId: "web:fictional", artifactDir: await tempDir() });
+      recorder.onEvent(provisional(0.5, 30));
+      recorder.onEvent({ type: "cost_accumulated", cumulativeUsd: 0.75, tokens: { input: 40, output: 2 } });
+      const summary = await recorder.fail(new Error("Synthetic persistence failure"));
+      expect(summary.usage).toMatchObject({ cost_usd: 0.75, input_tokens: 40, output_tokens: 2 });
+      expect(summary.usage).not.toHaveProperty("known_cost_usd");
+    });
+
+    it("keeps the terminal result authoritative and invents nothing without a priced receipt", async () => {
+      const authoritative = createJsonlRunRecorder({ runId: "result-first", conversationId: "web:fictional", artifactDir: await tempDir() });
+      authoritative.onEvent(provisional(0.5, 30));
+      expect((await authoritative.finish({ usage: { input_tokens: 31, cost_usd: 0.6 } })).usage).toEqual({ input_tokens: 31, cost_usd: 0.6 });
+      const explicitZero = createJsonlRunRecorder({ runId: "explicit-zero", conversationId: "web:fictional", artifactDir: await tempDir() });
+      explicitZero.onEvent(provisional(0.5, 30));
+      expect((await explicitZero.finish({ usage: { cost_usd: 0 } })).usage).toEqual({ cost_usd: 0 });
+      const empty = createJsonlRunRecorder({ runId: "no-evidence", conversationId: "web:fictional", artifactDir: await tempDir() });
+      empty.onEvent({ type: "context_usage", tokens: { input: 99 }, providerCostUsd: 5 });
+      empty.onEvent({ type: "cost_accumulated", tokens: { input: 0 } });
+      expect(await empty.finish({ cancelled: true })).not.toHaveProperty("usage");
+      const errorOnly = createJsonlRunRecorder({ runId: "error-only", conversationId: "web:fictional", artifactDir: await tempDir() });
+      expect(await errorOnly.fail(new Error("Synthetic dispatch failure"))).not.toHaveProperty("usage");
+    });
+
+    it("recovers the receipt when the result's cost placeholder carries no evidence", async () => {
+      for (const result of [{ cancelled: true, cost: {} }, { cancelled: true, usage: { cost_usd: undefined } }]) {
+        const recorder = createJsonlRunRecorder({ runId: "placeholder", conversationId: "web:fictional", artifactDir: await tempDir() });
+        recorder.onEvent(provisional(0.5, 30));
+        expect((await recorder.finish(result)).usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5 });
+      }
+    });
+
+    it("lets a result's reported counters win over the recovered receipt without erasing it with nulls", async () => {
+      const recorder = createJsonlRunRecorder({ runId: "merged", conversationId: "web:fictional", artifactDir: await tempDir() });
+      recorder.onEvent(provisional(0.5, 30));
+      const summary = await recorder.finish({ failureKind: "provider_unavailable", usage: { input_tokens: null, output_tokens: 4 } });
+      expect(summary.usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5, input_tokens: 30, output_tokens: 4 });
+    });
+  });
+
   it("persists typed cancellation provenance without changing the terminal failure kind", async () => {
     const dir = await tempDir();
     const recorder = createJsonlRunRecorder({

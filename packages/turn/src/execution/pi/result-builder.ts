@@ -15,67 +15,10 @@ import { isProviderAuthFailureText } from "../../telemetry/failure.js";
 import { structuredOutputRetryDiagnostics } from "./structured-output.js";
 
 /**
- * Sum assistant-message usage across a transcript slice.
- *
- * `carried` seeds the accumulator with usage this run already produced but that
- * a mid-run compaction has since summarized out of the transcript: those tokens
- * were billed and are still this run's, so dropping them would under-report the
- * run (see execution/pi/compaction/mid-run-compaction.js).
- */
-export function usageFromMessages(messages: Array<any> = [], carried: {
-    input?: number;
-    output?: number;
-    cacheRead?: number;
-    cacheWrite?: number;
-    cost?: number;
-} | null = null): {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    cost: number;
-} {
-  const usage = {
-    input: Number(carried?.input) || 0,
-    output: Number(carried?.output) || 0,
-    cacheRead: Number(carried?.cacheRead) || 0,
-    cacheWrite: Number(carried?.cacheWrite) || 0,
-    cost: Number(carried?.cost) || 0,
-  };
-  for (const message of messages) {
-    if (message?.role !== "assistant") continue;
-    const next = message.usage || {};
-    usage.input += Number(next.input) || 0;
-    usage.output += Number(next.output) || 0;
-    usage.cacheRead += Number(next.cacheRead) || 0;
-    usage.cacheWrite += Number(next.cacheWrite) || 0;
-    usage.cost += Number(next.cost?.total) || 0;
-  }
-  return usage;
-}
-
-/**
- * Pi initializes failed assistant messages with an all-zero usage object before
- * any provider telemetry arrives. A successful response makes those zeros
- * measured; a failed response is measured only when real usage is non-zero.
- */
-export function hasMeasuredUsage(messages: Array<any> = []): boolean {
-  return messages.some((message: any) => {
-    if (message?.role !== "assistant" || !message.usage) return false;
-    if (message.stopReason !== "error" && message.stopReason !== "aborted") return true;
-    const usage = message.usage;
-    return [usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.totalTokens,
-      usage.cost?.input, usage.cost?.output, usage.cost?.cacheRead,
-      usage.cost?.cacheWrite, usage.cost?.total]
-      .some((value: any) => Number.isFinite(Number(value)) && Number(value) > 0);
-  });
-}
-
-/**
  * Add what this run's subagents spent to the run's own usage.
  *
  * A delegation is work the run asked for and is billed to the same account, but
- * `usageFromMessages` only ever sees this agent's transcript — a subagent keeps
+ * the run's own billing only ever sees this agent's transcript — a subagent keeps
  * its own — so every consumer of the run's usage was short by the whole cost of
  * every subagent. Folding it in here rather than publishing a separate event
  * makes the console's cost, the TUI status bar and the exported metrics correct
@@ -83,17 +26,17 @@ export function hasMeasuredUsage(messages: Array<any> = []): boolean {
  * another model has its spend reported under this run's model, which is the
  * right answer for a run total and the wrong one for a per-model breakdown.
  *
- * `estimatedCost` is this agent's own fallback price, used when the provider
- * priced nothing (subscription auth). Adding to the raw `cost` alone in that
- * case would have replaced this agent's cost with the subagent's rather than
- * summing them.
+ * `usage.cost` is this agent's own cost, already resolved request by request
+ * (see execution/pi/billing.ts): a number, explicit unknown (`null`, with any
+ * priced part in `knownCostUsd`), or `undefined` when no request was measured.
+ * No observation on either side stays no observation; it is never a $0.
  */
 export function withSubagentUsage(usage: {
     input: number;
     output: number;
     cacheRead: number;
     cacheWrite: number;
-    cost: number | null;
+    cost: number | null | undefined;
     knownCostUsd?: number;
 }, delegated: {
     costUsd: number | null;
@@ -102,55 +45,44 @@ export function withSubagentUsage(usage: {
     output: number;
     cacheRead: number;
     cacheWrite: number;
-}, estimatedCost: number | null): {
+}): {
     input: number;
     output: number;
     cacheRead: number;
     cacheWrite: number;
-    cost: number | null;
-    knownCostUsd?: number;
-};
-export function withSubagentUsage(usage: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    cost: number | null;
-    knownCostUsd?: number;
-}, delegated: {
-    costUsd: number | null;
-    knownCostUsd?: number;
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-}, estimatedCost: number | null): {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    cost: number | null;
+    cost: number | null | undefined;
     knownCostUsd?: number;
 } {
-  const ownCost = usage.cost === null ? null : typeof usage.cost === "number" && usage.cost > 0 && Number.isFinite(usage.cost) ? usage.cost
-    : usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0 ? 0
-      : typeof estimatedCost === "number" && Number.isFinite(estimatedCost) && estimatedCost >= 0 ? estimatedCost : null;
+  const ownCost = usage.cost === null ? null
+    : typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0 ? usage.cost : undefined;
+  // `subagentUsageForRun` reports `costUsd: 0` both for "no delegation" and
+  // for an observed free child; only the latter carries `knownCostUsd: 0`.
+  const delegatedObserved = delegated.costUsd === null || delegated.costUsd > 0 || delegated.knownCostUsd !== undefined;
+  const tokens = {
+    input: usage.input + delegated.input,
+    output: usage.output + delegated.output,
+    cacheRead: usage.cacheRead + delegated.cacheRead,
+    cacheWrite: usage.cacheWrite + delegated.cacheWrite,
+  };
+  if (ownCost === undefined && !delegatedObserved) return { ...tokens, cost: undefined };
+  if (ownCost === undefined) {
+    return delegated.costUsd === null
+      ? { ...(delegated.knownCostUsd === undefined ? {} : { knownCostUsd: delegated.knownCostUsd }), ...tokens, cost: null }
+      : { ...tokens, cost: delegated.costUsd };
+  }
   const cost = ownCost === null || delegated.costUsd === null ? null : ownCost + delegated.costUsd;
   const knownCost = (ownCost ?? usage.knownCostUsd ?? 0) + (delegated.costUsd ?? delegated.knownCostUsd ?? 0);
   return {
     ...(cost === null && (ownCost !== null || usage.knownCostUsd !== undefined || delegated.knownCostUsd !== undefined || (delegated.costUsd !== null && delegated.costUsd > 0))
       ? { knownCostUsd: knownCost } : {}),
-    input: usage.input + delegated.input,
-    output: usage.output + delegated.output,
-    cacheRead: usage.cacheRead + delegated.cacheRead,
-    cacheWrite: usage.cacheWrite + delegated.cacheWrite,
+    ...tokens,
     cost,
   };
 }
 
 /**
  * Normalize one provider request's usage into an exact context snapshot.
- * Unlike usageFromMessages(), this deliberately does not aggregate earlier
+ * Unlike the run billing (execution/pi/billing.ts), this deliberately does not aggregate earlier
  * requests in the run: the last assistant usage is the same provider-counted
  * value Pi's compaction logic trusts, so it can decrease after compaction.
  */
@@ -194,43 +126,64 @@ export function failureKindForPiError(message: string | null, diagnostics: Recor
   return "provider_unavailable";
 }
 
+type RunUsage = {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    cost: number | null | undefined;
+    knownCostUsd?: number;
+};
+
+/**
+ * The run-level cost receipt. `cumulativeUsd` is omitted (never `0`) when no
+ * request was measured; explicit unknown carries its priced part. A
+ * `provisional` receipt is a "so far" floor emitted while the run is still
+ * working; the next receipt — provisional or final — replaces it, so a
+ * latest-wins consumer never adds both.
+ */
+export function costAccumulatedEvent({ reference, usage, provisional = false }: {
+    reference: string;
+    usage: RunUsage;
+    provisional?: boolean;
+}): {
+    type: "cost_accumulated";
+    sdk: "pi";
+    model: string;
+    provisional?: true;
+    cumulativeUsd?: number | null;
+    knownCostUsd?: number;
+    tokens: { input: number; output: number; cacheReadTokens: number; cacheCreationTokens: number };
+} {
+  return {
+    type: "cost_accumulated",
+    sdk: "pi",
+    model: reference,
+    ...(provisional ? { provisional: true as const } : {}),
+    ...(usage.cost === undefined ? {} : { cumulativeUsd: usage.cost }),
+    ...(usage.cost === null && usage.knownCostUsd !== undefined ? { knownCostUsd: usage.knownCostUsd } : {}),
+    tokens: {
+      input: Number(usage.input) || 0,
+      output: Number(usage.output) || 0,
+      cacheReadTokens: Number(usage.cacheRead) || 0,
+      cacheCreationTokens: Number(usage.cacheWrite) || 0,
+    },
+  };
+}
+
 /**
  * Emit the per-run cache / cost / provider-completed events.
  */
-export function emitUsageCostEvents({ onEvent, reference, usage, estimatedCost, start, externalAbort, }: {
-    onEvent: (event: any) => void;
-    reference: string;
-    usage: {
-        input: number;
-        output: number;
-        cacheRead: number;
-        cacheWrite: number;
-        cost: number | null;
-        knownCostUsd?: number;
-    };
-    estimatedCost: number | null;
-    start: number;
-    externalAbort: boolean;
-}): void;
 export function emitUsageCostEvents({
   onEvent,
   reference,
   usage,
-  estimatedCost,
   start,
   externalAbort,
 }: {
     onEvent: (event: any) => void;
     reference: string;
-    usage: {
-        input: number;
-        output: number;
-        cacheRead: number;
-        cacheWrite: number;
-        cost: number | null;
-        knownCostUsd?: number;
-    };
-    estimatedCost: number | null;
+    usage: RunUsage;
     start: number;
     externalAbort: boolean;
 }): void {
@@ -240,19 +193,7 @@ export function emitUsageCostEvents({
   if (usage.cacheWrite > 0) {
     onEvent({ type: "cache_miss", sdk: "pi", model: reference, tokens: usage.cacheWrite, source: "prompt_cache" });
   }
-  onEvent({
-    type: "cost_accumulated",
-    sdk: "pi",
-    model: reference,
-    cumulativeUsd: usage.cost,
-    ...(usage.cost === null && usage.knownCostUsd !== undefined ? { knownCostUsd: usage.knownCostUsd } : {}),
-    tokens: {
-      input: Number(usage.input) || 0,
-      output: Number(usage.output) || 0,
-      cacheReadTokens: Number(usage.cacheRead) || 0,
-      cacheCreationTokens: Number(usage.cacheWrite) || 0,
-    },
-  });
+  onEvent(costAccumulatedEvent({ reference, usage }));
   onEvent({
     type: "provider_request_completed",
     sdk: "pi",
@@ -339,13 +280,25 @@ export function abortedResult({ resolved, options, events, runtimeWarnings, star
  * a turn ended in an error/max-turns/abort without throwing). Pure assembly.
  */
 
+/** Runtime-result usage: the same evidence the run's cost receipt carries. */
+function resultUsage(usage: ResultUsage, usageMeasured: boolean) {
+  return {
+    input_tokens: usage.input || null,
+    output_tokens: usage.output || null,
+    cache_read_tokens: usageMeasured ? usage.cacheRead : null,
+    cache_creation_tokens: usageMeasured ? usage.cacheWrite : null,
+    cache_write_tokens: usageMeasured ? usage.cacheWrite : null,
+    ...(usage.cost === undefined ? {} : { cost_usd: usage.cost }),
+    ...(usage.cost === null && usage.knownCostUsd !== undefined ? { known_cost_usd: usage.knownCostUsd } : {}),
+  };
+}
+
 export function buildSuccessResult(params: object) {
   const {
     finalText,
     finalThinking,
     events,
     usage,
-    estimatedCost,
     start,
     turnCount,
     runAssistantCount,
@@ -367,15 +320,7 @@ export function buildSuccessResult(params: object) {
     text: finalText,
     thinking: finalThinking,
     events,
-    usage: {
-      input_tokens: usage.input || null,
-      output_tokens: usage.output || null,
-      cache_read_tokens: usageMeasured ? usage.cacheRead : null,
-      cache_creation_tokens: usageMeasured ? usage.cacheWrite : null,
-      cache_write_tokens: usageMeasured ? usage.cacheWrite : null,
-      cost_usd: usage.cost,
-      ...(usage.cost === null && usage.knownCostUsd !== undefined ? { known_cost_usd: usage.knownCostUsd } : {}),
-    },
+    usage: resultUsage(usage, usageMeasured),
     durationMs: Date.now() - start,
     numTurns: turnCount || runAssistantCount,
     model: resolved.reference || `${resolved.provider}:${resolved.model}`,
@@ -406,6 +351,7 @@ export function buildErrorResult(params: object) {
   const {
     assistantTexts,
     events,
+    usage,
     start,
     turnCount,
     resolved,
@@ -424,7 +370,9 @@ export function buildErrorResult(params: object) {
   return {
     text: assistantTexts.join("") || null,
     events,
-    usage: {},
+    // Spend observed before the throw survives it: the caller passes the
+    // incomplete receipt it already streamed, or nothing without evidence.
+    usage: usage && usage.cost !== undefined ? resultUsage(usage, true) : {},
     durationMs: Date.now() - start,
     numTurns: turnCount,
     model: resolved?.reference || (resolved?.provider && resolved?.model ? `${resolved.provider}:${resolved.model}` : null),
@@ -547,9 +495,9 @@ export function buildErrorDetails(params: object) {
   };
 }
 
-type ResultUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null; knownCostUsd?: number };
+type ResultUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null | undefined; knownCostUsd?: number };
 type ResultCommon = { events: any[]; start: number; turnCount: number; resolved: { reference?: string; provider: string; model: string }; options: PiOptions; externalAbort: boolean; maxTurnsHit: boolean; providerSessionId: string; runtimeWarnings: PiWarning[]; effectiveEffort?: string | undefined };
-type ResultSuccess = ResultCommon & { finalText: string; finalThinking: string; usage: ResultUsage; estimatedCost: number | null; runAssistantCount: number; errorMessage: string | null; errorDetails: Record<string, unknown> | null; diagnostics: Record<string, unknown>; capabilitiesUsed: unknown; structuredResult: unknown; usageMeasured?: boolean };
-type ResultError = ResultCommon & { assistantTexts: string[]; errorMessage: string | null; lastToolName: string | null; toolResultsSeen: number; isRetryable: boolean; piTransport: string };
+type ResultSuccess = ResultCommon & { finalText: string; finalThinking: string; usage: ResultUsage; runAssistantCount: number; errorMessage: string | null; errorDetails: Record<string, unknown> | null; diagnostics: Record<string, unknown>; capabilitiesUsed: unknown; structuredResult: unknown; usageMeasured?: boolean };
+type ResultError = ResultCommon & { usage?: ResultUsage | null; assistantTexts: string[]; errorMessage: string | null; lastToolName: string | null; toolResultsSeen: number; isRetryable: boolean; piTransport: string };
 type DiagnosticInput = { providerSessionId: string; stopReason: string | null; maxTurnsHit: boolean; maxTurns: unknown; turnCount: number; runAssistantCount: number; externalAbort: boolean; maxRetries: number; piTransport: string; lastToolName: string | null; structuredRetry: { attempts: number; reason: string | null; failed: boolean }; contextCompactionDiagnostics: Record<string, unknown>; transportErrorCode: string | null; transportErrorSource: string | null; requestRetries?: number };
 type ErrorDetailInput = Pick<DiagnosticInput, "providerSessionId" | "stopReason" | "maxTurnsHit" | "turnCount" | "runAssistantCount" | "lastToolName" | "structuredRetry" | "contextCompactionDiagnostics"> & { errorMessage: string | null; toolResultsSeen: number };

@@ -39,7 +39,8 @@ import { registerPiSupplementModels } from "../../providers/pi/builtin-models.js
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { randomUUID } from "node:crypto";
 import { estimateTokens } from "../../engine/compaction-kit/compaction.js";
-import { estimateCost } from "../../telemetry/cost.js";
+import { billingFromMessages, billingUsage, emptyBilling, incompleteUsage } from "./billing.js";
+import { emitProvisionalCost } from "./events.js";
 import { retryableProviderFailureInfo } from "../../telemetry/failure.js";
 import { runtimeCapabilities } from "../../runtime/capabilities.js";
 import {
@@ -71,8 +72,7 @@ import {
   failureKindForPiError,
   emitCapabilitiesResolved,
   emitUsageCostEvents,
-  usageFromMessages,
-  hasMeasuredUsage,
+  costAccumulatedEvent,
   withSubagentUsage,
 } from "./result-builder.js";
 import { captureSessionRecovery, cleanupSessionOnThrow, commitSession, discardUncommittedSession, resolveSession, rollbackAbortedTurn } from "./session-results.js";
@@ -84,7 +84,7 @@ import {
   runProactiveCompaction,
   runReactiveCompaction,
 } from "./compaction/compaction-driver.js";
-import { armMidRunCompaction } from "./compaction/mid-run-compaction.js";
+import { armMidRunCompaction, carriedBillingFor } from "./compaction/mid-run-compaction.js";
 import {
   activateTurnHarness,
   buildTurnHarness,
@@ -346,7 +346,7 @@ function splitUserContent(content: any) {
   return { text: texts.join("\n"), images };
 }
 
-import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting } from "../../telemetry/compaction-usage.js";
+import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, provisionalCompactionRelay } from "../../telemetry/compaction-usage.js";
 
 export function generateEngineTurnResponse(systemPrompt: any, options?: {}): Promise<any>;
 export async function generateEngineTurnResponse(systemPrompt: string, options: PiOptions = {}) {
@@ -368,7 +368,10 @@ async function executePiNativeResponse(systemPrompt: string, options: PiOptions 
   const dispatchProgress = createDispatchProgress();
   try {
     const compactionUsage = createCompactionUsage();
-    const observed = { ...options, onEvent: (event: any) => { compactionUsage.observe(event); options.onEvent?.(event); } };
+    // A provisional "so far" receipt includes the summary requests already
+    // observed in this run, the way the final receipt includes them.
+    const observed = { ...options, onEvent: provisionalCompactionRelay(compactionUsage, options.onEvent,
+      options.model?.reference || `${options.model?.provider}:${options.model?.model}`) };
     const result = withCompactionUsage(await executeTrackedPiNativeResponse(systemPrompt, observed, control, dispatchProgress), compactionUsage);
     if (options.manualCompaction && result.usage?.compaction) {
       const accounting = manualCompactionAccounting(result.usage.compaction)!;
@@ -475,11 +478,14 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       policy: null,
       diagnostics: {},
       // Usage of this run's own transcript that a mid-run compaction summarized
-      // away. Those tokens were billed to this run, so they are added back to
-      // the sliced transcript usage (see mid-run-compaction.js).
+      // away. Those requests were billed to this run; their per-request billing
+      // is carried beside this state (see mid-run-compaction.js carriedBillingFor).
       carriedUsage: null,
       carriedUsageMeasured: false,
     },
+    // Own requests billed as each ended, independent of the transcript, so a
+    // throw or cancellation before the final receipt cannot lose them.
+    streamBilling: null,
     session: null,
     // Fresh stateless calls own a private repo, even when attribution matches a
     // live primary session. Cleanup must never delete that primary's record.
@@ -563,6 +569,13 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       runState.toolApprovals.set(event.toolUseId, event);
     }
     emitCaptured(events, options.onEvent, event);
+    // A settled synchronous delegation is already in this run's budget (the
+    // Agent tool records it before its completed bookend): refresh the "so
+    // far" receipt so a cancellation before the next request keeps it.
+    if (event?.type === "subagent_activity" && event.phase === "agent_completed") {
+      emitProvisionalCost(runState, { onEvent: (next) => emitCaptured(events, options.onEvent, next), options,
+        model: resolved.reference || `${resolved.provider}:${resolved.model}` });
+    }
   };
   // Exec runs a command a host configured Bash's risk tier for.
   // Leaving it unmapped would let the same shell command take a lower
@@ -1203,29 +1216,28 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // part of this run's own transcript into a summary, so the usage of the
     // messages it removed is carried forward (and the baseline re-anchored) by
     // the mid-run controller instead of being silently lost here.
-    const ownUsage = usageFromMessages(runTranscript, runState.compaction.carriedUsage);
-    // Priced from this agent's own tokens: it is the fallback for a run the
-    // provider did not price, and only these tokens are this model's.
-    const estimatedCost = estimateCost({
-      resolveCustomPricing: options.resolveCustomPricing,
-      model: reference,
-      inputTokens: ownUsage.input,
-      outputTokens: ownUsage.output,
-      cachedTokens: ownUsage.cacheRead,
-      cacheWriteTokens: ownUsage.cacheWrite,
-    });
+    // Each request is priced on its own tokens (measured price, else this
+    // model's tariff for that request, else explicit unknown) before anything
+    // is added; see execution/pi/billing.ts.
+    const transcriptBilling = billingFromMessages(runTranscript, { reference, resolveCustomPricing: options.resolveCustomPricing },
+      carriedBillingFor(runState));
+    // The request ledger billed every request as it ended. A reactive overflow
+    // recovery re-anchors the slice after its compacted context, so requests
+    // billed before the overflow are no longer in it: when the ledger covers
+    // more requests than the slice, it is the run's complete own billing.
+    const ownBilling = runState.streamBilling && runState.streamBilling.requests > transcriptBilling.requests
+      ? runState.streamBilling
+      : transcriptBilling;
     // Keyed by the same parentRunId the Agent tool stamps its budget under, the
     // way `subagentInvoked` below reads its count.
     const usage = withSubagentUsage(
-      ownUsage,
+      billingUsage(ownBilling),
       subagentUsageForRun(options.subagents, options.toolContext?.runId),
-      estimatedCost,
     );
     emitUsageCostEvents({
       onEvent,
       reference,
       usage,
-      estimatedCost,
       start,
       externalAbort: runState.externalAbort,
     });
@@ -1346,7 +1358,6 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       finalThinking,
       events,
       usage,
-      estimatedCost,
       start,
       turnCount: runState.turnCount,
       runAssistantCount,
@@ -1360,7 +1371,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       providerSessionId,
       runtimeWarnings,
       capabilitiesUsed,
-      usageMeasured: hasMeasuredUsage(runTranscript) || runState.compaction.carriedUsageMeasured === true,
+      usageMeasured: ownBilling.requests > 0,
       structuredResult: runState.structuredResult,
       effectiveEffort: harness!.getEffectiveEffort?.(),
     });
@@ -1451,9 +1462,18 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       errorText: errorMessage,
       failureKind: "provider_unavailable",
     }).retryable;
+    // Requests that already ended were billed even though this run threw
+    // before its final receipt: keep them as an incomplete (unknown + known)
+    // receipt instead of an empty usage object, and stream the same receipt.
+    const thrownUsage = incompleteUsage(withSubagentUsage(
+      billingUsage(runState.streamBilling ?? emptyBilling()),
+      subagentUsageForRun(options.subagents, options.toolContext?.runId),
+    ));
+    if (thrownUsage.cost !== undefined) onEvent(costAccumulatedEvent({ reference: resolved.reference || `${resolved.provider}:${resolved.model}`, usage: thrownUsage }));
     const failure = buildErrorResult({
       assistantTexts: runState.assistantTexts,
       events,
+      usage: thrownUsage,
       start,
       turnCount: runState.turnCount,
       resolved,

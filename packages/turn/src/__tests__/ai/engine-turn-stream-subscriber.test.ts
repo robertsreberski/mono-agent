@@ -595,3 +595,47 @@ describe("createStreamSubscriber — turn counting + maxTurns stop", () => {
     expect(harness.calls.aborts).toBe(0);
   });
 });
+
+describe("request billing receipts", () => {
+  function billed(usage: { input: number; cost?: number }, stopReason = "stop") {
+    return { type: "message_end", message: { role: "assistant", stopReason, content: [],
+      usage: { input: usage.input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: usage.input,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.cost ?? 0 } } } };
+  }
+
+  it("streams a provisional so-far receipt as each request ends, priced per request", () => {
+    const runState = freshRunState();
+    const emitted: Array<Record<string, unknown>> = [];
+    const handler = createStreamSubscriber(runState, {
+      onEvent: (event) => emitted.push(event),
+      options: { cwd: "/repo" },
+      toolLimits: {},
+      harness: harnessDouble(),
+      sdk: "pi",
+      // A public catalog row whose long-input tier no single request crosses.
+      model: "openai-codex:gpt-6.2-astra",
+    });
+    handler(billed({ input: 150_000, cost: 1.2 }));
+    handler(billed({ input: 0 }, "error"));
+    handler(billed({ input: 150_000 }));
+    const receipts = emitted.filter((event) => event.type === "cost_accumulated");
+    // The all-zero failure stub is no observation and emits nothing.
+    expect(receipts).toHaveLength(2);
+    expect(receipts.every((event) => event.provisional === true && event.cumulativeUsd === null)).toBe(true);
+    expect(receipts[0]?.knownCostUsd).toBeCloseTo(1.2, 10);
+    expect(receipts[1]?.knownCostUsd).toBeCloseTo(2.4, 10);
+    expect(receipts[1]?.tokens).toMatchObject({ input: 300_000 });
+    expect(runState.streamBilling).toMatchObject({ requests: 2, unpriced: 0 });
+  });
+
+  it("keeps an unpriced request explicit unknown without a known floor", () => {
+    const runState = freshRunState();
+    const emitted: Array<Record<string, unknown>> = [];
+    const handler = createStreamSubscriber(runState, { onEvent: (event) => emitted.push(event), options: { cwd: "/repo" },
+      toolLimits: {}, harness: harnessDouble(), sdk: "pi", model: "faux:m" });
+    handler(billed({ input: 10 }));
+    const receipt = emitted.find((event) => event.type === "cost_accumulated");
+    expect(receipt).toMatchObject({ provisional: true, cumulativeUsd: null });
+    expect(receipt).not.toHaveProperty("knownCostUsd");
+  });
+});

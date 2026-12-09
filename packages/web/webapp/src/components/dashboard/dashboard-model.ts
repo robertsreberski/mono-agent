@@ -200,7 +200,8 @@ export const runningCardStatus = (thread: ThreadSummary): string => {
   return [
     head,
     ...threadJobSummaries(thread),
-    ...(cost === undefined ? [] : [activity.upkeep ? formatUsageCost({ ...activity, costUsd: cost }) : cost === null ? "cost unknown" : formatUsd(cost)]),
+    // A running turn's unknown + known price is its "so far" receipt, not a settled verdict.
+    ...(cost === undefined ? [] : [activity.upkeep ? formatUsageCost({ ...activity, costUsd: cost }) : cost === null ? "cost unknown so far" : formatUsd(cost)]),
   ].join(" · ");
 };
 

@@ -103,8 +103,14 @@ function renderBucket(bucket: RecordedRunMetricsBucket): string {
   out += "\nCost\n";
   out += `  total: ${formatUsd(bucket.cost.totalUsd)}\n`;
   if (bucket.cost.knownUsd !== undefined) out += `  Known cost ${formatUsd(bucket.cost.knownUsd)}\n`;
-  out += `  average/run: ${formatUsd(bucket.cost.averageUsdPerRun)}\n`;
+  // The average divides by every run in the window, including runs that
+  // reported no cost; say so, and say how many runs that is.
+  out += `  average/run: ${formatUsd(bucket.cost.averageUsdPerRun)}${bucket.cost.averageUsdPerRun === null ? "" : ` (over all ${bucket.totalRuns} runs)`}\n`;
   out += `  runs with cost: ${bucket.cost.runsWithCost}\n`;
+  const unknownRuns = bucket.cost.runsWithUnknownCost ?? 0;
+  if (unknownRuns > 0) out += `  runs with unknown cost: ${unknownRuns}\n`;
+  const unreported = bucket.totalRuns - bucket.cost.runsWithCost - unknownRuns;
+  if (unreported > 0) out += `  runs without a cost report: ${unreported}\n`;
   out += "\nFailure kinds\n";
   if (bucket.failureKindRates.length === 0) {
     out += "  none\n";

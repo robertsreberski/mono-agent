@@ -1,4 +1,5 @@
 import type { RunRecorder, RunSummary, RuntimeEventLike, RuntimeResultLike } from "./types.js";
+import { hasRecordedCost, withRecordedReceipt } from "./recorded-cost.js";
 
 export class NoopRunRecorder implements RunRecorder {
   private readonly runId: string;
@@ -6,6 +7,11 @@ export class NoopRunRecorder implements RunRecorder {
   private readonly isolated: boolean | undefined;
   private readonly startedAt = Date.now();
   private eventCount = 0;
+  /**
+   * Only the latest priced cost receipt is kept (every receipt is cumulative),
+   * plus the latest unpriced one after it, which keeps that price a floor.
+   */
+  private costEvents: RuntimeEventLike[] = [];
   private terminalPromise: Promise<RunSummary> | undefined;
 
   constructor(input: { readonly runId: string; readonly conversationId: string; readonly isolated?: boolean }) {
@@ -14,9 +20,13 @@ export class NoopRunRecorder implements RunRecorder {
     this.isolated = input.isolated;
   }
 
-  onEvent(_event: RuntimeEventLike): void {
+  onEvent(event: RuntimeEventLike): void {
     if (this.terminalPromise !== undefined) return;
     this.eventCount += 1;
+    if (event?.type !== "cost_accumulated") return;
+    const priced = event.cumulativeUsd === null || (typeof event.cumulativeUsd === "number" && Number.isFinite(event.cumulativeUsd) && event.cumulativeUsd >= 0);
+    const latestPriced = this.costEvents[0];
+    this.costEvents = priced || latestPriced === undefined ? [event] : [latestPriced, event];
   }
 
   async start(): Promise<RunSummary> {
@@ -48,6 +58,10 @@ export class NoopRunRecorder implements RunRecorder {
   }
 
   private summary(status: RunSummary["status"], failureKind: string | undefined, result: RuntimeResultLike): RunSummary {
+    // Same terminal rule as the JSONL recorder: the result first, else the
+    // run's own latest recorded cost receipt.
+    const usage = status === "running" || hasRecordedCost(result) || this.costEvents.length === 0
+      ? result.usage : withRecordedReceipt(result.usage, this.costEvents);
     return {
       runId: this.runId,
       conversationId: this.conversationId,
@@ -55,7 +69,7 @@ export class NoopRunRecorder implements RunRecorder {
       ...(failureKind === undefined || failureKind === null || failureKind === "" ? {} : { failureKind }),
       ...(result.cancellationReason === undefined ? {} : { cancellationReason: result.cancellationReason }),
       durationMs: Math.max(0, Date.now() - this.startedAt),
-      ...(result.usage === undefined ? {} : { usage: result.usage }),
+      ...(usage === undefined ? {} : { usage }),
       ...(result.cost === undefined ? {} : { cost: result.cost }),
       ...(result.providerSessionId === undefined ? {} : { providerSessionId: result.providerSessionId }),
       ...(typeof result.isolated === "boolean" ? { isolated: result.isolated } : this.isolated === undefined ? {} : { isolated: this.isolated }),

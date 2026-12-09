@@ -89,6 +89,7 @@ export type PiRunState = Omit<NativeSessionState, "session" | "recoveryInputIds"
     carriedUsage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; [key: string]: any } | null;
     carriedUsageMeasured: boolean;
   };
+  streamBilling: import("./billing.js").RunBilling | null;
 };
 export type PiHarnessOptions = {
   continuityRecording?: true;

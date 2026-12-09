@@ -37,6 +37,7 @@ import { generateEngineTurnResponse } from "../../execution/pi/run.js";
 import {
   createMidRunCompaction,
   midRunBaselineAdjustment,
+  carriedBillingFor,
   midRunReserveTokens,
 } from "../../execution/pi/compaction/mid-run-compaction.js";
 import { buildHarnessSessionContext } from "../../engine/session-context.js";
@@ -603,6 +604,7 @@ describe("mid-run compaction guards", () => {
     expect(fixture.runState.compaction.applied).toBe(false);
     expect(fixture.runState.sessionBaselineCount).toBe(0);
     expect(fixture.runState.compaction.carriedUsage).toBeNull();
+    expect(carriedBillingFor(fixture.runState)).toBeNull();
     expect(fixture.events.map((event) => event.status)).toEqual(["running", "failed"]);
   });
 
@@ -667,13 +669,16 @@ describe("mid-run transcript accounting", () => {
     const contextBefore = [...seeded, ...runOwned];
 
     // Pi retained only the last message; everything before it is summarized.
-    const adjustment = midRunBaselineAdjustment(contextBefore, 1, 1);
+    const adjustment = midRunBaselineAdjustment(contextBefore, 1, 1, { reference: "faux:fictional" });
 
     expect(adjustment.baselineAfter).toBe(1);
     expect(adjustment.lostMessages).toEqual(contextBefore.slice(1, 3));
-    expect(adjustment.carriedUsage).toEqual({
-      input: 1_000, output: 2_000, cacheRead: 3, cacheWrite: 4, cost: 0.25,
+    // Billed per request before the summary replaces them: one measured
+    // priced request, not a run-wide token sum.
+    expect(adjustment.carriedBilling).toEqual({
+      input: 1_000, output: 2_000, cacheRead: 3, cacheWrite: 4, requests: 1, unpriced: 0, knownCostUsd: 0.25,
     });
+    expect(adjustment.carriedUsage).toEqual({ input: 1_000, output: 2_000, cacheRead: 3, cacheWrite: 4, cost: 0.25 });
 
     // The rebuilt context is [summary, ...retainedTail]; slicing it at the new
     // baseline yields exactly the run-owned messages that survived.
@@ -684,9 +689,10 @@ describe("mid-run transcript accounting", () => {
   it("keeps the whole run slice when the retained tail covers it", () => {
     const contextBefore = [userMessage("seed"), userMessage("run prompt"), assistantMessage("answer")];
 
-    const adjustment = midRunBaselineAdjustment(contextBefore, 1, 3);
+    const adjustment = midRunBaselineAdjustment(contextBefore, 1, 3, { reference: "faux:fictional" });
 
     expect(adjustment.lostMessages).toEqual([]);
+    expect(adjustment.carriedBilling).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0, unpriced: 0, knownCostUsd: 0 });
     expect(adjustment.carriedUsage).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
     expect(adjustment.baselineAfter).toBe(2);
     expect(buildHarnessSessionContext([
