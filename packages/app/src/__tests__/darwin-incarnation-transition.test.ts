@@ -28,6 +28,7 @@ vi.mock("@mono-agent/conversation/process-incarnation", async (original) => {
   };
 });
 
+import * as processIncarnation from "@mono-agent/conversation/process-incarnation";
 import { acquireOwnerPrivateLock, type LegacyLockHolder } from "../durable-state/owner-private-lock.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
 import { openProcessJobStore, type DurableProcessJobRecord } from "../process-jobs/process-jobs-store.js";
@@ -191,6 +192,14 @@ describe("web-control lease sidecar", () => {
   it("an unexpired lease from a live legacy Darwin owner is retained; ESRCH alone prunes it", async () => {
     platform("darwin");
     identity.override = (schema) => schema === "mono-agent.process-incarnation.v1" ? V1 : V2;
+    // The test also acquires a v2 lease for this fixture process. Check that
+    // lease against its injected identity; keep real v1 liveness/ESRCH for
+    // the child under test, which deliberately needs no Darwin identity probe.
+    const realLiveness = processIncarnation.isProcessIncarnationLive;
+    const liveness = vi.spyOn(processIncarnation, "isProcessIncarnationLive").mockImplementation(async (pid, expected) =>
+      pid === process.pid && expected.schema === V2.schema
+        ? processIncarnation.processIncarnationsEqual(expected, V2)
+        : await realLiveness(pid, expected));
     const directory = join(await temporary(), "web-control");
     const coordinator = createHostWebRequestCoordinator({ directory });
     await coordinator.acquire({ kind: "fetch", key: "seed", deadlineMs: Date.now() + 60_000 } as Parameters<typeof coordinator.acquire>[0]);
@@ -207,6 +216,7 @@ describe("web-control lease sidecar", () => {
     await stop(owner);
     await coordinator.acquire({ kind: "fetch", key: "third", deadlineMs: Date.now() + 60_000 } as Parameters<typeof coordinator.acquire>[0]);
     expect(await active()).toBe(0);
+    expect(liveness).toHaveBeenCalledWith(process.pid, V2);
   });
 });
 

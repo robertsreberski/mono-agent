@@ -18,7 +18,6 @@ import { materializeBackgroundRuntimeInputs } from "../service/background/backgr
 import type { ParsedCliArgs } from "../cli/cli-args.js";
 
 import * as launchd from "../service/launchd/launchd.js";
-import * as snapshotKey from "../service/background/background-snapshot-key.js";
 import * as workerLease from "../service/background/background-worker-lease.js";
 import * as appController from "../host/app-controller.js";
 import * as appEntry from "../host/app.js";
@@ -318,21 +317,21 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
 
 it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped worker startup protocol only for managed macOS (%s)", async (mode) => {
   const args = { ...await approved(), foreground: true, configPath };
-  // Verify the real key on the host before simulating a Darwin worker on Linux.
-  // The protocol test must not make GNU ls perform a macOS ACL check.
-  const key = await snapshotKey.loadBackgroundSnapshotKey(configPath);
-  const loadKey = vi.spyOn(snapshotKey, "loadBackgroundSnapshotKey").mockResolvedValue(key);
   const guard = new Error("fixture stopped at app startup");
   await mkdir(join(dir, ".mono-agent", "locks"), { mode: 0o700 });
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const hostPlatform = process.platform;
+  const stopAtStartup = async (): Promise<never> => {
+    expect(process.platform).toBe(hostPlatform);
+    throw guard;
+  };
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
   const launcher = vi.spyOn(launchd, "makeLaunchctlRunner").mockReturnValue(async () => ({ code: 113, stdout: "", stderr: "" }));
   const lease = vi.spyOn(workerLease, "acquireBackgroundWorkerLease").mockResolvedValue({ path: "fixture", configPath, ownerPid: process.pid, release: async () => undefined });
-  const verified = vi.spyOn(appController, "startVerifiedManagedMonoAgentApp").mockRejectedValue(guard);
-  const foreground = vi.spyOn(appEntry, "startMonoAgentApp").mockRejectedValue(guard);
-  Object.defineProperty(process, "platform", { ...platform, value: mode === "systemd-linux" ? "linux" : "darwin" });
+  const verified = vi.spyOn(appController, "startVerifiedManagedMonoAgentApp").mockImplementation(stopAtStartup);
+  const foreground = vi.spyOn(appEntry, "startMonoAgentApp").mockImplementation(stopAtStartup);
   try {
-    await expect(runStart(args, { ...env }, mode === "managed-mac", mode === "systemd-linux")).rejects.toBe(guard);
+    const systemd = mode === "systemd-linux";
+    await expect(runStart(args, { ...env }, mode === "managed-mac", systemd, systemd ? "linux" : "darwin")).rejects.toBe(guard);
     if (mode === "managed-mac") {
       expect(foreground).not.toHaveBeenCalled();
       expect(verified).toHaveBeenCalledOnce();
@@ -345,7 +344,6 @@ it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped wor
       expect(foreground.mock.calls[0]?.[0]?.restartAuthority?.prepareHeld).toBeUndefined();
     }
   } finally {
-    Object.defineProperty(process, "platform", platform);
-    cwd.mockRestore(); launcher.mockRestore(); lease.mockRestore(); verified.mockRestore(); foreground.mockRestore(); loadKey.mockRestore();
+    cwd.mockRestore(); launcher.mockRestore(); lease.mockRestore(); verified.mockRestore(); foreground.mockRestore();
   }
 });

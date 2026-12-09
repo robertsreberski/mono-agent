@@ -259,7 +259,7 @@ it("attests an explicit CLI restart under its own lifecycle lock before supersed
   const f = await setup();
   const { snapshot } = await f.capture();
   const defaults = depsModule.defaultBackgroundDeps();
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const hostPlatform = process.platform;
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(f.home);
   const checks = vi.spyOn(preflight, "ensureStartable").mockResolvedValue({ ok: true });
   const capture = vi.spyOn(snapshots, "captureBackgroundSnapshot").mockResolvedValue(snapshot);
@@ -268,6 +268,7 @@ it("attests an explicit CLI restart under its own lifecycle lock before supersed
     runner: f.runner, getuid: () => 501, listTraceSources: async () => ({ sources: [...await f.loadSources()], registryDir: f.home, warnings: [] }),
   });
   const restart = vi.spyOn(background, "restartBackground").mockImplementation(async () => {
+    expect(process.platform).toBe(hostPlatform);
     expect(await acquireFilesystemLifecycleLock(f.target)).toBeUndefined();
     // Republish the argv, as the real explicit restart can. The ready trace
     // uses a valid offset that sorts before the dispatch despite starting later.
@@ -275,14 +276,12 @@ it("attests an explicit CLI restart under its own lifecycle lock before supersed
     f.ready(2720, snapshot, new Date(Date.now() - 3_600_000 + 5_000).toISOString().replace("Z", "-01:00"));
     return 0;
   });
-  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   try {
     const args = parseCliArgs(["restart", "--config", f.path]);
-    expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" })).toBe(0);
+    expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" }, "darwin")).toBe(0);
     expect(restart).toHaveBeenCalledOnce();
     expect(await f.read()).toMatchObject({ reconnected: { operationId: f.id }, holdSuperseded: true });
   } finally {
-    Object.defineProperty(process, "platform", platform);
     cwd.mockRestore(); checks.mockRestore(); capture.mockRestore(); deps.mockRestore(); restart.mockRestore(); runner.mockRestore();
   }
   await f.stop();

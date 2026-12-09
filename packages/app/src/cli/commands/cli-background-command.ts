@@ -124,16 +124,19 @@ function printPreflightFailure(result: PreflightFailure): void {
   process.stderr.write(ui.hint("Run `mono-agent validate` for the full report, fix the errors, then retry."));
 }
 
+// Simulate only CLI routing in tests; native filesystem and process probes
+// must continue to observe the real host platform.
 export async function runStart(
   args: ParsedCliArgs,
   env?: Record<string, string | undefined>,
   managedBackgroundWorker = false,
   systemdBackgroundWorker = false,
+  dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
   if (args.foreground) {
-    return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker);
+    return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker, dispatchPlatform);
   }
-  return await runBackgroundCommand(args, "start", env);
+  return await runBackgroundCommand(args, "start", env, dispatchPlatform);
 }
 
 /** Select only the actual reloadable CLI source; managed callers supply their verified snapshot. */
@@ -390,8 +393,9 @@ async function runForeground(
   env: Record<string, string | undefined> = process.env,
   managedBackgroundWorker = false,
   systemdBackgroundWorker = false,
+  dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
-  const managedSettingsTarget = managedBackgroundWorker && !systemdBackgroundWorker && process.platform === "darwin";
+  const managedSettingsTarget = managedBackgroundWorker && !systemdBackgroundWorker && dispatchPlatform === "darwin";
   const cwd = process.cwd();
   const configPath = await canonicalBackgroundConfigPath(cwd, args.configPath);
 
@@ -636,12 +640,13 @@ export async function runBackgroundCommand(
   args: ParsedCliArgs,
   command: (typeof BACKGROUND_COMMANDS)[number],
   env: Record<string, string | undefined> = process.env,
+  dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
-  if (process.platform === "linux") {
+  if (dispatchPlatform === "linux") {
     const { runSystemdAgentCommand } = await import("../../service/systemd/systemd-command.js");
     return await runSystemdAgentCommand(args, command, env);
   }
-  const guard = requireDarwin(command);
+  const guard = requireDarwin(command, dispatchPlatform);
   if (guard !== undefined) {
     return guard;
   }
@@ -949,8 +954,8 @@ export function formatConversationStatePurgeResult(result: PurgeConversationStat
  * Background service mode is launchd-specific. On other platforms point the
  * user at the still-supported blocking foreground path.
  */
-function requireDarwin(command: string): number | undefined {
-  if (process.platform === "darwin") {
+function requireDarwin(command: string, dispatchPlatform = process.platform): number | undefined {
+  if (dispatchPlatform === "darwin") {
     return undefined;
   }
   process.stderr.write(ui.errorLine(`Background service mode (mono-agent ${command}) requires macOS (launchd).`));
