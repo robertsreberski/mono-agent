@@ -38,6 +38,13 @@ const tapReplyOption: BrowserCommand<[string]> = async (context, label) => {
   await context.iframe.getByRole("button", { name: label, exact: true }).tap();
 };
 
+const tapAboutAgentRow: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  // The target may be covered by the modal menu backdrop. Send the actual
+  // touch to the row's coordinates rather than waiting for the row to receive it.
+  await context.iframe.locator('[data-settings-leaf="agent-about"]').tap({ force: true });
+};
+
 const emulateReducedMotion: BrowserCommand<["reduce" | "no-preference" | null]> = async (context, reducedMotion) => {
   if (context.provider.name !== "playwright") throw new Error("emulateReducedMotion requires Playwright");
   await context.page.emulateMedia({ reducedMotion });
@@ -204,7 +211,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { prepareCapabilityScreenshots, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption },
+      commands: { prepareCapabilityScreenshots, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

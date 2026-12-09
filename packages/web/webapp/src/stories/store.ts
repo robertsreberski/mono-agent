@@ -1,6 +1,7 @@
 // Storybook-only replacement for the console store. No bootstrap, SSE, or API
 // connection is made. Stories may switch the selected fixtures without changing
 // any application module or injecting operator data into the public repository.
+import { createContext, useContext } from "react";
 import { uploadLimits } from "../test/fixtures";
 import { atlas, grove, gardenThread as planning, runningThread as running, gardenProject as garden, researchTag } from "./fixtures";
 const noop = () => {};
@@ -14,7 +15,7 @@ export const storyStore = {
   cachedRunningThreads: [], unreadThreadIds: new Set<string>(), unreadCountByAgent: new Map<string, number>(),
   projectsByAgent: { atlas: [garden] }, tagsByAgent: { atlas: [researchTag] }, openProject: null, openProjectId: null,
   hiddenOfflineAgentCount: 0, showOfflineAgents: false, showArchived: false,
-  navigationDestination: "chats", catalogByProvider: {}, cronOverview: null,
+  navigationDestination: "chats", catalogByProvider: {}, catalogBySource: {}, cronOverview: null,
   cronLoading: false, cronError: null, selectionLoading: false, creatingThread: false,
   selectionError: null, threadListError: null, hasMoreThreads: false,
   selectedThreadDetail: null, messages: [], providerAuth: null,
@@ -35,5 +36,9 @@ export const storyStore = {
   createProject: asyncNoop, createTag: asyncNoop, updateTag: asyncNoop,
   loadTags: asyncNoop, setThreadTags: asyncNoop, loadProjects: asyncNoop,
 };
-export const useConsoleStore = () => storyStore;
+// Most stories still use the baseline mock; previews that need isolated
+// fixtures can scope the same Storybook-only store to their own subtree.
+const StoryStore = createContext<typeof storyStore | null>(null);
+export const StoryStoreProvider = StoryStore.Provider;
+export const useConsoleStore = () => useContext(StoryStore) ?? storyStore;
 export const useUploadLimits = () => uploadLimits;

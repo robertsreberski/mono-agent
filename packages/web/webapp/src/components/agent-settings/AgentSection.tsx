@@ -6,7 +6,7 @@ import { relativeTime } from "../time";
 import type { useRestartOwner } from "./RestartOwner";
 
 // Independent of the restart owner: pin is usable while restart status loads.
-export function AgentPinRow({ agent }: { readonly agent: AgentSummary }) {
+export function AgentPinRow({ agent, onError }: { readonly agent: AgentSummary; readonly onError: (message: string) => void }) {
   const store = useConsoleStore();
   const [requestedPin, setRequestedPin] = useState<boolean | null>(null);
   const [pinPending, setPinPending] = useState(false);
@@ -15,7 +15,7 @@ export function AgentPinRow({ agent }: { readonly agent: AgentSummary }) {
     if (pinPending) return;
     const next = !Boolean(agent.pinned);
     setRequestedPin(next); setPinPending(true);
-    void Promise.resolve().then(() => store.setAgentPinned(agent.sourceId, next)).catch(() => undefined).finally(() => { setPinPending(false); setRequestedPin(null); });
+    void Promise.resolve().then(() => store.setAgentPinned(agent.sourceId, next, { localFeedback: true })).catch(() => onError(`Could not ${next ? "pin" : "unpin"} ${agent.label}.`)).finally(() => { setPinPending(false); setRequestedPin(null); });
   };
   return <button type="button" className="settings-agent-switch-pin" aria-label={`Pin ${agent.label} first`}
     title={`Pin ${agent.label} first`} aria-pressed={requestedPin ?? Boolean(agent.pinned)} aria-busy={pinPending || undefined}

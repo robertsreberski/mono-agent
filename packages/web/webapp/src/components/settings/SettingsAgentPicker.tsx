@@ -1,0 +1,62 @@
+import { useLayoutEffect, useRef } from "react";
+import { Menu } from "@base-ui/react/menu";
+import type { AgentSummary } from "../../types";
+import { Icon } from "../Icon";
+
+function Tile({ agent }: { readonly agent: AgentSummary }) {
+  return <span aria-hidden="true" className={`settings-agent-switch-tile${agent.status === "offline" ? " is-offline" : ""}`}>
+    {agent.label.slice(0, 2).toUpperCase()}
+  </span>;
+}
+
+export function SettingsAgentPicker({ agent, sourceId, agents, onSelect }: {
+  readonly agent: AgentSummary | null;
+  readonly sourceId: string | undefined;
+  readonly agents: readonly AgentSummary[];
+  readonly onSelect: ((sourceId: string) => void) | undefined;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const display = useRef<HTMLDivElement>(null);
+  const restoreToDisplay = useRef(false);
+  const canChoose = onSelect !== undefined && agents.some(item => item.sourceId !== sourceId);
+  const placeholder = canChoose ? "Choose an agent" : "Agent unavailable";
+  const label = agent ? `Settings agent: ${agent.label}, ${agent.status}` : placeholder;
+  const statusTitle = agent && agent.status !== "online" ? `${agent.label} is ${agent.status}` : undefined;
+  useLayoutEffect(() => {
+    // Selecting the only remaining agent removes the menu and its trigger.
+    if (!canChoose && restoreToDisplay.current) display.current?.focus({ preventScroll: true });
+    restoreToDisplay.current = false;
+  }, [sourceId, canChoose]);
+  const field = <>{agent && <Tile agent={agent} />}<span className="settings-agent-switch-name">{agent?.label ?? placeholder}</span>
+    {agent && agent.status !== "online" && <span className={`chat-status is-${agent.status}`}><i aria-hidden="true" /><span>{agent.status}</span></span>}</>;
+  if (!canChoose) {
+    return <div ref={display} tabIndex={-1} className="settings-agent-switch-trigger" role="group" aria-label={label} title={statusTitle}>{field}</div>;
+  }
+  const pinned = agents.filter(item => item.pinned);
+  const connected = agents.filter(item => !item.pinned && item.status !== "offline");
+  const offline = agents.filter(item => !item.pinned && item.status === "offline");
+  const option = (item: AgentSummary, inOfflineGroup = false) => <Menu.RadioItem key={item.sourceId} value={item.sourceId} label={item.label} closeOnClick
+    className="conversation-menu-item" aria-label={`${item.label}, ${item.status}`}>
+    <Tile agent={item} /><span className="settings-agent-switch-name">{item.label}</span>
+    {!inOfflineGroup && item.status !== "online" && <span className="conversation-menu-hint">{item.status === "offline" ? "Offline" : "Degraded"}</span>}
+    <Menu.RadioItemIndicator render={<Icon name="check" size={13} />} />
+  </Menu.RadioItem>;
+  return <Menu.Root>
+    <Menu.Trigger ref={trigger} className="settings-agent-switch-trigger" aria-label={label} title={statusTitle}>{field}<Icon name="chevron-down" size={12} className="settings-agent-switch-caret" /></Menu.Trigger>
+    <Menu.Portal className="settings-agent-switch-portal">
+      <Menu.Positioner anchor={() => trigger.current?.parentElement ?? null} className="conversation-menu-positioner" side="bottom" align="start" sideOffset={4} collisionPadding={8}>
+        <Menu.Popup className="conversation-menu-popup settings-agent-switch-menu" aria-label="Choose settings agent" finalFocus={trigger}>
+          <Menu.RadioGroup value={sourceId ?? ""} onValueChange={next => {
+            restoreToDisplay.current = !agents.some(item => item.sourceId !== next);
+            onSelect(next);
+          }}>
+            {[...pinned, ...connected].map(item => option(item))}
+            {offline.length > 0 && <Menu.Group>
+              <Menu.GroupLabel className="thread-search-group">Offline</Menu.GroupLabel>{offline.map(item => option(item, true))}
+            </Menu.Group>}
+          </Menu.RadioGroup>
+        </Menu.Popup>
+      </Menu.Positioner>
+    </Menu.Portal>
+  </Menu.Root>;
+}

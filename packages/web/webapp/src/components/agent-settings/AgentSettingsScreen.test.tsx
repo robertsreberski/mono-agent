@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agent } from "../../test/fixtures";
 import { discardSettingsDraft, getSettingsDraft, setSettingsDraft } from "../../settings-drafts";
+import type { ProviderCatalogState } from "../../console-store";
 import type { AgentSummary } from "../../types";
 
-const store = vi.hoisted(() => ({ selectedAgent: null as AgentSummary | null, activeThreads: null as { runningCounts: Record<string, number> } | null, catalogByProvider: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
+const store = vi.hoisted(() => ({ selectedAgent: null as AgentSummary | null, activeThreads: null as { runningCounts: Record<string, number> } | null, catalogBySource: {} as Record<string, Record<string, ProviderCatalogState>>, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
 const mockApi = vi.hoisted(() => ({ latestAgentRestart: vi.fn(), providerAuthStatus: vi.fn(), providerUsage: vi.fn(), restartStatus: vi.fn(), requestAgentRestart: vi.fn() }));
 vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mockApi }));
@@ -16,6 +17,7 @@ beforeEach(() => {
   if (!window.PointerEvent) window.PointerEvent = MouseEvent as typeof PointerEvent;
   vi.clearAllMocks();
   store.activeThreads = null;
+  store.catalogBySource = {};
   store.selectedAgent = agent("fictional", { label: "Atlas", pinned: false, supportsProviderAuth: true });
   mockApi.latestAgentRestart.mockResolvedValue(null);
   mockApi.providerAuthStatus.mockResolvedValue({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: [] });
@@ -85,7 +87,7 @@ describe("agent settings screen", () => {
     await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     expect(toggle).toHaveAttribute("aria-busy", "true");
-    expect(store.setAgentPinned).toHaveBeenCalledWith("fictional", true);
+    expect(store.setAgentPinned).toHaveBeenCalledWith("fictional", true, { localFeedback: true });
     await act(async () => settle());
     expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
@@ -260,6 +262,7 @@ describe("agent settings screen", () => {
 
 
 it("self-heals a hidden context draft and never revives it while changing effort", async () => {
+  store.catalogBySource = { fictional: { provider: { status: "loaded", models: [] } } };
   setSettingsDraft("fictional", { model: "provider/other", effort: "high", context1M: true });
   render(<AgentSettingsScreen {...props} section="new-conversations" />);
   await waitFor(() => expect(getSettingsDraft("fictional")?.context1M).toBeNull());
@@ -269,5 +272,5 @@ it("self-heals a hidden context draft and never revives it while changing effort
   expect(getSettingsDraft("fictional")?.context1M).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Save for new conversations" }));
-  await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledExactlyOnceWith("provider/other", "medium"));
+  await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledExactlyOnceWith("fictional", "provider/other", "medium"));
 });

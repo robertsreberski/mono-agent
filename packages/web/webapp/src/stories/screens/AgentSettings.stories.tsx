@@ -1,3 +1,4 @@
+import { userEvent } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Preview } from "../dialogs-settings/AgentSettingsStoryFixture";
 
@@ -28,3 +29,28 @@ export const NoAgent: Story = { args: { variant: "no-agent", section: null, layo
 
 export const PhoneDirectProviders: Story = { args: { variant: "base", section: "providers", layout: "stacked", directLeaf: true }, globals: { viewport: { value: "phone" } } };
 export const AboutConsole: Story = { args: { variant: "base", section: "console-about", layout: "split" } };
+
+const openSwitcher = async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+  const trigger = [...canvasElement.querySelectorAll<HTMLButtonElement>("button.settings-agent-switch-trigger")].find(button => button.getClientRects().length > 0);
+  if (!trigger) throw new Error("Settings agent picker is not available");
+  await userEvent.click(trigger);
+};
+export const SwitcherClosed: Story = { args: { variant: "base", section: "providers", layout: "split", switcher: "active" } };
+export const SwitcherOpen: Story = { ...SwitcherClosed, play: openSwitcher };
+export const PhoneSwitcherClosed: Story = { args: { variant: "base", section: null, layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
+export const PhoneSwitcherOpen: Story = { ...PhoneSwitcherClosed, play: openSwitcher };
+export const PhoneLeafSwitcherOpen: Story = { ...PhoneSwitcherOpen, args: { ...PhoneSwitcherClosed.args, section: "providers" } };
+export const DarkSwitcherOpen: Story = { ...SwitcherOpen, globals: { scheme: "dark" } };
+export const SwitchedProviders: Story = { args: { variant: "base", section: "providers", layout: "split", switcher: "switched" } };
+export const VanishedSource: Story = { args: { variant: "base", section: "providers", layout: "split", switcher: "vanished" } };
+export const PhoneAppearanceDraft: Story = { args: { variant: "base", section: "console", layout: "stacked" }, globals: { viewport: { value: "phone" } },
+  play: async ({ canvasElement }) => {
+    const input = canvasElement.querySelector<HTMLInputElement>("#console-name");
+    if (!input) throw new Error("Appearance form is not available");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Fern Console");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const back = canvasElement.querySelector<HTMLButtonElement>(".settings-page .settings-back");
+    if (!back) throw new Error("Appearance Back control is not available");
+    back.click();
+  },
+};

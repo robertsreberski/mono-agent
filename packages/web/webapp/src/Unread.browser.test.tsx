@@ -166,7 +166,7 @@ const prepareRouteFixture = () => {
 };
 
 describe("real route writers under mounted App settings", () => {
-  it("cancels an agent A sign-in after a cross-agent notification, restores B's section and retains A's draft (N24)", async () => {
+  it("cancels an agent A sign-in after a cross-agent notification, restores A's settings source and retains A's draft (N24)", async () => {
     await page.viewport(390, 844);
     prepareRouteFixture();
     vi.mocked(api.bootstrap).mockResolvedValue(bootstrap(
@@ -211,14 +211,13 @@ describe("real route writers under mounted App settings", () => {
     await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("providers"));
     expect(screen.getByRole("heading", { name: "Providers", level: 1 })).toBeVisible();
     expect(currentStore?.selectedAgent?.sourceId).toBe("beta");
-    act(() => currentStore!.selectAgent("alpha"));
-    await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("alpha"));
+    expect(screen.getByRole("button", { name: "Settings agent: Alpha, online" })).toBeVisible();
     expect(getSettingsDraft("alpha")).toEqual({ model: "provider/other", effort: "" });
     screen.getByRole("button", { name: "All settings" }).click();
     (await screen.findByRole("button", { name: /New conversations/ })).click();
     expect(await screen.findByRole("button", { name: "Save for new conversations" })).toBeVisible();
   });
-  it("reverts a rejected pin and displays the one real store-owned toast (A17a)", async () => {
+  it("reverts a rejected pin and displays one source-owned toast (A17a)", async () => {
     await page.viewport(1200, 800);
     vi.mocked(api.patchAgent).mockRejectedValue(new Error("Fictional pin refusal"));
     renderApp();
@@ -229,11 +228,15 @@ describe("real route writers under mounted App settings", () => {
     pin.click();
     await waitFor(() => expect(api.patchAgent).toHaveBeenCalledExactlyOnceWith("alpha", true));
     await waitFor(() => expect(pin).toHaveAttribute("aria-pressed", "false"));
-    await waitFor(() => expect(screen.getAllByRole("alert").filter((item) => item.textContent?.includes("Fictional pin refusal"))).toHaveLength(1));
-    expect(currentStore?.actionError).toBe("Fictional pin refusal");
+    await waitFor(() => {
+      const toasts = document.querySelectorAll(".toast");
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).toHaveTextContent("Could not pin Console demo.");
+    });
+    expect(currentStore?.actionError).toBeNull();
     expect(currentStore?.selectedAgent?.pinned).toBe(false);
   });
-  it("re-scopes desktop settings on the real agent switch and Back/Forward never copy a settings marker (N13)", async () => {
+  it("keeps desktop settings on its own source after the real Dashboard switch and Back/Forward never copy a settings marker (N13)", async () => {
     await page.viewport(1200, 800);
     prepareRouteFixture();
     renderApp();
@@ -242,7 +245,7 @@ describe("real route writers under mounted App settings", () => {
     await screen.findByRole("heading", { name: "Restart & status", level: 1 });
     act(() => currentStore!.selectAgent("beta"));
     await waitFor(() => expect(currentStore?.selectedAgent?.sourceId).toBe("beta"));
-    expect(screen.getByRole("button", { name: "Pin Beta first" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Pin Alpha first" })).toBeVisible();
     expect(window.location.pathname).toBe("/agents/beta/cron/fictional-cron");
     expect(window.history.state?.monoAgentMobileNavigation?.surface).not.toBe("settings");
     window.history.back();
@@ -262,14 +265,14 @@ describe("real route writers under mounted App settings", () => {
     await page.viewport(1200, 800);
     await waitFor(() => expect(screen.getByRole("button", { name: "Close settings" })).toBeVisible());
     act(() => currentStore!.selectAgent("beta"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Pin Beta first" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin Alpha first" })).toBeVisible());
     expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation");
     const destination = window.location.href;
     screen.getByRole("button", { name: "Close settings" }).click();
     expect(window.location.href).toBe(destination);
     window.history.back();
     await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.section).toBe("agent"));
-    expect(screen.getByRole("button", { name: "Pin Beta first" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Pin Alpha first" })).toBeVisible();
     expect(window.history.state.monoAgentMobileNavigation.section).toBe("agent");
     window.history.forward();
     await waitFor(() => expect(window.location.href).toBe(destination));

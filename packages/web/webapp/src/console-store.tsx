@@ -234,8 +234,9 @@ interface ConsoleStoreValue {
   readonly resetRunOverride: () => void;
   readonly modelOptions: readonly string[];
   readonly effortOptions: readonly string[];
-  readonly catalogByProvider: Readonly<Record<string, ProviderCatalogState>>;
-  readonly ensureProviderCatalog: (provider: string) => Promise<void>;
+  readonly catalogByProvider: ProviderCatalog;
+  readonly catalogBySource: Readonly<Record<string, ProviderCatalog>>;
+  readonly ensureProviderCatalog: (provider: string, sourceId?: string) => Promise<void>;
   readonly skillRegistry: SkillRegistryState;
   readonly cronOverview: CronOverview | null;
   readonly cronLoading: boolean;
@@ -341,14 +342,14 @@ interface ConsoleStoreValue {
   readonly conversationVisible: boolean;
   readonly setConversationVisible: (visible: boolean) => void;
   readonly selectAgent: (sourceId: string) => void;
-  readonly setAgentPinned: (sourceId: string, pinned: boolean) => Promise<void>;
+  readonly setAgentPinned: (sourceId: string, pinned: boolean, options?: { readonly localFeedback?: boolean }) => Promise<void>;
   /** Shared web-owned restart flow for the transcript and (later) settings. */
   readonly requestAgentRestart: typeof api.requestAgentRestart;
   readonly restartFromProposal: typeof api.restartFromProposal;
   readonly restartStatus: typeof api.restartStatus;
   readonly latestAgentRestart: typeof api.latestAgentRestart;
-  readonly setAgentRunDefaults: (model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
-  readonly clearAgentRunDefaults: () => Promise<void>;
+  readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
+  readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
   readonly selectThread: (threadId: string) => void;
   readonly selectCronJob: (sourceId: string, jobId: string, threadId: string) => void;
   readonly setNavigationDestination: (destination: ConsoleNavigationDestination) => void;
@@ -693,6 +694,9 @@ export interface ProviderCatalogState {
   /** `Date.now()` of the walk that produced `models`; absent until one has. */
   readonly fetchedAt?: number;
 }
+
+type ProviderCatalog = Readonly<Record<string, ProviderCatalogState>>;
+const EMPTY_PROVIDER_CATALOG: ProviderCatalog = {};
 
 const asciiNoCase = (value: string): string =>
   value.replace(/[A-Z]/g, (character) =>
@@ -1896,8 +1900,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     Object.fromEntries(Object.entries(readStoredRunPreferences()).flatMap(([key, value]) =>
       value.context1M === undefined ? [] : [[key, value.context1M]])),
   );
-  const [catalogByProvider, setCatalogByProvider] = useState<Record<string, ProviderCatalogState>>({});
-  const catalogOwnerScopeRef = useRef("");
+  const [catalogByScope, setCatalogByScope] = useState<ReadonlyMap<string, ProviderCatalog>>(() => new Map());
+  const catalogByScopeRef = useRef(catalogByScope);
+  catalogByScopeRef.current = catalogByScope;
   const catalogInFlightRef = useRef<Set<string>>(new Set());
   const migratedKeysRef = useRef<Set<string>>(new Set());
   // Bumped by every operator-initiated override write, PER THREAD. The
@@ -1963,8 +1968,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     navigationDestinationRef.current = destination;
     setNavigationDestinationState(destination);
   }, []);
-  /** The catalog scope a page walk was started under. See `catalogScope`. */
-  const catalogScopeRef = useRef<string>("");
+  const catalogScopesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const skillRequestGenerationRef = useRef(0);
   const cronRequestGenerationRef = useRef(0);
   const cronRunCursorRequestGenerationRef = useRef(0);
@@ -5211,16 +5215,23 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   // id alone, a tab kept offering the retired generation's models until it was
   // reloaded, and `startTurn` rejected every turn that used one. The browser
   // had nothing generation-shaped to watch until `AgentSummary.generation`.
-  const catalogScope = `${selectedAgentId ?? ""}\u0000${selectedAgent?.generation ?? ""}`;
-  // Assigned during render, like `scheduleRefreshRef` above: an in-flight page
-  // walk has to compare against the CURRENT scope, and an effect would leave it
-  // comparing against the previous one for a whole commit.
-  catalogScopeRef.current = catalogScope;
+  const catalogScopes = useMemo(() => new Map(agents.map(agent => [
+    agent.sourceId, JSON.stringify([agent.sourceId, agent.generation]),
+  ])), [agents]);
+  // In-flight page walks must see the latest generation before committing.
+  catalogScopesRef.current = catalogScopes;
+  const catalogBySource = useMemo(() => Object.fromEntries([...catalogScopes].flatMap(([source, scope]) => {
+    const catalog = catalogByScope.get(scope);
+    return catalog ? [[source, catalog] as const] : [];
+  })), [catalogByScope, catalogScopes]);
+  const catalogByProvider = (selectedAgentId && catalogBySource[selectedAgentId]) || EMPTY_PROVIDER_CATALOG;
   useEffect(() => {
-    catalogOwnerScopeRef.current = catalogScope;
-    setCatalogByProvider({});
-    catalogInFlightRef.current.clear();
-  }, [catalogScope]);
+    const currentScopes = new Set(catalogScopes.values());
+    setCatalogByScope(previous => {
+      const current = new Map([...previous].filter(([scope]) => currentScopes.has(scope)));
+      return current.size === previous.size ? previous : current;
+    });
+  }, [catalogScopes]);
   const skillRegistry = skillRegistryState.sourceId === selectedAgentId
     ? skillRegistryState.registry
     : { status: "loading" as const, items: [] as const };
@@ -5824,7 +5835,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     [beginOperatorSelection, closeProject, loadProjects, publishDetail, setSelectionRequest, threads],
   );
 
-  const setAgentPinned = useCallback(async (sourceId: string, pinned: boolean) => {
+  const setAgentPinned = useCallback(async (sourceId: string, pinned: boolean, options?: { readonly localFeedback?: boolean }) => {
     try {
       const agent = await api.patchAgent(sourceId, pinned);
       setBootstrap((current) => current
@@ -5837,13 +5848,13 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
             ),
           }
         : current);
-      setActionError(null);
+      if (!options?.localFeedback) setActionError(null);
       // No refresh: the PATCH answered with the agent row it just wrote and it
       // is applied above. Re-reading every agent and every conversation to
       // learn one boolean this tab already holds is the whole cost that used to
       // follow a pin.
     } catch (pinError) {
-      setActionError(errorMessage(pinError));
+      if (!options?.localFeedback) setActionError(errorMessage(pinError));
       throw pinError;
     }
   }, []);
@@ -6307,29 +6318,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         });
   }, []);
 
-  const setAgentRunDefaults = useCallback(async (model: string | null, effort: string | null, context1M?: boolean | null) => {
-    if (!selectedAgentId) throw new Error("Select an agent before changing its defaults.");
-    try {
-      const agent = await api.setAgentRunDefaults(selectedAgentId, { model, effort, ...(context1M === undefined ? {} : { context1M }) });
-      applyAgentUpdate(agent);
-      setActionError(null);
-    } catch (settingsError) {
-      setActionError(errorMessage(settingsError));
-      throw settingsError;
-    }
-  }, [applyAgentUpdate, selectedAgentId]);
+  // Feedback belongs to the Settings source/visit, not the Dashboard's global action toast.
+  const setAgentRunDefaults = useCallback(async (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => {
+    const agent = await api.setAgentRunDefaults(sourceId, { model, effort, ...(context1M === undefined ? {} : { context1M }) });
+    applyAgentUpdate(agent);
+  }, [applyAgentUpdate]);
 
-  const clearAgentRunDefaults = useCallback(async () => {
-    if (!selectedAgentId) throw new Error("Select an agent before changing its defaults.");
-    try {
-      const agent = await api.clearAgentRunDefaults(selectedAgentId);
-      applyAgentUpdate(agent);
-      setActionError(null);
-    } catch (settingsError) {
-      setActionError(errorMessage(settingsError));
-      throw settingsError;
-    }
-  }, [applyAgentUpdate, selectedAgentId]);
+  const clearAgentRunDefaults = useCallback(async (sourceId: string) => {
+    const agent = await api.clearAgentRunDefaults(sourceId);
+    applyAgentUpdate(agent);
+  }, [applyAgentUpdate]);
 
   const fetchThreadSummary = useCallback(async (threadId: string): Promise<ThreadSummary> => {
     const known = threads.find((candidate) => candidate.id === threadId) ??
@@ -6770,12 +6768,15 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [runThreadDelete]);
   deleteThreadRef.current = deleteThread;
 
-  const ensureProviderCatalog = useCallback(async (provider: string) => {
-    const sourceId = selectedAgentId;
-    const scope = catalogScope;
+  const selectedCatalogScope = selectedAgentId === null ? undefined : catalogScopes.get(selectedAgentId);
+  const ensureProviderCatalog = useCallback(async (provider: string, sourceId = selectedAgentId) => {
     if (!sourceId || !provider) return;
-    if (catalogInFlightRef.current.has(provider)) return;
-    const existing = catalogByProvider[provider];
+    const scope = sourceId === selectedAgentId ? selectedCatalogScope : catalogScopesRef.current.get(sourceId);
+    if (scope === undefined || scope !== catalogScopesRef.current.get(sourceId)) return;
+    const key = JSON.stringify([scope, provider]);
+    if (catalogInFlightRef.current.has(key)) return;
+    const stillCurrent = () => catalogScopesRef.current.get(sourceId) === scope;
+    const existing = catalogByScopeRef.current.get(scope)?.[provider];
     // Revalidate rather than trust forever. An `"error"` entry always refetches;
     // a `"loaded"` one refetches once it is older than `CATALOG_TTL_MS`, which
     // is the only thing that can notice a catalog changing under a live
@@ -6785,11 +6786,15 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       && (existing.status === "loading"
         || Date.now() - (existing.fetchedAt ?? 0) < CATALOG_TTL_MS);
     if (fresh) return;
-    catalogInFlightRef.current.add(provider);
-    setCatalogByProvider((current) => ({
-      ...current,
-      [provider]: { models: [...(current[provider]?.models ?? [])], status: "loading" },
-    }));
+    catalogInFlightRef.current.add(key);
+    const update = (state: (prior: ProviderCatalogState | undefined) => ProviderCatalogState) => {
+      setCatalogByScope(current => {
+        if (!stillCurrent()) return current;
+        const providers = current.get(scope);
+        return new Map(current).set(scope, { ...providers, [provider]: state(providers?.[provider]) });
+      });
+    };
+    update(prior => ({ models: prior?.models ?? [], status: "loading" }));
     try {
       // Follow the cursor instead of treating the first page as the whole
       // catalog. A provider whose `maxAdvertisedModels` exceeds the 100-row
@@ -6801,7 +6806,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       let lastCursor: string | undefined;
       for (let page = 0; page < CATALOG_PAGE_LIMIT; page += 1) {
         const result = await api.agentModels(sourceId, provider, cursor);
-        if (selectedAgentRef.current !== sourceId || catalogScopeRef.current !== scope) return;
+        if (!stillCurrent()) return;
         collected.push(...result.models);
         // A producer that repeats a cursor would loop forever; stop instead.
         if (result.nextCursor === undefined || result.nextCursor === lastCursor) {
@@ -6811,26 +6816,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         lastCursor = result.nextCursor;
         cursor = result.nextCursor;
       }
+      // Replace the page so revalidation can drop retired models.
+      const deduped = new Map(collected.map((catalog) => [catalog.id, catalog]));
       const fetchedAt = Date.now();
-      setCatalogByProvider((current) => {
-        // Replaced, not merged into what was already held: a revalidation that
-        // merged could never drop a model the provider had stopped serving.
-        const deduped = new Map(collected.map((catalog) => [catalog.id, catalog]));
-        return {
-          ...current,
-          [provider]: { models: [...deduped.values()], status: "loaded", fetchedAt },
-        };
-      });
+      update(() => ({ models: [...deduped.values()], status: "loaded", fetchedAt }));
     } catch {
-      if (selectedAgentRef.current !== sourceId || catalogScopeRef.current !== scope) return;
-      setCatalogByProvider((current) => ({
-        ...current,
-        [provider]: { models: [...(current[provider]?.models ?? [])], status: "error" },
-      }));
+      update(prior => ({ models: prior?.models ?? [], status: "error" }));
     } finally {
-      catalogInFlightRef.current.delete(provider);
+      catalogInFlightRef.current.delete(key);
     }
-  }, [catalogByProvider, catalogScope, selectedAgentId]);
+  }, [selectedAgentId, selectedCatalogScope]);
 
   // The fetched catalog pages flattened to what the effort helpers consume.
   // Every effort decision below reads this same projection, so the picker rows,
@@ -7477,9 +7472,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       resetRunOverride,
       modelOptions,
       effortOptions,
-      // A new agent/generation renders before the catalog-reset effect runs.
-      // Never publish the previous owner's catalog during that render.
-      catalogByProvider: catalogOwnerScopeRef.current === catalogScope ? catalogByProvider : {},
+      catalogByProvider,
+      catalogBySource,
       ensureProviderCatalog,
       skillRegistry,
       cronOverview: selectedCronOverview,
@@ -7579,7 +7573,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       cronError,
       selectedCronOverview,
       catalogByProvider,
-      catalogScope,
+      catalogBySource,
       ensureProviderCatalog,
       detail,
       detailLoading,

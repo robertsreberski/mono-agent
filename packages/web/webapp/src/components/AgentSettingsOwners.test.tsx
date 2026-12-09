@@ -8,7 +8,7 @@ import "../styles.css";
 
 const storeMock = vi.hoisted(() => ({
   selectedAgent: null as ReturnType<typeof agent> | null,
-  catalogByProvider: {},
+  catalogByProvider: {}, catalogBySource: {},
   ensureProviderCatalog: vi.fn(),
   setAgentPinned: vi.fn().mockResolvedValue(undefined),
   setAgentRunDefaults: vi.fn(),
@@ -494,7 +494,7 @@ describe("SettingsHarness", () => {
     expectSettingsTypography(save, "11px");
     fireEvent.click(save);
     await vi.waitFor(() => {
-      expect(storeMock.setAgentRunDefaults).toHaveBeenCalledWith("provider/other", "high");
+      expect(storeMock.setAgentRunDefaults).toHaveBeenCalledWith("alpha", "provider/other", "high");
       expect(notice).toHaveBeenCalledOnce();
     });
     expect(close).not.toHaveBeenCalled();
@@ -522,14 +522,14 @@ describe("SettingsHarness", () => {
     const pin = screen.getByRole("button", { name: "Pin Alpha first" });
     expect(pin).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(pin);
-    await vi.waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("alpha", true));
+    await vi.waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("alpha", true, { localFeedback: true }));
   });
 
   it("pins without assuming the store action returns a promise", async () => {
     storeMock.setAgentPinned.mockReturnValue(undefined as never);
     render(<SettingsHarness section="agent" open onClose={vi.fn()} />);
     expect(() => { fireEvent.click(screen.getByRole("button", { name: "Pin Alpha first" })); }).not.toThrow();
-    await vi.waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("alpha", true));
+    await vi.waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("alpha", true, { localFeedback: true }));
   });
 
   it("keeps the settings content as the scroll boundary", () => {

@@ -56,6 +56,12 @@
 .settings-agent-switch-tile.is-offline { opacity: 0.55; }
 .settings-agent-switch-name { min-width: 0; flex: 1; overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .settings-agent-switch-trigger .chat-status { display: inline-flex; }
+.settings-agent-switch-trigger .chat-status i { display: none; animation: none; }
+.settings-agent-switch-trigger > .settings-agent-switch-name:first-child { color: var(--text-muted); font-weight: 500; }
+@media (min-width: 901px) {
+  .settings-agent-switch-trigger .chat-status i { display: block; }
+  .settings-agent-switch-trigger .chat-status span { display: none; }
+}
 .settings-agent-switch-pin { width: 32px; height: 32px; display: grid; place-items: center; flex: none; padding: 0; color: var(--text-muted); background: transparent; border-radius: 9px; cursor: pointer; }
 .settings-agent-switch-pin:hover { color: var(--text); background: var(--surface-hover); }
 /* The agent strip's pin mark: the same amber, the same filled star. */
@@ -123,6 +129,9 @@
   .settings-scope-note { font-size: 11px; }
   .settings-page { --gutter-left: max(17px, env(safe-area-inset-left)); --gutter-right: max(17px, env(safe-area-inset-right)); }
   .settings-page .settings-header-actions { display: none; }
+  .settings-page .settings-header:has(.settings-leaf-switch) { flex-wrap: wrap; row-gap: 6px; }
+  .settings-leaf-switch { flex: 0 0 100%; margin-bottom: 4px; }
+  .settings-leaf-switch .settings-agent-switch-trigger { min-height: 44px; }
   .settings-page .settings-content { padding: 14px var(--gutter-right) max(32px, env(safe-area-inset-bottom)) var(--gutter-left); }
   .settings-page .settings-pane { max-width: none; }
 }
@@ -139,8 +148,8 @@
   .settings-leaf, .settings-agent-switch-trigger, .settings-scope-toggle .dashboard-section-chevron { transition: none; }
 }
 
-.settings-agent-switch-trigger[aria-label] { cursor: default; }
-.settings-agent-switch-trigger[aria-label]:hover { background: var(--surface-subtle); }
+.settings-agent-switch-trigger[role="group"] { cursor: default; }
+.settings-agent-switch-trigger[role="group"]:hover { background: var(--surface-subtle); }
 .settings-workspace .settings-title-block { flex: 1; }
 .settings-workspace .settings-directory-header.settings-header { min-height: 64px; }
 .settings-workspace .settings-content { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
@@ -184,4 +193,26 @@ h1.settings-directory-title { outline: 0; }
 @media (hover: none), (pointer: coarse) {
   .settings-page[data-leaf="console"] .appearance-field input { font-size: 16px; }
   .settings-page[data-leaf="console"] .appearance-swatches label { min-height: 44px; font-size: 12px; }
+}
+
+.settings-agent-switch-trigger:is(button) { cursor: pointer; }
+.settings-agent-switch-trigger:is(button):is(:hover, [aria-expanded="true"]) { background: var(--surface-hover); }
+.settings-agent-switch-caret { color: var(--text-muted); flex: none; }
+/* Base UI's modal backdrop has no z-index. Raise it above the fixed phone
+   workspace (but below the positioner) so a dismissing tap cannot hit a row. */
+.settings-agent-switch-portal > [data-base-ui-inert][role="presentation"] { z-index: 112; touch-action: none; }
+.settings-agent-switch-menu { width: max(210px, var(--anchor-width)); max-width: var(--available-width); max-height: min(var(--available-height), 420px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.settings-agent-switch-menu .conversation-menu-item { min-width: 0; gap: 8px; }
+.settings-agent-switch-menu .conversation-menu-item > .settings-agent-switch-tile { flex: none; }
+.settings-agent-switch-menu .settings-agent-switch-name { font-size: 11.5px; font-weight: inherit; }
+.settings-agent-switch-menu .conversation-menu-item[aria-checked="true"] { color: var(--text); font-weight: 650; }
+.settings-agent-switch-menu .thread-search-group { margin-inline: 10px; }
+@media (max-width: 900px) {
+  .settings-agent-switch-menu .settings-agent-switch-name { font-size: 13px; }
+  .settings-agent-switch-menu .conversation-menu-hint { font-size: 11px; }
+}
+.settings-agent-switch-menu [role="menuitemradio"] > svg { flex: none; color: var(--accent); }
+@media (hover: none), (pointer: coarse) {
+  .settings-agent-switch-menu .conversation-menu-item { min-height: 44px; }
+  .settings-agent-switch-trigger:is(button):not([aria-expanded="true"]):hover { background: var(--surface-subtle); }
 }

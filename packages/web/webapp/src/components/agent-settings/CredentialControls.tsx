@@ -17,7 +17,7 @@ const prerequisites = {
   "invalid-destination": "The configured credential environment name is invalid or reserved. Resolve it in the owner terminal.",
   keyless: "This local/keyless embedding service stays keyless. No credential entry is offered.",
 } as const;
-export function CredentialControls({ agent, card, restart, notice, setNotice }: { readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null) => void }) {
+export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision }: { readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number }) {
   const [report, setReport] = useState<{ identity: string; snapshot: WebCredentialSnapshot } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -44,7 +44,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice }: 
     } }).catch(() => { if (!controller.signal.aborted) setReadError(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); form.current?.reset(); };
-  }, [identity, agent.sourceId, card, revision]);
+  }, [identity, agent.sourceId, card, revision, saveRevision]);
   const status = snapshot?.cards.find((item) => item.id === card);
   const dispatch = async (retry: boolean) => {
     if (inFlight.current || notice?.inFlight || loading || snapshot === null) return;
@@ -61,12 +61,15 @@ export function CredentialControls({ agent, card, restart, notice, setNotice }: 
     setNotice({ outcome: "unknown", inFlight: true });
     try {
       const result = await (retry ? api.retryCredentialConfig(agent.sourceId, base) : api.saveCredentials(agent.sourceId, { ...base, fields }));
-      setNotice({ outcome: result.outcome });
+      setNotice({ outcome: result.outcome }, true);
     } catch (error) {
-      setNotice({ outcome: error instanceof ApiError && ["credential_conflict", "credential_invalid", "credential_unavailable", "agent_not_found"].includes(error.code ?? "") ? "refused" : "unknown" });
+      setNotice({ outcome: error instanceof ApiError && ["credential_conflict", "credential_invalid", "credential_unavailable", "agent_not_found"].includes(error.code ?? "") ? "refused" : "unknown" }, true);
     } finally {
       inFlight.current = false; form.current?.reset();
-      if (mounted.current) { setBusy(false); setRevision((value) => value + 1); }
+      if (mounted.current) {
+        setBusy(false);
+        if (saveRevision === undefined) setRevision((value) => value + 1);
+      }
     }
   };
   const pending = notice?.outcome === "saved-config-pending" || status?.configPending;
