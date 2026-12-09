@@ -2,7 +2,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import {
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
-  parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
+  isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
 import { WebConsoleError } from "./errors.js";
@@ -65,5 +65,50 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     try { exactRequestOrigin(req); } catch { fail(res, "agent_settings_invalid", 403); return; }
     next();
   }, encoding, parser, read("save"), parserError);
+  const exact = (check: (req: Request) => unknown) => (req: Request, res: Response, next: NextFunction) => {
+    try { check(req); } catch { fail(res, "agent_settings_invalid", 403); return; }
+    next();
+  };
+  const compound = (run: (source: string, req: Request) => Promise<unknown>) => (req: Request, res: Response) => {
+    const work = Promise.resolve().then(() => run(req.params.id as string, req));
+    active.add(work);
+    void work.then((result) => {
+      const body = JSON.stringify(result);
+      if (Buffer.byteLength(body) > AGENT_SETTINGS_RESPONSE_BYTES) throw new Error("Response exceeds limit");
+      if (!res.destroyed) res.type("application/json").send(body);
+    }).catch((error: unknown) => {
+      if (res.destroyed || res.headersSent) return;
+      if (error instanceof WebConsoleError && Object.hasOwn(AGENT_SETTINGS_ERRORS, error.code)) fail(res, error.code as AgentSettingsErrorCode, error.status);
+      else fail(res, req.method === "POST" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable");
+    }).finally(() => { req.body = undefined; active.delete(work); });
+  };
+  const invalid = () => { throw new WebConsoleError("agent_settings_invalid", "Invalid agent settings request.", 400); };
+  const requireId = (id: unknown) => isAgentSettingsOperationId(id) ? id : invalid();
+  const strictBody = (body: unknown, keys: readonly string[]) => {
+    if (body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !keys.includes(key))) return invalid();
+    return body as Record<string, unknown>;
+  };
+  app.get("/api/v1/agents/:id/agent-settings/eligibility", exact((req) => exactRequestOrigin(req)), compound((source) => service.managedSettingsEligibility(source)));
+  app.get("/api/v1/agents/:id/agent-settings/operations", exact((req) => exactRequestOrigin(req)), compound((source) => service.managedSettingsStatus(source)));
+  app.get("/api/v1/agents/:id/agent-settings/operations/:operationId", exact((req) => exactRequestOrigin(req)), compound((source, req) => service.managedSettingsStatus(source, requireId(req.params.operationId))));
+  app.post("/api/v1/agents/:id/agent-settings/save-and-restart", exact((req) => exactRequestOrigin(req)), encoding, parser, compound(async (source, req) => {
+    const { revision, expiresAt, ...save } = strictBody(req.body, ["version", "process", "confirmed", "receipt", "revision", "expiresAt"]);
+    if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision) || typeof expiresAt !== "string" || expiresAt.length !== 24
+      || !Number.isFinite(Date.parse(expiresAt)) || new Date(expiresAt).toISOString() !== expiresAt) return invalid();
+    let input;
+    try { input = parseAgentSettingsSaveInput(save); } catch { return invalid(); }
+    req.body = undefined;
+    return await service.managedSettingsSave(source, { ...input, revision, expiresAt });
+  }), parserError);
+  app.post("/api/v1/agents/:id/agent-settings/operations/:operationId/restore-preview", exact((req) => exactRequestOrigin(req)), encoding, parser, compound(async (source, req) => {
+    strictBody(req.body, []);
+    return await service.managedSettingsRestoreReview(source, requireId(req.params.operationId));
+  }), parserError);
+  app.post("/api/v1/agents/:id/agent-settings/operations/:operationId/restore", exact((req) => exactRequestOrigin(req)), encoding, parser, compound(async (source, req) => {
+    const { receipt, confirmed } = strictBody(req.body, ["receipt", "confirmed"]);
+    if (confirmed !== true || typeof receipt !== "string" || !/^\d{13}\.[a-f0-9]{64}$/u.test(receipt)) return invalid();
+    req.body = undefined;
+    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt);
+  }), parserError);
   app.use(path, (_req, res) => fail(res, "agent_settings_invalid", 404));
 }

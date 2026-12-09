@@ -188,6 +188,18 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     ],
   },
   {
+    command: "restore-settings",
+    group: "Run",
+    short: "restore-settings",
+    summary: "Recover the exact prior settings of a stopped managed macOS agent.",
+    signature: "mono-agent restore-settings --config <path>",
+    lines: [
+      "Review and confirm a retained settings recovery in the owner terminal.",
+      "Refuses a running, changed, or unverified worker. Never starts the agent.",
+      "After a successful restore, use an explicit mono-agent restart.",
+    ],
+  },
+  {
     command: "stop",
     group: "Run",
     short: "stop",

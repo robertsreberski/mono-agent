@@ -30,6 +30,7 @@ import {
   decodeManagedWebDefinition,
   decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
+import { createManagedSettingsController } from "../launchd/managed-settings-controller.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
@@ -136,6 +137,11 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     });
     handle = await startServer({
       ...(build === undefined ? {} : { build }),
+      ...(platform !== "darwin" || !managed ? {} : { managedSettings: createManagedSettingsController({ registryDir,
+        ...(deps.homeDir === undefined ? {} : { home: deps.homeDir }),
+        ...(deps.launchctl === undefined ? {} : { runner: deps.launchctl }),
+        ...(deps.getuid === undefined ? {} : { uid: deps.getuid() }),
+      }) }),
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
       host,
       port,

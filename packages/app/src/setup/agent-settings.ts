@@ -411,7 +411,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         return { ...envelope, kind: "saved", revision: revision(saved.version), apply: "next-start" };
       } finally { busy = false; }
     }),
-    ...(managed === undefined ? {} : {
+    ...(managed?.worker.authority.prepareHeld === undefined ? {} : {
       saveAndRestart: (raw, context) => sanitized("save", async () => {
         const request = parseAgentSettingsSaveAndRestartInput(raw);
         identity(request);

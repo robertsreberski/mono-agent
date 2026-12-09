@@ -77,6 +77,15 @@ export async function withLaunchdMaintenanceControllerLock(
   });
   if (releasePerAgent === undefined) return 0;
   try {
+    // Only read private operation state after the real helper is authenticated
+    // and serialized with compound Save, restart and restore.
+    try {
+      const { managedSettingsMaintenanceHeld, readManagedSettingsOperation } = await import("./managed-settings-operation.js");
+      if (managedSettingsMaintenanceHeld(await readManagedSettingsOperation(target))) return 0;
+    } catch {
+      safeStderr(deps, ui.errorLine("Scheduled maintenance deferred: managed settings state is unavailable."));
+      return 1;
+    }
     return await operation({
       label: target.label,
       pid: helperPid,

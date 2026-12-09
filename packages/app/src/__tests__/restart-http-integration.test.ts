@@ -5,7 +5,7 @@ import { createSupervisedRestartLatch, AGENT_RESTART_EXIT_CODE } from "../servic
 import { systemdUnitName } from "../service/systemd/systemd.js";
 
 import { request as httpRequest } from "node:http";
-import { mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -440,5 +440,62 @@ it("does not attest an identical-byte replacement of the committed inode", async
     expect(result).toMatchObject({ save: { kind: "committed" }, restart: "refused" });
     expect(await f.readOperation()).toMatchObject({ phase: "restart_preparation_refused" });
     expect(f.publish).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
+  } finally { await f.cleanup(); }
+});
+
+
+it("reports a blocked compound write the same way as B1a", async () => {
+  const f = await compoundFixture();
+  try {
+    const request = await f.prepare(await f.review());
+    const ignore = join(f.cwd, ".gitignore");
+    await writeFile(ignore, "# unsafe ignore fixture\n");
+    await chmod(ignore, 0o662);
+    const response = await f.post(request);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "agent_settings_blocked" } });
+    expect(await f.readOperation()).toMatchObject({ phase: "save_not_done" });
+  } finally { await f.cleanup(); }
+});
+
+it("keeps lifecycle ownership until cancelled preflight cleans up without dispatch", async () => {
+  let entered!: () => void;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  const f = await compoundFixture({ duringPrep: async () => { entered(); await resume; } });
+  const cancel = new AbortController();
+  const onAccepted = vi.fn();
+  let pending: ReturnType<NonNullable<typeof f.service.saveAndRestart>> | undefined;
+  try {
+    pending = f.service.saveAndRestart!(await f.prepare(await f.review()), { signal: cancel.signal, onAccepted });
+    await ready;
+    cancel.abort();
+    expect(await acquireFilesystemLifecycleLock(f.target)).toBeUndefined();
+    expect(await f.readOperation()).toMatchObject({ phase: "saved" });
+    release();
+    await expect(pending).resolves.toMatchObject({ save: { kind: "committed" }, restart: "not_requested" });
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(f.publish).not.toHaveBeenCalled();
+  } finally { release(); await pending?.catch(() => undefined); await f.cleanup(); }
+});
+
+it("defers the authenticated helper on a committed, unexpired hold and fails closed on unknown state", async () => {
+  const f = await compoundFixture();
+  try {
+    const run = vi.fn(async () => 0);
+    const callGate = () => withLaunchdMaintenanceControllerLock(f.target, { getuid: () => 501, currentPid: () => process.pid,
+      runner: async () => ({ code: 0, stdout: `\tpid = ${process.pid}\n`, stderr: "" }), isAlive: () => true,
+      acquireLifecycleLock: acquireFilesystemLifecycleLock, stderr: vi.fn(),
+    }, run);
+    await f.prepare(await f.review(), { holdUntil: new Date(Date.now() + 86_400_000).toISOString() });
+    await expect(callGate()).resolves.toBe(0);
+    const record = (await f.readOperation())!;
+    await writeFile(f.files.operationPath, JSON.stringify({ ...record, schema: "managed-settings-operation.v2" }));
+    await expect(callGate()).resolves.toBe(1);
+    expect(run).not.toHaveBeenCalled();
+    await writeFile(f.files.operationPath, JSON.stringify({ ...record, binding: { ...record.binding, holdUntil: "2000-01-01T00:00:00.000Z" } }));
+    await expect(callGate()).resolves.toBe(0);
+    expect(run).toHaveBeenCalledOnce();
   } finally { await f.cleanup(); }
 });

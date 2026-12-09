@@ -16,7 +16,7 @@ import { parseWebLogMaintenanceArguments } from "../service/web/web-log-maintena
 
 const WEB_CONSOLE_NAME_MAX_CHARACTERS = 80 satisfies typeof import("@mono-agent/web").WEB_CONSOLE_NAME_MAX_CHARACTERS;
 
-export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
+export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "restore-settings", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
 const KNOWN_COMMANDS = [
   ...PUBLIC_COMMANDS,
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,

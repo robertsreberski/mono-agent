@@ -43,7 +43,7 @@ export async function inspectManagedSettingsTarget(input: {
       environment: managedLaunchdLogMaintenanceEnvironment(definition.environment), calendarMinute: launchdMaintenanceCalendarMinute(target.label),
     }))) throw refusal();
   const capabilities = await readManagedRuntimeUpdateCapabilities({ currentEntrypointPath: entry, launchProof, signal });
-  // The actual maintenance hold is PR B. Do not mark the helper capable before it implements it.
+  // Older pinned helpers cannot protect this operation from unattended replacement.
   if (!capabilities.includes("managed-settings-operation-1")) throw refusal();
   return { definitionDigest: digest(definition), runtimeDigest: digest(launchProof), helperDigest: digest([plist, cwd, args]) };
 }

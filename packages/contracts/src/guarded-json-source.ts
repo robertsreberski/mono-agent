@@ -15,6 +15,8 @@ export interface GuardedSettingsJsonWrite {
   /** Opt-in commit fence. Cancellation before the last rename rolls back the staged backup. */
   readonly commit?: {
     readonly signal: AbortSignal;
+    /** Durably checkpoint intended digests, before replacing the backup or config. */
+    readonly beforeBackup?: (evidence: { readonly version: string; readonly backupDigest: string }) => Promise<void>;
     /** Synchronous fence immediately before the final rename. */
     readonly beforePublish?: () => void;
     /** Observe the exact publication even if subsequent durability/cleanup fails. Must not throw. */
@@ -68,6 +70,11 @@ export async function writeGuardedSettingsJson(
       const backupPath = `${path}.bak`;
       const backupBefore = await snapshot(backupPath);
       const backup = `${JSON.stringify({ version: 1, previousMissing: before === undefined, previousBase64: (before?.bytes ?? Buffer.alloc(0)).toString("base64"), intendedSha256: resultHash })}\n`;
+      const backupDigest = guard.commit === undefined ? undefined : digest(backup);
+      if (backupDigest !== undefined) {
+        await guard.commit?.beforeBackup?.({ version: resultHash, backupDigest });
+        guard.commit?.signal.throwIfAborted();
+      }
       const backupTemp = await privateTemp(path, backup);
       try { await unchanged(backupPath, backupBefore); await rename(backupTemp, backupPath); }
       finally { await unlink(backupTemp).catch(() => undefined); }
@@ -83,8 +90,8 @@ export async function writeGuardedSettingsJson(
         guard.commit?.signal.throwIfAborted();
         await rename(temp, path);
         published = true;
-        if (fileIdentity !== undefined) {
-          try { guard.commit?.onPublished({ version: resultHash, backupDigest: digest(backup), fileIdentity: { dev: fileIdentity.dev, ino: fileIdentity.ino } }); }
+        if (fileIdentity !== undefined && backupDigest !== undefined) {
+          try { guard.commit?.onPublished({ version: resultHash, backupDigest, fileIdentity: { dev: fileIdentity.dev, ino: fileIdentity.ino } }); }
           catch { /* committed */ }
         }
         await syncDirectory(directoryPath);
@@ -186,7 +193,7 @@ export async function readSettingsJsonBackup(path: string, exact?: true): Promis
  * the caller during preview and rechecked here under the writer lock.
  */
 export async function restoreGuardedSettingsJson(
-  path: string, prior: Buffer, guard: GuardedSettingsJsonWrite & {
+  path: string, prior: Buffer, guard: Omit<GuardedSettingsJsonWrite, "commit"> & {
     /** Optional digest of the exact reviewed backup envelope, not of its decoded prior config. */
     readonly expectedBackupDigest?: string;
   },

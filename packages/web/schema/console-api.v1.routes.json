@@ -162,6 +162,72 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/agents/:id/agent-settings/eligibility",
+      "requestType": "NoBody",
+      "responseType": "ApiManagedSettingsEligibility",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/agent-settings/operations",
+      "requestType": "NoBody",
+      "responseType": "ApiManagedSettingsStatus",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/agent-settings/operations/:operationId",
+      "requestType": "NoBody",
+      "responseType": "ApiManagedSettingsStatus",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/agent-settings/save-and-restart",
+      "requestType": "ApiManagedSettingsSave",
+      "responseType": "ApiManagedSettingsStatus",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/agent-settings/operations/:operationId/restore-preview",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiManagedSettingsRestoreReview",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/agent-settings/operations/:operationId/restore",
+      "requestType": "ApiManagedSettingsRestore",
+      "responseType": "ApiManagedSettingsRestored",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/agents/:id/capability-actions",
       "requestType": "NoBody",
       "responseType": "ApiCapabilityActions",

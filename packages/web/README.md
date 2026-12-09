@@ -169,6 +169,15 @@ candidate and built-in configuration without importing channel plugins; plugin
 declarations are preserved and checked on the next start. Older agents keep the
 read-only tree and their separate advertised Enable, credential and Undo routes.
 
+When the managed Console verifies an eligible macOS LaunchAgent, the review
+also offers **Save & restart**. One confirmation saves and requests a restart;
+Save, restart acknowledgement, and reconnect evidence are shown separately on
+Capabilities and Restart & status. When the exact agent is proven down, review
+and confirm **Undo & restart** to recover the earlier settings. The managed
+Console retains status even if discovery no longer lists the agent. It never
+replays a request, auto-restores the file, or treats a network timeout as proof
+that the worker is down. Linux and unverified targets remain Save only.
+
 Supporting agents additionally offer write-only Telegram/Slack credential fields
 and an OpenAI-compatible client bearer field. These are not model-provider
 credentials. Values are cleared before dispatch, after errors and on navigation,
@@ -1560,6 +1569,7 @@ DiscoverAcpBridgeAgentsOptions
 DiscoverOperatorAgentsOptions
 DiscoveredOperatorAgent
 ExternalConsoleToolScope
+ManagedSettingsStatus
 OperatorClient
 OperatorClientOptions
 OperatorConnection
@@ -1574,6 +1584,12 @@ PatchWebThreadInput
 ProjectContextSource
 PutWebAgentRunSettingsInput
 SearchWebThreadsInput
+SettingsEligibility
+SettingsReconnect
+SettingsRecovery
+SettingsRestartDisposition
+SettingsRestoreReview
+SettingsSaveRequest
 StartWebLiveInputInput
 StartWebServerOptions
 StartWebSubmissionInput
@@ -1641,6 +1657,7 @@ WebHostUpdateError
 WebHostUpdateStatus
 WebJobActivity
 WebLiveInputReceipt
+WebManagedSettingsController
 WebMessage
 WebMessageDelta
 WebMessageDeltaOp

@@ -471,6 +471,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         sendBoundedInfo(res, {
           schema: TUI_WIRE_SCHEMA,
           pid: process.pid,
+          ...(options.agentSettings === undefined ? {} : { runtimePlatform: process.platform }),
           capabilities: {
             attachments: true,
             ...(typeof options.responder.openReplyArtifact === "function"

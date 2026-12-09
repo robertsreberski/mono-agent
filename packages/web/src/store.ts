@@ -921,9 +921,13 @@ export interface StoredRestartProposalBinding {
   readonly operationId?: string;
 }
 
+type RestartOperationKind = "restart" | "settings-save-restart" | "settings-undo-restart";
+
 export interface StoredRestartOperation extends WebAgentRestartOperation {
   readonly generation: string;
   readonly operationId?: string;
+  readonly kind: RestartOperationKind;
+  readonly parentOperationId?: string;
   /** Transport loss or response parse failure after dispatch is not a refusal. */
   readonly uncertain: boolean;
 }
@@ -932,12 +936,13 @@ interface RestartOperationRow {
   id: string; source_id: string; generation: string; operation_id: string | null;
   requested_at: string; deadline: string; stage: WebAgentRestartStage;
   outcome: WebAgentRestartOutcome | null; reason: string | null;
-  uncertain: number; approximate_running_turns: number;
+  uncertain: number; approximate_running_turns: number; kind: RestartOperationKind; parent_operation_id: string | null;
 }
 
 function storedRestartOperation(row: RestartOperationRow): StoredRestartOperation {
   return {
-    id: row.id, sourceId: row.source_id, generation: row.generation,
+    id: row.id, sourceId: row.source_id, generation: row.generation, kind: row.kind,
+    ...(row.parent_operation_id === null ? {} : { parentOperationId: row.parent_operation_id }),
     ...(row.operation_id === null ? {} : { operationId: row.operation_id }),
     requestedAt: row.requested_at, deadline: row.deadline,
     stage: row.stage,
@@ -973,7 +978,7 @@ export class WebStore {
   claimRestartProposalOperation(messageId: string, partId: string, sourceId: string, generation: string, operationId: string): boolean {
     return this.database.prepare(`UPDATE restart_proposal_bindings SET operation_id = ?
       WHERE message_id = ? AND part_id = ? AND source_id = ? AND generation = ? AND operation_id IS NULL
-        AND EXISTS (SELECT 1 FROM restart_operations WHERE id = ? AND source_id = ? AND generation = ?)`)
+        AND EXISTS (SELECT 1 FROM restart_operations WHERE id = ? AND source_id = ? AND generation = ? AND kind = 'restart')`)
       .run(operationId, messageId, partId, sourceId, generation, operationId, sourceId, generation).changes === 1;
   }
 
@@ -982,18 +987,35 @@ export class WebStore {
     readonly sourceId: string; readonly generation: string;
     readonly requestedAt: string; readonly deadline: string;
     readonly approximateRunningTurns: number;
+    readonly id?: string;
+    readonly kind?: RestartOperationKind;
+    readonly parentOperationId?: string;
   }): { readonly operation: StoredRestartOperation; readonly created: boolean } {
     const existing = this.activeRestartOperation(input.sourceId);
     if (existing !== undefined) return { operation: existing, created: false };
-    const id = randomUUID();
+    const id = input.id ?? randomUUID();
     const changed = this.database.prepare(`INSERT OR IGNORE INTO restart_operations
-      (id, source_id, generation, requested_at, deadline, stage, approximate_running_turns)
-      VALUES (?, ?, ?, ?, ?, 'requesting', ?)`).run(
-      id, input.sourceId, input.generation, input.requestedAt, input.deadline, input.approximateRunningTurns,
+      (id, source_id, generation, requested_at, deadline, stage, approximate_running_turns, kind, parent_operation_id)
+      VALUES (?, ?, ?, ?, ?, 'requesting', ?, ?, ?)`).run(
+      id, input.sourceId, input.generation, input.requestedAt, input.deadline, input.approximateRunningTurns, input.kind ?? "restart", input.parentOperationId ?? null,
     ).changes;
     const operation = this.restartOperation(changed === 1 ? id : this.activeRestartOperation(input.sourceId)?.id ?? id);
     if (operation === undefined) throw new WebConsoleError("restart_unavailable", "Could not retain the restart request.", 500);
     return { operation, created: changed === 1 };
+  }
+
+  claimSettingsRestore(input: { readonly id: string; readonly sourceId: string; readonly parentOperationId: string; readonly requestedAt: string; readonly deadline: string }): boolean {
+    return this.transaction(() => {
+      const parent = this.restartOperation(input.parentOperationId);
+      if (parent?.sourceId !== input.sourceId || parent.kind !== "settings-save-restart") return false;
+      const active = this.activeRestartOperation(input.sourceId);
+      if (active !== undefined && active.id !== parent.id) return false;
+      if (active !== undefined) this.updateRestartOperation(parent.id, { outcome: "not_confirmed", uncertain: true });
+      const created = this.createRestartOperation({ ...input, generation: parent.generation, kind: "settings-undo-restart", approximateRunningTurns: 0 });
+      // Roll back the transfer rather than releasing the parent if admission fails.
+      if (!created.created) throw new WebConsoleError("agent_settings_conflict", "A restart is already in progress.", 409);
+      return true;
+    });
   }
 
   restartOperation(id: string): StoredRestartOperation | undefined {
@@ -1002,7 +1024,7 @@ export class WebStore {
   }
 
   latestRestartOperation(sourceId: string): StoredRestartOperation | undefined {
-    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE source_id = ?
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE source_id = ? AND kind = 'restart'
       ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(sourceId) as unknown as RestartOperationRow | undefined;
     return row === undefined ? undefined : storedRestartOperation(row);
   }
@@ -1134,7 +1156,7 @@ export class WebStore {
       // acceptance never reached durable web state. Never infer acceptance.
       store.database.prepare(`UPDATE restart_operations SET outcome = 'not_confirmed',
         reason = 'The web console restarted before the request was confirmed.', uncertain = 1
-        WHERE stage = 'requesting' AND outcome IS NULL`).run();
+        WHERE kind = 'restart' AND stage = 'requesting' AND outcome IS NULL`).run();
       store.recoverInterruptedTurns();
       store.recoverLiveInputs();
       store.recoverWebPushDeliveries();

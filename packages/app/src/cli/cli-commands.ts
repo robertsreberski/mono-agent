@@ -243,6 +243,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return runPresets(args);
     case "start":
       return await runStart(args, undefined, managedBackgroundWorker, systemdBackgroundWorker);
+    case "restore-settings": {
+      if (argv.length !== 3 || argv[1] !== "--config" || args.configPath === undefined) {
+        process.stderr.write("Usage: mono-agent restore-settings --config <path>\n");
+        return 2;
+      }
+      const { runRestoreSettings } = await import("./commands/cli-restore-settings-command.js");
+      return await runRestoreSettings(args.configPath);
+    }
     case "restart":
     case "stop":
     case "status":

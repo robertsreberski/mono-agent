@@ -200,3 +200,8 @@ export { inspectWebConsoleAppearance, parseManagedWebAppearanceStartup } from ".
 export type { WebConsoleStartupMode } from "./console-appearance.js";
 
 export type { WebAgentSettingsSnapshot, WebAgentSettingsPreviewInput, WebAgentSettingsPreview, WebAgentSettingsSaveInput, WebAgentSettingsSaved } from "./contracts.js";
+
+export type {
+  ManagedSettingsStatus, SettingsEligibility, SettingsReconnect, SettingsRecovery,
+  SettingsRestoreReview, SettingsRestartDisposition, SettingsSaveRequest, WebManagedSettingsController,
+} from "./managed-settings.js";

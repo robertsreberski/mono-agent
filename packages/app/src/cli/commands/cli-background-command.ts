@@ -18,8 +18,8 @@ import { createSupervisedRestartLatch, type SupervisedRestartLatch } from "../..
 import type { PreparedSupervisedRestartInputs } from "../../service/restart/supervised-restart.js";
 import { isDeepStrictEqual } from "node:util";
 import { inspectManagedSettingsTarget } from "../../service/launchd/managed-settings-target.js";
-import { assertManagedSettingsLifecycle, retainManagedSettingsLifecycle } from "../../service/launchd/managed-settings-lifecycle.js";
-import { readManagedSettingsOperation } from "../../service/launchd/managed-settings-operation.js";
+import { assertManagedSettingsLifecycle, retainManagedSettingsLifecycle, withManagedSettingsLifecycle } from "../../service/launchd/managed-settings-lifecycle.js";
+import { managedSettingsOperationWriter, readManagedSettingsOperation } from "../../service/launchd/managed-settings-operation.js";
 import { loadBackgroundSnapshotKey } from "../../service/background/background-snapshot-key.js";
 import type { ManagedSettingsRestartWorker } from "../../setup/managed-settings-restart.js";
 import { acquireFilesystemLifecycleLock } from "../../service/launchd/launchd-lifecycle-lock.js";
@@ -128,10 +128,9 @@ export async function runStart(
   env?: Record<string, string | undefined>,
   managedBackgroundWorker = false,
   systemdBackgroundWorker = false,
-  enableManagedSettingsRestart = false,
 ): Promise<number> {
   if (args.foreground) {
-    return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker, enableManagedSettingsRestart);
+    return await runForeground(args, env, managedBackgroundWorker, systemdBackgroundWorker);
   }
   return await runBackgroundCommand(args, "start", env);
 }
@@ -350,7 +349,7 @@ function sameManagedSettingsTarget(
     && actual.helperDigest === expected.helperDigest;
 }
 
-function managedSettingsWorker(
+export function managedSettingsWorker(
   input: Omit<Parameters<typeof prepareSupervisedRestartInputs>[0], "signal" | "heldLifecycle">,
   authority: TuiRestartAuthority,
   loaded: BackgroundSnapshot,
@@ -360,10 +359,11 @@ function managedSettingsWorker(
   return {
     target, authority, loadProofKey: () => loadBackgroundSnapshotKey(input.configPath),
     async verifyBinding(binding, signal) {
-      const uid = process.getuid!();
+      const uid = input.uid ?? process.getuid!();
       const worker = await launchdWorkerInfo(input.runner, target.label, uid);
       const definition = worker.definition;
-      if (binding.cwd !== input.cwd || !worker.loaded || worker.workerPid !== process.pid || worker.relaunchOnFailure !== true
+      if (binding.holdUntil === undefined || Date.parse(binding.holdUntil) <= Date.now()
+        || binding.cwd !== input.cwd || !worker.loaded || worker.workerPid !== (input.pid ?? process.pid) || worker.relaunchOnFailure !== true
         || definition?.configPath !== input.configPath || definition.cwd !== input.cwd || definition.envFile !== input.args.envFile
         || definition.expectedBackgroundSnapshot !== anchor.encodedSnapshot || definition.expectedManagedRuntimeLaunch !== anchor.launchProof
         || !isDeepStrictEqual(selectBackgroundOperationalEnvironment(definition.environment), selectBackgroundOperationalEnvironment(input.env))
@@ -389,9 +389,8 @@ async function runForeground(
   env: Record<string, string | undefined> = process.env,
   managedBackgroundWorker = false,
   systemdBackgroundWorker = false,
-  enableManagedSettingsRestart = false,
 ): Promise<number> {
-  enableManagedSettingsRestart &&= process.platform === "darwin";
+  const managedSettingsTarget = managedBackgroundWorker && !systemdBackgroundWorker && process.platform === "darwin";
   const cwd = process.cwd();
   const configPath = await canonicalBackgroundConfigPath(cwd, args.configPath);
 
@@ -481,7 +480,7 @@ async function runForeground(
         ...(managedBackgroundWorker ? { launchdRunner: makeLaunchctlRunner(2_000) } : {}),
         ...(restartInputs !== undefined ? {
           prepareStartupInputs: (signal: AbortSignal) => prepareSupervisedRestartInputs({ ...restartInputs, signal }),
-          ...(enableManagedSettingsRestart ? {
+          ...(managedSettingsTarget ? {
             prepareHeldStartupInputs: (heldLifecycle: object, signal: AbortSignal) => prepareSupervisedRestartInputs({ ...restartInputs, signal, heldLifecycle }),
           } : {}),
         } : { verifyStartupInputs: () => verifySupervisedRestartInputs({
@@ -560,7 +559,7 @@ async function runForeground(
     app = managedRuntime === undefined
       ? await startMonoAgentApp(appOptions)
       : await startVerifiedManagedMonoAgentApp(appOptions, managedRuntime,
-        enableManagedSettingsRestart && restartInputs !== undefined && restartAuthority !== undefined && backgroundSnapshot !== undefined
+        managedSettingsTarget && restartInputs !== undefined && restartAuthority !== undefined && backgroundSnapshot !== undefined
           ? managedSettingsWorker(restartInputs, restartAuthority, backgroundSnapshot) : undefined);
 
     if (managedBackgroundWorker) {
@@ -697,20 +696,29 @@ export async function runBackgroundCommand(
   }
   const deps = defaultBackgroundDeps();
 
-  switch (command) {
-    case "start":
-      return await startBackground(target, deps);
-    case "restart":
-      return args.clearSessions === true
-        ? await runForceRestart(target, deps, controllerEnvironment)
-        : await restartBackground(target, deps);
-    case "stop":
-      return await stopBackground(target, deps);
-    case "status":
-      return await statusBackground(target, deps, { json: args.json === true });
-    case "logs":
-      return await tailLogs(target, deps, { follow: args.follow, lines: args.lines ?? DEFAULT_LOG_LINES });
-  }
+  if (command === "status") return await statusBackground(target, deps, { json: args.json === true });
+  if (command === "logs") return await tailLogs(target, deps, { follow: args.follow, lines: args.lines ?? DEFAULT_LOG_LINES });
+  // The explicit owner may supersede a retained hold, but only after its
+  // lifecycle command succeeds under the very same per-label ownership.
+  const result = await withManagedSettingsLifecycle(target, async (held) => {
+    const record = await readManagedSettingsOperation(target).catch(() => undefined);
+    const owned: BackgroundDeps = { ...deps, acquireLifecycleLock: async (candidate, options) => {
+      if (candidate.label !== target.label || options?.purpose === "shared-launchd-logs") return await deps.acquireLifecycleLock(candidate, options);
+      assertManagedSettingsLifecycle(held, candidate);
+      return async () => undefined; // The outer lifecycle owner releases after the hold checkpoint.
+    } };
+    const code = command === "start" ? await startBackground(target, owned) : command === "stop" ? await stopBackground(target, owned)
+      : args.clearSessions === true ? await runForceRestart(target, owned, controllerEnvironment) : await restartBackground(target, owned);
+    if (code === 0 && record !== undefined) {
+      await managedSettingsOperationWriter.supersede(held, record.operationId).catch(() => {
+        process.stderr.write(ui.hint("The retained settings recovery hold could not be updated."));
+      });
+    }
+    return code;
+  });
+  if (result !== undefined) return result;
+  process.stderr.write(ui.errorLine("Another lifecycle command is already active. No LaunchAgent changes were made."));
+  return 1;
 }
 
 /** Private launchd-only entry point; `runCli` recognizes its launchd-only env marker. */

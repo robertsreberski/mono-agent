@@ -1,3 +1,4 @@
+import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
 import type { WebUsageAnalyticsQuery } from "./contracts.js";
@@ -519,6 +520,7 @@ export interface WebServiceLogger {
 
 export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOperatorAgentsOptions {
   readonly fetchImpl?: typeof fetch;
+  readonly managedSettings?: WebManagedSettingsController;
   /** Server-only voice configuration; false disables the optional owner-private voice.json. */
   readonly voice?: WebVoiceConfig | false;
   readonly transcriptionFetchImpl?: typeof fetch;
@@ -705,6 +707,7 @@ export class WebService {
   private readonly askWatches = new Map<string, AskWatch>();
   private readonly awaitingInput = new Map<string, AwaitingInput>();
   private connections = new Map<string, AgentConnection>();
+  private readonly compoundDispatches = new Set<string>();
   /** Preserve the process binding of in-flight turn clients across discovery replacement. */
   private readonly clientProcessGeneration = new WeakMap<OperatorClient, string>();
   private readonly clientConnectionGeneration = new WeakMap<OperatorClient, string>();
@@ -1700,7 +1703,10 @@ export class WebService {
     const agent = this.store.getAgent(sourceId);
     if (agent === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
     const active = this.store.activeRestartOperation(sourceId);
-    if (active !== undefined) {
+    if (active !== undefined && active.kind !== "restart") {
+      await this.managedSettingsStatus(sourceId, active.id);
+      if (this.store.activeRestartOperation(sourceId)?.id === active.id) throw new WebConsoleError("restart_in_progress", "A settings change already owns this restart.", 409);
+    } else if (active !== undefined) {
       const current = this.restartStatus(active.id);
       if (current.outcome === undefined) return current;
     }
@@ -1741,7 +1747,10 @@ export class WebService {
       deadline: new Date(now.getTime() + 120_000).toISOString(),
       approximateRunningTurns: this.store.listActiveThreads().runningCounts[sourceId] ?? 0,
     });
-    if (!created.created) return this.restartStatus(created.operation.id);
+    if (!created.created) {
+      if (created.operation.kind !== "restart") throw new WebConsoleError("restart_in_progress", "A settings change already owns this restart.", 409);
+      return this.restartStatus(created.operation.id);
+    }
     const id = created.operation.id;
     if (onPrepared !== undefined) {
       let claimed = false;
@@ -1787,7 +1796,7 @@ export class WebService {
   /** Pollable minimal DTO. Success is only a new ready process on the same source id. */
   restartStatus(id: string): WebAgentRestartOperation {
     const operation = this.store.restartOperation(id);
-    if (operation === undefined) throw new WebConsoleError("restart_not_found", "Restart request not found.", 404);
+    if (operation === undefined || operation.kind !== "restart") throw new WebConsoleError("restart_not_found", "Restart request not found.", 404);
     this.reconcileRestartOperation(operation);
     const current = this.store.restartOperation(id)!;
     return {
@@ -1800,7 +1809,7 @@ export class WebService {
   }
 
   private reconcilePendingRestartOperations(): void {
-    for (const operation of this.store.pendingRestartOperations()) this.reconcileRestartOperation(operation);
+    for (const operation of this.store.pendingRestartOperations()) if (operation.kind === "restart") this.reconcileRestartOperation(operation);
   }
 
   private reconcileRestartOperation(operation: StoredRestartOperation): void {
@@ -1862,7 +1871,7 @@ export class WebService {
       return { state: "unsupported", reason: connection.info.restart.reason ?? "Agent restart is unavailable." };
     }
     const active = this.store.activeRestartOperation(binding.sourceId);
-    if (active !== undefined && this.restartStatus(active.id).outcome === undefined) {
+    if (active !== undefined && (active.kind !== "restart" || this.restartStatus(active.id).outcome === undefined)) {
       return { state: "in_progress", reason: "A restart is already in progress." };
     }
     return { state: "available" };
@@ -2215,6 +2224,13 @@ export class WebService {
     const connection = this.connections.get(sourceId);
     if (agent.status !== "online" || connection === undefined) throw new WebConsoleError("agent_settings_conflict", "Reconnect to review or save.", 409);
     if (connection.info.agentSettingsVersion !== 1) throw new WebConsoleError("agent_settings_unsupported", "This agent does not offer settings editing.", 501);
+    if (operation === "save") {
+      const active = this.store.activeRestartOperation(sourceId);
+      if (active !== undefined) {
+        if (active.kind !== "restart") await this.managedSettingsStatus(sourceId, active.id);
+        if (this.store.activeRestartOperation(sourceId) !== undefined) throw new WebConsoleError("agent_settings_conflict", "A restart is already in progress.", 409);
+      }
+    }
     const call: AgentSettingsCall = operation === "read" ? ["read"] : operation === "preview" ? ["preview", parseAgentSettingsPreviewInput(raw)] : ["save", parseAgentSettingsSaveInput(raw)];
     const input = call[1];
     if (agent.generation !== connection.processGeneration || connection.pid === undefined || connection.info.pid !== connection.pid || connection.info.startedAt !== connection.startedAt
@@ -2240,6 +2256,112 @@ export class WebService {
       || (operation === "preview" && input !== undefined && "intent" in input
         && (!("intent" in result) || result.intent !== input.intent.kind || result.revision !== input.revision))) changed();
     return result;
+  }
+
+  async managedSettingsEligibility(sourceId: string): Promise<SettingsEligibility> {
+    const controller = this.options.managedSettings;
+    const connection = this.connections.get(sourceId);
+    if (connection?.info.runtimePlatform === "linux") return { available: false, reason: "platform_unsupported" };
+    if (controller === undefined) return { available: false, reason: "controller_unavailable" };
+    if (connection?.pid === undefined || connection.info.pid !== connection.pid || connection.startedAt !== connection.info.startedAt
+      || this.store.getAgent(sourceId)?.status !== "online") return { available: false, reason: "target_unverified" };
+    const app = await controller.eligibility(sourceId, { pid: connection.pid, startedAt: connection.startedAt });
+    if (!app.available) return app;
+    if (!await connection.client.supportsManagedSettingsRestart()) return { available: false, reason: "protocol_unavailable" };
+    if (this.connections.get(sourceId) !== connection) return { available: false, reason: "target_unverified" };
+    const active = this.store.activeRestartOperation(sourceId);
+    if (active !== undefined) {
+      if (active.kind !== "restart") await this.managedSettingsStatus(sourceId, active.id);
+      if (this.store.activeRestartOperation(sourceId) !== undefined) return { available: false, reason: "busy" };
+    }
+    return app;
+  }
+
+  /** App evidence is authoritative. A reopened row is read, never re-dispatched. */
+  async managedSettingsStatus(sourceId: string, id?: string): Promise<ManagedSettingsStatus | null> {
+    const controller = this.options.managedSettings;
+    if (controller === undefined) return null;
+    const row = id === undefined ? this.store.activeRestartOperation(sourceId) : this.store.restartOperation(id);
+    if (id !== undefined && (row?.sourceId !== sourceId || row.kind === "restart")) return null;
+    const status = await controller.status(sourceId, id);
+    if (row !== undefined && row.kind !== "restart" && row.outcome === undefined && !this.compoundDispatches.has(row.id)) {
+      const same = row.kind === "settings-save-restart" ? status?.id === row.id : status?.restore?.id === row.id;
+      const reconnect = row.kind === "settings-save-restart" ? status?.reconnect : status?.restore?.reconnect;
+      if (same && reconnect === "waiting") this.store.updateRestartOperation(row.id, { stage: "restarting" });
+      else if (reconnect === "verified" && same) this.store.updateRestartOperation(row.id, { stage: "back_online", outcome: "success" });
+      else if (reconnect !== "waiting" || !same) this.store.updateRestartOperation(row.id, { outcome: "not_confirmed", uncertain: true });
+    }
+    return status;
+  }
+
+  async managedSettingsSave(sourceId: string, input: SettingsSaveRequest): Promise<ManagedSettingsStatus | null> {
+    const controller = this.options.managedSettings;
+    const connection = this.connections.get(sourceId);
+    if (controller === undefined || connection?.pid !== input.process.pid || connection.startedAt !== input.process.startedAt
+      || !(await this.managedSettingsEligibility(sourceId)).available || this.connections.get(sourceId) !== connection) {
+      throw new WebConsoleError("agent_settings_conflict", "Review the settings again before saving and restarting.", 409);
+    }
+    const row = this.reserveSettingsRestart(sourceId, connection.processGeneration, "settings-save-restart");
+    this.compoundDispatches.add(row.id);
+    try {
+      const prepared = await controller.prepareSave(sourceId, row.id, input);
+      if (!prepared.available || this.connections.get(sourceId) !== connection) {
+        if (prepared.available) await controller.abandonSave(sourceId, row.id);
+        this.store.updateRestartOperation(row.id, { outcome: "failure" });
+        throw new WebConsoleError("agent_settings_conflict", "The reviewed worker is no longer available.", 409);
+      }
+      try {
+        const result = await connection.client.saveAndRestart({ version: 1, operationId: row.id, process: input.process, receipt: input.receipt, confirmed: true });
+        if (result.operationId !== row.id || result.process.pid !== input.process.pid || result.process.startedAt !== input.process.startedAt) {
+          throw new WebConsoleError("agent_settings_outcome_unknown", "The settings operation could not be confirmed.", 502);
+        }
+      } catch (error) {
+        if (error instanceof WebConsoleError && ["agent_settings_conflict", "agent_settings_expired", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code)) {
+          await controller.abandonSave(sourceId, row.id).catch(() => undefined);
+          this.store.updateRestartOperation(row.id, { outcome: "failure" });
+          throw error;
+        }
+        // Observe retained evidence only. No fallback to Save only and no replay.
+        this.store.updateRestartOperation(row.id, { uncertain: true });
+      }
+    } finally { this.compoundDispatches.delete(row.id); }
+    return await this.managedSettingsStatus(sourceId, row.id);
+  }
+
+  async managedSettingsRestoreReview(sourceId: string, id: string): Promise<SettingsRestoreReview> {
+    if (this.options.managedSettings === undefined) return { status: "unavailable", reason: "controller_unavailable" };
+    const previous = await this.managedSettingsStatus(sourceId, id);
+    if (previous?.id !== id) return { status: "unavailable", reason: "no_confirmed_save" };
+    return await this.options.managedSettings.previewRestore(sourceId, id);
+  }
+
+  async managedSettingsRestore(sourceId: string, id: string, receipt: string) {
+    const controller = this.options.managedSettings;
+    const parent = this.store.restartOperation(id);
+    if (controller === undefined || parent?.sourceId !== sourceId || parent.kind !== "settings-save-restart") {
+      return { result: { status: "unavailable", reason: "controller_unavailable" } as const, operation: null };
+    }
+    const restoreId = randomUUID();
+    const now = (this.options.clock ?? (() => new Date()))();
+    this.compoundDispatches.add(restoreId);
+    try {
+      const result = await controller.restore(sourceId, id, restoreId, receipt, () => this.store.claimSettingsRestore({
+        id: restoreId, sourceId, parentOperationId: id, requestedAt: now.toISOString(), deadline: new Date(now.getTime() + 120_000).toISOString(),
+      }));
+      return { result, operation: await controller.status(sourceId, id) };
+    } finally {
+      this.compoundDispatches.delete(restoreId);
+      await this.managedSettingsStatus(sourceId, restoreId).catch(() => undefined);
+    }
+  }
+
+  private reserveSettingsRestart(sourceId: string, generation: string, kind: "settings-save-restart") {
+    const now = (this.options.clock ?? (() => new Date()))();
+    const created = this.store.createRestartOperation({ sourceId, generation, requestedAt: now.toISOString(),
+      deadline: new Date(now.getTime() + 120_000).toISOString(), approximateRunningTurns: 0, kind,
+    });
+    if (!created.created) throw new WebConsoleError("agent_settings_conflict", "A restart is already in progress.", 409);
+    return created.operation;
   }
 
   async capabilityActions(sourceId: string, operation: "read" | "preview" | "save", raw?: CapabilityActionInput | CapabilityActionSaveInput) {

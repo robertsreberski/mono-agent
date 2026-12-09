@@ -22,6 +22,7 @@ const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 type FileIdentity = Readonly<Pick<BigIntStats, "dev" | "ino">>;
 export const managedSettingsDigest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const conflict = () => new AgentSettingsError("agent_settings_conflict");
+const unavailable = () => new AgentSettingsError("agent_settings_unavailable");
 const unknown = () => new AgentSettingsError("agent_settings_outcome_unknown");
 
 export interface ManagedSettingsRestartWorker {
@@ -32,7 +33,8 @@ export interface ManagedSettingsRestartWorker {
   verifyBinding(binding: ManagedSettingsBinding, signal: AbortSignal): Promise<() => void>;
 }
 
-/** A short-lived, non-detaching deadline. Timers never undo publication. */
+/** A non-detaching deadline: slow I/O or preflight may outlive the budget, but
+ *  cannot begin a late publication. The owner waits for lock/staging cleanup. */
 function deadline(parent: AbortSignal, at: number) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(0, Math.ceil(at - performance.now())));
@@ -60,9 +62,10 @@ export async function saveAndRestartManagedSettings(input: {
   const admission = deadline(context.signal, start + ADMISSION_MS);
   const id = request.operationId;
   const cancelled = () => admission.expired() || !input.current();
+  let afterCleanup: (() => void) | undefined;
   const result = await withManagedSettingsLifecycle(worker.target, async (held): Promise<AgentSettingsSaveAndRestartResult> => {
-    const record = await readManagedSettingsOperation(worker.target).catch(() => { throw new AgentSettingsError("agent_settings_unavailable"); });
-    if (cancelled() || record?.operationId !== id || record.phase !== "prepared") throw conflict();
+    const record = await readManagedSettingsOperation(worker.target).catch(() => { throw unavailable(); });
+    if (cancelled() || record?.operationId !== id || record.phase !== "prepared" || record.abandoned) throw conflict();
     const b = record.binding;
     if (b.sourceId !== input.sourceId || b.configPath !== configPath
       || b.process.pid !== request.process.pid || b.process.startedAt !== request.process.startedAt
@@ -71,7 +74,7 @@ export async function saveAndRestartManagedSettings(input: {
     const assertStartupInputs = await worker.verifyBinding(b, admission.signal).catch(() => { throw conflict(); });
     const reviewCurrent = () => !cancelled() && Date.now() < Date.parse(b.expiresAt);
     if (!reviewCurrent()) throw conflict();
-    await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
+    await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" }).catch(() => { throw unavailable(); });
     const checkpoint = async (update: Parameters<typeof managedSettingsOperationWriter.checkpoint>[2]) => {
       try { await managedSettingsOperationWriter.checkpoint(held, id, update); return true; } catch { return false; }
     };
@@ -80,6 +83,12 @@ export async function saveAndRestartManagedSettings(input: {
     let saveError: unknown;
     try {
       await input.save({ signal: admission.signal,
+        beforeBackup: async ({ version, backupDigest }) => {
+          if (!reviewCurrent()) throw conflict();
+          await managedSettingsOperationWriter.checkpoint(held, id, { phase: "save_intent", intent: {
+            configDigest: version, backupDigest, changeCount: input.changeCount,
+          } }).catch(() => { throw unavailable(); });
+        },
         beforePublish: () => {
           assertStartupInputs();
           if (!reviewCurrent()) throw conflict();
@@ -93,7 +102,8 @@ export async function saveAndRestartManagedSettings(input: {
       if (!await checkpoint({ phase: "save_not_done" })) throw unknown();
       // A guarded writer in this process knows it never reached the rename commit.
       if (saveError instanceof AgentSettingsError) throw saveError;
-      throw conflict();
+      if (admission.signal.aborted && saveError === admission.signal.reason) throw conflict();
+      throw saveError;
     }
     const { fileIdentity, ...saved } = committed;
     return await finishSaved({ ...saved, changeCount: input.changeCount }, fileIdentity, failed);
@@ -133,6 +143,7 @@ export async function saveAndRestartManagedSettings(input: {
             if (publication.expired() || !input.current()) return;
             if (!await checkpoint({ phase: "dispatch_started", startedAt: new Date().toISOString(), expectedConfigFingerprint })) {
               // A post-rename I/O failure may have left a visible dispatch marker.
+              restart = "refused";
               finalCheckpoint = { phase: "restart_refused" };
               return;
             }
@@ -153,7 +164,7 @@ export async function saveAndRestartManagedSettings(input: {
             if (accepted.kind === "accepted") {
               restart = "accepted";
               finalCheckpoint = { phase: "restart_accepted", latchId: accepted.operationId };
-              context.onAccepted(() => worker.authority.beginStop(accepted.operationId));
+              afterCleanup = () => context.onAccepted(() => worker.authority.beginStop(accepted.operationId));
             } else {
               restart = "refused";
               finalCheckpoint = { phase: "restart_refused" };
@@ -173,7 +184,7 @@ export async function saveAndRestartManagedSettings(input: {
         return answer("refused");
       } finally { prep.stop(); await preparation?.dispose().catch(() => undefined); }
     }
-  }).finally(admission.stop);
+  }, { onAcquireError: unavailable }).finally(() => { admission.stop(); afterCleanup?.(); });
   if (result === undefined) throw conflict();
   return result;
 }

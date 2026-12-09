@@ -49,7 +49,7 @@ function gitUnavailable(error: unknown): boolean {
 }
 async function tracked(path: string, signal?: AbortSignal): Promise<boolean> {
   try { await run("git", ["-C", dirname(path), "ls-files", "--error-unmatch", "--", basename(path)], { maxBuffer: 4096, signal }); return true; }
-  catch (error) { if (gitUnavailable(error)) return false;
+  catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error)) return false;
     if (Number((error as { code?: unknown }).code) === 1) return false;
     if (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path)) return false;
     return refuse(); }
@@ -85,7 +85,7 @@ export async function protectBackup(path: string, signal?: AbortSignal): Promise
   await protectSettingsJsonArtifacts(path);
   // Verify effective ignore rules in repositories (including ancestor negations).
   try { await run("git", ["-C", dirname(path), "rev-parse", "--show-toplevel"], { maxBuffer: 4096, signal }); }
-  catch (error) { if (gitUnavailable(error) || (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path))) return; refuse(); }
+  catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error) || (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path))) return; refuse(); }
   try { await run("git", ["-C", dirname(path), "check-ignore", "--no-index", "--quiet", "--", basename(backup)], { signal }); }
-  catch (error) { if (gitUnavailable(error)) return; refuse(); }
+  catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error)) return; refuse(); }
 }

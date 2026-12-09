@@ -100,14 +100,13 @@ adapter never owns a config path or the backup. Older agents omit the claim.
 
 ### Separately negotiated managed settings submission
 
-An explicitly wired worker exposes `GET /v1/agent-settings/save-and-restart`
+An app-owned managed macOS worker exposes `GET /v1/agent-settings/save-and-restart`
 with `{ version: 1, saveAndRestart: true }`. This only indicates protocol
 support; it does not reserve an operation or prove eligibility. A POST on the
 same route adds an operation ID to the v1 Save confirmation. An ID or a ready
 receipt alone cannot authorize a restart. The result separates committed Save
 from restart disposition; it carries no private evidence or approval. Operator
-info, the Save-only routes, and bare `/v1/restart` are unchanged. Shipped CLI
-wiring does not enable the compound protocol.
+info, the Save-only routes, and bare `/v1/restart` are unchanged. Foreground, embedded and Linux workers do not expose this protocol.
 
 ### Write-only credential setup
 

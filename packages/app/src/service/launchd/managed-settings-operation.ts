@@ -1,6 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { lstat, open, realpath, rename, rm } from "node:fs/promises";
+import { lstat, open, opendir, realpath, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AGENT_SETTINGS_FIELD_IDS, isAgentSettingsOperationId } from "@mono-agent/channel-operator";
@@ -9,13 +9,14 @@ import { z } from "zod";
 import { readBoundedOwnerOnlyFile, syncDirectory } from "../../durable-state/private-files.js";
 import { decodeBackgroundSnapshot } from "../background/background-snapshot.js";
 import type { BackgroundLifecycleTarget } from "./launchd-lifecycle-lock.js";
-import { deriveLaunchdLabel } from "./launchd.js";
+import { deriveLaunchdLabel, launchdPathsFor } from "./launchd.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "./launchd-private-files.js";
 import { managedSettingsLifecycleTarget } from "./managed-settings-lifecycle.js";
 
 const SCHEMA = "managed-settings-operation.v1";
 const MAX_BYTES = 32 * 1024;
 const WAITING_MS = 120_000;
+export const MANAGED_SETTINGS_HOLD_MS = 24 * 60 * 60 * 1000;
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const field = z.string().min(1).max(1024).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const date = z.iso.datetime({ precision: 3 }).refine((value) => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value);
@@ -30,21 +31,32 @@ const binding = z.strictObject({
   definitionDigest: digest, runtimeDigest: digest, helperDigest: digest,
   workerVersion: z.literal(1), helperVersion: z.literal(1),
   process: z.strictObject({ pid: z.number().int().positive(), startedAt: date }),
-  revision: digest, receiptDigest: digest, expiresAt: date,
+  revision: digest, receiptDigest: digest, expiresAt: date, holdUntil: date.optional(),
   loadedSnapshot: z.string().min(1).max(16_384),
 });
 export type ManagedSettingsBinding = z.infer<typeof binding>;
-const base = { schema: z.literal(SCHEMA), label: field, operationId, binding };
+const restore = z.discriminatedUnion("phase", [
+  z.strictObject({ phase: z.literal("restoring"), operationId, intendedConfigDigest: digest }),
+  z.strictObject({ phase: z.literal("restored"), operationId, restoredAt: date, expectedConfigFingerprint: fingerprint.optional() }),
+  z.strictObject({ phase: z.literal("start_dispatched"), operationId, restoredAt: date, expectedConfigFingerprint: fingerprint, startedAt: date }),
+  z.strictObject({ phase: z.enum(["start_accepted", "start_refused"]), operationId, restoredAt: date, expectedConfigFingerprint: fingerprint, startedAt: date }),
+]);
+const base = { schema: z.literal(SCHEMA), label: field, operationId, binding,
+  abandoned: z.literal(true).optional(),
+  reconnected: z.strictObject({ operationId, verifiedAt: date }).optional(),
+  restore: restore.optional(),
+};
 // The live worker owns these checkpoints. Only the exact `.bak` envelope is retained on disk.
 const save = z.strictObject({
   configDigest: digest, backupDigest: digest, savedAt: date,
   changeCount: z.number().int().min(1).max(AGENT_SETTINGS_FIELD_IDS.length),
 });
+const intent = save.pick({ configDigest: true, backupDigest: true, changeCount: true });
 const attestedSave = save.extend({ expectedConfigFingerprint: fingerprint });
 const dispatch = z.strictObject({ startedAt: date, waitingUntil: date });
 const schema = z.discriminatedUnion("phase", [
   z.strictObject({ ...base, phase: z.literal("prepared") }),
-  z.strictObject({ ...base, phase: z.literal("saving") }),
+  z.strictObject({ ...base, phase: z.literal("saving"), intent: intent.optional() }),
   z.strictObject({ ...base, phase: z.literal("save_not_done") }),
   z.strictObject({ ...base, phase: z.literal("saved"), save: save.extend({ expectedConfigFingerprint: fingerprint.optional() }) }),
   z.strictObject({ ...base, phase: z.literal("restart_preparation_refused"), save: save.extend({ expectedConfigFingerprint: fingerprint.optional() }) }),
@@ -58,6 +70,7 @@ export type ManagedSettingsSave = z.infer<typeof save>;
 type Phase = ManagedSettingsOperation["phase"];
 type WorkerCheckpoint =
   | { readonly phase: "saving" | "save_not_done" }
+  | { readonly phase: "save_intent"; readonly intent: z.infer<typeof intent> }
   | { readonly phase: "saved"; readonly save: ManagedSettingsSave & { readonly expectedConfigFingerprint?: string } }
   | { readonly phase: "dispatch_started"; readonly expectedConfigFingerprint: string; readonly startedAt: string }
   | { readonly phase: "restart_preparation_refused" | "restart_refused" }
@@ -140,19 +153,26 @@ async function checkpoint(held: object, id: string, checkpoint: WorkerCheckpoint
       case "saving":
         if (record.phase === "prepared") return { ...record, phase: "saving" };
         break;
+      case "save_intent":
+        if (record.phase === "saving" && record.intent === undefined) return { ...record, intent: checkpoint.intent };
+        break;
       case "save_not_done":
-        if (record.phase === "saving") return { ...record, phase: "save_not_done" };
+        if (record.phase === "saving") return { ...baseRecord(record), phase: "save_not_done" };
         break;
       case "saved":
-        if (record.phase === "saving") return { ...record, ...checkpoint };
+        if (record.phase === "saving" && record.intent?.configDigest === checkpoint.save.configDigest
+          && record.intent.backupDigest === checkpoint.save.backupDigest && record.intent.changeCount === checkpoint.save.changeCount) {
+          return { ...baseRecord(record), ...checkpoint };
+        }
         break;
       case "restart_preparation_refused":
         if (record.phase === "saved") return { ...record, phase: "restart_preparation_refused" };
         break;
       case "dispatch_started":
         if (record.phase === "saved" && record.save.expectedConfigFingerprint === checkpoint.expectedConfigFingerprint) {
+          const startedAt = checkpoint.startedAt >= record.save.savedAt ? checkpoint.startedAt : record.save.savedAt;
           return { ...record, phase: checkpoint.phase, save: { ...record.save, expectedConfigFingerprint: checkpoint.expectedConfigFingerprint },
-            dispatch: { startedAt: checkpoint.startedAt, waitingUntil: new Date(Date.parse(checkpoint.startedAt) + WAITING_MS).toISOString() } };
+            dispatch: { startedAt, waitingUntil: new Date(Date.parse(startedAt) + WAITING_MS).toISOString() } };
         }
         break;
       case "restart_refused":
@@ -163,8 +183,72 @@ async function checkpoint(held: object, id: string, checkpoint: WorkerCheckpoint
   });
 }
 
+function baseRecord({ schema, label, operationId, binding, abandoned }: ManagedSettingsOperation) {
+  return { schema, label, operationId, binding, ...(abandoned === undefined ? {} : { abandoned }) };
+}
+
 /** The two writers share the same checked publication but own disjoint fields. */
-export const managedSettingsOperationWriter = { prepare, checkpoint } as const;
+export const managedSettingsOperationWriter = { prepare, checkpoint, checkpointRestore, attest, abandon, supersede } as const;
+
+async function abandon(held: object, id: string): Promise<void> {
+  await publish(held, (record) => {
+    if (record?.operationId !== id || record.phase !== "prepared") throw unavailable();
+    return { ...record, abandoned: true };
+  });
+}
+
+/** Explicit terminal lifecycle successfully completed under the same owner. */
+async function supersede(held: object, id: string): Promise<void> {
+  await publish(held, (record) => {
+    if (record?.operationId !== id) throw unavailable();
+    return { ...record, abandoned: true };
+  });
+}
+
+async function checkpointRestore(held: object, id: string, next: z.infer<typeof restore>): Promise<void> {
+  await publish(held, (record) => {
+    if (record?.operationId !== id || (record.phase !== "dispatch_started" && record.phase !== "restart_accepted") || record.reconnected !== undefined) throw unavailable();
+    const prior = record.restore;
+    if ((prior === undefined && next.phase === "restoring") || (prior?.operationId === next.operationId &&
+      ((prior.phase === "restoring" && next.phase === "restored") || (prior.phase === "restored" && next.phase === "start_dispatched")
+        || (prior.phase === "start_dispatched" && (next.phase === "start_accepted" || next.phase === "start_refused"))))) return { ...record, restore: next };
+    throw unavailable();
+  });
+}
+
+async function attest(held: object, id: string, reconnectId: string): Promise<void> {
+  await publish(held, (record) => {
+    if (record?.operationId !== id || (record.phase !== "dispatch_started" && record.phase !== "restart_accepted")
+      || (record.restore?.operationId ?? id) !== reconnectId || record.reconnected !== undefined) throw unavailable();
+    return { ...record, reconnected: { operationId: reconnectId, verifiedAt: new Date().toISOString() } };
+  });
+}
+
+export function managedSettingsMaintenanceHeld(record: ManagedSettingsOperation | undefined, now = Date.now()): boolean {
+  if (record === undefined || record.abandoned || record.reconnected !== undefined || record.binding.holdUntil === undefined
+    || Date.parse(record.binding.holdUntil) <= now) return false;
+  return (record.phase === "prepared" && Date.parse(record.binding.expiresAt) > now) || record.phase === "saving" || record.phase === "dispatch_started" || record.phase === "restart_accepted";
+}
+
+/** A bounded scan of only canonical, owner-private records. No current discovery needed. */
+export async function listManagedSettingsOperations(home: string): Promise<readonly ManagedSettingsOperation[]> {
+  try {
+    const locationsForAccount = locations({ label: "com.mono-agent.placeholder", paths: launchdPathsFor("com.mono-agent.placeholder", home) });
+    const versions = await directoryVersions(locationsForAccount);
+    if (versions === undefined) return [];
+    const results: ManagedSettingsOperation[] = [];
+    let scanned = 0;
+    for await (const entry of await opendir(locationsForAccount.directory)) {
+      if (++scanned > 512) throw unavailable();
+      const label = /^(com\.mono-agent\.[a-z0-9-]+)\.json$/u.exec(entry.name)?.[1];
+      if (label === undefined) continue;
+      const record = await readManagedSettingsOperation({ label, paths: launchdPathsFor(label, home) });
+      if (record !== undefined) results.push(record);
+    }
+    if (!isDeepStrictEqual(versions, await directoryVersions(locationsForAccount))) throw unavailable();
+    return results;
+  } catch { throw unavailable(); }
+}
 
 async function publish(held: object, next: (record: ManagedSettingsOperation | undefined, label: string) => ManagedSettingsOperation): Promise<void> {
   try {

@@ -77,3 +77,54 @@ it("types each agent-settings operation with its own input", () => {
   ];
   expect(calls).toHaveLength(4);
 });
+
+it("retains a lost compound response across Console reopen without discovery and does not dispatch a competing restart", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const stateDir = join(root, "managed-state");
+  let retained: import("../managed-settings.js").ManagedSettingsStatus | null = null;
+  let online = true;
+  const write = vi.fn(async () => { throw new Error("fixture lost acknowledgement"); });
+  const bare = vi.fn(async () => Response.json({}));
+  const dates = { savedAt: new Date().toISOString(), waitingUntil: new Date(Date.now() + 120_000).toISOString() };
+  const controller: import("../managed-settings.js").WebManagedSettingsController = {
+    eligibility: async () => ({ available: true }),
+    prepareSave: async (_source, id) => {
+      retained = { id, save: { kind: "committed", savedAt: dates.savedAt, changeCount: 1 }, restart: "unknown", reconnect: "waiting",
+        waitingUntil: dates.waitingUntil, recovery: { status: "unavailable", reason: "down_unverified" } };
+      return { available: true };
+    },
+    abandonSave: async () => undefined, status: async () => retained,
+    previewRestore: async () => ({ status: "unavailable", reason: "down_unverified" }), restore: async () => ({ status: "unavailable", reason: "down_unverified" }),
+  };
+  const open = () => startWebServer({ port: 0, voice: false, stateDir, discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    managedSettings: controller, discoverImpl: async () => online ? [discovered()] : [],
+    fetchImpl: async (target, init) => {
+      const address = String(target);
+      if (address.endsWith("/info")) return info(AGENT_SETTINGS_CLAIM);
+      if (address.endsWith("/save-and-restart")) return init?.method === "POST" ? await write() : Response.json({ version: 1, saveAndRestart: true });
+      if (address.endsWith("/restart")) return await bare();
+      return new Response(null, { status: 404 });
+    },
+  });
+  let web = await open();
+  const agentId = discovered().source.sourceId;
+  const base = () => `${web.url}api/v1/agents/${encodeURIComponent(agentId)}`;
+  const headers = () => ({ "X-Mono-Agent-Web-Origin": new URL(web.url).origin, "Content-Type": "application/json" });
+  try {
+    const request = { ...save, revision: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    expect((await fetch(`${base()}/agent-settings/save-and-restart`, { method: "POST", headers: { ...headers(), origin: "https://foreign.invalid" }, body: JSON.stringify(request) })).status).toBe(403);
+    expect(write).not.toHaveBeenCalled();
+    const response = await fetch(`${base()}/agent-settings/save-and-restart`, { method: "POST", headers: headers(), body: JSON.stringify(request) });
+    expect(response.status).toBe(200);
+    const operation = await response.json() as { id: string };
+    expect(operation).toMatchObject({ save: { kind: "committed" }, restart: "unknown", reconnect: "waiting" });
+    expect((await fetch(`${base()}/restart`, { method: "POST", headers: headers(), body: "{}" })).status).toBe(409);
+    expect(bare).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+    await web.stop();
+    online = false;
+    web = await open();
+    expect(await (await fetch(`${base()}/agent-settings/operations/${operation.id}`, { headers: headers() })).json()).toEqual(operation);
+    expect(write).toHaveBeenCalledOnce();
+  } finally { await web.stop(); }
+});
