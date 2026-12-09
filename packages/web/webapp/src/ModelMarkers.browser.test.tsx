@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -245,6 +245,8 @@ describe("route change markers in the transcript", () => {
     expect(marker).toBeVisible();
     expect(marker.closest(".message")).toBeNull();
     expect(marker).toHaveTextContent("Fable 5.1 · medium");
+    // The marker is visible while the chat is still sliding into the viewport.
+    await waitFor(() => expect(getComputedStyle(marker.closest(".chat-region")!).transform).toBe("none"));
     expect(marker.getBoundingClientRect().right).toBeLessThanOrEqual(390);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 

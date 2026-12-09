@@ -739,7 +739,9 @@ export function App() {
     if (lastScreenRef.current === screen) return;
     lastScreenRef.current = screen;
     const root = screen === "conversation" ? chatRef.current : dashboardRef.current;
-    if (root && !root.contains(document.activeElement)) root.focus();
+    // The arriving phone screen can still be translated outside the viewport.
+    // Transfer keyboard focus without asking the browser to reveal it mid-slide.
+    if (root && !root.contains(document.activeElement)) root.focus({ preventScroll: true });
   }, [mobile, screen]);
 
   useEffect(() => {

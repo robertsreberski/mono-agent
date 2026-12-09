@@ -243,11 +243,16 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
   display: grid;
   grid-template-columns: 340px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  overflow: hidden;
+  /* The phone chat slides outside this box. Clip it without letting focus
+     or scroll-into-view turn the shell into another scrolling surface. */
+  overflow: clip;
   background: var(--panel);
 }
 .dashboard-panel, .chat-region { min-width: 0; height: 100%; outline: 0; }
-.dashboard-panel { position: relative; z-index: 8; }
+.dashboard-panel { grid-area: 1 / 1; position: relative; z-index: 8; }
+/* Settings shares the desktop chat slot. A hidden chat still occupies its
+   grid cell; auto-placement would put it in a second row under Settings. */
+.chat-region { grid-area: 1 / 2; }
 
 /* Dashboard
    Every measure in this column is borrowed from the conversation beside it,

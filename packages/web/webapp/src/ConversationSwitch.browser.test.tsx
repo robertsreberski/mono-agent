@@ -44,6 +44,7 @@ vi.mock("./api", async (importOriginal) => ({
     message: vi.fn(),
     restartFromProposal: vi.fn(),
     restartStatus: vi.fn(),
+    latestAgentRestart: vi.fn().mockResolvedValue(null),
     threadIfChanged: vi.fn(),
     liveInput: vi.fn(),
     threadJob: vi.fn(),
@@ -275,6 +276,149 @@ afterEach(async () => {
   await persistence.clearAll();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
+});
+
+describe("viewport shell", () => {
+  it.each([{ width: 1440, height: 900 }, { width: 390, height: 844 }])("keeps the right scrollers at $width", async ({ width, height }) => {
+    await page.viewport(width, height);
+    const mobile = width < 900;
+    const left = mobile ? 0 : 340;
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    const shots = import.meta.env.VITE_VIEWPORT_SHIFT_SHOTS as string | undefined;
+    const get = <T extends HTMLElement = HTMLElement>(selector: string) => {
+      const node = root.querySelector<T>(selector);
+      if (!node) throw new Error(`Missing ${selector}`);
+      return node;
+    };
+    const checkBox = (node: HTMLElement, stage: string, x: number, w: number) => {
+      const box = node.getBoundingClientRect();
+      expect.soft([box.left, box.top, box.width, box.height], stage).toEqual([x, 0, w, height]);
+    };
+    const checkShell = (stage: string) => {
+      expect.soft([window.scrollX, window.scrollY], `${stage}: document`).toEqual([0, 0]);
+      for (const node of [document.documentElement, document.body, root, get(".app-shell"), chatRegion(), get(".chat-panel")]) {
+        expect.soft([node.scrollLeft, node.scrollTop], `${stage}: ${node.className || node.id || node.tagName}`).toEqual([0, 0]);
+      }
+      checkBox(get(".app-shell"), `${stage}: shell box`, 0, width);
+      // Unlike the sliding chat, the Dashboard never moves inside this grid.
+      checkBox(get(".dashboard-panel"), `${stage}: Dashboard box`, 0, mobile ? width : left);
+    };
+    const openPalette = async () => {
+      await userEvent.keyboard("{Control>}k{/Control}");
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Search commands" })).toHaveFocus());
+      checkShell("palette open");
+    };
+    const checkSettings = async (stage: string) => {
+      await screen.findByRole("navigation", { name: "Settings" });
+      const settings = get(".settings-region");
+      await waitFor(() => expect(settings.getBoundingClientRect().left).toBe(left));
+      const chat = chatRegion();
+      expect(chat).toHaveAttribute("inert");
+      if (!mobile) checkBox(chat, `${stage}: hidden chat stays in the right cell`, left, width - left);
+      checkBox(settings, `${stage}: settings box`, left, width - left);
+      checkShell(stage);
+    };
+    const closeSettings = async () => {
+      await userEvent.click(screen.getByRole("button", { name: mobile ? "Back from settings" : "Close settings" }));
+      await waitFor(() => expect(root.querySelector(".settings-region")).toBeNull());
+      checkShell("settings close");
+    };
+    const notes = Array.from({ length: 20 }, (_, i) => parentMessage(`garden-note-${i}`, i,
+      [{ type: "text", text: `Garden note ${i + 1}: Review the sowing dates for the spring plots.` }], alphaThread.id));
+    const job = agentTurn("garden-plan", "garden-helper", notes.length, { threadId: alphaThread.id, summary: "Draft a planting calendar" });
+    const jobs = parentMessage("garden-jobs", notes.length, [{ type: "process-job", job }], alphaThread.id);
+    vi.mocked(api.threadJob).mockImplementation(() => new Promise(() => undefined));
+    vi.mocked(api.thread).mockImplementation(async (id) => id === alphaThread.id ? { thread: alphaThread, messages: [...notes, jobs] }
+      : id === betaThread.id ? detail(betaThread, "Beta garden transcript") : detail(olderAlphaThread, "Earlier garden transcript"));
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap(
+      [agent("alpha", { label: "Alpha" }), agent("beta", { label: "Beta" })],
+      [alphaThread, olderAlphaThread], alphaThread.id, { threadsSourceId: "alpha" },
+    ));
+    vi.mocked(api.threads).mockResolvedValue({ threads: [betaThread] });
+    try {
+      if (shots) await commands.emulateColorScheme("dark");
+      render(<ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>, { container: root });
+      await waitForLiveConsole();
+      await screen.findByText(/Garden note 20:/u);
+      checkShell("startup");
+
+      await enterConversation(alphaThread.title, mobile);
+      // Assert before waiting for the transition: the old shell scrolled on
+      // focus and clamped back to zero once the offscreen overflow disappeared.
+      checkShell("enter conversation during slide");
+      if (mobile && shots) {
+        const slide = chatRegion().getAnimations().find((animation) => animation instanceof CSSTransition && animation.transitionProperty === "transform");
+        if (!slide) throw new Error("Phone chat did not slide");
+        slide.pause();
+        slide.currentTime = 80;
+        await page.elementLocator(root).screenshot({ path: `${shots}/phone-slide.png` });
+        slide.play();
+      }
+      await waitFor(() => expect(getComputedStyle(chatRegion()).transform).toBe("none"));
+      checkBox(chatRegion(), "conversation at rest", left, width - left);
+      checkShell("enter conversation settled");
+
+      const viewport = get(".thread-viewport");
+      const atLatest = () => expect(Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop)).toBeLessThanOrEqual(1);
+      await waitFor(atLatest);
+      expect(viewport.scrollTop).toBeGreaterThan(0);
+      viewport.scrollTop = 0;
+      await userEvent.click(await screen.findByRole("button", { name: "Scroll to latest message" }));
+      await waitFor(atLatest);
+      checkShell("jump to latest");
+
+      const shelf = screen.getByRole("button", { name: /^Background jobs/u });
+      await userEvent.click(shelf);
+      expect(shelf).toHaveAttribute("aria-expanded", "true");
+      checkShell("job shelf open");
+      await userEvent.click(shelf);
+      expect(shelf).toHaveAttribute("aria-expanded", "false");
+      checkShell("job shelf close");
+
+      const composer = get(".composer-input");
+      await userEvent.keyboard("/");
+      expect(composer).toHaveFocus();
+      checkShell("composer shortcut");
+      await openPalette();
+      await userEvent.click(screen.getByRole("option", { name: /Focus message composer/u }));
+      await waitFor(() => expect(composer).toHaveFocus());
+      checkShell("palette focuses composer");
+
+      // Enter Settings over a mounted conversation, then use the Dashboard
+      // entry as well. On mobile these have different underlying screens.
+      await openPalette();
+      await userEvent.click(screen.getByRole("option", { name: "Agent settings · Alpha" }));
+      await checkSettings("settings from palette");
+      await closeSettings();
+      const surface = await dashboard(mobile);
+      checkShell("return to Dashboard");
+      await userEvent.click(within(surface).getByRole("button", { name: "Settings" }));
+      await checkSettings("settings from Dashboard");
+      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/${mobile ? "phone" : "desktop"}-settings.png` });
+      await closeSettings();
+
+      await userEvent.click(within(surface).getByRole("button", { name: "New" }));
+      const sheet = await screen.findByRole("dialog", { name: "New project" });
+      await waitFor(() => expect(within(sheet).getByRole("button", { name: "Cancel" })).toHaveFocus());
+      checkShell("project sheet open");
+      await userEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
+      expect(sheet).not.toBeInTheDocument();
+      checkShell("project sheet close");
+
+      await userEvent.click(within(surface).getByRole("button", { name: `Open ${olderAlphaThread.title}` }));
+      await screen.findByText("Earlier garden transcript");
+      checkShell("conversation switch");
+      await chooseAgent("Beta", mobile);
+      await expectTranscript("Beta garden transcript", mobile);
+      checkShell("agent switch");
+    } finally {
+      cleanup();
+      root.remove();
+      if (shots) await commands.emulateColorScheme(null);
+    }
+  });
 });
 
 describe("live background jobs in the real chat layout", () => {
