@@ -140,7 +140,7 @@ function emptyUsage(): RuntimeSubagentInstance["usage"] {
   return { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
-function reportedTokens(usage: RuntimeSubagentInstance["usage"]) {
+function reportedTokens(usage: { input: number; output: number; cacheRead: number; cacheWrite: number }) {
   const { input, output, cacheRead, cacheWrite } = usage;
   const values = [input, output, cacheRead, cacheWrite];
   return values.every((value) => Number.isSafeInteger(value) && value >= 0)
@@ -657,6 +657,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             });
             collector.nextRun();
             const wrapResult = await invokeChildRun(prompt, WRAP_UP_MAX_TURNS, false);
+            collector.endPhase(wrapResult);
             return attachWrapUpSignals(toWrapUpRecord(wrapResult, { turnsUsed, turnsAllowed: maxTurns }), first, wrapResult);
           } catch (error: any) {
             return attachWrapUpSignals({
@@ -675,6 +676,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           await execution?.managed?.started();
           const underlying = Promise.resolve().then(async () => {
             const first = await invokeChildRun(params.prompt, maxTurns);
+            collector.endPhase(first);
             // The steering mailbox belongs to the main run only. The max-turns
             // wrap-up is a commit-and-report continuation, so a late steer must
             // read as not applied instead of being injected into it.
@@ -702,10 +704,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
               ...(childTimeoutFired && (!signal?.aborted || signal?.reason?.name === "TimeoutError") && value?.failureKind !== "session_continuity_lost" && value?.subagentContinuity?.state === "retained" && value.subagentContinuity.turnToken === instance?.activeTurn?.token ? { certifiedTimeout: true } : {}),
               ...(value?.subagentContinuity ? { continuity: value.subagentContinuity } : {}),
               ...(value?.failureKind === "session_continuity_lost" ? { failureKind: value.failureKind } : {}),
-              ...(actual.question ? { question: actual.question } : {}), usage: detachedUsage(value, collector.usage()) });
+              ...(actual.question ? { question: actual.question } : {}), usage: childReceipt(collector.usage()) });
             return value;
           }, async (error: any) => {
-            await execution.managed.settled({ status: "failed", usage: detachedUsage(undefined, collector.usage()) });
+            await execution.managed.settled({ status: "failed", usage: childReceipt(collector.usage()) });
             throw error;
           }) : underlying;
           // Never let an abandoned runner surface as an unhandled rejection.
@@ -715,8 +717,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             const pendingId = instance.id;
             // Keep the instance busy until the actual runner settles, even after the tool deadline.
             void Promise.resolve(running).then(
-              (late) => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(childTimeoutFired && (!signal?.aborted || signal?.reason?.name === "TimeoutError") && late?.failureKind !== "session_continuity_lost" && late?.subagentContinuity?.state === "retained" && late.subagentContinuity.turnToken === instance?.activeTurn?.token ? { certifiedTimeout: true, continuity: late.subagentContinuity } : {}), ...(late?.failureKind === "session_continuity_lost" ? { failureKind: "session_continuity_lost" } : {}), answerHead: late?.text ?? "", ...(detached ? { usage: detachedUsage(late, collector.usage()) } : {}) }),
-              () => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(detached ? { usage: detachedUsage(undefined, collector.usage()) } : {}) }),
+              (late) => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(childTimeoutFired && (!signal?.aborted || signal?.reason?.name === "TimeoutError") && late?.failureKind !== "session_continuity_lost" && late?.subagentContinuity?.state === "retained" && late.subagentContinuity.turnToken === instance?.activeTurn?.token ? { certifiedTimeout: true, continuity: late.subagentContinuity } : {}), ...(late?.failureKind === "session_continuity_lost" ? { failureKind: "session_continuity_lost" } : {}), answerHead: late?.text ?? "", ...(detached ? { usage: childReceipt(collector.usage()) } : {}) }),
+              () => finishInstance(pendingId, { status: timedOut ? "timeout" : "cancelled", ...(detached ? { usage: childReceipt(collector.usage()) } : {}) }),
             ).catch(() => undefined);
           }
           if (settled === DEADLINE) {
@@ -743,18 +745,12 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         }
         if (instance && !abandoned) {
           const state = classifyOutcome({ result, thrown, timedOut });
-          // The non-detached instance outcome sums both provider runs: the
-          // parent budget retains its legacy last-event accounting, while
-          // the detached path uses collector.usage(), but `result.usage` alone
-          // is the first run's. (The detached usage there already includes the
-          // wrap-up, so this stays scoped to this path.)
-          const usage = sumRunUsage(result?.usage, result?.wrapUp?.wrapUsage ?? null);
+          // The instance's per-turn contribution is the same combined main +
+          // wrap-up receipt the parent budget, bookend and job settlement use.
           const instanceOutcome = { ...(result?.subagentContinuity ? { continuity: result.subagentContinuity } : {}),
             ...(childTimeoutFired && (!signal?.aborted || signal?.reason?.name === "TimeoutError") && result?.failureKind !== "session_continuity_lost" && result?.subagentContinuity?.state === "retained" && result.subagentContinuity.turnToken === instance.activeTurn?.token ? { certifiedTimeout: true } : {}), ...(execution?.managed && continuation?.close && state.status === "ok" && !signal?.aborted ? { closeAfterSuccess: true } : {}), status: timedOut ? "timeout" : signal?.aborted ? "cancelled" : state.status,
             ...(result?.failureKind === "session_continuity_lost" ? { failureKind: "session_continuity_lost" } : {}),
-            answerHead: state.answer, ...(state.question ? { question: state.question } : {}), usage: detached ? detachedUsage(result, collector.usage()) : { input: numberOrZero(usage.input_tokens ?? usage.input ?? usage.inputTokens), output: numberOrZero(usage.output_tokens ?? usage.output ?? usage.outputTokens),
-              cacheRead: numberOrZero(usage.cache_read_tokens ?? usage.cacheRead ?? usage.cacheReadTokens), cacheWrite: numberOrZero(usage.cache_write_tokens ?? usage.cache_creation_tokens ?? usage.cacheWrite ?? usage.cacheWriteTokens),
-              ...reportedCost(usage, result?.cost) } };
+            answerHead: state.answer, ...(state.question ? { question: state.question } : {}), usage: childReceipt(collector.usage()) };
           if (execution?.managed) {
             await execution.managed.report(instanceOutcome);
             instance = await instances!.get(instance.id);
@@ -828,7 +824,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           content: [{ type: "text", text }],
           details: {
             tool: continuation ? "AgentManage" : "Agent",
-            subagent: { ...(recoveryUnavailable ? { recoveryUnavailable: true } : {}), ...(detached ? { childStillBusy: abandoned, usage: detachedUsage(result, collector.usage()) } : {}), ...(instance ? { instance: { id: instance.id, turns: instance.turns, status: instance.status } } : {}), name: profile.name, callIndex, status: outcome.status, ...(outcome.question ? { question: outcome.question } : {}), toolCalls: collector.entries().length,
+            subagent: { ...(recoveryUnavailable ? { recoveryUnavailable: true } : {}), ...(detached ? { childStillBusy: abandoned, usage: childReceipt(collector.usage()) } : {}), ...(instance ? { instance: { id: instance.id, turns: instance.turns, status: instance.status } } : {}), name: profile.name, callIndex, status: outcome.status, ...(outcome.question ? { question: outcome.question } : {}), toolCalls: collector.entries().length,
               ...(wrapUp === null ? {} : { wrapUp: {
                 budget: "maxTurns",
                 turnsUsed: wrapUp.turnsUsed ?? null,
@@ -1047,12 +1043,16 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
 function createActivityCollector({ callId, profileName, callIndex, requested = {}, launch = {}, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
   const open: Map<string, { name: string; args: unknown; startedAt: number; ms?: number | undefined; }> = new Map();
   const done: { name: string; args: unknown; ms?: number | undefined; isError: boolean; }[] = [];
-  /** What the child reported spending, so the parent run can own it. */
-  const usage = emptyUsage();
-  let observedCost = false;
-  let priorObserved = false;
-  let priorCost: number | null = 0;
-  let priorKnown: number | undefined;
+  /**
+   * What the child reported spending, so the parent run can own it: one main
+   * phase and, after a max-turns exhaustion, at most one wrap-up phase. Each
+   * phase's events are cumulative within that provider run, so a later event
+   * replaces an earlier one; each phase settles from its authoritative result
+   * (including an explicit unknown) or else its last event, never both; the
+   * settled phases are then added once.
+   */
+  const phases: ChildPhase[] = [newChildPhase()];
+  const currentPhase = () => phases[phases.length - 1]!;
   const subagent = { id: callId, name: profileName, callIndex, ...(label === undefined ? {} : { label }) };
   let finalAttribution: { executed?: { model?: string | undefined; effort?: string | undefined; effectiveEffort?: string | undefined } } | undefined;
   // `requested` is the explicit route only: call-time overrides and profile
@@ -1073,15 +1073,15 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
   return {
     entries: () => done,
     attribution: () => finalAttribution,
-    usage: () => {
-      const { costUsd: _cost, knownCostUsd: _known, ...tokens } = usage;
-      return observedCost || priorObserved ? { ...usage } : tokens;
+    /** The combined receipt every settlement path uses (budget, bookend, job, instance). */
+    usage: () => combineChildPhases(phases),
+    /** Settle the running phase from its provider-run result, when it returned one. */
+    endPhase(result?: unknown) {
+      settleChildPhase(currentPhase(), result);
     },
     nextRun() {
-      priorObserved = observedCost;
-      priorCost = usage.costUsd;
-      priorKnown = usage.costUsd ?? usage.knownCostUsd;
-      observedCost = false;
+      settleChildPhase(currentPhase(), undefined);
+      phases.push(newChildPhase());
     },
     /** Lifecycle bookends so the subagent is visible before its first tool call. */
     started() {
@@ -1108,15 +1108,12 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
     finished({ status, durationMs, result }: { status: string; durationMs: number; result?: any; }) {
       // Before the bookend, so the run's own usage report can already include
       // it, and so an abandoned child still hands over whatever it spent.
-      // Priced budgets retain the last cost event (including wrap-up), as before.
-      // Across provider runs only explicit unknown changes completeness.
-      if (priorObserved && observedCost && (priorCost === null || usage.costUsd === null)) {
-        const currentKnown = usage.costUsd ?? usage.knownCostUsd;
-        usage.costUsd = null;
-        if (priorKnown !== undefined || currentKnown !== undefined) usage.knownCostUsd = (priorKnown ?? 0) + (currentKnown ?? 0);
-        else delete usage.knownCostUsd;
+      const usage = combineChildPhases(phases);
+      const observedCost = usage.costUsd !== undefined;
+      if (observedCost || reportedTokens(usage) !== undefined) {
+        recordUsage?.({ input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costUsd: usage.costUsd === undefined ? 0 : usage.costUsd,
+          ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }) }, observedCost);
       }
-      if (priorObserved || observedCost || reportedTokens(usage) !== undefined) recordUsage?.(usage, priorObserved || observedCost);
       const reportedExecuted = ["ok", "awaiting_reply"].includes(status) && result && typeof result === "object"
         ? {
             ...(boundedRouteString(result.model) === undefined ? {} : { model: boundedRouteString(result.model) }),
@@ -1153,10 +1150,11 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
         // The one place the child's price is knowable per delegation: operator
         // surfaces show it on the row so an expensive one is identifiable, not
         // just visible in the run total it disappears into.
-        ...((usage.costUsd === null || usage.costUsd > 0 || tokenUsage !== undefined || attribution !== undefined)
+        // An observed true zero is data too; compact cards decide whether to show it.
+        ...((observedCost || tokenUsage !== undefined || attribution !== undefined)
           ? { subagent: {
               ...subagent,
-              ...(usage.costUsd === null || usage.costUsd > 0 ? { costUsd: usage.costUsd } : {}),
+              ...(observedCost ? { costUsd: usage.costUsd } : {}),
               ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }),
               ...(tokenUsage === undefined ? {} : { usage: tokenUsage }),
               ...(attribution === undefined ? {} : { attribution }),
@@ -1287,18 +1285,21 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
         // Not republished on the parent stream: consumers treat `usage_update`
         // as the run's cumulative figure, and a child's smaller total arriving
         // last would read as the run getting cheaper.
-        const tokens = event.tokens && typeof event.tokens === "object" ? event.tokens : {};
+        const phase = currentPhase();
+        if (phase.settled) return;
         if (event.cumulativeUsd === null || costNumber(event.cumulativeUsd) !== null) {
-          observedCost = true;
-          usage.costUsd = costNumber(event.cumulativeUsd);
+          phase.observed = true;
+          phase.costUsd = costNumber(event.cumulativeUsd);
           const known = costNumber(event.knownCostUsd);
-          if (usage.costUsd === null && known !== null) usage.knownCostUsd = known;
-          else delete usage.knownCostUsd;
+          if (phase.costUsd === null && known !== null) phase.knownCostUsd = known;
+          else delete phase.knownCostUsd;
         }
-        usage.input = numberOrZero(tokens.input);
-        usage.output = numberOrZero(tokens.output);
-        usage.cacheRead = numberOrZero(tokens.cacheReadTokens);
-        usage.cacheWrite = numberOrZero(tokens.cacheCreationTokens);
+        // A cost-only update must not erase the tokens an earlier one reported.
+        const tokens = event.tokens && typeof event.tokens === "object" ? event.tokens : {};
+        for (const [key, field] of [["input", "input"], ["output", "output"], ["cacheRead", "cacheReadTokens"], ["cacheWrite", "cacheCreationTokens"]] as const) {
+          const value = tokenCount(tokens[field]);
+          if (value !== undefined) phase.tokens[key] = value;
+        }
         return;
       }
       // Child warnings are worth surfacing; everything else (context usage,
@@ -1312,6 +1313,75 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
       }
     },
   };
+}
+
+type ChildTokenKey = "input" | "output" | "cacheRead" | "cacheWrite";
+/** A combined child receipt; `costUsd` is absent without any reported cost. */
+type ChildReceipt = Record<ChildTokenKey, number> & { costUsd?: number | null | undefined; knownCostUsd?: number | undefined };
+type ChildPhase = {
+  /** A cost was reported for this phase (a price, zero, or explicit unknown). */
+  observed: boolean;
+  costUsd: number | null;
+  knownCostUsd?: number;
+  tokens: Record<ChildTokenKey, number>;
+  settled: boolean;
+};
+
+function newChildPhase(): ChildPhase {
+  return { observed: false, costUsd: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, settled: false };
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Settle a phase once. A returned result is the phase's authoritative receipt:
+ * its price (including an explicit unknown) replaces the phase's last event
+ * rather than adding to it, and each of its valid token counters wins over the
+ * event's. Without a result (a throw or an abandoned run) the last event stands.
+ */
+function settleChildPhase(phase: ChildPhase, result: unknown): void {
+  if (phase.settled) return;
+  phase.settled = true;
+  if (!usageRecord(result)) return;
+  const reported = reportedCost(result.usage, result.cost);
+  if (reported.costUsd !== undefined) {
+    phase.observed = true;
+    phase.costUsd = reported.costUsd;
+    if (reported.costUsd === null && reported.knownCostUsd !== undefined) phase.knownCostUsd = reported.knownCostUsd;
+    else delete phase.knownCostUsd;
+  }
+  const usage = usageRecord(result.usage) ? result.usage : {};
+  const counters: Record<ChildTokenKey, unknown> = {
+    input: usage.input_tokens ?? usage.input ?? usage.inputTokens,
+    output: usage.output_tokens ?? usage.output ?? usage.outputTokens,
+    cacheRead: usage.cache_read_tokens ?? usage.cacheRead ?? usage.cacheReadTokens,
+    cacheWrite: usage.cache_write_tokens ?? usage.cache_creation_tokens ?? usage.cacheWrite ?? usage.cacheWriteTokens,
+  };
+  for (const key of Object.keys(counters) as ChildTokenKey[]) {
+    const value = tokenCount(counters[key]);
+    if (value !== undefined) phase.tokens[key] = value;
+  }
+}
+
+/**
+ * Add the phases once. Without any reported cost the receipt carries tokens
+ * only (no observation). An explicit unknown — or a phase that measurably
+ * worked (tokens) without reporting any price beside a priced one — makes the
+ * total unknown while everything priced stays known.
+ */
+function combineChildPhases(phases: readonly ChildPhase[]): ChildReceipt {
+  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const phase of phases) for (const key of Object.keys(tokens) as ChildTokenKey[]) tokens[key] += phase.tokens[key];
+  const observed = phases.filter((phase) => phase.observed);
+  if (observed.length === 0) return tokens;
+  const unpricedWork = phases.some((phase) => !phase.observed && Object.values(phase.tokens).some((value) => value > 0));
+  const unknown = unpricedWork || observed.some((phase) => phase.costUsd === null);
+  const known = observed.reduce((sum, phase) => sum + (phase.costUsd ?? phase.knownCostUsd ?? 0), 0);
+  if (!unknown) return { costUsd: known, ...tokens };
+  const hasKnown = observed.some((phase) => phase.costUsd !== null || phase.knownCostUsd !== undefined);
+  return { costUsd: null, ...(hasKnown ? { knownCostUsd: known } : {}), ...tokens };
 }
 
 function summarizeForWire(value: unknown) {
@@ -1450,13 +1520,11 @@ function buildWrapUpPrompt({ prompt, turnsUsed, turnsAllowed, activity, cwd, rep
 }
 
 /**
- * Carry the wrap-up run's session-continuity signal and raw usage onto its
- * record. `continuity` prefers the wrap-up's own `subagentContinuity` when it
+ * Carry the wrap-up run's session-continuity signal onto its record (its spend
+ * is settled as the collector's wrap-up phase). `continuity` prefers the wrap-up's own `subagentContinuity` when it
  * reported one (otherwise the merged result keeps the first run's), and
  * `continuityLost` is true when EITHER run reported `session_continuity_lost`
- * — never for a merely failed or unavailable wrap-up. `wrapUsage` is the
- * wrap-up's raw usage bag for the instance-outcome sum; it is not surfaced in
- * `details.subagent.wrapUp`, which keeps its fixed seven fields.
+ * — never for a merely failed or unavailable wrap-up.
  * @param record The record from `toWrapUpRecord` or the unavailable path.
  * @param first The main turn's result.
  * @param wrapResult The wrap-up run's raw result, or undefined when it never started.
@@ -1470,33 +1538,7 @@ function attachWrapUpSignals(record: any, first: any, wrapResult: any) {
     ...record,
     ...(continuity === undefined ? {} : { continuity }),
     continuityLost: first?.failureKind === "session_continuity_lost" || wrapObject?.failureKind === "session_continuity_lost",
-    wrapUsage: wrapObject?.usage ?? null,
   };
-}
-
-/**
- * Sum two provider-run usage bags field-wise. Only finite-number values
- * accumulate, so an unexpected shape never corrupts the total; keys present in
- * only one bag pass through. The bridge reports both runs in the same
- * spelling, which is the case that matters (instance token/cost accounting).
- */
-function sumRunUsage(firstUsage: any, secondUsage: any) {
-  const base = firstUsage !== null && typeof firstUsage === "object" ? { ...firstUsage } : {};
-  if (secondUsage === null || typeof secondUsage !== "object") return base;
-  for (const [key, value] of Object.entries(secondUsage)) {
-    if (typeof value !== "number" || !Number.isFinite(value)) continue;
-    const current = base[key];
-    base[key] = (typeof current === "number" && Number.isFinite(current) ? current : 0) + value;
-  }
-  if (Object.hasOwn(base, "cost_usd") || Object.hasOwn(secondUsage, "cost_usd")) {
-    const first = reportedCost(firstUsage);
-    const second = reportedCost(secondUsage);
-    base.cost_usd = first.costUsd === null || second.costUsd === null ? null : (first.costUsd ?? 0) + (second.costUsd ?? 0);
-    if (base.cost_usd === null && (typeof first.costUsd === "number" || typeof second.costUsd === "number" || first.knownCostUsd !== undefined || second.knownCostUsd !== undefined)) {
-      base.known_cost_usd = (first.costUsd ?? first.knownCostUsd ?? 0) + (second.costUsd ?? second.knownCostUsd ?? 0);
-    } else delete base.known_cost_usd;
-  }
-  return base;
 }
 
 function classifyOutcome({ result, thrown, timedOut, abandoned = false }: { result: any; thrown: unknown; timedOut: boolean; abandoned?: boolean; }) {
@@ -1753,14 +1795,15 @@ function capBytes(value: string, maxBytes: number) {
   return `${decoded}\n… [result truncated]`;
 }
 
-/** Child accounting is independent of the parent run, including late settlement. */
-function detachedUsage(result: any, observed: any = {}) {
-  const usage = result?.usage ?? {};
-  return { input: numberOrZero(usage.input_tokens ?? usage.input ?? usage.inputTokens ?? observed.input),
-    output: numberOrZero(usage.output_tokens ?? usage.output ?? usage.outputTokens ?? observed.output),
-    cacheRead: numberOrZero(usage.cache_read_tokens ?? usage.cacheRead ?? usage.cacheReadTokens ?? observed.cacheRead),
-    cacheWrite: numberOrZero(usage.cache_write_tokens ?? usage.cache_creation_tokens ?? usage.cacheWrite ?? usage.cacheWriteTokens ?? observed.cacheWrite),
-    ...reportedCost(usage, result?.cost, observed) };
+/**
+ * The settled child receipt every consumer of one delegation shares. Detached
+ * accounting stays independent of the parent run, including late settlement;
+ * no observation stays an omitted price, never a $0.
+ */
+function childReceipt(usage: ChildReceipt) {
+  return { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+    ...(usage.costUsd === undefined ? {} : { costUsd: usage.costUsd }),
+    ...(usage.costUsd === null && usage.knownCostUsd !== undefined ? { knownCostUsd: usage.knownCostUsd } : {}) };
 }
 
 const CHILD_RUN_FAILURE = Symbol("mono-agent.childRunFailure");

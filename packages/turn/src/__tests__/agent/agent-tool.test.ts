@@ -911,7 +911,7 @@ describe("subagentUsageForRun", () => {
       usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 3 } });
   });
 
-  it("emits tokens even if the child was not priced, and omits an all-zero sample", async () => {
+  it("emits tokens with an observed zero price, and omits an all-zero sample", async () => {
     const events: any[] = [];
     const run = async (request: any) => {
       request.onEvent({ type: "cost_accumulated", cumulativeUsd: 0, tokens: { input: 12, output: 2 } });
@@ -922,7 +922,9 @@ describe("subagentUsageForRun", () => {
     expect(events.find((event: any) => event.phase === "agent_completed")?.subagent).toMatchObject({
       usage: { input: 12, output: 2, cacheRead: 0, cacheWrite: 0 },
     });
-    expect(events.find((event: any) => event.phase === "agent_completed")?.subagent).not.toHaveProperty("costUsd");
+    // A measured zero (a free model) is data on the bookend, not an omission;
+    // compact cards decide whether to show it.
+    expect(events.find((event: any) => event.phase === "agent_completed")?.subagent).toMatchObject({ costUsd: 0 });
     const unmeasured: any[] = [];
     await createAgentTool(subagentOptions({ run: okRun() }), { onEvent: (event: any) => unmeasured.push(event) }).execute("c2", { prompt: "x" });
     expect(unmeasured.find((event: any) => event.phase === "agent_completed")?.subagent).not.toHaveProperty("usage");
@@ -1618,6 +1620,148 @@ describe("Agent tool max-turns wrap-up", () => {
     expect(run).toHaveBeenCalledTimes(2);
     expect(finished).toHaveLength(1);
     expect(finished[0].usage).toEqual({ input: 150, output: 30, cacheRead: 6, cacheWrite: 5, costUsd: 0.75 });
+  });
+
+  /** A provider run emitting cumulative events within its own phase, then its result. */
+  function eventful(costs: Array<number | null>, tokens: { input: number; output: number; cacheRead: number; cacheWrite: number }, result: any, resultUsage?: any) {
+    return async (request: any) => {
+      for (const cost of costs) request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: cost,
+        tokens: { input: tokens.input, output: tokens.output, cacheReadTokens: tokens.cacheRead, cacheCreationTokens: tokens.cacheWrite } });
+      return { ...result, ...(resultUsage === undefined ? {} : { usage: resultUsage }) };
+    };
+  }
+  const mainTokens = { input: 300, output: 30, cacheRead: 3_000, cacheWrite: 40 };
+  const wrapTokens = { input: 50, output: 5, cacheRead: 500, cacheWrite: 4 };
+  const asResultUsage = (tokens: typeof mainTokens, cost: number | null) => ({ input_tokens: tokens.input, output_tokens: tokens.output,
+    cache_read_tokens: tokens.cacheRead, cache_write_tokens: tokens.cacheWrite, cost_usd: cost });
+
+  it("settles a main and a wrap-up phase once each in the budget, bookend and instance outcome", async () => {
+    const finished: any[] = [];
+    const activity: any[] = [];
+    // Each phase's events are cumulative within that provider run, and its
+    // result repeats the final figure: 3 + 0.5 = 3.5, never 0.5 or 7.
+    const run = scripted(
+      eventful([1, 3], mainTokens, maxTurnsResult(), asResultUsage(mainTokens, 3)),
+      eventful([0.25, 0.5], wrapTokens, { text: "wrapped", events: [] }, asResultUsage(wrapTokens, 0.5)),
+    );
+    const options = subagentOptions({ run, instances: persistentInstances(finished) });
+    const tool = createAgentTool(options, { parentRunId: "phase-parent", onEvent: (event: any) => activity.push(event) });
+    await tool.execute("c1", { prompt: "x", persist: true });
+
+    const expected = { input: 350, output: 35, cacheRead: 3_500, cacheWrite: 44 };
+    expect(subagentUsageForRun(options, "phase-parent")).toEqual({ costUsd: 3.5, ...expected });
+    expect(finished[0].usage).toEqual({ costUsd: 3.5, ...expected });
+    const completed = activity.find((event) => event.phase === "agent_completed");
+    expect(completed.subagent).toMatchObject({ costUsd: 3.5, usage: expected });
+  });
+
+  it("credits a result-only phase beside an eventful one", async () => {
+    const options = subagentOptions({ run: scripted(
+      eventful([3], mainTokens, maxTurnsResult()),
+      async () => ({ text: "wrapped", usage: asResultUsage(wrapTokens, 0.5), events: [] }),
+    ) });
+    const tool = createAgentTool(options, { parentRunId: "result-only" });
+    await tool.execute("c1", { prompt: "x" });
+    expect(subagentUsageForRun(options, "result-only")).toEqual({ costUsd: 3.5,
+      input: 350, output: 35, cacheRead: 3_500, cacheWrite: 44 });
+  });
+
+  it("lets a result's explicit unknown replace its phase's priced events", async () => {
+    const options = subagentOptions({ run: scripted(
+      eventful([3], mainTokens, maxTurnsResult(), { ...asResultUsage(mainTokens, null), known_cost_usd: 2.5 }),
+      eventful([0.5], wrapTokens, { text: "wrapped", events: [] }),
+    ) });
+    const tool = createAgentTool(options, { parentRunId: "result-unknown" });
+    await tool.execute("c1", { prompt: "x" });
+    expect(subagentUsageForRun(options, "result-unknown")).toMatchObject({ costUsd: null, knownCostUsd: 3 });
+  });
+
+  it("keeps a cost-only update from erasing a phase's observed tokens", async () => {
+    const options = subagentOptions({ run: scripted(
+      async (request: any) => {
+        request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 1, tokens: { input: 300, output: 30, cacheReadTokens: 3_000, cacheCreationTokens: 40 } });
+        request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 3 });
+        return maxTurnsResult();
+      },
+      async () => ({ text: "wrapped", events: [] }),
+    ) });
+    const tool = createAgentTool(options, { parentRunId: "cost-only" });
+    await tool.execute("c1", { prompt: "x" });
+    expect(subagentUsageForRun(options, "cost-only")).toEqual({ costUsd: 3, ...mainTokens });
+  });
+
+  it.each([
+    { known: 0, expected: { costUsd: null, knownCostUsd: 0.5 } },
+    { known: 2, expected: { costUsd: null, knownCostUsd: 2.5 } },
+  ])("propagates an explicit unknown main phase with known $known beside a priced wrap-up", async ({ known, expected }) => {
+    const options = subagentOptions({ run: scripted(
+      async (request: any) => { request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: null, knownCostUsd: known }); return maxTurnsResult(); },
+      async (request: any) => { request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0.5 }); return { text: "wrapped", events: [] }; },
+    ) });
+    const tool = createAgentTool(options, { parentRunId: "null-first" });
+    await tool.execute("c1", { prompt: "x" });
+    expect(subagentUsageForRun(options, "null-first")).toMatchObject(expected);
+  });
+
+  it("does not charge an unavailable wrap-up that never dispatched", async () => {
+    const options = subagentOptions({ run: scripted(
+      eventful([3], mainTokens, maxTurnsResult()),
+      async () => { throw new Error("route gone"); },
+    ) });
+    const tool = createAgentTool(options, { parentRunId: "no-wrap" });
+    const result = await tool.execute("c1", { prompt: "x" });
+    expect(result.details.subagent.wrapUp.status).toBe("unavailable");
+    expect(subagentUsageForRun(options, "no-wrap")).toEqual({ costUsd: 3, ...mainTokens });
+  });
+
+  it("makes the total unknown when a wrap-up measurably worked without any price", async () => {
+    const options = subagentOptions({ run: scripted(
+      eventful([3], mainTokens, maxTurnsResult()),
+      async () => ({ text: "wrapped", usage: { input_tokens: 50, output_tokens: 5 }, events: [] }),
+    ) });
+    const tool = createAgentTool(options, { parentRunId: "unpriced-wrap" });
+    await tool.execute("c1", { prompt: "x" });
+    expect(subagentUsageForRun(options, "unpriced-wrap")).toMatchObject({ costUsd: null, knownCostUsd: 3, input: 350 });
+  });
+
+  it("keeps an observed zero on the completed bookend", async () => {
+    const activity: any[] = [];
+    const options = subagentOptions({ run: async (request: any) => { request.onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0 }); return { text: "ok", events: [] }; } });
+    const tool = createAgentTool(options, { onEvent: (event: any) => activity.push(event) });
+    await tool.execute("c1", { prompt: "x" });
+    expect(activity.find((event) => event.phase === "agent_completed").subagent).toMatchObject({ costUsd: 0 });
+  });
+
+  it("settles a detached job with the combined receipt, not the main phase's result", async () => {
+    const settledCalls: any[] = [];
+    const run = scripted(
+      eventful([3], mainTokens, maxTurnsResult(), asResultUsage(mainTokens, 3)),
+      eventful([0.5], wrapTokens, { text: "wrapped", events: [] }, asResultUsage(wrapTokens, 0.5)),
+    );
+    const instances = {
+      create: async (spec: any) => ({ id: "inst-1", turns: 0, status: "idle", sessionId: "sess-1", sessionsRoot: "/tmp/sess", ...spec }),
+      reserve: async (id: any) => ({ id, incarnation: "", activeTurn: { token: "tok" }, sessionId: "sess-1", sessionsRoot: "/tmp/sess" }),
+      begin: async (id: any) => ({ id, incarnation: "", activeTurn: { token: "tok" }, sessionId: "sess-1", sessionsRoot: "/tmp/sess" }),
+      get: async (id: any) => ({ id, turns: 2, status: "idle" }),
+      releaseReservation: async () => {},
+    };
+    const reported: any[] = [];
+    const execution = { deadlineAt: Date.now() + 60_000, managed: { started: async () => {},
+      settled: async (report: any) => settledCalls.push(report), report: async (outcome: any) => reported.push(outcome), ownedForegroundProcesses: undefined } };
+    const background = { startInternal: async (options: any) => {
+      await options.run(new AbortController().signal, () => {}, () => {}, execution);
+      return { jobId: "job-1", instanceId: "inst-1", state: "succeeded", startedAt: new Date().toISOString() };
+    } };
+    const options = subagentOptions({ run, instances, backgroundSubagentController: background });
+    const tool = createAgentTool(options, { parentRunId: "detached-parent" });
+    await tool.execute("c1", { prompt: "x", persist: true, background: true });
+
+    const expected = { costUsd: 3.5, input: 350, output: 35, cacheRead: 3_500, cacheWrite: 44 };
+    expect(settledCalls).toHaveLength(1);
+    expect(settledCalls[0].usage).toEqual(expected);
+    expect(reported.at(-1)?.usage).toEqual(expected);
+    // Detached spend never enters the initiating turn's budget.
+    expect(subagentUsageForRun(options, "detached-parent")).toEqual({ costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
 
   it("reuses the persistent instance for the wrap-up and names the report file", async () => {

@@ -47,7 +47,13 @@ describe("private subagent job progress", () => {
     expect(progress.snapshot().recent).toHaveLength(1);
   });
 
-  it.each([undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+  it("keeps a measured zero finish cost as data", () => {
+    const progress = new SubagentJobProgress([]);
+    expect(progress.finish(undefined, { costUsd: 0 })).toMatchObject({ costUsd: 0 });
+    expect(isProcessJobSubagentProgress(progress.snapshot())).toBe(true);
+  });
+
+  it.each([undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
     "omits an unpriced or malformed finish cost %#",
     (costUsd) => {
       const progress = new SubagentJobProgress([]);

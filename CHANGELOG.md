@@ -29,6 +29,13 @@
   Reorder or remove fallback models with visible controls on desktop and phone.
   The floating changes bar keeps its border and shadow while you scroll.
 
+- Fix subagent cost when a child needs a max-turns wrap-up. The parent run,
+  the completed subagent row, detached job progress and the instance lifetime
+  now count the main run and the wrap-up once each (for example `$3` + `$0.50`
+  = `$3.50`) instead of only the wrap-up or the main run. An explicit unknown
+  in either part keeps the total unknown with the priced part known, and a
+  subagent's measured `$0` is kept as data instead of being dropped.
+
 - Fix Pi run cost estimates for requests the provider did not price. Each
   request is now priced on its own tokens, cache categories and long-input
   tier, so two below-tier requests are no longer billed at the long-input rate

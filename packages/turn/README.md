@@ -1998,6 +1998,14 @@ snapshots replace earlier observations rather than adding to them. Empty
 delegation budgets are priced zero; executed unpriced children are not.
 
 Synchronous children and included compaction are counted once in the parent.
+A delegation that needs a max-turns wrap-up settles two phases: each phase's
+cumulative events replace one another, its returned result replaces its last
+event (never both), and the two settled phases are added once. That one
+combined receipt feeds the parent budget, the `agent_completed` bookend,
+detached job settlement and the instance lifetime. An explicit unknown, or a
+phase that reported tokens but no price beside a priced one, keeps the total
+unknown with the priced part in `knownCostUsd`; a wrap-up that never started
+adds nothing. An observed `$0` is kept on the bookend as data.
 Detached children belong to their job/conversation accounting, not the initiating
 turn's budget. Public TypeScript consumers must handle nullable cost totals.
 
