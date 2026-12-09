@@ -558,6 +558,31 @@ describe.runIf(process.platform === "darwin")("fixture worker definitions agains
   }, 60_000);
 });
 
+describe.skipIf(process.platform === "win32")("fixture console label in maintenance and launcher code", () => {
+  const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
+  it("finds the console launcher under the fixture home (harness run 2: the console helper read it under <home>/.mono-agent and exited 1)", async () => {
+    const home = await validFixture();
+    const script = `
+      const [maintenance, launchd, paths] = await Promise.all([
+        import(${JSON.stringify(distUrl("service/launchd/background-log-maintenance.js"))}),
+        import(${JSON.stringify(distUrl("service/launchd/launchd.js"))}),
+        import(${JSON.stringify(distUrl("service/web/web-maintenance-paths.js"))}),
+      ]);
+      const web = paths.managedWebPaths();
+      const agent = launchd.launchdPathsFor("com.mono-agent.fx0123456789abcdef-1a2b3c4d");
+      process.stdout.write(JSON.stringify({
+        web: maintenance.launcherHomeForLogDir({ label: launchd.WEB_LAUNCHD_LABEL, paths: web.launchd }),
+        agent: maintenance.launcherHomeForLogDir({ label: "com.mono-agent.fx0123456789abcdef-1a2b3c4d", paths: agent }),
+      }));`;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ web: home, agent: home });
+  });
+});
+
 describe.skipIf(process.platform === "win32")("fixture scope derived by launchd-started managed children", () => {
   const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
   const script = `

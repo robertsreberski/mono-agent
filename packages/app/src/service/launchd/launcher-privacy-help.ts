@@ -4,8 +4,9 @@ import { shellQuote } from "../web/presentation.js";
 import { MANAGED_WEB_WORKER_ENV } from "../web/web-service-definition.js";
 import { probeLaunchdLauncher } from "./launcher-process.js";
 import { launchdWorkerInfo } from "./launchd-worker.js";
-import { deriveLaunchdLabel, makeLaunchctlRunner, type LaunchctlRunner } from "./launchd.js";
-import { sharedLauncherDisplayName, sharedLauncherPaths, WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
+// WEB_LAUNCHD_LABEL: the console's service label as this process sees it (fixture-scoped under the seam).
+import { deriveLaunchdLabel, makeLaunchctlRunner, WEB_LAUNCHD_LABEL, type LaunchctlRunner } from "./launchd.js";
+import { sharedLauncherDisplayName, sharedLauncherPaths } from "./launcher-paths.js";
 
 interface ManagedPrivacyHelp {
   readonly explain: string;
