@@ -7,6 +7,18 @@
   Configs that set `processJobs.maxConcurrent` or
   `processJobs.maxActivePerConversation` keep their values.
 
+- Fix web console project monthly cost leaving out background-job spend. A
+  project month now adds up its active conversations exactly as each
+  conversation counts its own usage: background jobs once, child agents inside
+  their parent, upkeep once per conversation. A month with only a lower bound
+  reads as unknown with its priced amount, and the project page shows it as one
+  statement, such as `cost unknown this month ($3.00 priced so far)`. The usage
+  analytics project basis follows the same rules.
+
+- Keep the context popover's folded **N more models** cost row honest: it now
+  shows unknown with its known cost, or a `≥` lower bound, instead of a plain
+  sum that dropped those markers.
+
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
 
