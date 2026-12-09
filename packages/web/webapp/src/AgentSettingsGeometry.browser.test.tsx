@@ -2,31 +2,39 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { AgentSettingsScreen } from "./components/agent-settings/AgentSettingsScreen";
+import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "./test/capability-console-store";
-import { fixtureCatalog, fixtureProviders, fixtureSettings } from "./test/agent-settings-fixture";
-import { capabilitySnapshot } from "./test/capability-fixtures";
+import { fixtureCatalog, fixtureSettings } from "./test/agent-settings-fixture";
+import { capabilityActions, capabilitySnapshot } from "./test/capability-fixtures";
+import { expectFallbackActions } from "./test/agent-settings-geometry";
 import { expandCapability } from "./test/capability-tree-queries";
-import { agent } from "./test/fixtures";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
 declare module "@vitest/browser/context" { interface BrowserCommands { prepareCapabilityScreenshots(): Promise<void>; tapSettingsInputBand(): Promise<void> } }
 const baseline = { ...store };
-afterEach(() => { Object.assign(store, baseline); vi.restoreAllMocks(); });
+afterEach(async () => { Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 const shots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
+// A short but genuine catalog label keeps all four controls on one phone line
+// without changing the model picker treatment to fit the measurement card.
+const compactCatalog = {
+  ...fixtureCatalog,
+  morgan: { ...fixtureCatalog.morgan, models: fixtureCatalog.morgan.models.map((model) => model.id === "standard" ? { ...model, name: "Atlas" } : model) },
+};
 for (const width of [390, 1440]) it(`uses equal compact control boxes with nonoverlapping touch bands at ${width}px`, async () => {
   await commands.prepareCapabilityScreenshots();
   await commands.emulateColorScheme("light");
+  await commands.emulateReducedMotion("reduce");
   await page.viewport(width, 900);
   vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
-  const atlas = agent("atlas", { label: "Atlas", agentSettingsVersion: 1, supportsCapabilitySetup: true, providers: fixtureProviders });
-  Object.assign(store, { selectedAgent: atlas, agents: [atlas], catalogBySource: { atlas: fixtureCatalog } });
-  render(<div className="app-shell is-settings-open"><div className="settings-region"><AgentSettingsScreen section="capabilities" layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div></div>);
+  const view = render(<CapabilityBrowserPreview width={width} editable catalog={compactCatalog} />);
   await waitFor(() => expect(document.querySelector(".cap-editor")).not.toBeNull());
-  await expandCapability("identity"); await expandCapability("model-routes"); await expandCapability("sessions");
+  await expandCapability("identity");
+  const models = await expandCapability("model-routes");
+  await expandCapability("sessions");
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
   const select = screen.getByRole("combobox", { name: "Mode" });
   const trigger = screen.getByRole("button", { name: "Primary" });
@@ -39,15 +47,13 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
   const addFallback = screen.getByRole("button", { name: "Add fallback" });
   expect(addFallback).toHaveClass("settings-button", "is-ghost");
   expect(addFallback.querySelectorAll("svg")).toHaveLength(1);
-  const move = screen.getByRole("button", { name: "Move Atlas Fast down" });
-  expect(move.getBoundingClientRect().width).toBe(expected);
-  expect(move.querySelector("svg")?.getBoundingClientRect().width).toBe(14);
+  expectFallbackActions(models, coarse);
   expect(screen.queryByRole("button", { name: "Use default for Fallbacks" })).not.toBeInTheDocument();
   if (width === 1440) {
     expect(trigger.getBoundingClientRect().width).toBe(300);
     expect(input.getBoundingClientRect().left).toBe(trigger.getBoundingClientRect().left);
     const fallback = screen.getByRole("button", { name: "Fallback 1 model" });
-    expect(fallback.getBoundingClientRect().width).toBe(280);
+    if (!coarse) expect(fallback.getBoundingClientRect().width).toBe(280);
     expect(fallback.getBoundingClientRect().left).toBe(trigger.getBoundingClientRect().left);
   }
   const limits = document.querySelector<HTMLDetailsElement>("#capability-runtime-limits")!;
@@ -70,14 +76,56 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
     await waitFor(() => expect(input).toHaveFocus());
   }
   if (shots && coarse === (width === 390)) {
-    // Put the four real rendered controls side by side for the measurement
-    // frame, without changing their class, box metric or pointer context.
-    const proof = document.createElement("div");
-    proof.className = "cap-editor";
-    Object.assign(proof.style, { position: "fixed", zIndex: "120", inset: "28% 12px auto", height: "100px", padding: "18px 10px", background: "var(--panel)", display: "grid", gridTemplateColumns: "repeat(4,minmax(0,1fr))", alignItems: "center" });
-    for (const control of [input, select, trigger, button]) { const clone = control.cloneNode(true) as HTMLElement; clone.removeAttribute("id"); clone.style.width = "100%"; clone.style.overflow = "hidden"; proof.append(clone); }
-    document.querySelector(".settings-page")!.append(proof);
-    await page.screenshot({ path: `${shots}/${width}-equal-control-heights.png` });
-    proof.remove();
+    // A standalone capture card uses copies only for composition. All live
+    // measurements and hit tests above ran in the actual Settings scrollport.
+    const rollover = screen.getByRole<HTMLSelectElement>("combobox", { name: "Daily rollover" });
+    const undo = screen.getByRole("button", { name: "Undo…" });
+    const samples = [["Name", input], ["Rollover", rollover.closest("label")!], ["Primary", trigger], ["Undo", undo]] as const;
+    const stage = document.createElement("section");
+    stage.className = "settings-page";
+    stage.dataset.leaf = "capabilities";
+    Object.assign(stage.style, { minHeight: "100vh", display: "grid", placeItems: "center", padding: "8px", background: "var(--panel)", color: "var(--text)" });
+    const card = document.createElement("div");
+    card.className = "cap-editor";
+    Object.assign(card.style, { width: "min(100%, 620px)", gap: "12px" });
+    const heading = document.createElement("h2");
+    heading.textContent = "Capabilities control heights";
+    Object.assign(heading.style, { fontSize: "14px", margin: "0" });
+    const subtitle = document.createElement("p");
+    subtitle.textContent = `${expected}px drawn height · ${coarse ? "coarse pointer" : "fine pointer"}`;
+    Object.assign(subtitle.style, { fontSize: "11px", color: "var(--text-soft)", margin: "-6px 0 0" });
+    const strip = document.createElement("div");
+    Object.assign(strip.style, { display: "grid", gridTemplateColumns: width === 390 ? "57px 77px minmax(0,1fr) 62px" : "130px 96px minmax(0,1fr) 76px", gap: width === 390 ? "5px" : "12px", alignItems: "end" });
+    const copies = samples.map(([label, original]) => {
+      const cell = document.createElement("div");
+      const caption = document.createElement("div");
+      caption.className = "cap-field-key";
+      caption.textContent = label;
+      const clone = original.cloneNode(true) as HTMLElement;
+      clone.removeAttribute("id");
+      if (label === "Rollover") {
+        const selectCopy = clone.querySelector("select")!;
+        selectCopy.value = rollover.value;
+        selectCopy.style.width = "100%";
+      }
+      clone.style.width = "100%";
+      if (label === "Undo") clone.style.paddingInline = "4px";
+      Object.assign(cell.style, { minWidth: "0", display: "grid", gap: "6px" });
+      cell.append(caption, clone);
+      strip.append(cell);
+      return clone;
+    });
+    card.append(heading, subtitle, strip);
+    stage.append(card);
+    view.unmount();
+    await page.viewport(width, 300);
+    document.body.append(stage);
+    try {
+      expect(copies.map((el) => el.getBoundingClientRect().height)).toEqual([expected, expected, expected, expected]);
+      const modelName = copies[2]!.querySelector(".model-selector__model-name")!;
+      expect(modelName.scrollWidth).toBeLessThanOrEqual(modelName.clientWidth);
+      expect(document.documentElement.scrollWidth).toBe(width);
+      await page.screenshot({ path: `${shots}/${width}-equal-control-heights.png` });
+    } finally { stage.remove(); }
   }
 });

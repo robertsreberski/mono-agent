@@ -129,12 +129,17 @@
 .cap-editor-more > .cap-field:first-of-type { border-top: 0; }
 .cap-route-editor { display: grid; gap: 6px; width: 100%; }
 .cap-routes { margin: 0; padding: 0; display: grid; gap: 6px; list-style: none; }
-.cap-route { display: grid; grid-template-columns: 12px minmax(0, 280px) auto auto; align-items: center; gap: 6px; }
+.cap-route { display: grid; grid-template-columns: 12px minmax(0, 280px) max-content max-content; justify-content: start; align-items: center; gap: 6px; }
 .settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .cap-route .model-selector__trigger { width: 100%; }
 .cap-route > .cap-error { grid-column: 2 / -1; }
 .cap-route-index { text-align: right; color: var(--text-muted); }
+.cap-route .cap-attempts { inline-size: 100px; gap: 6px; justify-self: start; white-space: nowrap; }
 .cap-route-actions { display: flex; gap: 2px; }
-.settings-page .cap-editor .cap-route-actions > button { width: var(--cap-drawn-height); padding: 0; justify-content: center; }
+/* Beat the Settings workspace's text-button padding regardless of import order. */
+.settings-page[data-leaf="capabilities"] .cap-editor .cap-route-actions > button {
+  width: var(--cap-drawn-height); padding: 0; justify-content: center;
+}
+.cap-route-actions svg { flex: none; }
 .cap-route-actions [data-move="-1"] svg { transform: rotate(180deg); }
 .cap-route-add { justify-self: start; }
 .cap-removed { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
@@ -187,10 +192,10 @@
   .cap-editor-field > .cap-field-aside { grid-column: 2; grid-row: 1; }
 }
 @media (max-width: 560px) {
-  .cap-route { grid-template-columns: 12px minmax(0, 1fr) auto; }
-  .cap-route > .model-selector__trigger { grid-column: 2 / -1; }
-  .cap-route .cap-attempts { grid-column: 2; }
-  .cap-route-actions { grid-column: 3; }
+  .cap-route { grid-template-columns: 12px minmax(0, 1fr) max-content; }
+  .cap-route > .model-selector__trigger { grid-area: 1 / 2 / 2 / -1; }
+  .cap-route .cap-attempts { grid-area: 2 / 2; }
+  .cap-route-actions { grid-area: 2 / 3; }
   .cap-review .cap-change { grid-template-columns: 1fr; }
   .cap-review-actions > button { flex: 1; min-height: 44px; }
   .cap-savebar .settings-savebar-text { line-height: 1.35; }
@@ -208,7 +213,10 @@
   .cap-editor :is(.cap-attempts, .cap-input.is-narrow) { min-width: var(--settings-hit-height); }
   .cap-editor .cap-route-actions { gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 2px); padding-inline: calc((var(--settings-hit-height) - var(--cap-drawn-height)) / 2); }
   .cap-editor .cap-route-actions > button { min-width: var(--cap-drawn-height); }
-  .cap-editor .cap-route-actions > button::after { inset-inline: calc((var(--cap-drawn-height) - var(--settings-hit-height)) / 2); }
+  /* A centered 44px box measures from the hit area, not the button's padding box. */
+  .cap-editor .cap-route-actions > button::after {
+    inset: 50% auto auto 50%; width: var(--settings-hit-height); height: var(--settings-hit-height); transform: translate(-50%, -50%);
+  }
   .cap-editor .cap-editor-note { padding-top: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
   .cap-editor .cap-revert { position: relative; }
   .cap-editor .cap-revert::after { content: ""; position: absolute; inset: -14px -8px; }

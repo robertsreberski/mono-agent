@@ -1,19 +1,17 @@
-import { useState } from "react";
-import type { SettingsLeaf } from "./mobile-history";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
 import { App } from "./App";
 import { api, ApiError } from "./api";
-import { AgentSettingsScreen } from "./components/agent-settings/AgentSettingsScreen";
-import { Dashboard } from "./components/dashboard/Dashboard";
 import { NotificationsProvider } from "./notifications";
 import { capabilitySnapshot, capabilityActions, eligibleCronSnapshot, eligibleCronActions, treeReviewSnapshot, treeReviewActions, credentialSnapshot } from "./test/capability-fixtures";
 import { capabilityGroup, capabilityNode, expandCapability } from "./test/capability-tree-queries";
 import { agent } from "./test/fixtures";
 import { capabilityConsoleStore as storyStore } from "./test/capability-console-store";
 import { createSettingsFixture, fixtureCatalog, fixtureProviders } from "./test/agent-settings-fixture";
+import { expectFallbackActions } from "./test/agent-settings-geometry";
+import { CapabilityBrowserPreview as Preview } from "./test/CapabilityBrowserPreview";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
@@ -32,22 +30,6 @@ beforeEach(async () => {
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
 });
 afterEach(async () => { cleanup(); Object.assign(storyStore, initialStore); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
-function Preview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean }) {
-  const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
-  const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
-  const [sourceId, setSourceId] = useState("atlas");
-  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: offline ? "offline" : degraded ? "degraded" : "online", ...(editable ? { agentSettingsVersion: 1, providers: fixtureProviders } : {}), restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
-  const grove = agent("grove", { label: "Grove" });
-  Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected, grove], visibleAgents: [selected, grove], selectedThread: null, selectedThreadId: null });
-  if (editable) Object.assign(storyStore, { catalogBySource: { atlas: fixtureCatalog } });
-  // Same shell, actual Dashboard navigation, header, scrollport and settings
-  // screen as the console. Only store/API display data are synthetic.
-  return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
-    <div className="dashboard-panel" aria-hidden={width <= 900 || undefined} inert={width <= 900}><Dashboard /></div>
-    <div className="chat-region" aria-hidden="true" inert />
-    <div className="settings-region"><AgentSettingsScreen section={leaf} sourceId={sourceId} onSelectAgent={setSourceId} onNavigate={setLeaf} onBack={() => setLeaf("capabilities")} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
-  </div></NotificationsProvider></AssistantRuntimeProvider>;
-}
 async function settleAndReveal(width: number) {
   const surface = document.querySelector<HTMLElement>(".settings-region")!;
   await waitFor(() => {
@@ -629,6 +611,7 @@ for (const width of [1440, 390]) it(`edits and reviews Save-only settings at ${w
   name.focus();
   expect(within(models).getByText("Configured", { exact: true })).toBeVisible();
   expect(within(models).queryByText("Active now")).toBeNull();
+  expectFallbackActions(models, matchMedia("(pointer: coarse)").matches);
   if (capture) await page.screenshot({ path: `${editorShots}/${width}-fields.png` });
   fireEvent.change(name, { target: { value: "Atlas Research" } });
   expect(await screen.findByRole("region", { name: "Unsaved changes" })).toBeVisible();

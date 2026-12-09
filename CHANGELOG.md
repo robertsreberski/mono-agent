@@ -26,6 +26,7 @@
 - Edit agent names, model routes, sessions, compaction, and runtime limits in
   web console Capabilities. Review the changes, save without restarting, or
   undo the last eligible config save without touching credentials or data.
+  Reorder or remove fallback models with visible controls on desktop and phone.
 
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
