@@ -1,4 +1,4 @@
-import { AGENT_SETTINGS_FIELD_IDS } from "@mono-agent/channel-operator/client";
+import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsField } from "@mono-agent/channel-operator/client";
 import type * as W from "../../src/contracts.js";
 import type { WebApiDtos } from "../../src/api-contract.js";
 
@@ -123,7 +123,7 @@ export const FIXTURES = [
   fixture("credentials-config-retry", "ApiCredentialRetry", { card: "slack", process: { pid: 42, startedAt: at }, fence: "12345678-1234-1234-1234-123456789012", confirmed: true }),
   fixture("credentials-saved", "ApiCredentialSaved", { card: "slack", process: { pid: 42, startedAt: at }, outcome: "saved-config-pending" }),
   fixture("agent-settings", "ApiAgentSettings", { version: 1, process: settingsProcess, revision: settingsRevision, catalog: "current", eligibleProviders: ["fictional"], undo: "eligible",
-    fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { control: "text", defaultLabel: "Default" }, availability: "editable" })) }),
+    fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { control: "text", defaultLabel: "Default" }, availability: "editable" }) as AgentSettingsField) }),
   fixture("agent-settings-preview-input", "ApiAgentSettingsPreviewInput", { version: 1, process: settingsProcess, revision: settingsRevision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas" }] } }),
   fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),

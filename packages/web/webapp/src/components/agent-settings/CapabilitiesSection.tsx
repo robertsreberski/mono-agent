@@ -1,4 +1,4 @@
-import { AgentSettingsField, useSettingsCatalog } from "./AgentSettingsField";
+import { AgentSettingsField, type SettingsCatalog } from "./AgentSettingsField";
 import { AgentSettingsBar, AgentSettingsNotices, AgentSettingsRecovery, AgentSettingsReview } from "./AgentSettingsReview";
 import { editorGroups } from "./agent-settings-presentation";
 import { useAgentSettingsEditor, type AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -68,6 +68,7 @@ interface CapabilityContentProps {
   readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean;
   readonly link?: CapabilityLinkRenderer; readonly anchor?: CapabilityAnchor | undefined;
   readonly editor?: AgentSettingsEditor | undefined; readonly restartLink?: (() => void) | undefined;
+  readonly catalog?: SettingsCatalog | undefined;
 }
 export function CapabilitiesSection({ session, ...props }: CapabilityContentProps & { readonly session?: ReturnType<typeof useCapabilitySession> }) {
   const ownSession = useCapabilitySession();
@@ -75,7 +76,8 @@ export function CapabilitiesSection({ session, ...props }: CapabilityContentProp
   return <CapabilityContent {...props} editor={props.editor ?? localEditor} session={session ?? ownSession} />;
 }
 
-function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
+const noCatalog: SettingsCatalog = { options: [], providers: [], status: "loading" };
+function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink, catalog = noCatalog }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
   const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
@@ -157,7 +159,6 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     }
     return () => controller.abort();
   }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision, active, session.setErrorsBySource]);
-  const catalog = useSettingsCatalog(agent, editor, active && editor.snapshot !== undefined);
   useEffect(() => { if (editor.settled > 0) setRevision((value) => value + 1); }, [editor.settled]);
   if (!active) return null;
   const showEditor = editor.snapshot !== undefined && (agent.agentSettingsVersion === 1 || editor.count > 0 || editor.flight !== undefined);

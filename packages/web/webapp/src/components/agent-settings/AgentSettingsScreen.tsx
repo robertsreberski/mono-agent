@@ -1,3 +1,4 @@
+import { useSettingsCatalog } from "./AgentSettingsField";
 import { useAgentSettingsEditor, type AgentSettingsEditor } from "./use-agent-settings-editor";
 import "../settings/settings-workspace.css";
 import { consoleHandoffTarget } from "../../settings-navigation";
@@ -114,6 +115,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     ? store.selectedAgent : store.agents?.find(item => item.sourceId === target) ?? null;
   const localEditor = useAgentSettingsEditor(agent, section === "capabilities" && settingsEditor === undefined, target);
   const editor = settingsEditor ?? localEditor;
+  const settingsCatalog = useSettingsCatalog(agent, editor, section === "capabilities" && editor.snapshot !== undefined);
   const candidates = store.agents ?? [];
   const selectableAgents = agent && !candidates.some(item => item.sourceId === agent.sourceId) ? [agent, ...candidates] : candidates;
   const lastResolvedSource = useRef<string | null>(null);
@@ -365,7 +367,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
           {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
-          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} restartLink={() => navigate("agent")}
+          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} catalog={settingsCatalog} restartLink={() => navigate("agent")}
             link={(leaf, label) => leaf === "automations" ? (onOpenAutomations && agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
               ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
               : <span className="settings-row-note">For live job controls, open Automations from this agent’s dashboard.</span>)

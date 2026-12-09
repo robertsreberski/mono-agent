@@ -1,4 +1,4 @@
-import { parseAgentSettingsSnapshot, parseAgentSettingsPreview, parseAgentSettingsSaved, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/agent-settings";
+import { parseAgentSettingsSnapshot, parseAgentSettingsPreview, parseAgentSettingsSaved, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "../../../channel-operator/src/agent-settings.js";
 import type { WebCredentialSnapshot, WebCredentialSaveRequest, WebCredentialRequest, WebCredentialSaved } from "./types";
 import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabilityActionSaveInput, WebCapabilityActionPreview, WebCapabilityActionSaved } from "./types.js";
 import type { WebCapabilitySetupSnapshot } from "./types.js";

@@ -181,4 +181,4 @@ export type WebCredentialSaved = Wire.WebCredentialSaved;
 
 export type {
   AgentSettingsSnapshot, AgentSettingsPreviewInput, AgentSettingsPreview, AgentSettingsSaveInput, AgentSettingsSaved,
-} from "@mono-agent/channel-operator/agent-settings";
+} from "../../../channel-operator/src/agent-settings.js";

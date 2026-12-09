@@ -22,15 +22,16 @@ const activateBand = (event: MouseEvent<HTMLLabelElement>) => {
 };
 const firstControl = (key: string) => document.getElementById(key)?.querySelector<HTMLElement>("input,select,button:not(:disabled)");
 
-export function useSettingsCatalog(agent: AgentSummary, editor: AgentSettingsEditor, enabled: boolean) {
+export function useSettingsCatalog(agent: AgentSummary | null, editor: AgentSettingsEditor, enabled: boolean) {
   const { catalogBySource, ensureProviderCatalog } = useConsoleStore();
-  const catalog = catalogBySource?.[agent.sourceId] ?? emptyCatalog;
+  const source = agent?.sourceId;
+  const catalog = source === undefined ? emptyCatalog : catalogBySource?.[source] ?? emptyCatalog;
   const evidence = editor.current ?? editor.snapshot;
-  const providers = (agent.providers ?? []).filter((p) => evidence?.eligibleProviders.includes(p.id));
+  const providers = (agent?.providers ?? []).filter((p) => evidence?.eligibleProviders.includes(p.id));
   useEffect(() => {
-    if (!enabled || !editor.canSubmit || evidence?.catalog !== "current") return;
-    for (const id of evidence.eligibleProviders) void ensureProviderCatalog?.(id, agent.sourceId);
-  }, [agent.sourceId, agent.generation, editor.canSubmit, enabled, evidence, ensureProviderCatalog]);
+    if (source === undefined || !enabled || !editor.canSubmit || evidence?.catalog !== "current") return;
+    for (const id of evidence.eligibleProviders) void ensureProviderCatalog?.(id, source);
+  }, [source, agent?.generation, editor.canSubmit, enabled, evidence, ensureProviderCatalog]);
   const options = useMemo(() => {
     if (!evidence || evidence.catalog !== "current") return [];
     const pages = Object.fromEntries(evidence.eligibleProviders.map((id) => [id, catalog[id]?.models ?? []]));
