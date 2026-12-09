@@ -107,20 +107,37 @@ export type SettingsJsonBackupRead =
 const BACKUP_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/u;
 
 /** Read-only backup inspection for Undo eligibility. Absent, malformed and unreadable slots degrade only the Undo action, never the Enable actions. */
-export async function readSettingsJsonBackup(path: string): Promise<SettingsJsonBackupRead> {
+export function readSettingsJsonBackup(path: string, exact: true): Promise<
+  Exclude<SettingsJsonBackupRead, { status: "ok" }> | (Extract<SettingsJsonBackupRead, { status: "ok" }> & { readonly digest: string })
+>;
+export function readSettingsJsonBackup(path: string): Promise<SettingsJsonBackupRead>;
+export async function readSettingsJsonBackup(path: string, exact?: true): Promise<SettingsJsonBackupRead | (Extract<SettingsJsonBackupRead, { status: "ok" }> & { readonly digest?: string })> {
   const backupPath = `${resolve(path)}.bak`;
-  try {
-    const stat = await lstat(backupPath);
-    if (!stat.isFile()) return { status: "unreadable" };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { status: "missing" };
-    return { status: "unreadable" };
-  }
   let raw: string;
-  try {
-    raw = await readFile(backupPath, "utf8");
-  } catch {
-    return { status: "unreadable" };
+  let exactDigest: string | undefined;
+  if (exact) {
+    try {
+      const prior = await snapshot(backupPath);
+      if (prior === undefined) return { status: "missing" };
+      if ((prior.mode & 0o777) !== 0o600) return { status: "unreadable" };
+      raw = prior.bytes.toString("utf8");
+      if (!Buffer.from(raw).equals(prior.bytes)) return { status: "corrupt" };
+      exactDigest = digest(prior.bytes);
+      if (findDuplicateJsonKeyPaths(raw).length > 0) return { status: "corrupt" };
+    } catch { return { status: "unreadable" }; }
+  } else {
+    try {
+      const stat = await lstat(backupPath);
+      if (!stat.isFile()) return { status: "unreadable" };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { status: "missing" };
+      return { status: "unreadable" };
+    }
+    try {
+      raw = await readFile(backupPath, "utf8");
+    } catch {
+      return { status: "unreadable" };
+    }
   }
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -133,7 +150,7 @@ export async function readSettingsJsonBackup(path: string): Promise<SettingsJson
       || Object.keys(record).some((key) => !["version", "previousMissing", "previousBase64", "intendedSha256"].includes(key))) {
       throw new Error("Not a backup envelope.");
     }
-    return { status: "ok", backup: { version: 1, previousMissing: record.previousMissing, previousBase64: record.previousBase64, intendedSha256: record.intendedSha256 } };
+    return { status: "ok", ...(exactDigest === undefined ? {} : { digest: exactDigest }), backup: { version: 1, previousMissing: record.previousMissing, previousBase64: record.previousBase64, intendedSha256: record.intendedSha256 } };
   } catch {
     return { status: "corrupt" };
   }
@@ -146,7 +163,10 @@ export async function readSettingsJsonBackup(path: string): Promise<SettingsJson
  * the caller during preview and rechecked here under the writer lock.
  */
 export async function restoreGuardedSettingsJson(
-  path: string, prior: Buffer, guard: GuardedSettingsJsonWrite,
+  path: string, prior: Buffer, guard: GuardedSettingsJsonWrite & {
+    /** Optional digest of the exact reviewed backup envelope, not of its decoded prior config. */
+    readonly expectedBackupDigest?: string;
+  },
 ): Promise<{ readonly version: string }> {
   path = resolve(path);
   const directoryPath = dirname(path);
@@ -165,6 +185,10 @@ export async function restoreGuardedSettingsJson(
     const source = await readSettingsJson(path);
     if (source.version !== version) conflict();
     if (source.duplicateKeyPaths.length > 0) refuse();
+    const backupPath = `${path}.bak`;
+    const reviewedBackup = guard.expectedBackupDigest === undefined ? undefined : await snapshot(backupPath);
+    if (guard.expectedBackupDigest !== undefined
+      && (reviewedBackup === undefined || digest(reviewedBackup.bytes) !== guard.expectedBackupDigest)) conflict();
     const text = prior.toString("utf8");
     let candidate: unknown;
     try {
@@ -180,11 +204,10 @@ export async function restoreGuardedSettingsJson(
       await guard.validate(candidate as SettingsJson, temp);
       await unchanged(path, before);
       await protectBackup(path);
-      const backupPath = `${path}.bak`;
-      const backupBefore = await snapshot(backupPath);
-      await unchanged(backupPath, backupBefore);
+      const backupBefore = reviewedBackup ?? await snapshot(backupPath);
       await assertDirectory();
       await unchanged(path, before);
+      await unchanged(backupPath, backupBefore);
       // Publish first: a failed rename leaves the config and the slot
       // untouched, so Undo stays usable and the failure is a definite
       // refusal, never an uncertain outcome.

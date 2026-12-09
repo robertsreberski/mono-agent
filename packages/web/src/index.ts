@@ -198,3 +198,5 @@ export type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabil
 
 export { inspectWebConsoleAppearance, parseManagedWebAppearanceStartup } from "./console-appearance.js";
 export type { WebConsoleStartupMode } from "./console-appearance.js";
+
+export type { WebAgentSettingsSnapshot, WebAgentSettingsPreviewInput, WebAgentSettingsPreview, WebAgentSettingsSaveInput, WebAgentSettingsSaved } from "./contracts.js";

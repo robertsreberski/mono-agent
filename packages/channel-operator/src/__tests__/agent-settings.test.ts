@@ -1,0 +1,46 @@
+import { expect, it, vi } from "vitest";
+import { startTuiAdapter } from "../index.js";
+import { AGENT_SETTINGS_CLAIM, AGENT_SETTINGS_FIELD_IDS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, parseAgentSettingsSnapshot } from "../agent-settings.js";
+const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
+const base = { version: 1 as const, process: processIdentity };
+const revision = "a".repeat(64);
+const editInput = (edits: unknown) => ({ ...base, revision, intent: { kind: "edit", edits } });
+const saveInput = { ...base, receipt: revision, confirmed: true };
+it("rejects unknown edit ids and extra variant fields; preserves explicit false and zero", () => {
+  const zero = { kind: "set", field: "runtime.maxTurns", value: 0 };
+  expect(parseAgentSettingsPreviewInput(editInput([zero, { kind: "set", field: "runtime.model.context1M", value: false }]))).toEqual(editInput([zero, { kind: "set", field: "runtime.model.context1M", value: false }]));
+  for (const edits of [[{ ...zero, field: "runtime.session.root" }], [{ ...zero, value: null }], [zero, zero], [{ kind: "routes", field: "runtime.fallbacks", rows: Array(33).fill({ model: "fictional:atlas" }) }], [{ kind: "unset", field: "runtime.model" }], [{ ...zero, restart: false }]]) {
+    expect(() => parseAgentSettingsPreviewInput(editInput(edits))).toThrow();
+  }
+  expect(() => parseAgentSettingsSaveInput({ ...saveInput, restart: false })).toThrow();
+  expect(() => parseAgentSettingsSaveInput({ ...saveInput, confirmed: false })).toThrow();
+  expect(() => parseAgentSettingsSnapshot({ ...base, revision, fields: [], undo: "missing", catalog: "current", eligibleProviders: [] })).toThrow();
+});
+it("advertises its version, rejects malformed bytes and never leaks service error prose", async () => {
+  const save = vi.fn(async () => { throw new Error("fictional private detail"); });
+  const adapter = await startTuiAdapter({ port: 0, responder: { respond: async () => ({}) }, agentSettings: {
+    read: async () => parseAgentSettingsSnapshot({ ...base, revision, catalog: "current", undo: "missing", eligibleProviders: [], fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { defaultLabel: "Default", control: "text" }, availability: "editable" })) }),
+    preview: async () => { throw new Error("fixture"); }, save,
+  } });
+  try {
+    expect(await (await fetch(adapter.infoUrl)).json()).toMatchObject({ capabilities: { agentSettings: AGENT_SETTINGS_CLAIM }, startedAt: processIdentity.startedAt });
+    const url = `${adapter.baseUrl}/v1/agent-settings`;
+    const result = await fetch(url);
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toContain("no-store");
+    const post = (body: string, origin?: string) => fetch(`${url}/save`, { method: "POST", headers: { "Content-Type": "application/json", ...(origin === undefined ? {} : { Origin: origin }) }, body });
+    expect((await post(JSON.stringify(saveInput), "https://example.invalid")).status).toBe(400);
+    expect((await post(`{"confirmed":false,${JSON.stringify(saveInput).slice(1)}`)).status).toBe(400);
+    expect((await post(JSON.stringify({ value: "x".repeat(33000) }))).status).toBe(413);
+    expect(save).not.toHaveBeenCalled();
+    const failed = await post(JSON.stringify(saveInput));
+    expect(failed.status).toBe(502);
+    expect(await failed.text()).not.toContain("fictional private detail");
+    // A failing preview service is reported as unavailable without its error text.
+    const previewed = await fetch(`${url}/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(editInput([{ kind: "set", field: "runtime.maxTurns", value: 0 }])) });
+    expect(previewed.status).toBe(503);
+    const previewBody = await previewed.text();
+    expect(JSON.parse(previewBody)).toMatchObject({ error: { code: "agent_settings_unavailable" } });
+    expect(previewBody).not.toContain("fixture");
+  } finally { await adapter.stop(); }
+});

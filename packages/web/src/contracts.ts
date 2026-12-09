@@ -210,6 +210,7 @@ export interface WebAgentSummary {
   readonly supportsManualCompaction?: true;
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
+  readonly agentSettingsVersion?: 1;
   readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;
@@ -1625,3 +1626,9 @@ export interface WebHostUpdateAdapter {
   check(): Promise<{ readonly update: WebHostUpdate; readonly checkError: WebHostUpdateError | null }>;
   checking(): boolean;
 }
+
+export type {
+  AgentSettingsSnapshot as WebAgentSettingsSnapshot, AgentSettingsPreviewInput as WebAgentSettingsPreviewInput,
+  AgentSettingsPreview as WebAgentSettingsPreview, AgentSettingsSaveInput as WebAgentSettingsSaveInput,
+  AgentSettingsSaved as WebAgentSettingsSaved,
+} from "@mono-agent/channel-operator/client";

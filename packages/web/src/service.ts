@@ -1,3 +1,4 @@
+import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
 import type { WebUsageAnalyticsQuery } from "./contracts.js";
 import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
@@ -132,7 +133,7 @@ import {
 } from "./effort-ladder.js";
 import { errorCode, errorMessage, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebSecretText } from "./log-redaction.js";
-import { OperatorClient, OperatorTurnFrameError, type OperatorInfo } from "./operator-client.js";
+import { OperatorClient, OperatorTurnFrameError, type AgentSettingsCall, type OperatorInfo } from "./operator-client.js";
 import { isAskUserToolName } from "./run-activity.js";
 import {
   generateWebPushIdentity,
@@ -973,6 +974,9 @@ export class WebService {
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
       ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
       ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
+      ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
+        && agent.generation === connection.processGeneration && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
+        ? { agentSettingsVersion: 1 as const } : {}),
       ...(connection?.info.supportsCapabilityActions === true ? { supportsCapabilityActions: true as const } : {}),
       ...(providerUsage ? { supportsProviderUsage: true as const } : {}),
       ...(providerUsage && connection?.info.supportsProviderUsageRefresh === true ? { supportsProviderUsageRefresh: true as const } : {}),
@@ -994,6 +998,7 @@ export class WebService {
       projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
+      projected.agentSettingsVersion === 1 ? "agentSettings:v1" : "",
       projected.supportsProviderUsage === true ? "providerUsage" : "",
       projected.supportsProviderUsageRefresh === true ? "providerUsageRefresh" : "",
       projected.supportsProviderUsageHistory === true ? "providerUsageHistory" : "",
@@ -2201,6 +2206,39 @@ export class WebService {
     if (connection.pid === undefined || connection.info.pid !== connection.pid || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) throw new WebConsoleError("credential_conflict", "Agent process changed; reopen settings.", 409);
     const result = await connection.client.credentials(operation, input);
     if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || (input !== undefined && (!("card" in result) || result.card !== input.card)) || this.connections.get(sourceId)?.generation !== connection.generation || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("credential_outcome_unknown", "Agent process changed; the save outcome is unknown. Do not automatically replay it.", 502);
+    return result;
+  }
+
+  async agentSettings(sourceId: string, operation: "read" | "preview" | "save", raw?: AgentSettingsPreviewInput | AgentSettingsSaveInput) {
+    const agent = this.store.getAgent(sourceId);
+    if (agent === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    const connection = this.connections.get(sourceId);
+    if (agent.status !== "online" || connection === undefined) throw new WebConsoleError("agent_settings_conflict", "Reconnect to review or save.", 409);
+    if (connection.info.agentSettingsVersion !== 1) throw new WebConsoleError("agent_settings_unsupported", "This agent does not offer settings editing.", 501);
+    const call: AgentSettingsCall = operation === "read" ? ["read"] : operation === "preview" ? ["preview", parseAgentSettingsPreviewInput(raw)] : ["save", parseAgentSettingsSaveInput(raw)];
+    const input = call[1];
+    if (agent.generation !== connection.processGeneration || connection.pid === undefined || connection.info.pid !== connection.pid || connection.info.startedAt !== connection.startedAt
+      || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) {
+      throw new WebConsoleError("agent_settings_conflict", "Refresh and review again.", 409);
+    }
+    const changed = () => {
+      const code = operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict";
+      const [status, message] = AGENT_SETTINGS_ERRORS[code];
+      throw new WebConsoleError(code, message, status);
+    };
+    const assertConnection = () => {
+      const currentAgent = this.store.getAgent(sourceId);
+      if (currentAgent?.status !== "online" || this.connections.get(sourceId)?.generation !== connection.generation
+        || currentAgent.generation !== connection.processGeneration) changed();
+    };
+    const result = await connection.client.agentSettings(...call).catch((error: unknown) => {
+      assertConnection();
+      throw error;
+    });
+    assertConnection();
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt
+      || (operation === "preview" && input !== undefined && "intent" in input
+        && (!("intent" in result) || result.intent !== input.intent.kind || result.revision !== input.revision))) changed();
     return result;
   }
 

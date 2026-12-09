@@ -178,3 +178,7 @@ export type WebCredentialSnapshot = Wire.WebCredentialSnapshot;
 export type WebCredentialSaveRequest = Wire.WebCredentialSaveRequest;
 export type WebCredentialRequest = Wire.WebCredentialRequest;
 export type WebCredentialSaved = Wire.WebCredentialSaved;
+
+export type {
+  AgentSettingsSnapshot, AgentSettingsPreviewInput, AgentSettingsPreview, AgentSettingsSaveInput, AgentSettingsSaved,
+} from "../../../channel-operator/src/agent-settings.js";

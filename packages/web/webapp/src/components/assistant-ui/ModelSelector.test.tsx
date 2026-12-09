@@ -451,3 +451,31 @@ describe("context window chips", () => {
     expect(onContext1MChange).not.toHaveBeenCalled();
   });
 });
+
+it("exposes three authored context states and distinct Provider default and None in editor mode", async () => {
+  const context = vi.fn();
+  const effort = vi.fn();
+  render(<ModelSelector open models={[{ id: "morgan:standard", name: "Atlas", supportsContext1M: true, efforts: [{ id: "", name: "Provider default" }, { id: "none", name: "None" }] }]}
+    value="morgan:standard" effort="" onValueChange={() => {}} onEffortChange={effort} editor={{ label: "Primary", catalog: "current", onContextChange: context }} />);
+  const dialog = await screen.findByRole("dialog", { name: "Primary" });
+  expect(within(dialog).getByRole("radio", { name: "Provider default" })).toBeChecked();
+  expect(within(dialog).getByRole("radio", { name: "Default" })).toBeChecked();
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Standard" }));
+  expect(context).toHaveBeenLastCalledWith(false);
+  fireEvent.click(within(dialog).getByRole("radio", { name: "1M" }));
+  expect(context).toHaveBeenLastCalledWith(true);
+  fireEvent.click(within(dialog).getByRole("radio", { name: "None" }));
+  expect(effort).toHaveBeenLastCalledWith("none");
+});
+
+it("disables other models on a stale catalog, so assistive tech sees them as unavailable", async () => {
+  const change = vi.fn();
+  render(<ModelSelector open models={[{ id: "morgan:standard", name: "Atlas", efforts: [] }, { id: "morgan:fast", name: "Atlas Fast", efforts: [] }]}
+    value="morgan:standard" effort="" onValueChange={change} onEffortChange={() => {}} editor={{ label: "Primary", catalog: "stale" }} />);
+  const dialog = await screen.findByRole("dialog", { name: "Primary" });
+  const other = within(dialog).getByRole("option", { name: /Atlas Fast/ });
+  expect(other).toHaveAttribute("aria-disabled", "true");
+  expect(within(dialog).getByRole("option", { name: /^Atlas$/ })).toHaveAttribute("aria-disabled", "false");
+  fireEvent.click(other);
+  expect(change).not.toHaveBeenCalled();
+});

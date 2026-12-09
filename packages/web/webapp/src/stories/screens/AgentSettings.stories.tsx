@@ -17,6 +17,60 @@ export const RestartFailure: Story = { args: { variant: "failure", section: "age
 
 export const CapabilitiesDesktop: Story = { args: { variant: "capabilities", section: "capabilities", layout: "split", switcher: "active" } };
 export const CapabilitiesPhone: Story = { args: { variant: "capabilities", section: "capabilities", layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
+export const EditorClean: Story = {
+  args: { variant: "capabilities-editor", section: "capabilities", layout: "split", switcher: "active" },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByText("Identity", { selector: ".cap-node-title" }));
+    await userEvent.click(canvas.getByText("Model routes", { selector: ".cap-node-title" }));
+  },
+};
+export const EditorPhone: Story = { ...EditorClean, args: { ...EditorClean.args, layout: "stacked" }, globals: { viewport: { value: "phone" } } };
+const editName = async (canvasElement: HTMLElement) => {
+  const canvas = within(canvasElement);
+  await userEvent.click(await canvas.findByText("Identity", { selector: ".cap-node-title" }));
+  const input = await canvas.findByRole("textbox", { name: "Name" });
+  await userEvent.clear(input);
+  await userEvent.type(input, "Atlas Research");
+};
+export const EditorDirty: Story = { ...EditorClean, play: async ({ canvasElement }) => editName(canvasElement) };
+export const EditorReview: Story = { ...EditorClean, play: async ({ canvasElement }) => {
+  await editName(canvasElement);
+  await userEvent.click(within(canvasElement).getByRole("button", { name: "Review changes" }));
+  await within(canvasElement.ownerDocument.body).findByRole("button", { name: "Save only" });
+} };
+export const EditorPhoneReview: Story = { ...EditorReview, args: EditorPhone.args, globals: EditorPhone.globals };
+export const EditorBlocked: Story = { ...EditorClean, play: async ({ canvasElement }) => {
+  const canvas = within(canvasElement);
+  await userEvent.click(await canvas.findByText("Runtime limits", { selector: ".cap-node-title" }));
+  await userEvent.selectOptions(canvas.getByRole("combobox", { name: "Max turns mode" }), "limit");
+  const turns = canvas.getByRole("textbox", { name: "Max turns" });
+  await userEvent.clear(turns);
+  await userEvent.type(turns, "400");
+  await userEvent.click(canvas.getByRole("button", { name: "Review changes" }));
+  await within(canvasElement.ownerDocument.body).findByText("1 issue to fix. Nothing was saved.");
+} };
+const saveEditor = async (canvasElement: HTMLElement) => {
+  await editName(canvasElement);
+  await userEvent.click(within(canvasElement).getByRole("button", { name: "Review changes" }));
+  await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole("button", { name: "Save only" }));
+};
+export const EditorSaved: Story = { ...EditorClean, play: async ({ canvasElement }) => {
+  await saveEditor(canvasElement); await within(canvasElement).findByRole("link", { name: "Restart & status" });
+} };
+export const EditorUnconfirmed: Story = { ...EditorClean, play: async ({ canvasElement }) => {
+  await saveEditor(canvasElement); await within(canvasElement).findByText("Save not confirmed.");
+} };
+export const EditorStaleCatalog: Story = { ...EditorClean, play: async ({ canvasElement }) => {
+  const canvas = within(canvasElement);
+  await userEvent.click(await canvas.findByText("Model routes", { selector: ".cap-node-title" }));
+  await userEvent.click(canvas.getByRole("button", { name: "Primary" }));
+  await within(canvasElement.ownerDocument.body).findByText(/model list is out of date/);
+} };
+export const EditorUndo: Story = { ...EditorClean, play: async ({ canvasElement }) => {
+  await userEvent.click(await within(canvasElement).findByRole("button", { name: "Undo…" }));
+  await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "Undo the last console save" });
+} };
 export const CapabilitiesMemory: Story = {
   ...CapabilitiesDesktop,
   play: async ({ canvasElement }) => {

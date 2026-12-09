@@ -23,6 +23,12 @@
   shows unknown with its known cost, or a `≥` lower bound, instead of a plain
   sum that dropped those markers.
 
+- Edit agent names, model routes, sessions, compaction, and runtime limits in
+  web console Capabilities. Review the changes, save without restarting, or
+  undo the last eligible config save without touching credentials or data.
+  Reorder or remove fallback models with visible controls on desktop and phone.
+  The floating changes bar keeps its border and shadow while you scroll.
+
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
 

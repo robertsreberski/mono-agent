@@ -1,3 +1,4 @@
+import { fixtureCatalog, fixtureProviders } from "../../test/agent-settings-fixture";
 import { NotificationsContext, type NotificationsValue } from "../../notifications-context";
 import type { SettingsLeaf } from "../../mobile-history";
 import { useEffect, useLayoutEffect, useState } from "react";
@@ -8,7 +9,7 @@ import { atlas, grove } from "../fixtures";
 import { agent } from "../../test/fixtures";
 import { storyStore, StoryStoreProvider } from "../store";
 
-export type Variant = "no-agent" | "capabilities" | "base" | "dense" | "stress" | "offline" | "unsaved" | "confirm" | "progress" | "success" | "override" | "draft-use" | "saving" | "save-error" | "loading" | "read-error" | "failure" | "not-confirmed" | "unsupported" | "unpinned" | "usage-only" | "no-usage" | "needs-action" | "usage-stale" | "provider-unsupported" | "provider-loading" | "checks-running" | "checks-complete" | "device-code" | "prompt" | "pin-pending" | "pin-failed" | "no-recent" | "restart-loading" | "confirm-no-running" | "idle";
+export type Variant = "no-agent" | "capabilities-editor" | "capabilities" | "base" | "dense" | "stress" | "offline" | "unsaved" | "confirm" | "progress" | "success" | "override" | "draft-use" | "saving" | "save-error" | "loading" | "read-error" | "failure" | "not-confirmed" | "unsupported" | "unpinned" | "usage-only" | "no-usage" | "needs-action" | "usage-stale" | "provider-unsupported" | "provider-loading" | "checks-running" | "checks-complete" | "device-code" | "prompt" | "pin-pending" | "pin-failed" | "no-recent" | "restart-loading" | "confirm-no-running" | "idle";
 const baseline = { ...storyStore };
 type Switcher = "active" | "switched" | "vanished";
 const draftUsers = new Map<string, number>();
@@ -24,7 +25,7 @@ function makeFixture(variant: Variant, switcher: Switcher | undefined, cacheFail
     } : {} });
   const sourceId = fixtureSource(variant);
   const supportsUsage = !["no-usage", "provider-unsupported"].includes(variant);
-  Object.assign(fixture, { selectedAgent: { ...atlas, sourceId, status: variant === "offline" ? "offline" : "online", supportsCapabilitySetup: variant === "capabilities" ? true : undefined, supportsCapabilityActions: variant === "capabilities" ? true : undefined, supportsCredentialSetup: variant === "capabilities" ? true : undefined, pinned: variant !== "unpinned",
+  Object.assign(fixture, { selectedAgent: { ...atlas, sourceId, status: variant === "offline" ? "offline" : "online", supportsCapabilitySetup: variant === "capabilities" || variant === "capabilities-editor" ? true : undefined, supportsCapabilityActions: variant === "capabilities" ? true : undefined, supportsCredentialSetup: variant === "capabilities" ? true : undefined, pinned: variant !== "unpinned",
     supportsProviderUsageHistory: supportsUsage ? true : undefined, supportsProviderUsageRefresh: supportsUsage ? true : undefined, supportsProviderAuthChecks: variant !== "usage-only" ? true : undefined,
     restart: variant === "unsupported" ? { supported: false, reason: "Restart is unavailable for this example agent." } : { supported: true },
     supportsProviderAuth: !["usage-only", "provider-unsupported"].includes(variant) ? true : undefined, supportsProviderUsage: supportsUsage ? true : undefined, providers: [{ id: "atlas", label: "Atlas Cloud", configured: true }, { id: "grove", label: "Grove Research Cloud", configured: true }],
@@ -33,7 +34,12 @@ function makeFixture(variant: Variant, switcher: Switcher | undefined, cacheFail
     runSettings: { config: { model: "atlas/standard", effort: "medium" }, override: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low" } : null, effective: ["override", "draft-use"].includes(variant) ? { model: "grove/fast", effort: "low", modelSource: "override", effortSource: "override" } : { model: "atlas/standard", effort: "medium", modelSource: "config", effortSource: "config" } },
     ...(variant === "loading" ? { models: ["atlas/pending"], defaultModel: "atlas/pending", modelOptions: {}, runSettings: { config: { model: "atlas/pending" }, override: null, effective: { model: "atlas/pending", modelSource: "config", effortSource: "config" } } } : {}),
   }, selectedAgentId: sourceId, activeThreads: { ...fixture.activeThreads, runningCounts: { [sourceId]: variant === "confirm-no-running" ? 0 : 1 } } });
-  Object.assign(fixture, { catalogBySource: { [sourceId]: fixture.catalogByProvider } });
+  // The editor story uses the settings fixture's providers throughout, so its current model is catalog-backed.
+  if (variant === "capabilities-editor") Object.assign(fixture.selectedAgent ?? {}, { agentSettingsVersion: 1, providers: fixtureProviders,
+    models: ["morgan:standard", "harbor:deep"], defaultModel: "morgan:standard", defaultEffort: "medium",
+    modelOptions: { "morgan:standard": { label: "Atlas Standard", reasoning: true, effortLevels: ["low", "medium", "high"] }, "harbor:deep": { label: "Harbor Deep", reasoning: true, effortLevels: ["low", "medium", "high"] } },
+    runSettings: { config: { model: "morgan:standard", effort: "medium" }, override: null, effective: { model: "morgan:standard", effort: "medium", modelSource: "config", effortSource: "config" } } });
+  Object.assign(fixture, { catalogBySource: { [sourceId]: variant === "capabilities-editor" ? fixtureCatalog : fixture.catalogByProvider } });
   Object.assign(fixture, { bootstrap: { ...baseline.bootstrap, console: { ...baseline.bootstrap.console,
     appearance: { name: "Garden Console", theme: "evergreen", monogram: "GC" } } } });
   if (switcher) Object.assign(fixture, { agents: [fixture.selectedAgent, grove, agent("morgan", { label: "Morgan" })] });

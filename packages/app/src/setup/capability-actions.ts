@@ -9,7 +9,7 @@ import {
   type CapabilityActionReason, type CapabilityActionsService,
 } from "@mono-agent/channel-operator";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
-import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import { configCandidateValidator, InvalidConfigCandidate } from "./config-candidate-validation.js";
 import type { ValidateMonoAgentFolderOptions } from "../doctor/options.js";
 import { processRuntimeProvenanceDetail, type RuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
 import { withRequiredSetupTools } from "./background-work.js";
@@ -93,19 +93,10 @@ export function createCapabilityActionsService(
   const assertIdentity = (request: CapabilityActionInput): void => {
     if (request.process.pid !== identity.pid || request.process.startedAt !== identity.startedAt) fail("capability_action_conflict");
   };
-  /** One candidate-validation body for both save and Undo, including cron checks. */
-  const validateCandidate = async (candidate: SettingsJson, candidatePath: string): Promise<void> => {
-    // Driver loaders can bind operator registries. Never validate a candidate through live driver instances.
-    const { drivers: _liveDrivers, ...validationInput } = input;
-    const candidateInput = { ...validationInput, configPath: candidatePath };
-    const report = await validateMonoAgentFolder({
-      ...candidateInput, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
-      verifiedRuntimeProvenanceDetail: input.verifiedRuntimeProvenanceDetail ?? await runtimeProvenance(),
-    });
-    if (!report.structurallyValid) invalid();
-    // Cron's loader owns jobs-dir and inline validation even for embedded hosts without drivers.
-    const cron = await loadCronAdapterConfig({ env: input.env, json: candidate, cwd: input.cwd });
-    if (cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) invalid();
+  const validate = configCandidateValidator(input, runtimeProvenance);
+  const validateCandidate = async (candidate: SettingsJson, path: string): Promise<void> => {
+    try { await validate(candidate, path); }
+    catch (error) { if (error instanceof InvalidConfigCandidate) invalid(); throw error; }
   };
   /** Probe whether the action's candidate would still validate, so read() never offers an unpublishable action. */
   const candidateProbe = async (action: Extract<CapabilityActionId, "config-undo" | "subagents-enable">, json: SettingsJson, backup: SettingsJsonBackupRead | undefined): Promise<boolean> => {

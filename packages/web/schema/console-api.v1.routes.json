@@ -129,6 +129,39 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/agents/:id/agent-settings",
+      "requestType": "NoBody",
+      "responseType": "ApiAgentSettings",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/agent-settings/preview",
+      "requestType": "ApiAgentSettingsPreviewInput",
+      "responseType": "ApiAgentSettingsPreview",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:id/agent-settings/save",
+      "requestType": "ApiAgentSettingsSaveInput",
+      "responseType": "ApiAgentSettingsSaved",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/agents/:id/capability-actions",
       "requestType": "NoBody",
       "responseType": "ApiCapabilityActions",

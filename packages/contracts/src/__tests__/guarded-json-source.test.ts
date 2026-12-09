@@ -329,3 +329,19 @@ it("reports a committed restore as success when the directory sync fails", async
   expect(await readFile(f.path, "utf8")).toBe(f.bytes);
   expect(await readSettingsJsonBackup(f.path)).toEqual({ status: "missing" });
 });
+
+it("fences exact reviewed backup bytes across guarded restore validation", async () => {
+  const { readSettingsJsonBackup, restoreGuardedSettingsJson } = await import("../guarded-json-source.js");
+  const f = await fixture();
+  const { version } = await writeSettingsJson({ path: f.path, patch: { edited: true }, guarded: { expectedVersion: f.version, validate: async () => {} } });
+  const reviewed = await readSettingsJsonBackup(f.path, true);
+  expect(reviewed.status).toBe("ok");
+  if (reviewed.status !== "ok") throw new Error("Missing test backup");
+  const backup = await readFile(`${f.path}.bak`, "utf8");
+  await expect(restoreGuardedSettingsJson(f.path, Buffer.from(f.bytes), {
+    expectedVersion: version, expectedBackupDigest: reviewed.digest,
+    validate: async () => { await writeFile(`${f.path}.bak`, `${backup} `); },
+  })).rejects.toMatchObject({ code: "config_conflict" });
+  expect((await readSettingsJson(f.path)).version).toBe(version);
+  expect(await readFile(`${f.path}.bak`, "utf8")).toBe(`${backup} `);
+});

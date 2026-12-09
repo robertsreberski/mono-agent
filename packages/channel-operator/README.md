@@ -86,6 +86,18 @@ confirmation, expected config version and process identity; the adapter never
 resolves paths or writes config itself. Older/custom hosts omit the claim and
 return 501. Client helpers export the same strict decoders from `@mono-agent/channel-operator/client`.
 
+### Save-only agent settings
+
+The app-owned settings service adds `capabilities.agentSettings: { version: 1,
+preview: true, save: true, undo: true }`. `GET /v1/agent-settings` projects only
+allowlisted fields, process identity, an opaque durable revision, and single-slot
+Undo eligibility. `POST /v1/agent-settings/preview` takes typed edits or Undo.
+`POST /v1/agent-settings/save` takes only the process identity, ready review
+receipt and explicit confirmation. Review receipts expire after five minutes
+and never authorize restart. Requests use bounded, uncompressed JSON (32 KiB);
+responses are no-store, bounded to 96 KiB, and exclude raw diagnostics. The
+adapter never owns a config path or the backup. Older agents omit the claim.
+
 ### Write-only credential setup
 
 An optional app-owned `CredentialSetupService` advertises
@@ -346,6 +358,38 @@ Every symbol exported by each public code entrypoint is listed below.
 **`@mono-agent/channel-operator`**
 
 ```text
+AGENT_SETTINGS_CLAIM
+AGENT_SETTINGS_EFFORTS
+AGENT_SETTINGS_ERRORS
+AGENT_SETTINGS_FIELD_IDS
+AGENT_SETTINGS_MAX_EDITS
+AGENT_SETTINGS_MAX_FALLBACKS
+AGENT_SETTINGS_REQUEST_BYTES
+AGENT_SETTINGS_RESPONSE_BYTES
+AgentSettingsAvailability
+AgentSettingsChange
+AgentSettingsEdit
+AgentSettingsEffect
+AgentSettingsEffectCode
+AgentSettingsEffort
+AgentSettingsError
+AgentSettingsErrorCode
+AgentSettingsFallbackEdit
+AgentSettingsField
+AgentSettingsHint
+AgentSettingsIntent
+AgentSettingsIssue
+AgentSettingsIssueCode
+AgentSettingsPreview
+AgentSettingsPreviewInput
+AgentSettingsProcess
+AgentSettingsRoute
+AgentSettingsSaveInput
+AgentSettingsSaved
+AgentSettingsService
+AgentSettingsSnapshot
+AgentSettingsUndoReason
+AgentSettingsValue
 CREDENTIAL_CARDS
 CapabilityActionError
 CapabilityActionId
@@ -392,6 +436,7 @@ CronOperatorService
 DEFAULT_TUI_BASE_PATH
 DEFAULT_TUI_HOST
 DEFAULT_TUI_PORT
+FieldIdV1
 LEGACY_CREDENTIAL_CARDS
 LoadTuiAdapterConfigInput
 MAX_CAPABILITY_ACTION_BYTES
@@ -425,7 +470,13 @@ TuiSkillAvailability
 TuiSkillInfo
 TuiSkillRegistry
 TuiSkillUnavailableReason
+ValueByFieldV1
 loadTuiAdapterConfig
+parseAgentSettingsPreview
+parseAgentSettingsPreviewInput
+parseAgentSettingsSaveInput
+parseAgentSettingsSaved
+parseAgentSettingsSnapshot
 parseCapabilityActionInput
 parseCapabilityActionPreview
 parseCapabilityActionSaveInput
@@ -443,6 +494,38 @@ startTuiAdapter
 **`@mono-agent/channel-operator/client`**
 
 ```text
+AGENT_SETTINGS_CLAIM
+AGENT_SETTINGS_EFFORTS
+AGENT_SETTINGS_ERRORS
+AGENT_SETTINGS_FIELD_IDS
+AGENT_SETTINGS_MAX_EDITS
+AGENT_SETTINGS_MAX_FALLBACKS
+AGENT_SETTINGS_REQUEST_BYTES
+AGENT_SETTINGS_RESPONSE_BYTES
+AgentSettingsAvailability
+AgentSettingsChange
+AgentSettingsEdit
+AgentSettingsEffect
+AgentSettingsEffectCode
+AgentSettingsEffort
+AgentSettingsError
+AgentSettingsErrorCode
+AgentSettingsFallbackEdit
+AgentSettingsField
+AgentSettingsHint
+AgentSettingsIntent
+AgentSettingsIssue
+AgentSettingsIssueCode
+AgentSettingsPreview
+AgentSettingsPreviewInput
+AgentSettingsProcess
+AgentSettingsRoute
+AgentSettingsSaveInput
+AgentSettingsSaved
+AgentSettingsService
+AgentSettingsSnapshot
+AgentSettingsUndoReason
+AgentSettingsValue
 CREDENTIAL_CARDS
 CapabilityActionError
 CapabilityActionId
@@ -469,13 +552,20 @@ CredentialSaved
 CredentialSetupError
 CredentialSetupService
 CredentialSnapshot
+FieldIdV1
 LEGACY_CREDENTIAL_CARDS
 MAX_CAPABILITY_ACTION_BYTES
 MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
+ValueByFieldV1
 fetchLongLivedHostWake
 fetchLongLivedTurn
 operatorResponseFromFinishFrame
+parseAgentSettingsPreview
+parseAgentSettingsPreviewInput
+parseAgentSettingsSaveInput
+parseAgentSettingsSaved
+parseAgentSettingsSnapshot
 parseCapabilityActionInput
 parseCapabilityActionPreview
 parseCapabilityActionSaveInput

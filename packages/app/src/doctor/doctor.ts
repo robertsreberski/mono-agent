@@ -16,7 +16,7 @@ import {
   loadAppCoreConfig,
 } from "../composition/app-config.js";
 import { collectChannelConfigViews } from "../channels/channel-config-view.js";
-import { resolveChannelDrivers } from "../channels/channels.js";
+import { defaultChannelDrivers, resolveChannelDrivers } from "../channels/channels.js";
 import { readSettingsJson } from "@mono-agent/contracts";
 import { runsSection } from "./doctor-runs.js";
 import { sessionToolHistorySection } from "./doctor-session-history.js";
@@ -44,7 +44,7 @@ export async function validateMonoAgentFolder(
   options: ValidateMonoAgentFolderOptions,
 ): Promise<ValidationReport> {
   const sections: ValidationSection[] = [];
-  const drivers = options.drivers ?? await resolveChannelDrivers(options);
+  const drivers = options.builtInChannelsOnly ? defaultChannelDrivers() : options.drivers ?? await resolveChannelDrivers(options);
   const liveness = options.liveness ?? true;
   const allowFilesystemWrites = options.allowFilesystemWrites ?? true;
 
@@ -102,7 +102,7 @@ export async function validateMonoAgentFolder(
     if (configWarnings.length > 0) {
       sections.push({ id: "secret-placement", label: "Config warnings", status: "waiting", details: configWarnings });
     }
-    sections.push(runtimeSection(coreConfig));
+    sections.push(runtimeSection(coreConfig, options.hasDiscoveredRuntimeRoute));
     sections.push(await credentialsSection(
       coreConfig,
       options.env,
@@ -135,7 +135,7 @@ export async function validateMonoAgentFolder(
   }
 
   sections.push(await runsSection(options, coreConfig));
-  sections.push(await launchdLogsSection(options.configPath));
+  sections.push(await launchdLogsSection(options.durableConfigPath ?? options.configPath));
 
   for (const driver of drivers) {
     sections.push(await channelSection(driver, options));

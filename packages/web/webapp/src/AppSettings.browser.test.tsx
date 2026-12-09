@@ -1958,3 +1958,49 @@ it("does not report success when the cache is inaccessible and points to site da
   expect(dialog.getByRole("button", { name: "Clear cache" })).toBeDisabled();
   expect(screen.queryByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeNull();
 });
+
+it("retains the editor across same-agent leaves and guards switch, true Back and reload", async () => {
+  await page.viewport(390, 844);
+  const { fixtureSettings } = await import("./test/agent-settings-fixture");
+  const atlas = agent("atlas", { label: "Atlas", agentSettingsVersion: 1, supportsCapabilitySetup: true });
+  const grove = agent("grove", { label: "Grove", status: "offline" });
+  storeMock.selectedAgent = atlas as never;
+  storeMock.agents = [atlas, grove] as never;
+  const read = vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
+  const setup = vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  try {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    await expandCapability("identity");
+    fireEvent.change(await screen.findByRole("textbox", { name: "Name" }), { target: { value: "Atlas Research" } });
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+    expect(await screen.findByRole("button", { name: "Capabilities Unsaved" })).toBeVisible();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New conversations" }));
+    await screen.findByRole("heading", { level: 1, name: "New conversations" });
+    fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Capabilities Unsaved" }));
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("Atlas Research");
+    await chooseSettingsAgent("Grove, offline");
+    let dialog = await screen.findByRole("alertdialog", { name: "Discard 1 unsaved change?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByRole("button", { name: "Settings agent: Atlas, online" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+    await screen.findByRole("button", { name: "Capabilities Unsaved" });
+    const directory = position();
+    window.history.back();
+    dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(position()).toBe(directory));
+    await chooseSettingsAgent("Grove, offline");
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Discard changes" }));
+    expect(await screen.findByRole("button", { name: "Settings agent: Grove, offline" })).toBeVisible();
+    const clean = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+  } finally { read.mockRestore(); setup.mockRestore(); }
+});

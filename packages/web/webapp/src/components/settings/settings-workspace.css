@@ -75,7 +75,8 @@
   --settings-field-height: 32px;
   --settings-field-radius: 9px;
   --settings-field-type: 12px;
-  --settings-action-height: 28px;
+  --settings-compact-action-height: 28px;
+  --settings-action-height: var(--settings-compact-action-height);
   --settings-action-type: 10px;
   --settings-action-padding: 10px;
   --settings-action-radius: 8px;

@@ -67,3 +67,5 @@ export type { CapabilityStatus, CapabilityEvidence, CapabilityChoice, Capability
 export * from "./capability-actions.js";
 
 export * from "./credential-setup.js";
+
+export * from "./agent-settings.js";

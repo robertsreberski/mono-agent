@@ -47,6 +47,8 @@ export type ModelSelectorOption = {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
+  readonly unavailableReason?: string;
+  readonly retained?: true;
   readonly efforts: readonly ModelSelectorEffortOption[];
   /** Provider registry id this option groups under. Absent on the default row. */
   readonly provider?: string;

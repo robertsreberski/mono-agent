@@ -30,7 +30,7 @@ import { buildChannelConfigView } from "../channel-config-view.js";
 import type { ChannelDriver, ChannelStartInput, RunningChannel } from "../types.js";
 import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { appPackageVersion } from "../../host/package-version.js";
-import { buildProviderModelCatalog } from "../../providers/provider-model-catalog.js";
+import { buildProviderModelCatalog, type ProviderModelCatalog } from "../../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../../composition/runtime-routes.js";
 import { createSkillRegistryMonitor, MAX_SKILL_REGISTRY_BYTES } from "../../skills/skill-registry.js";
 import type { CronOperatorRegistry } from "../../cron/cron-operator-service.js";
@@ -256,6 +256,7 @@ function projectInfoProviders(
 }
 
 const APP_OWNED_TUI_START = Symbol("app-owned-tui-start");
+type AgentSettingsOwner = (catalog: ProviderModelCatalog) => NonNullable<TuiAdapterOptions["agentSettings"]>;
 
 interface AppOwnedTuiChannelDriver extends ChannelDriver<TuiAdapterConfig> {
   [APP_OWNED_TUI_START](
@@ -268,6 +269,7 @@ interface AppOwnedTuiChannelDriver extends ChannelDriver<TuiAdapterConfig> {
     capabilityActions?: TuiAdapterOptions["capabilityActions"],
     credentialSetup?: TuiAdapterOptions["credentialSetup"],
     buildIdentity?: BuildIdentity,
+    settingsOwner?: AgentSettingsOwner,
   ): Promise<RunningChannel>;
 }
 
@@ -289,6 +291,7 @@ export function startAppOwnedTuiChannel(
   capabilityActions?: TuiAdapterOptions["capabilityActions"],
   credentialSetup?: TuiAdapterOptions["credentialSetup"],
   buildIdentity?: BuildIdentity,
+  settingsOwner?: AgentSettingsOwner,
 ): Promise<RunningChannel> | undefined {
   if (!appOwnedTuiDrivers.has(driver)) return undefined;
   return (driver as AppOwnedTuiChannelDriver)[APP_OWNED_TUI_START](
@@ -301,6 +304,7 @@ export function startAppOwnedTuiChannel(
     capabilityActions,
     credentialSetup,
     buildIdentity,
+    settingsOwner,
   );
 }
 
@@ -334,7 +338,7 @@ export function createTuiChannelDriver(
     async start(input) {
       return await this[APP_OWNED_TUI_START](input, undefined, undefined, undefined);
     },
-    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity) {
+    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity, settingsOwner) {
       const adapterModule = await loadTuiModule();
       const adapterFactory = overrides.adapterFactory ?? adapterModule.startTuiAdapter;
       const deliverNotification = overrides.deliverNotification ?? deliverWebNotification;
@@ -546,6 +550,7 @@ export function createTuiChannelDriver(
         ...(providerAuth === undefined ? {} : { providerAuth }),
         ...(capabilitySetup === undefined ? {} : { capabilitySetup }),
         ...(capabilityActions === undefined ? {} : { capabilityActions }),
+        ...(settingsOwner === undefined ? {} : { agentSettings: settingsOwner(catalog) }),
         ...(credentialSetup === undefined ? {} : { credentialSetup }),
         ...(providerUsage === undefined ? {} : { providerUsage }),
         ...(restart === undefined ? {} : { restart }),

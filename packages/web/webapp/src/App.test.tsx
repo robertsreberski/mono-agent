@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { noteComposerAttachments, resetComposerDraft, writeComposerDraft } from "./composer-draft";
 import { readDataModeSetting, resetDataModeSession, writeDataModeSetting } from "./data-mode";
@@ -8,6 +8,10 @@ import {
   resetServiceWorkerUpdates,
 } from "./service-worker-update";
 import { agent } from "./test/fixtures";
+import { api, ApiError } from "./api";
+import { createSettingsFixture } from "./test/agent-settings-fixture";
+import { capabilitySnapshot, capabilityActions } from "./test/capability-fixtures";
+import { expandCapability } from "./test/capability-tree-queries";
 import "./styles.css";
 
 const storeMock = vi.hoisted(() => ({
@@ -271,6 +275,71 @@ describe("App mobile screens", () => {
     window.history.replaceState(state, "", path);
     window.dispatchEvent(new PopStateEvent("popstate", { state }));
   };
+
+  describe("Capabilities workspace ownership", () => {
+    const atlas = agent("atlas", { label: "Atlas" });
+    const grove = agent("grove", { label: "Grove", agentSettingsVersion: 1, supportsCapabilitySetup: true, supportsCapabilityActions: true });
+    const historyState = (section: "capabilities" | null, sourceId?: string) => ({
+      monoAgentMobileNavigation: { version: 1, surface: "settings", section, depth: section === null ? 1 : 2, href: window.location.href,
+        ...(sourceId === undefined ? {} : { sourceId }) },
+    });
+    beforeEach(() => {
+      storeMock.selectedAgent = atlas as never;
+      storeMock.agents = [atlas, grove] as never[];
+      storeMock.visibleAgents = [atlas, grove] as never[];
+      window.history.replaceState(historyState("capabilities", "grove"), "", "/");
+      vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+      vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+      vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+    });
+    afterEach(() => { storeMock.agents = []; storeMock.visibleAgents = []; });
+
+    async function editName() {
+      await screen.findByRole("heading", { name: "Configuration recovery" });
+      await expandCapability("identity");
+      fireEvent.change(await screen.findByRole("textbox", { name: "Name" }), { target: { value: "Grove Research" } });
+      expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeVisible();
+    }
+
+    it("keeps the qualified agent and its draft on Back to an older source-less directory", async () => {
+      const backend = createSettingsFixture();
+      vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+      render(<App />);
+      await editName();
+      act(() => navigateHistory(historyState(null)));
+      expect(screen.getByRole("heading", { name: "Overview" })).toBeVisible();
+      expect(screen.getByRole("button", { name: /Agent Grove/ })).toBeVisible();
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      act(() => navigateHistory({ monoAgentMobileNavigation: { version: 1, surface: "dashboard" } }));
+      expect(screen.getByRole("alertdialog", { name: "Discard 1 unsaved change?" })).toHaveTextContent("Grove");
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+      act(() => navigateHistory(historyState("capabilities", "grove")));
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    });
+
+    it("leaves an unconfirmed submission without a discard dialog but protects it from reload offscreen", async () => {
+      const backend = createSettingsFixture();
+      vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+      vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_source, input) => backend.preview(input));
+      const save = vi.spyOn(api, "saveAgentSettings").mockRejectedValue(new ApiError("Unconfirmed", 502, "agent_settings_outcome_unknown"));
+      const unload = () => fireEvent(window, new Event("beforeunload", { cancelable: true }));
+      render(<App />);
+      await editName();
+      expect(unload()).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+      const submit = await screen.findByRole("button", { name: "Save only" });
+      await waitFor(() => expect(submit).toBeEnabled());
+      fireEvent.click(submit);
+      await screen.findByText("Save not confirmed.");
+      act(() => navigateHistory({ monoAgentMobileNavigation: { version: 1, surface: "dashboard" } }));
+      expect(screen.queryByRole("heading", { name: "Capabilities" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(unload()).toBe(false);
+      act(() => navigateHistory(historyState("capabilities", "grove")));
+      expect(await screen.findByText("Save not confirmed.")).toBeVisible();
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it("uses browser history for conversation Back and Forward without stale screen state", () => {
     window.history.replaceState({ foreignOwner: "preserved" }, "", "/");

@@ -4,8 +4,14 @@ import { api, ApiError } from "../../api";
 import type { CapabilityRestartState } from "./CapabilityActionControls";
 import { capabilitySnapshot, capabilityActions, eligibleCronSnapshot, eligibleCronActions } from "../../test/capability-fixtures";
 import { agent } from "../../test/fixtures";
+import { createSettingsFixture } from "../../test/agent-settings-fixture";
+
 import { capabilityGroup, capabilityNode, expandCapability } from "../../test/capability-tree-queries";
 import { CapabilitiesSection } from "./CapabilitiesSection";
+import { editableCapabilityGroups } from "./capability-tree-model";
+import { AgentSettingsNotices } from "./AgentSettingsReview";
+import type { SettingsCatalog } from "./AgentSettingsField";
+import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -268,4 +274,86 @@ it("renders no recovery panel for a snapshot without the Undo action", async () 
   await screen.findByRole("button", { name: "Enable cron controls…" });
   expect(screen.queryByRole("article", { name: "Configuration recovery" })).toBeNull();
   expect(capabilityNode("subagents")).toBeInTheDocument();
+});
+
+it("never offers legacy Undo for a B1a claim with a failed read or after an unconfirmed B1a write", async () => {
+  const older = agent("atlas", { supportsCapabilitySetup: true, supportsCapabilityActions: true });
+  const legacy = { ...capabilityActions, actions: capabilityActions.actions.map((action) => action.id === "config-undo" ? { ...action, reason: "eligible" as const, available: true } : action) };
+  expect(legacy.actions.some((action) => action.id === "config-undo")).toBe(true);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(legacy);
+  const backend = createSettingsFixture();
+  const read = vi.spyOn(api, "agentSettings").mockRejectedValue(new Error("fixture read failed"));
+  vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_source, input) => backend.preview(input));
+  vi.spyOn(api, "saveAgentSettings").mockRejectedValue(new ApiError("Unconfirmed", 502, "agent_settings_outcome_unknown"));
+  const view = render(<CapabilitiesSection agent={older} />);
+  expect(await screen.findByText(/A console save is on record/)).toBeVisible();
+  const upgraded = { ...older, agentSettingsVersion: 1 as const };
+  view.rerender(<CapabilitiesSection agent={upgraded} />);
+  await screen.findByText(/Saved settings are unavailable/);
+  expect(screen.queryByText(/A console save is on record/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
+  read.mockImplementation(async () => backend.read());
+  fireEvent.click(screen.getByRole("button", { name: "Refresh settings" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Undo…" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Undo…" }));
+  const confirm = await screen.findByRole("button", { name: "Confirm Undo" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  expect(await screen.findByText("Undo not confirmed.")).toBeVisible();
+  view.rerender(<CapabilitiesSection agent={older} />);
+  expect(screen.queryByText(/A console save is on record/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undo…" })).toBeDisabled();
+});
+
+const editable = () => agent("atlas", { label: "Atlas", supportsCapabilitySetup: true, agentSettingsVersion: 1, providers: [{ id: "morgan", label: "Morgan Cloud", configured: true }] });
+
+it("keeps the capability loading status while the v1 editor is already shown", async () => {
+  vi.spyOn(api, "capabilitySetup").mockReturnValue(new Promise(() => undefined));
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => createSettingsFixture().read());
+  render(<CapabilitiesSection agent={editable()} />);
+  await waitFor(() => expect(document.querySelector(".cap-editor")).not.toBeNull());
+  expect(screen.getByText(/^Reading capability status…/)).toBeVisible();
+});
+
+it("says an older agent version can't edit these settings, without claiming to show them", async () => {
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  render(<CapabilitiesSection agent={agent("atlas", { supportsCapabilitySetup: true })} />);
+  expect(await screen.findByText("This agent version can’t edit these settings here. Update the agent to use the editor.")).toBeVisible();
+});
+
+it("disables Use default for a setting that does not apply, as its control is", async () => {
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "agentSettings").mockImplementation(async () => createSettingsFixture().read());
+  render(<CapabilitiesSection agent={editable()} />);
+  const compaction = await expandCapability("compaction");
+  const useDefault = within(compaction).getByRole("button", { name: "Use default for Input ceiling" });
+  expect(useDefault).toBeEnabled();
+  const enabled = within(compaction).getByRole("checkbox", { name: "Compaction" });
+  fireEvent.click(enabled);
+  fireEvent.click(enabled);
+  expect(enabled).not.toBeChecked();
+  expect(within(compaction).getAllByText("Not used while Compaction is off. The saved value is kept.").length).toBeGreaterThan(0);
+  expect(useDefault).toBeDisabled();
+});
+
+it("marks a branch restart-pending only when a saved field's running value is reported", () => {
+  const snapshot = createSettingsFixture().read();
+  const editor = { snapshot, issues: [], changes: {}, canSubmit: true, flight: undefined,
+    complete: { kind: "saved", fields: ["agent.name", "runtime.maxTurns"] } } as unknown as AgentSettingsEditor;
+  const nodes = editableCapabilityGroups([{ id: "identity-models", title: "Identity & models", nodes: [] }] as unknown as Parameters<typeof editableCapabilityGroups>[0], editor)[0]!.nodes;
+  // Name reports its running value; Max turns does not (unknown), so the field shows no "Running" note.
+  expect(snapshot.fields.find(({ id }) => id === "runtime.maxTurns")?.loaded.state).toBe("unknown");
+  expect(nodes.find(({ id }) => id === "identity")?.pending).toBe(true);
+  expect(nodes.find(({ id }) => id === "runtime-limits")?.pending).toBeUndefined();
+});
+
+it("names an empty fallback list in the drift notice instead of leaving it blank", () => {
+  const snapshot = createSettingsFixture().read();
+  const empty = { state: "value", value: [] } as const;
+  const current = { ...snapshot, fields: snapshot.fields.map((field) => field.id === "runtime.fallbacks" ? { ...field, saved: empty } : field) };
+  const editor = { flight: undefined, canSubmit: true, count: 1, drift: true, reconcilePossible: true, current, changes: { "runtime.fallbacks": empty } } as unknown as AgentSettingsEditor;
+  const catalog: SettingsCatalog = { options: [], providers: [], status: "current", labels: new Map(), providerLabels: new Map() };
+  render(<AgentSettingsNotices editor={editor} catalog={catalog} />);
+  expect(screen.getByText(/^Fallbacks: File/)).toHaveTextContent("Fallbacks: File No fallbacks · Your edit No fallbacks");
 });

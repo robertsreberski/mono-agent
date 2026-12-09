@@ -1,0 +1,230 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { commands, page } from "@vitest/browser/context";
+import { afterEach, expect, it, vi } from "vitest";
+import { api } from "./api";
+import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
+import { capabilityConsoleStore as store } from "./test/capability-console-store";
+import { fixtureCatalog, fixtureSettings } from "./test/agent-settings-fixture";
+import { capabilityActions, capabilitySnapshot } from "./test/capability-fixtures";
+import { expectFallbackActions, expectFallbackNames } from "./test/agent-settings-geometry";
+import { expandCapability } from "./test/capability-tree-queries";
+import "./styles.css";
+
+vi.mock("./console-store", async () => import("./test/capability-console-store"));
+declare module "@vitest/browser/context" { interface BrowserCommands { prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; tapSettingsInputBand(): Promise<void> } }
+const baseline = { ...store };
+afterEach(async () => { Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+const shots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
+// A short but genuine catalog label keeps all four controls on one phone line
+// without changing the model picker treatment to fit the measurement card.
+const compactCatalog = {
+  ...fixtureCatalog,
+  morgan: { ...fixtureCatalog.morgan, models: fixtureCatalog.morgan.models.map((model) => model.id === "standard" ? { ...model, name: "Atlas" } : model) },
+};
+for (const width of [390, 1440]) it(`uses equal compact control boxes with nonoverlapping touch bands at ${width}px`, async () => {
+  await commands.prepareCapabilityScreenshots();
+  await commands.emulateColorScheme("light");
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 900);
+  vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  const view = render(<CapabilityBrowserPreview width={width} editable catalog={compactCatalog} />);
+  await waitFor(() => expect(document.querySelector(".cap-editor")).not.toBeNull());
+  await expandCapability("identity");
+  const models = await expandCapability("model-routes");
+  await expandCapability("sessions");
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  const select = screen.getByRole("combobox", { name: "Mode" });
+  const trigger = screen.getByRole("button", { name: "Primary" });
+  const button = screen.getByRole("button", { name: "Use default for Name" });
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  const expected = coarse ? 26 : 28;
+  expect([input, select, trigger, button].map((element) => element.getBoundingClientRect().height)).toEqual([expected, expected, expected, expected]);
+  expect(getComputedStyle(select).appearance).toBe("none");
+  expect(select.parentElement?.querySelector(".cap-select-chevron")).toBeVisible();
+  const addFallback = screen.getByRole("button", { name: "Add fallback" });
+  expect(addFallback).toHaveClass("settings-button", "is-ghost");
+  expect(addFallback.querySelectorAll("svg")).toHaveLength(1);
+  expectFallbackActions(models, coarse);
+  expect(screen.queryByRole("button", { name: "Use default for Fallbacks" })).not.toBeInTheDocument();
+  if (width === 1440) {
+    expect(trigger.getBoundingClientRect().width).toBe(300);
+    expect(input.getBoundingClientRect().left).toBe(trigger.getBoundingClientRect().left);
+    const fallback = screen.getByRole("button", { name: "Fallback 1 model" });
+    if (!coarse) expect(fallback.getBoundingClientRect().width).toBe(280);
+    expect(fallback.getBoundingClientRect().left).toBe(trigger.getBoundingClientRect().left);
+  }
+  const limits = document.querySelector<HTMLDetailsElement>("#capability-runtime-limits")!;
+  if (!limits.open) await expandCapability("runtime-limits");
+  expect(screen.getByRole("textbox", { name: "Longest wait" })).toHaveAttribute("placeholder", "15");
+  expect(screen.getByRole("combobox", { name: "Longest wait unit" })).toHaveValue("seconds");
+  expect(screen.queryByText(/Default: 15 seconds/)).not.toBeInTheDocument();
+  if (coarse) {
+    input.scrollIntoView({ block: "center" });
+    const testBand = (element: HTMLElement, owner: HTMLElement) => {
+      element.scrollIntoView({ block: "center" });
+      const { left, width, top, bottom } = element.getBoundingClientRect();
+      for (const y of [top - 8, bottom + 7]) expect(owner.contains(document.elementFromPoint(left + width / 2, y))).toBe(true);
+    };
+    testBand(input, input.closest("label")!);
+    testBand(select, select.closest("label")!);
+    testBand(trigger, trigger);
+    testBand(button, button);
+    await commands.tapSettingsInputBand();
+    await waitFor(() => expect(input).toHaveFocus());
+  }
+  if (shots && coarse === (width === 390)) {
+    // A standalone capture card uses copies only for composition. All live
+    // measurements and hit tests above ran in the actual Settings scrollport.
+    const rollover = screen.getByRole<HTMLSelectElement>("combobox", { name: "Daily rollover" });
+    const undo = screen.getByRole("button", { name: "Undo…" });
+    const samples = [["Name", input], ["Rollover", rollover.closest("label")!], ["Primary", trigger], ["Undo", undo]] as const;
+    const stage = document.createElement("section");
+    stage.className = "settings-page";
+    stage.dataset.leaf = "capabilities";
+    Object.assign(stage.style, { minHeight: "100vh", display: "grid", placeItems: "center", padding: "8px", background: "var(--panel)", color: "var(--text)" });
+    const card = document.createElement("div");
+    card.className = "cap-editor";
+    Object.assign(card.style, { width: "min(100%, 620px)", gap: "12px" });
+    const heading = document.createElement("h2");
+    heading.textContent = "Capabilities control heights";
+    Object.assign(heading.style, { fontSize: "14px", margin: "0" });
+    const subtitle = document.createElement("p");
+    subtitle.textContent = `${expected}px drawn height · ${coarse ? "coarse pointer" : "fine pointer"}`;
+    Object.assign(subtitle.style, { fontSize: "11px", color: "var(--text-soft)", margin: "-6px 0 0" });
+    const strip = document.createElement("div");
+    Object.assign(strip.style, { display: "grid", gridTemplateColumns: width === 390 ? "57px 96px minmax(0,1fr) 62px" : "130px 96px minmax(0,1fr) 76px", gap: width === 390 ? "5px" : "12px", alignItems: "end" });
+    const copies = samples.map(([label, original]) => {
+      const cell = document.createElement("div");
+      const caption = document.createElement("div");
+      caption.className = "cap-field-key";
+      caption.textContent = label;
+      const clone = original.cloneNode(true) as HTMLElement;
+      clone.removeAttribute("id");
+      if (label === "Rollover") {
+        const selectCopy = clone.querySelector("select")!;
+        selectCopy.value = rollover.value;
+        selectCopy.style.width = "100%";
+      }
+      clone.style.width = "100%";
+      if (label === "Undo") clone.style.paddingInline = "4px";
+      Object.assign(cell.style, { minWidth: "0", display: "grid", gap: "6px" });
+      cell.append(caption, clone);
+      strip.append(cell);
+      return clone;
+    });
+    card.append(heading, subtitle, strip);
+    stage.append(card);
+    view.unmount();
+    await page.viewport(width, 300);
+    document.body.append(stage);
+    try {
+      expect(copies.map((el) => el.getBoundingClientRect().height)).toEqual([expected, expected, expected, expected]);
+      const modelName = copies[2]!.querySelector(".model-selector__model-name")!;
+      expect(modelName.scrollWidth).toBeLessThanOrEqual(modelName.clientWidth);
+      expect(document.documentElement.scrollWidth).toBe(width);
+      await page.screenshot({ path: `${shots}/${width}-equal-control-heights.png` });
+    } finally { stage.remove(); }
+  }
+});
+
+// Between the phone layout and wide desktops the route column is narrow while
+// the window is not; the row must stack before the picker loses its name.
+for (const width of [901, 1100, 1240]) it(`keeps every fallback model name visible at ${width}px`, async () => {
+  await commands.prepareCapabilityScreenshots();
+  await commands.emulateColorScheme("light");
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 900);
+  vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  render(<CapabilityBrowserPreview width={width} editable />);
+  await waitFor(() => expect(document.querySelector(".cap-editor")).not.toBeNull());
+  const models = await expandCapability("model-routes");
+  await waitFor(() => expect(within(models).getByRole("button", { name: "Fallback 1 model" })).toHaveTextContent("Atlas Fast"));
+  const names = expectFallbackNames(models);
+  expect(names.map(({ text }) => text)).toEqual(["Atlas Fast", "lab:legacy-large"]);
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  expectFallbackActions(models, coarse);
+  const content = models.closest<HTMLElement>(".settings-content")!;
+  expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth + 1);
+  if (shots && !coarse && width === 1100) {
+    const box = models.getBoundingClientRect(), port = content.getBoundingClientRect();
+    content.scrollTop += box.top - port.top - 24;
+    await page.screenshot({ path: `${shots}/1100-fallbacks.png` });
+  }
+});
+
+for (const width of [1440, 390]) it(`paints the sticky draft card above its fade at ${width}px`, async () => {
+  await commands.prepareCapabilityScreenshots(true);
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 900);
+  vi.spyOn(api, "agentSettings").mockResolvedValue(fixtureSettings());
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  render(<CapabilityBrowserPreview width={width} editable />);
+  const identity = await expandCapability("identity");
+  await expandCapability("model-routes");
+  fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: "Atlas Research" } });
+  const bar = await screen.findByRole("region", { name: "Unsaved changes" });
+  const { top, right, bottom, left, width: barWidth, height: barHeight } = bar.getBoundingClientRect();
+  const x = left + barWidth / 2, y = top + barHeight / 2;
+
+  // Check shadow room within each real overflow clip, including the scrollport.
+  for (let ancestor = bar.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    const style = getComputedStyle(ancestor);
+    const bounds = ancestor.getBoundingClientRect();
+    const x0 = bounds.left + ancestor.clientLeft, y0 = bounds.top + ancestor.clientTop;
+    if (style.overflowX !== "visible") {
+      expect(left - x0).toBeGreaterThanOrEqual(12);
+      expect(x0 + ancestor.clientWidth - right).toBeGreaterThanOrEqual(12);
+    }
+    if (style.overflowY !== "visible") {
+      expect(top - y0).toBeGreaterThanOrEqual(12);
+      expect(y0 + ancestor.clientHeight - bottom).toBeGreaterThanOrEqual(15);
+    }
+  }
+  if (matchMedia("(pointer: coarse)").matches) {
+    for (const name of ["Discard", "Review changes"]) {
+      const button = within(bar).getByRole("button", { name });
+      const rect = button.getBoundingClientRect();
+      for (const hitY of [rect.top - 8, rect.bottom + 7]) {
+        expect(button.contains(document.elementFromPoint(rect.x + rect.width / 2, hitY))).toBe(true);
+      }
+    }
+  }
+
+  // A pointer-transparent overlay can cover the border while passing hit tests.
+  // Sample the painted pixels rather than only testing the card's computed CSS.
+  for (const theme of ["light", "dark"] as const) {
+    await commands.emulateColorScheme(theme);
+    const image = new Image();
+    image.src = `data:image/png;base64,${await page.screenshot({ save: false })}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    const pixel = (px: number, py: number) => Array.from(ctx.getImageData(
+      Math.floor(px * canvas.width / innerWidth), Math.floor(py * canvas.height / innerHeight), 1, 1,
+    ).data);
+    const color = (css: string) => {
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    };
+    const border = color(getComputedStyle(bar).borderTopColor);
+    for (const [px, py] of [[x, top + .5], [x, bottom - .5], [left + .5, y], [right - .5, y]] as const) {
+      expect(pixel(px, py), `${theme} border at ${px}, ${py}`).toEqual(border);
+    }
+    const panel = color(getComputedStyle(bar).getPropertyValue("--panel").trim());
+    for (const py of [top - 1.5, bottom + 2.5]) {
+      expect(pixel(x, py)[0], `${theme} shadow at y=${py}`).toBeLessThan(panel[0]!);
+    }
+  }
+});

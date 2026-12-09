@@ -1,0 +1,26 @@
+import { useState } from "react";
+import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
+import type { SettingsLeaf } from "../mobile-history";
+import { AgentSettingsScreen } from "../components/agent-settings/AgentSettingsScreen";
+import { Dashboard } from "../components/dashboard/Dashboard";
+import { NotificationsProvider } from "../notifications";
+import { fixtureCatalog, fixtureProviders } from "./agent-settings-fixture";
+import { capabilityConsoleStore as storyStore } from "./capability-console-store";
+import { agent } from "./fixtures";
+
+export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog }) {
+  const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
+  const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
+  const [sourceId, setSourceId] = useState("atlas");
+  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: offline ? "offline" : degraded ? "degraded" : "online", ...(editable ? { agentSettingsVersion: 1, providers: fixtureProviders } : {}), restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
+  const grove = agent("grove", { label: "Grove" });
+  Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected, grove], visibleAgents: [selected, grove], selectedThread: null, selectedThreadId: null });
+  if (editable) Object.assign(storyStore, { catalogBySource: { atlas: catalog } });
+  // Same shell, actual Dashboard navigation, header, scrollport and settings
+  // screen as the console. Only store/API display data are synthetic.
+  return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
+    <div className="dashboard-panel" aria-hidden={width <= 900 || undefined} inert={width <= 900}><Dashboard /></div>
+    <div className="chat-region" aria-hidden="true" inert />
+    <div className="settings-region"><AgentSettingsScreen section={leaf} sourceId={sourceId} onSelectAgent={setSourceId} onNavigate={setLeaf} onBack={() => setLeaf(null)} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
+  </div></NotificationsProvider></AssistantRuntimeProvider>;
+}

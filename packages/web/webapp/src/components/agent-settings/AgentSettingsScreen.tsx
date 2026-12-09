@@ -1,3 +1,5 @@
+import { useSettingsCatalog } from "./AgentSettingsField";
+import { useAgentSettingsEditor, type AgentSettingsEditor } from "./use-agent-settings-editor";
 import "../settings/settings-workspace.css";
 import { consoleHandoffTarget } from "../../settings-navigation";
 import type { CapabilityAnchor } from "./CapabilityTree";
@@ -90,7 +92,7 @@ function RelatedSettingsLink({ sourceId, leaf, children, onNavigate }: {
 
 export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNotice,
   onNavigate = ignoreNavigation, onBack = onClose, directLeaf = false, sourceId, onOpenConversation = ignoreNavigation,
-  onOpenProject = ignoreNavigation, onOpenAutomations, capabilityAnchor, onSelectAgent }: {
+  onOpenProject = ignoreNavigation, onOpenAutomations, capabilityAnchor, onSelectAgent, settingsEditor }: {
   readonly section: SettingsLeaf | null;
   readonly intent?: number;
   readonly layout: "split" | "stacked";
@@ -105,11 +107,15 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   readonly onOpenProject?: (id: string) => void;
   readonly onOpenAutomations?: () => void;
   readonly capabilityAnchor?: CapabilityAnchor;
+  readonly settingsEditor?: AgentSettingsEditor;
 }) {
   const store = useConsoleStore();
   const target = sourceId ?? store.selectedAgent?.sourceId;
   const agent = target === undefined ? null : store.selectedAgent?.sourceId === target
     ? store.selectedAgent : store.agents?.find(item => item.sourceId === target) ?? null;
+  const localEditor = useAgentSettingsEditor(agent, section === "capabilities" && settingsEditor === undefined, target);
+  const editor = settingsEditor ?? localEditor;
+  const settingsCatalog = useSettingsCatalog(agent, editor, section === "capabilities" && editor.snapshot !== undefined);
   const candidates = store.agents ?? [];
   const selectableAgents = agent && !candidates.some(item => item.sourceId === agent.sourceId) ? [agent, ...candidates] : candidates;
   const lastResolvedSource = useRef<string | null>(null);
@@ -183,7 +189,13 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     updates: updatesBadge,
     ...(appearance.dirty ? { console: settingsWarning("Unsaved") } : {}),
     ...(agent && hasSettingsDraft(draft, agent.runSettings.override) ? { "new-conversations": settingsWarning("Unsaved") } : {}),
-    ...(agent && capabilityNeedsAttention(agent, capabilitySession) ? { capabilities: settingsWarning("Needs attention") } : {}),
+    // An unconfirmed write outranks the draft it carries; the operator's own
+    // unsaved edits come next; a reported problem outranks a completed save or Undo.
+    ...(editor.issues.length ? { capabilities: settingsWarning(`${editor.issues.length} to fix`) }
+      : editor.flight ? { capabilities: settingsWarning("Needs attention") }
+      : editor.count ? { capabilities: settingsWarning("Unsaved") }
+      : agent && capabilityNeedsAttention(agent, capabilitySession) ? { capabilities: settingsWarning("Needs attention") }
+      : editor.complete?.kind === "saved" || editor.complete?.kind === "undone" ? { capabilities: settingsWarning("Restart pending") } : {}),
   };
 
   useLayoutEffect(() => {
@@ -358,7 +370,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
           {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
-          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor}
+          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} catalog={settingsCatalog} restartLink={() => navigate("agent")}
             link={(leaf, label) => leaf === "automations" ? (onOpenAutomations && agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
               ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
               : <span className="settings-row-note">For live job controls, open Automations from this agent’s dashboard.</span>)

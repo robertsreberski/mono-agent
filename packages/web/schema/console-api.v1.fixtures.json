@@ -239,6 +239,566 @@
       }
     },
     {
+      "name": "agent-settings",
+      "type": "ApiAgentSettings",
+      "value": {
+        "version": 1,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog": "current",
+        "eligibleProviders": [
+          "fictional"
+        ],
+        "undo": "eligible",
+        "fields": [
+          {
+            "id": "agent.name",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "text",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.model",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "model",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.model.context1M",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "select",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.effort",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "select",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.fallbacks",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "routes",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.mode",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "select",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.idleTimeoutMs",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "duration",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.rollover",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "select",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.rolloverTimezone",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "text",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.rolloverNotice",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.isolateProactive",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.continuity.enabled",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.continuity.packEnabled",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.continuity.ledgerEnabled",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.continuity.upkeep.enabled",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.continuity.upkeep.requireRequestCap",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.session.continuity.upkeep.extractionModel",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "model",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.enabled",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.effort",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "select",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.triggerRatio",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "percent",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.maxInputTokens",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.keepRecentTokens",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.summaryMaxTokens",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.minSavingsTokens",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.fixedOverheadEnabled",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "checkbox",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.contextWindowOverride",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.compaction.failureCooldownMs",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "duration",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.retry.primaryAttempts",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.retry.backoffMs",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "duration",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.retry.maxBackoffMs",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "duration",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "runtime.maxTurns",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "concurrency.maxConcurrentRuns",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          },
+          {
+            "id": "concurrency.maxPendingRuns",
+            "saved": {
+              "state": "unset"
+            },
+            "loaded": {
+              "state": "unknown"
+            },
+            "hint": {
+              "control": "integer",
+              "defaultLabel": "Default"
+            },
+            "availability": "editable"
+          }
+        ]
+      }
+    },
+    {
+      "name": "agent-settings-preview-input",
+      "type": "ApiAgentSettingsPreviewInput",
+      "value": {
+        "version": 1,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": {
+          "kind": "edit",
+          "edits": [
+            {
+              "kind": "set",
+              "field": "agent.name",
+              "value": "Atlas"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "agent-settings-review",
+      "type": "ApiAgentSettingsPreview",
+      "value": {
+        "version": 1,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": "edit",
+        "kind": "ready",
+        "changes": [
+          {
+            "field": "agent.name",
+            "before": {
+              "state": "unset"
+            },
+            "after": {
+              "state": "value",
+              "value": "Atlas"
+            }
+          }
+        ],
+        "issues": [],
+        "warnings": [],
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z"
+      }
+    },
+    {
+      "name": "agent-settings-save-input",
+      "type": "ApiAgentSettingsSaveInput",
+      "value": {
+        "version": 1,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "confirmed": true
+      }
+    },
+    {
+      "name": "agent-settings-saved",
+      "type": "ApiAgentSettingsSaved",
+      "value": {
+        "version": 1,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "kind": "saved",
+        "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "apply": "next-start"
+      }
+    },
+    {
       "name": "capability-actions",
       "type": "ApiCapabilityActions",
       "value": {

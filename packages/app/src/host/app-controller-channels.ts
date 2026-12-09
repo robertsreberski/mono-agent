@@ -1,3 +1,4 @@
+import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { isAgentToolAllowed } from "../tools/known-tools.js";
@@ -53,6 +54,7 @@ export interface ChannelsControllerPort {
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
   readonly providerAuthObservations?: ProviderAuthObservationTracker;
   readonly restartAuthority?: TuiRestartAuthority | undefined;
+  readonly runtime?: import("@mono-agent/turn/host/types").MonoRuntimeLike | undefined;
   /** Launch-verified managed-runtime provenance; absent means the lazy process memo. */
   readonly verifiedRuntimeProvenanceDetail?: string | undefined;
   readonly buildIdentity?: BuildIdentity | undefined;
@@ -314,6 +316,14 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
       }, { runtimeProvenanceDetail }) : undefined,
       controller.buildIdentity,
+      driver.id === "tui" ? (catalog) => createAgentSettingsService({
+        cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
+        provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
+        log: (message) => {
+          if (controller.logger?.info) controller.logger.info(message);
+          else console.info(message);
+        },
+      }) : undefined,
     );
     const runningChannel = await (appOwnedTuiStart ?? driver.start(channelStartInput));
     if (!isCurrentGeneration()) {

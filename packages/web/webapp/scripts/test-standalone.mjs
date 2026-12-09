@@ -55,6 +55,9 @@ try {
   for (const file of ["appearance-contract.ts", "mcp-app-document.ts", "effort-ladder.ts", "message-cost.ts", "cost-wire.ts"]) {
     cpSync(resolve(source, "../src", file), join(fixture, "packages/web/src", file));
   }
+  const operator = join(fixture, "packages/channel-operator/src");
+  mkdirSync(operator, { recursive: true });
+  cpSync(resolve(source, "../../channel-operator/src/agent-settings.ts"), join(operator, "agent-settings.ts"));
   const contracts = join(fixture, "packages/contracts/src");
   mkdirSync(contracts, { recursive: true });
   for (const file of ["provider-usage.ts", "upkeep-accounting.ts"]) cpSync(resolve(source, "../../contracts/src", file), join(contracts, file));

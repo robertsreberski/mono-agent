@@ -516,6 +516,32 @@ describe("provider-model-catalog", () => {
     expect(catalog.listModels("openai").models.map((model) => model.id)).toEqual(["local-only"]);
   });
 
+  it("lookup() resolves only models a settings route could name", () => {
+    const [first, second] = listPiBuiltinModels("anthropic").slice(0, 2).map((model) => model.id);
+    const catalog = buildProviderModelCatalog({
+      providers: [
+        { id: "anthropic", models: [{ name: first!, alias: "preferred" }, { name: second!, enabled: false }] },
+        { id: "openai", enabled: false },
+        { id: "desk", type: "ollama", baseUrl: "http://localhost:11434", models: [{ name: "vector", alias: "pretty-vector" }, { name: "chat" }] },
+      ],
+      discoveredModels: [
+        { ref: "desk:vector", label: "Vector", providerId: "desk", embeddingOnly: true },
+        { ref: "desk:chat", label: "Chat", providerId: "desk" },
+      ],
+    });
+    const lookup = (ref: string) => catalog.lookup(parseMonoRuntimeModelReference(ref));
+    // An alias resolves to its configured model's catalog row.
+    expect(lookup("anthropic:preferred")).toMatchObject({ provider: "anthropic", id: first });
+    expect(lookup(`anthropic:${first}`)).toBe(lookup("anthropic:preferred"));
+    // Withdrawn models, disabled providers, embedding-only models and unknown providers are not routable.
+    expect(lookup(`anthropic:${second}`)).toBeUndefined();
+    expect(lookup(`openai:${listPiBuiltinModels("openai")[0]!.id}`)).toBeUndefined();
+    expect(lookup("desk:pretty-vector")).toBeUndefined();
+    expect(lookup("desk:vector")).toBeUndefined();
+    expect(lookup("desk:chat")).toMatchObject({ provider: "desk", id: "chat" });
+    expect(lookup("fictional-provider:model")).toBeUndefined();
+  });
+
   it("does not advertise an allowlist model withdrawn with `enabled: false`", () => {
     const real = listPiBuiltinModels("anthropic").slice(0, 2).map((model) => model.id);
     const catalog = buildProviderModelCatalog({

@@ -98,6 +98,7 @@ function ManualSetup({ node, open, onOpen }: { readonly node: CapabilityNode; re
 }
 
 function Field({ field, control }: { readonly field: CapabilityField; readonly control: ReactNode }) {
+  if (field.disposition === "setting" && control != null) return control;
   if (field.disposition === "action" || field.disposition === "credential") {
     // The existing controls own their labels, preview/status and form lifecycle.
     return control == null ? null : <div className="cap-field cap-field-control" data-slot={field.id}>{control}</div>;
@@ -106,9 +107,9 @@ function Field({ field, control }: { readonly field: CapabilityField; readonly c
     <div className="cap-field-key">{field.label}</div>
     <div className="cap-field-value">
       {field.disposition === "terminal" ? <Terminal file={field.value} /> : field.value !== undefined ? <>
-        <span className="settings-fact-value">{field.modelRef === field.value ? <code>{field.value}</code> : field.value}</span>
-        {field.modelRef && field.modelRef !== field.value && <code>{field.modelRef}</code>}
-        {field.provenance && <span className="settings-row-note">{field.provenance}</span>}
+        <span className="settings-fact-value">{field.disposition === "read-only" && field.modelRef === field.value ? <code>{field.value}</code> : field.value}</span>
+        {field.disposition === "read-only" && field.modelRef && field.modelRef !== field.value && <code>{field.modelRef}</code>}
+        {field.disposition === "read-only" && field.provenance && <span className="settings-row-note">{field.provenance}</span>}
       </> : <span className="settings-row-note">Not reported</span>}
     </div>
   </div>;
@@ -149,8 +150,10 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
     {groups.map(group => {
       const id = `capability-group-${group.id}`;
       const attention = group.nodes.filter(node => node.state === "attention").length;
-      const pending = group.nodes.some(node => node.state === "pending");
-      const rollup = attention > 0 ? `${attention} needs attention` : pending ? stateLabel.pending : null;
+      const pending = group.nodes.some(node => node.state === "pending" || node.pending);
+      const issues = group.nodes.reduce((count, node) => count + (node.rollup?.endsWith("to fix") ? Number.parseInt(node.rollup, 10) : 0), 0);
+      const unsaved = group.nodes.reduce((count, node) => count + (node.rollup?.endsWith("unsaved") ? Number.parseInt(node.rollup, 10) : 0), 0);
+      const rollup = issues ? `${issues} to fix` : unsaved ? `${unsaved} unsaved` : attention > 0 ? `${attention} needs attention` : pending ? stateLabel.pending : null;
       return <Fragment key={id}>
         <h2 className="sr-only">{group.label}</h2>
         <Disclosure id={id} className="cap-group" open={expansion[id] ?? (group.id === "identity-models" || rollup !== null)} onOpen={onOpen} summary={<>
@@ -165,14 +168,19 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
               return <Fragment key={id}>
                 <h3 className="sr-only">{node.label}</h3>
                 <Disclosure id={id} className="cap-node" open={open} onOpen={onOpen} summary={<>
-                  <span className="cap-node-copy"><span className="cap-node-title">{node.label}</span>
+                  <span className="cap-node-copy"><span className="cap-node-title">{node.label}{node.rollup && <span className={`settings-chip ${node.rollup.endsWith("to fix") ? "is-danger" : "is-warning"}`}>{node.rollup}</span>}</span>
                     {!open && node.state === "attention" && next ? next : <span className="settings-row-note" title={node.purpose}>{node.purpose}</span>}
                   </span>
-                  <State state={node.state} />
+                  {node.pending ? <State state="pending" /> : <State state={node.state} />}
                 </>}>
                   <div className="cap-body">
                     {next}
                     {node.fields.map(field => <Field key={field.id} field={field} control={control(node, field)} />)}
+                    {node.disclosure && <Disclosure id={`capability-${node.disclosure.id}`} className="cap-manual cap-editor-more"
+                      summary={<>{node.disclosure.title} <small>{node.disclosure.fields.length} settings</small>{node.disclosure.rollup && <span className="settings-chip is-warning">{node.disclosure.rollup}</span>}</>}
+                      open={expansion[`capability-${node.disclosure.id}`] ?? node.disclosure.rollup !== undefined} onOpen={onOpen}>
+                      {node.disclosure.fields.map(field => <Field key={field.id} field={field} control={control(node, field)} />)}
+                    </Disclosure>}
                     {node.links && <div className="cap-links">{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
                     {node.guide && <ManualSetup key={agent.generation ?? "unknown"} node={node} open={expansion[`${id}-manual`] ?? false} onOpen={onOpen} />}
                   </div>

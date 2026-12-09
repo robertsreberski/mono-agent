@@ -56,14 +56,17 @@ function SettingsHarness({ open, onClose, section = "providers", layout = "split
 }
 
 const settingsLength = (element: Element, property: "fontSize" | "minHeight"): string => {
-  const value = window.getComputedStyle(element)[property];
+  let value = window.getComputedStyle(element)[property];
   // jsdom can expose an authored var() without resolving inherited custom
-  // properties. Our fine-pointer settings lengths are declared on the page.
-  const token = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
-  if (!token) return value;
-  const page = element.closest(".settings-page");
-  if (!page) throw new Error(`Missing page for ${token}`);
-  return window.getComputedStyle(page).getPropertyValue(token).trim();
+  // properties. Follow aliases declared on the page just as the browser does.
+  const seen = new Set<string>();
+  for (let token = /^var\((--[\w-]+)\)$/.exec(value)?.[1]; token; token = /^var\((--[\w-]+)\)$/.exec(value)?.[1]) {
+    const page = element.closest(".settings-page");
+    if (!page || seen.has(token)) throw new Error(`Missing or circular settings metric ${token}`);
+    seen.add(token);
+    value = window.getComputedStyle(page).getPropertyValue(token).trim();
+  }
+  return value;
 };
 
 const expectSettingsTypography = (element: Element, size: "10px" | "12px") => {

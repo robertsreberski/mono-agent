@@ -108,3 +108,14 @@ it("pins secret-free history and partial analytics wire fixtures", () => {
   expect(validate("ApiUsageAnalytics", analytics)).toBe(true);
   expect(validate("ApiUsageAnalytics", { ...analytics, prompt: "fictional private text" })).toBe(false);
 });
+
+it("pins Save-only agent settings DTOs and the exact-origin registrar", () => {
+  const save = byName("agent-settings-save-input").value;
+  expect(validate("ApiAgentSettingsSaveInput", { ...save, restart: false })).toBe(false);
+  const preview = byName("agent-settings-preview-input").value;
+  expect(validate("ApiAgentSettingsPreviewInput", { ...preview, intent: { kind: "edit", edits: [{ kind: "set", field: "runtime.session.root", value: "fictional" }] } })).toBe(false);
+  const routes = discoverRoutes('import { registerAgentSettingsRoutes as register } from "./agent-settings-routes.js"; register(app);');
+  expect(routes).toHaveLength(3);
+  expect(routes.every((route) => route.originPolicy === "exact")).toBe(true);
+  expect(discoverRoutes('import { registerAgentSettingsRoutes } from "./other.js"; registerAgentSettingsRoutes(app);')).toEqual([]);
+});

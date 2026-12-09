@@ -44,6 +44,15 @@ export type ModelSelectorProps = {
   readonly providerStatus?: Readonly<Record<string, ProviderCatalogStatus>>;
   /** Explains the next-turn context rebuild for an existing conversation. */
   readonly showModelChangeHint?: boolean;
+  /** Separate authored-value mode; conversation and composer defaults remain unchanged. */
+  readonly editor?: {
+    readonly label: string;
+    readonly catalog: "current" | "stale" | "loading";
+    readonly add?: boolean;
+    readonly invalid?: boolean;
+    readonly descriptionId?: string;
+    readonly onContextChange?: (value: boolean | null) => void;
+  };
 };
 
 /**
@@ -129,6 +138,7 @@ export function ModelSelector({
   context1M,
   onContext1MChange,
   showModelChangeHint = false,
+  editor,
 }: ModelSelectorProps) {
   const [internalOpen, setInternalOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -155,15 +165,17 @@ export function ModelSelector({
     // A controlled nonblank value is still the truth even if a lazy catalog
     // row is briefly unavailable. Never mislabel it as the first/default row.
     if (value !== "") return { id: value, name: value, description: value, efforts: [] };
-    return models[0];
-  }, [models, value]);
+    return editor ? undefined : models[0];
+  }, [editor, models, value]);
   const activeEffort = selectedModel?.efforts.find((option) => option.id === effort)
     // A persisted nonblank effort remains authoritative while exact model
     // metadata is unavailable. Show it in the trigger without adding it to the
     // selectable effort ladder below.
     ?? (effort !== "" ? { id: effort, name: effortName(effort) } : undefined);
   const hasEffort = (selectedModel?.efforts.length ?? 0) > 0;
-  const hasContextChoice = selectedModel?.supportsContext1M === true && onContext1MChange !== undefined;
+  const hasContextChoice = editor
+    ? editor.onContextChange !== undefined && (selectedModel?.supportsContext1M === true || context1M != null)
+    : selectedModel?.supportsContext1M === true && onContext1MChange !== undefined;
   const contextEnabled = context1M ?? selectedModel?.context1M ?? false;
   const standardWindow = selectedModel?.standardContextWindow;
   const standardLabel = standardWindow !== undefined && Number.isFinite(standardWindow) && standardWindow > 0
@@ -205,8 +217,12 @@ export function ModelSelector({
     window.requestAnimationFrame(() => triggerRef.current?.focus());
   };
 
+  // A stale catalog cannot admit a different model: show those rows as disabled, not inert.
+  const unselectable = (model: ModelSelectorOption) => model.unavailableReason !== undefined || (editor?.catalog === "stale" && model.id !== value);
   const selectModel = (model: ModelSelectorOption) => {
+    if (unselectable(model)) return;
     onValueChange(model.id);
+    if (editor?.add) closeSelector();
   };
 
   const normalizeQuery = (value: string) =>
@@ -247,8 +263,10 @@ export function ModelSelector({
         type="button"
         ref={triggerRef}
         data-slot="model-selector-trigger"
-        className="model-selector__trigger"
-        aria-label="Model and reasoning effort"
+        className={editor?.add ? "settings-button is-ghost cap-drawn cap-add-trigger" : "model-selector__trigger"}
+        aria-label={editor?.label ?? "Model and reasoning effort"}
+        aria-invalid={editor?.invalid || undefined}
+        aria-describedby={editor?.descriptionId}
         aria-haspopup="dialog"
         disabled={disabled}
         onPointerDown={() => { keyboardOpenRef.current = false; }}
@@ -259,20 +277,21 @@ export function ModelSelector({
           setOpen(true);
         }}
       >
-        <span data-slot="model-selector-value" className="model-selector__value">
-          <span className="model-selector__model-name">
+        {editor?.add ? <><Icon name="new" size={14} />{editor.label}</> : <><span data-slot="model-selector-value" className="model-selector__value">
+          <span className={`model-selector__model-name${editor && selectedModel?.retained ? " is-retained" : ""}`} title={editor && selectedModel?.retained ? selectedModel.id : undefined}>
             {conciseValue
               ? selectedModel?.name.replace(/^Default · /u, "") ?? "Select model"
-              : selectedModel?.name ?? "Select model"}
+              : selectedModel?.name ?? (editor?.add ? "Add fallback" : "Select model")}
           </span>
-          {activeEffort && (
-            <span className="model-selector__effort-value">
-              {conciseValue ? activeEffort.name.replace(/^Default · /u, "") : activeEffort.name}
+          {activeEffort && selectedModel && (
+            <span className={`model-selector__effort-value${editor && activeEffort.id === "" ? " is-provider-default" : ""}`}>
+              {editor && activeEffort.id ? activeEffort.id === "xhigh" ? "XHigh" : activeEffort.name.replace(/ · as written$/u, "") : conciseValue ? activeEffort.name.replace(/^Default · /u, "") : activeEffort.name}
             </span>
           )}
+          {editor && context1M === true && <span className="model-selector__badge">1M</span>}
           {badge !== undefined && <span className={`model-selector__badge is-${badge}`}>{badge}</span>}
         </span>
-        <Icon name="arrow-down" size={14} />
+        <Icon name="arrow-down" size={14} /></>}
       </Popover.Trigger>
 
       <Popover.Portal>
@@ -297,7 +316,7 @@ export function ModelSelector({
             data-slot="model-selector-content"
             className="model-selector__content"
             style={{ "--model-selector-search-height": `${searchHeight}px` } as CSSProperties}
-            aria-label="Model and reasoning effort"
+            aria-label={editor?.label ?? "Model and reasoning effort"}
           >
             <Command
               data-slot="model-selector-command"
@@ -324,10 +343,11 @@ export function ModelSelector({
                   }}
                   placeholder="Search models…"
                   aria-label="Search models"
+                  disabled={editor?.catalog === "loading" || editor?.catalog === "stale"}
                 />
               </div>
 
-              {provides.length > 1 && (
+              {provides.length > 1 && editor?.catalog !== "stale" && (
                 <div
                   data-slot="model-selector-providers"
                   className="model-selector__providers"
@@ -373,6 +393,9 @@ export function ModelSelector({
                 </div>
               )}
 
+              {editor?.catalog === "stale" && <p className="model-selector__change-hint" role="status">The model list is out of date. Restart the agent before choosing a different model.</p>}
+              {editor?.catalog === "loading" && <p className="model-selector__change-hint" role="status">Loading this agent’s models…</p>}
+              {editor?.catalog === "current" && models.every((model) => model.retained || model.unavailableReason || model.id === value) && <p className="model-selector__change-hint">No other models are available.</p>}
               <Command.List
                 ref={listRef}
                 data-slot="model-selector-list"
@@ -387,6 +410,7 @@ export function ModelSelector({
                 <Command.Group
                   data-slot="model-selector-group"
                   className="model-selector__group"
+                  heading={editor && filteredModels.some((row) => row.retained) ? "Current" : undefined}
                 >
                   {filteredModels.filter((model) => !model.provider).map((model) => {
                     const selected = model.id === value;
@@ -402,6 +426,7 @@ export function ModelSelector({
                           model.name,
                           ...(model.description ? [model.description] : []),
                         ]}
+                        disabled={unselectable(model)}
                         onSelect={() => selectModel(model)}
                       >
                         <span className="model-selector__item-copy">
@@ -412,6 +437,7 @@ export function ModelSelector({
                             </span>
                           )}
                         </span>
+                        {model.unavailableReason && <span className="model-selector__item-default">{model.unavailableReason}</span>}
                         {showAgentDefaultBadge && model.id !== "" && model.id === agentDefaultId && (
                           <span className="model-selector__item-default">agent default</span>
                         )}
@@ -449,6 +475,7 @@ export function ModelSelector({
                             model.name,
                             ...(model.description ? [model.description] : []),
                           ]}
+                          disabled={unselectable(model)}
                           onSelect={() => selectModel(model)}
                         >
                           <span className="model-selector__item-copy">
@@ -459,6 +486,7 @@ export function ModelSelector({
                               </span>
                             )}
                           </span>
+                          {model.unavailableReason && <span className="model-selector__item-default">{model.unavailableReason}</span>}
                           {showAgentDefaultBadge && model.id !== "" && model.id === agentDefaultId && (
                             <span className="model-selector__item-default">agent default</span>
                           )}
@@ -508,16 +536,17 @@ export function ModelSelector({
                         <div className="model-selector__context-window-content" data-after-effort={hasEffort}>
                           <span className="model-selector__effort-label">Context window</span>
                           <RadioGroup className="model-selector__effort-options" aria-label="Context window"
-                            aria-orientation="horizontal" value={contextEnabled ? "1m" : "standard"}
+                            aria-orientation="horizontal" value={editor && context1M == null ? "default" : contextEnabled ? "1m" : "standard"}
                             disabled={disabled || !hasContextChoice}
                             onKeyDown={(event) => event.stopPropagation()}
-                            onValueChange={(next) => { if (hasContextChoice) onContext1MChange?.(next === "1m"); }}>
-                            <Radio.Root className="model-selector__effort-option" value="standard"
-                              onClick={() => { if (hasContextChoice && !disabled && !contextEnabled) onContext1MChange?.(false); }}>
-                              {standardLabel}
+                            onValueChange={(next) => { if (!hasContextChoice) return; if (editor) editor.onContextChange?.(next === "default" ? null : next === "1m"); else onContext1MChange?.(next === "1m"); }}>
+                            {editor && <Radio.Root className="model-selector__effort-option" value="default">Default</Radio.Root>}
+                            <Radio.Root className="model-selector__effort-option" value="standard" disabled={Boolean(editor && (editor.catalog === "stale" || !selectedModel?.supportsContext1M))}
+                              onClick={() => { if (!editor && hasContextChoice && !disabled && !contextEnabled) onContext1MChange?.(false); }}>
+                              {editor ? "Standard" : standardLabel}
                             </Radio.Root>
-                            <Radio.Root className="model-selector__effort-option" value="1m"
-                              onClick={() => { if (hasContextChoice && !disabled && contextEnabled) onContext1MChange?.(true); }}>1M</Radio.Root>
+                            <Radio.Root className="model-selector__effort-option" value="1m" disabled={Boolean(editor && (editor.catalog === "stale" || !selectedModel?.supportsContext1M))}
+                              onClick={() => { if (!editor && hasContextChoice && !disabled && contextEnabled) onContext1MChange?.(true); }}>1M</Radio.Root>
                           </RadioGroup>
                         </div>
                       </div>
