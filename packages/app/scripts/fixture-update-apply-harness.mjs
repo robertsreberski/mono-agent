@@ -1,46 +1,57 @@
 #!/usr/bin/env node
-// Opt-in real-launchd harness for `update apply` phase 1: prove that a one-shot
-// launchd updater job, submitted by a process that then exits, keeps running
-// while the managed web console of a FIXTURE scope is replaced, and records
-// progress before and after the old console process is gone.
+// Opt-in real-launchd harness for `mono-agent update` (phase 5): inside a
+// FIXTURE account home it builds a source checkout of this worktree's HEAD
+// with a local bare upstream, starts a fixture console and a credential-free
+// fixture agent from that checkout, makes the agent BUSY (an owner turn whose
+// provider stream a harness-owned loopback server holds open), pushes a
+// candidate commit and runs the real `mono-agent update`. It proves the busy
+// agent is interrupted and restarted onto the candidate before the console,
+// that a second update has nothing to do, and that `--agent` restarts only
+// the agent. Real launchd, throwaway labels.
 //
 // Never run by test suites. Modes:
 //   --plan [--transcript <file>]   read-only: print the allowlist and every
-//                                  launchctl command and file write the real
-//                                  run WOULD perform; mutate nothing.
-//   --execute --transcript <file>  real run inside a fresh fixture account home
+//                                  command and file write the real run WOULD
+//                                  perform; mutate nothing.
+//   --execute --transcript <file> [--deadline-minutes <n>]
+//                                  real run inside a fresh fixture account home
 //                                  under /private/tmp (macOS only).
-// Internal: --submit-child (the submitting process; runs under the fixture env).
+// Internal: --probe-child <json> (read-only probes, run under the fixture env).
 //
 // Safety: the fixture lives under the fixed, validated parent realpath("/tmp")
-// (never the caller's TMPDIR) and no child receives TMPDIR, so every hop —
-// controller, web worker, web-maintenance helper, updater — validates the scope
-// against the same temp root. Every harness-owned mutation is asserted against
-// an exact allowlist (labels, filesystem root, port) before it happens. Child
-// processes run with the internal fixture account home, whose seam refuses any
-// launchctl mutation outside the three fixture-suffixed labels and admissible
-// fixture plists. Before/after snapshots are LIMITED evidence (launchd label
-// names and shallow directory metadata), not proof that nothing changed.
+// (never the caller's TMPDIR) and no child receives TMPDIR, so every hop
+// validates the scope against the same temp root. Every harness-owned mutation
+// is asserted against an exact allowlist (five labels, one filesystem root,
+// loopback ports) before it happens. Child processes run with the internal
+// fixture account home, whose seam refuses any launchctl mutation outside the
+// fixture-scoped labels and admissible fixture plists. The owner's pnpm store
+// and this worktree's repository are only READ (APFS clone, git fetch).
+// Before/after snapshots are LIMITED evidence (launchd label names, PIDs of
+// long-running mono-agent jobs and shallow directory metadata), not proof
+// that nothing changed.
 
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
+import { request } from "node:http";
 import { createServer } from "node:net";
 import { userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
-  boundedTail, classifyOutages, compareEvidence, labelEvidence, outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
+  boundedTail, classifyOutages, compareEvidence, evaluateFirstUpdate, evaluateNothingToDo, evaluateSubsetUpdate, labelEvidence,
+  outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
 } from "./fixture-harness-evidence.mjs";
+import { startLoopbackProvider } from "./fixture-harness-loopback.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appRoot, "..", "..");
 const dist = (path) => new URL(`../dist/${path}`, import.meta.url).href;
-const cliPath = join(appRoot, "dist", "cli.js");
+const worktreeCli = join(appRoot, "dist", "cli.js");
 
 const {
   defaultFixtureAccountHomeProbe,
@@ -55,7 +66,26 @@ const { scrubRunnerLogMessage } = await import(dist("service/update/apply-runner
 
 const TEMP_PARENT_INPUT = "/tmp";
 const READ_ONLY_LAUNCHCTL = new Set(["print", "list"]);
-const JOURNAL_DEADLINE_MS = 300_000;
+const DEFAULT_DEADLINE_MINUTES = 40;
+const AGENT_FOLDER = "fixture-agent";
+const PROVIDER_ID = "fixtureloop";
+const PROVIDER_MODEL = "fixture-model";
+const AGENT_MODEL_ID = "fixture-agent";
+const KEY_ENV = "FIXTURE_LOOPBACK_KEY";
+const CANDIDATE_FILE = "fixture-update-candidate.txt";
+const GIT_IDENTITY = { name: "Fixture Harness", email: "fixture-harness@example.invalid" };
+/** Measured on the reference host (RESULT P2T3): offline install ~4 s, root build ~35 s; the updater build runs under launchd. */
+const EXPECTED_RUNTIME = [
+  ["git: bare upstream fetch of HEAD's history + local clone", "~10–30 s"],
+  ["APFS clone of the owner's pnpm store into the fixture (no data copied)", "~10–60 s"],
+  ["pnpm install --frozen-lockfile --offline (fixture store)", "~4 s"],
+  ["pnpm run build (initial)", "~35 s"],
+  ["web start + agent start (runtime closures staged)", "~20–60 s"],
+  ["update #1 (fetch, build ~35 s under launchd, busy agent + console cutover)", "~1–2 min (up to ~5 min if launchd throttles the build)"],
+  ["update #2 (nothing to do)", "~5–15 s"],
+  ["update #3 --agent (second candidate: build again + agent restart)", "~1–2 min"],
+  ["cleanup (stop, bootouts, absence proof, remove ~1 GB apparent fixture tree)", "~10–30 s"],
+];
 
 function fail(message) {
   process.stderr.write(`[harness] FAIL: ${message}\n`);
@@ -106,15 +136,23 @@ function validatedTranscriptPath(raw, realHome, tempParent) {
 
 // ---------------------------------------------------------------- allowlist
 
-function buildAllowlist({ fixtureId, fixtureHome, port }) {
+/**
+ * Every name the run may create or address. The agent labels are computed
+ * exactly as `deriveLaunchdLabel` does under the fixture seam
+ * (`com.mono-agent.fx<fixture id 16>-<sha256(canonical config path)[0..8]>`)
+ * and re-derived by the fixture's own code before the agent starts.
+ */
+function buildAllowlist({ fixtureId, fixtureHome, ports }) {
   const scope = { home: fixtureHome, fixtureId, labelSuffix: `.fixture-${fixtureId.slice(0, 16)}` };
-  const labels = FIXTURE_SCOPED_PRODUCTION_LABELS.map((label) => scopedFixedServiceLabel(label, scope));
-  for (const label of labels) {
+  const fixed = FIXTURE_SCOPED_PRODUCTION_LABELS.map((label) => scopedFixedServiceLabel(label, scope));
+  for (const label of fixed) {
     if (FIXTURE_SCOPED_PRODUCTION_LABELS.includes(label) || label.startsWith("com.mono-agent.")) fail(`unsafe fixture label ${label}`);
   }
-  // The fixture's macOS launcher identity (bundle id, bundle name, TCC ids) is
-  // scoped too, so it can never share LaunchServices/TCC identity with the
-  // real shared launcher.
+  const agentFolder = join(fixtureHome, "agents", AGENT_FOLDER);
+  const agentConfig = join(agentFolder, "mono-agent.config.json");
+  const suffix = `fx${fixtureId.slice(0, 16)}-${createHash("sha256").update(agentConfig).digest("hex").slice(0, 8)}`;
+  const agentLabel = `com.mono-agent.${suffix}`;
+  const helperLabel = `com.mono-agent-maintenance.${suffix}`;
   const launcher = {
     id: `dev.mono-agent.launcher${scope.labelSuffix}`,
     name: `Mono Agent Fixture ${fixtureId.slice(0, 16)}`,
@@ -123,7 +161,18 @@ function buildAllowlist({ fixtureId, fixtureHome, port }) {
   if (launcher.id === "dev.mono-agent.launcher" || launcher.name === "Mono Agent" || launcher.tccPrefix === "dev.mono-agent.tcc") {
     fail("the fixture launcher identity would be a production identity");
   }
-  return { labels, root: fixtureHome, port, scope, consoleName: `fixture-${fixtureId.slice(0, 16)}`, launcher };
+  const checkout = join(fixtureHome, "checkout");
+  return {
+    labels: [...fixed, agentLabel, helperLabel],
+    webLabel: fixed[0], webMaintenanceLabel: fixed[1], updaterLabel: fixed[2], agentLabel, helperLabel,
+    root: fixtureHome, ports, scope,
+    consoleName: `fixture-${fixtureId.slice(0, 16)}`,
+    launcher,
+    upstream: join(fixtureHome, "upstream.git"),
+    checkout,
+    fixtureCli: join(checkout, "packages", "app", "dist", "cli.js"),
+    agentFolder, agentConfig,
+  };
 }
 
 /** Fail unless the fixture's shared launcher carries exactly the fixture-scoped identity and no production bundle exists. */
@@ -138,8 +187,11 @@ function assertFixtureLauncherIdentity(allow) {
   return { id: ids[0], bundle: `${allow.launcher.name}.app` };
 }
 
-/** Assert BEFORE every harness-owned mutation. */
+/** Assert BEFORE every harness-owned mutation (and every child it spawns). */
 function assertAllowed(allow, step) {
+  for (const path of step.writes ?? []) {
+    if (!isInsideOrEqual(resolve(path), allow.root)) fail(`${step.kind} would write ${path}, outside the allowlist`);
+  }
   if (step.kind === "launchctl") {
     const [command, ...rest] = step.args;
     if (READ_ONLY_LAUNCHCTL.has(command)) return;
@@ -153,7 +205,14 @@ function assertAllowed(allow, step) {
     if (!isInsideOrEqual(resolve(step.path), allow.root)) fail(`${step.kind} ${step.path} is outside the allowlist`);
     return;
   }
-  if (step.kind === "validate") return;
+  if (step.kind === "validate" || step.kind === "listen" || step.kind === "http") {
+    if (step.port !== undefined && !Object.values(allow.ports).includes(step.port)) fail(`port ${String(step.port)} is outside the allowlist`);
+    return;
+  }
+  if (step.kind === "signal") {
+    if (typeof step.match !== "string" || step.match !== allow.root) fail("a signal step must target only processes of the fixture root");
+    return;
+  }
   if (step.kind === "spawn") {
     if (step.env?.[FIXTURE_ACCOUNT_HOME_ENV] !== allow.root || step.env?.HOME !== allow.root) {
       fail("a child would run outside the fixture account home");
@@ -161,24 +220,42 @@ function assertAllowed(allow, step) {
     for (const name of ["TMPDIR", "TMP", "TEMP"]) {
       if (step.env?.[name] !== undefined) fail(`a child would receive ${name}`);
     }
-    if (step.port !== undefined && step.port !== allow.port) fail(`port ${String(step.port)} is outside the allowlist`);
+    if (step.cwd === undefined || !isInsideOrEqual(resolve(step.cwd), allow.root)) fail(`a child would run in ${String(step.cwd)}, outside the fixture root`);
+    for (const port of step.ports ?? []) if (!Object.values(allow.ports).includes(port)) fail(`port ${String(port)} is outside the allowlist`);
     return;
   }
   fail(`unknown step kind ${String(step.kind)}`);
 }
 
-// ---------------------------------------------------------------- read-only probes
+// ---------------------------------------------------------------- processes and read-only probes
 
-function runCapture(executable, args, env = process.env, timeoutMs = 60_000) {
+const activeChildren = new Set();
+
+function runCapture(executable, args, { env = process.env, cwd, timeoutMs = 60_000, maxBytes = 4 * 1024 * 1024 } = {}) {
   return new Promise((resolvePromise) => {
-    const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs });
+    const started = Date.now();
+    // Own process group, so a deadline or signal ends the whole child tree.
+    const child = spawn(executable, args, { env, cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    activeChildren.add(child);
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", (error) => resolvePromise({ code: 127, stdout, stderr: String(error), pid: child.pid, exitedAt: new Date().toISOString() }));
-    child.on("close", (code) => resolvePromise({ code: code ?? 1, stdout, stderr, pid: child.pid, exitedAt: new Date().toISOString() }));
+    const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }, timeoutMs);
+    child.stdout.on("data", (chunk) => { if (stdout.length < maxBytes) stdout += chunk; });
+    child.stderr.on("data", (chunk) => { if (stderr.length < maxBytes) stderr += chunk; });
+    const done = (code) => {
+      clearTimeout(timer);
+      activeChildren.delete(child);
+      resolvePromise({ code, stdout, stderr, pid: child.pid, exitedAt: new Date().toISOString(), ms: Date.now() - started });
+    };
+    child.on("error", (error) => { stderr += String(error); done(127); });
+    child.on("close", (code, signal) => done(code ?? (signal === null ? 1 : 128)));
   });
+}
+
+function killActiveChildren() {
+  for (const child of activeChildren) {
+    try { process.kill(-child.pid, "SIGTERM"); } catch { /* gone */ }
+  }
 }
 
 async function loadedLabels() {
@@ -205,19 +282,17 @@ function directoryListing(path, detail) {
   });
 }
 
-async function snapshot(allow, real) {
+async function snapshot(allowLabels, real) {
   return {
-    ...labelEvidence(await loadedLabels(), allow.labels),
+    ...labelEvidence(await loadedLabels(), allowLabels),
     launchAgents: directoryListing(real.launchAgents, "metadata"),
     stateRoot: directoryListing(real.stateRoot, "types"),
   };
 }
 
-const summarizeSnapshot = summarizeEvidence;
-
 function describeSnapshot(name, snap) {
   const { strict, informational } = summarizeEvidence(snap);
-  log(`  ${name} (limited evidence — label names, PIDs and shallow entry metadata only):`);
+  log(`  ${name} (limited evidence — label names, PIDs of main agent jobs and the console, shallow entry metadata only):`);
   log(`    strict: ${String(strict.monoAgentNamespaceLabels.count)} mono-agent namespace labels outside the allowlist, `
     + `${String(strict.monoAgentNamespaceLabels.running)} with a PID (digest ${strict.monoAgentNamespaceLabels.digest}); `
     + `${String(strict.realLaunchAgentsNamesSizesMtimes.count)} real LaunchAgents entries by name/size/mtime (digest ${strict.realLaunchAgentsNamesSizesMtimes.digest}); `
@@ -225,19 +300,16 @@ function describeSnapshot(name, snap) {
   log(`    informational (never fails the run): ${String(informational.otherLoadedGuiLabels.count)} other loaded gui labels (digest ${informational.otherLoadedGuiLabels.digest})`);
 }
 
-function compareSnapshots(before, after) {
-  return compareEvidence(before, after).problems;
-}
-
-function ephemeralLoopbackPort() {
+function ephemeralLoopbackPort(exclude = []) {
   return new Promise((resolvePromise, reject) => {
     const server = createServer();
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      server.close(() => resolvePromise(typeof address === "object" && address !== null ? address.port : 0));
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      server.close(() => resolvePromise(port));
     });
-  });
+  }).then((port) => (exclude.includes(port) ? ephemeralLoopbackPort(exclude) : port));
 }
 
 /** Deliberately without TMPDIR/TMP/TEMP: every hop's os.tmpdir() is /tmp. */
@@ -252,112 +324,251 @@ function fixtureEnvironment(home) {
   };
 }
 
-function expectedBuild() {
-  const version = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")).version;
-  let stamp = {};
-  try { stamp = JSON.parse(readFileSync(join(appRoot, "dist", "build-identity.json"), "utf8")); } catch { /* unstamped */ }
-  return { version, ...(typeof stamp.commit === "string" ? { commit: stamp.commit } : {}), ...(typeof stamp.sourceState === "string" ? { sourceState: stamp.sourceState } : {}) };
+/** Git children in the fixture: no system or global config, no hooks, fixed identity for the fixture's own commits. */
+function gitEnvironment(home) {
+  return {
+    ...fixtureEnvironment(home),
+    PATH: "/usr/bin:/bin",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: GIT_IDENTITY.name,
+    GIT_AUTHOR_EMAIL: GIT_IDENTITY.email,
+    GIT_COMMITTER_NAME: GIT_IDENTITY.name,
+    GIT_COMMITTER_EMAIL: GIT_IDENTITY.email,
+  };
+}
+
+/** Read-only facts about this worktree: the committed HEAD the fixture builds, and whether the tree is dirty (informational). */
+async function worktreeSource(git) {
+  const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_OPTIONAL_LOCKS: "0", LANG: "C", HOME: "/" };
+  const head = (await runCapture(git, ["-C", repoRoot, "rev-parse", "--verify", "HEAD^{commit}"], { env })).stdout.trim();
+  const ref = await runCapture(git, ["-C", repoRoot, "symbolic-ref", "--quiet", "HEAD"], { env });
+  const status = await runCapture(git, ["-C", repoRoot, "status", "--porcelain=v1", "--untracked-files=no"], { env });
+  if (!/^[0-9a-f]{40}$/u.test(head)) fail("this worktree's HEAD does not resolve");
+  if (ref.code !== 0) fail("this worktree is detached; check out a branch (the fixture upstream fetches it by name)");
+  return { head, ref: ref.stdout.trim(), dirty: status.stdout.trim().length > 0 };
+}
+
+/** The last absolute path printed (pnpm may add notices around it). */
+function lastPathLine(stdout) {
+  return stdout.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("/")).at(-1) ?? "";
+}
+
+/** The owner's pnpm store: READ only (APFS-cloned into the fixture so offline installs work without touching it). */
+async function ownerPnpmStore(pnpm, realHome) {
+  const printed = await runCapture(pnpm[0], [...pnpm.slice(1), "store", "path"], { cwd: repoRoot });
+  const store = lastPathLine(printed.stdout);
+  if (printed.code !== 0 || !isAbsolute(store) || !existsSync(store) || !lstatSync(store).isDirectory()) fail("the owner's pnpm store could not be located");
+  const canonical = realpathSync(store);
+  if (isInsideOrEqual(canonical, join(realpathSync(realHome), ".mono-agent"))) fail("the pnpm store is inside the real ~/.mono-agent");
+  return canonical;
 }
 
 // ---------------------------------------------------------------- the step list
 
-function stepsFor(allow, uid) {
+function stepsFor(allow, uid, inputs) {
   const home = allow.root;
-  const [webLabel, webMaintenanceLabel, updaterLabel] = allow.labels;
   const env = fixtureEnvironment(home);
+  const gitEnv = gitEnvironment(home);
   const updates = join(home, ".mono-agent", "updates");
   const target = (label) => `gui/${String(uid)}/${label}`;
+  const plist = (label) => join(home, "Library", "LaunchAgents", `${label}.plist`);
+  const node = process.execPath;
+  const cli = allow.fixtureCli;
+  const git = inputs.git;
+  const pnpm = inputs.pnpm;
+  const fixtureStore = inputs.fixtureStore;
+  const candidateIndex = join(home, ".candidate-index");
+  const updateEffects = (selection) => [
+    `preflight (read-only) + fetch ${allow.upstream} main into the checkout's private apply ref; write ${join(updates, ".apply.lock")}, ${join(updates, "apply-journal.json")}, ${join(updates, "apply-updater.plist")}`,
+    `materialize the runner closure under ${join(home, ".mono-agent", "runtimes")}; launchctl bootstrap gui/${String(uid)} ${join(updates, "apply-updater.plist")} (${allow.updaterLabel})`,
+    `updater: hold ${join(updates, "apply-hold.json")}, drain ${allow.helperLabel}, fast-forward ${allow.checkout} main, pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`,
+    selection === "all"
+      ? `updater cutover: stage the candidate closure; launchctl bootout ${target(allow.helperLabel)} + ${target(allow.agentLabel)} (busy turn interrupted), rewrite + bootstrap both agent plists; then bootout ${target(allow.webMaintenanceLabel)} + ${target(allow.webLabel)}, rewrite + bootstrap both console plists; journal terminal, hold cleared`
+      : `updater cutover: stage the candidate closure; launchctl bootout ${target(allow.helperLabel)} + ${target(allow.agentLabel)}, rewrite + bootstrap both agent plists (console NOT selected: untouched); journal terminal, hold cleared`,
+  ];
   return {
-    mkdirHome: { kind: "mkdir", path: home, detail: "fixture account home (mkdtemp under the validated temp parent, mode 0700)" },
+    mkdirHome: { kind: "mkdir", path: home, detail: "fixture account home (exclusive mkdir under the validated temp parent, mode 0700)" },
     marker: { kind: "write", path: join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE), detail: "fixture marker (0600, schema + random id)" },
     seedState: { kind: "mkdir", path: join(home, ".mono-agent"), detail: "seed owner-private state parent (0700)" },
     seedLibrary: { kind: "mkdir", path: join(home, "Library"), detail: "seed owner-private Library parent (0700)" },
     validate: { kind: "validate", detail: "validate the fixture with the seam's own checks against temp root /tmp (read-only)" },
+    upstreamInit: {
+      kind: "spawn", env: gitEnv, cwd: home, writes: [allow.upstream],
+      argv: [git, "init", "--bare", "--quiet", "--initial-branch=main", allow.upstream], detail: "fixture bare upstream",
+    },
+    upstreamFetch: {
+      kind: "spawn", env: gitEnv, cwd: allow.upstream, writes: [allow.upstream],
+      argv: [git, "fetch", "--quiet", "--no-tags", repoRoot, `+${inputs.sourceRef}:refs/heads/main`],
+      detail: `READ this worktree's committed history (${inputs.sourceHead.slice(0, 12)}) into the fixture upstream's main; nothing is written to the source repository`,
+    },
+    checkoutClone: {
+      kind: "spawn", env: gitEnv, cwd: home, writes: [allow.checkout],
+      argv: [git, "clone", "--quiet", "--no-hardlinks", allow.upstream, allow.checkout],
+      detail: `fixture source checkout on main; origin = ${allow.upstream} (a local path upstream, trusted by the fixture policy below)`,
+    },
+    storePath: {
+      kind: "spawn", env, cwd: allow.checkout, writes: [],
+      argv: [...pnpm, "store", "path"], detail: `read-only: the store pnpm uses under HOME=<fixture> (must be ${fixtureStore})`,
+    },
+    storeClone: {
+      kind: "spawn", env, cwd: home, writes: [fixtureStore],
+      argv: ["/bin/cp", "-c", "-R", inputs.ownerStore, fixtureStore],
+      detail: "APFS clone (clonefile, no data copied) of the owner's pnpm store into the fixture's own store; the owner's store is only read",
+    },
+    storeProjects: { kind: "remove", path: join(fixtureStore, "projects"), detail: "drop the cloned store's project registry (symlinks to the owner's checkouts)" },
+    install: {
+      kind: "spawn", env, cwd: allow.checkout, writes: [allow.checkout, fixtureStore],
+      argv: [...pnpm, "install", "--frozen-lockfile", "--offline"], detail: "offline install from the fixture store (~4 s)",
+    },
+    build: {
+      kind: "spawn", env, cwd: allow.checkout, writes: [allow.checkout],
+      argv: [...pnpm, "run", "build"], detail: "initial root build of HEAD in the fixture checkout (~35 s); writes the attested build marker",
+    },
+    enroll: {
+      kind: "spawn", env, cwd: home, writes: [updates],
+      argv: [node, cli, "update", "status", "--channel", "nightly"],
+      detail: "enroll the fixture checkout on nightly (writes the fixture policy); the paced update check itself refuses under the fixture seam and fetches nothing",
+    },
+    trustUpstream: {
+      kind: "write", path: join(updates, "policy.json"),
+      detail: `add trustedUpstreams: ["${allow.upstream}"] to the fixture policy (atomic replace, 0600); production trust rules decide it (a local path upstream is an ordinary owner-approved endpoint)`,
+    },
+    provider: {
+      kind: "listen", port: allow.ports.provider,
+      detail: `harness-owned OpenAI-compatible provider on 127.0.0.1:${String(allow.ports.provider ?? "<ephemeral>")} (dummy bearer; unarmed it answers "ok", armed it holds the stream open with one chunk every 2 s)`,
+    },
+    agentFolder: { kind: "mkdir", path: allow.agentFolder, detail: "fixture agent folder (0700)" },
+    agentFiles: {
+      kind: "write", path: allow.agentConfig,
+      detail: `IDENTITY.md, .env (0600: ${KEY_ENV}=<random dummy>), mono-agent.config.json: model ${PROVIDER_ID}:${PROVIDER_MODEL} (openai_compat at the loopback provider), openaiApi on 127.0.0.1:${String(allow.ports.agentApi)}, no tools`,
+    },
+    agentLabelCheck: {
+      kind: "spawn", env, cwd: home, writes: [],
+      argv: [node, fileURLToPath(import.meta.url), "--probe-child", "<{op:label}>"],
+      detail: `read-only: the fixture's own deriveLaunchdLabel must name exactly ${allow.agentLabel}`,
+    },
     webStart: {
-      kind: "spawn", env, port: allow.port,
-      argv: [process.execPath, cliPath, "web", "start", "--host", "127.0.0.1", "--port", String(allow.port), "--name", allow.consoleName],
-      detail: "start the fixture managed web console from this worktree's build",
+      kind: "spawn", env, cwd: home, ports: [allow.ports.console], writes: [join(home, ".mono-agent"), join(home, "Library")],
+      argv: [node, cli, "web", "start", "--host", "127.0.0.1", "--port", String(allow.ports.console), "--name", allow.consoleName],
+      detail: "start the fixture managed web console from the FIXTURE checkout's build",
       childEffects: [
-        `write ${join(home, ".mono-agent", "web")}/ (state, service.json, logs, SQLite, push identity, notify-ingress.json)`,
-        `materialize runtime under ${join(home, ".mono-agent", "runtimes", "agent-app")}`,
-        `create and ad-hoc sign (codesign) the FIXTURE-SCOPED shared macOS launcher ${join(home, ".mono-agent", "launchers", `${allow.launcher.name}.app`)} (CFBundleIdentifier ${allow.launcher.id}; TCC ids ${allow.launcher.tccPrefix}.*; never the production identity; the web plist starts through it)`,
-        `write ${join(home, "Library", "LaunchAgents", `${webLabel}.plist`)}`,
-        `write ${join(home, "Library", "LaunchAgents", `${webMaintenanceLabel}.plist`)}`,
-        `launchctl bootstrap gui/${String(uid)} ${join(home, "Library", "LaunchAgents", `${webMaintenanceLabel}.plist`)}`,
-        `launchctl bootstrap gui/${String(uid)} ${join(home, "Library", "LaunchAgents", `${webLabel}.plist`)}`,
-        `console listens on 127.0.0.1:${String(allow.port)} and a second loopback listener 127.0.0.1:<ephemeral> (notification ingress, port 0, recorded in ${join(home, ".mono-agent", "web", "notify-ingress.json")})`,
+        `write ${join(home, ".mono-agent", "web")}/ (state, service.json, logs, SQLite, push identity, notify-ingress.json); materialize runtime under ${join(home, ".mono-agent", "runtimes")}`,
+        `create and ad-hoc sign (codesign) the FIXTURE-SCOPED shared macOS launcher ${join(home, ".mono-agent", "launchers", `${allow.launcher.name}.app`)} (CFBundleIdentifier ${allow.launcher.id}; TCC ids ${allow.launcher.tccPrefix}.*; never the production identity)`,
+        `write ${plist(allow.webLabel)} and ${plist(allow.webMaintenanceLabel)}`,
+        `launchctl bootstrap gui/${String(uid)} ${plist(allow.webMaintenanceLabel)}; launchctl bootstrap gui/${String(uid)} ${plist(allow.webLabel)}`,
+        `console listens on 127.0.0.1:${String(allow.ports.console)} plus its notification ingress on 127.0.0.1:<ephemeral>`,
       ],
     },
-    oldWeb: { kind: "launchctl", args: ["print", target(webLabel)], detail: "record the old web PID (+ ps lstart)" },
-    downtimeProbe: { kind: "launchctl", args: ["print", target(webLabel)], detail: "probe GET http://127.0.0.1:<port>/healthz (redirect: error) every ~250 ms through the WHOLE run, sampling the web PID after each success; every outage is classified (replacement | web-maintenance-pass | unexplained → fail)" },
-    sample: { kind: "launchctl", args: ["print", target("<each fixture label>")], detail: `about once a second, changes only: pid/state/last exit code/runs of the three fixture labels, name/mode/size of the files in ${join(home, ".mono-agent", "web")} and logs/, and the helper's log-maintenance-status.json (scrubbed)` },
-    submit: {
-      kind: "spawn", env, argv: [process.execPath, fileURLToPath(import.meta.url), "--submit-child"],
-      detail: "submitting process: materialize the runner closure, admit the updater job, exit (pid and exit time recorded)",
+    agentStart: {
+      kind: "spawn", env, cwd: allow.agentFolder, ports: [allow.ports.agentApi], writes: [allow.agentFolder, join(home, ".mono-agent"), join(home, "Library")],
+      argv: [node, cli, "start"], detail: "start the fixture agent as a managed launchd service from the FIXTURE checkout's build",
       childEffects: [
-        `write ${join(updates, ".apply.lock")} (operation lock; removed on release)`,
-        `write ${join(updates, "apply-journal.json")} (state submitting)`,
-        `write ${join(updates, "apply-updater.plist")}`,
-        `launchctl bootstrap gui/${String(uid)} ${join(updates, "apply-updater.plist")}`,
-        `updater job (${updaterLabel}) then: journal running → web:restarting → web:launch-boundary → web:new|web:failed → terminal; private log ${join(updates, "apply-runner.log")}`,
-        `updater in-process web restart: launchctl bootout ${target(webMaintenanceLabel)}, bootout ${target(webLabel)}, rewrite both fixture plists, bootstrap both`,
+        `materialize the agent runtime closure under ${join(home, ".mono-agent", "runtimes")}; worker lease and state under ${join(home, ".mono-agent")}`,
+        `write ${plist(allow.agentLabel)} and ${plist(allow.helperLabel)}`,
+        `launchctl bootstrap gui/${String(uid)} ${plist(allow.agentLabel)}; launchctl bootstrap gui/${String(uid)} ${plist(allow.helperLabel)} (hourly recovery helper)`,
+        `worker: OpenAI-compatible channel on 127.0.0.1:${String(allow.ports.agentApi)}; model calls only to the loopback provider`,
       ],
     },
-    updaterAfterSubmit: { kind: "launchctl", args: ["print", target(updaterLabel)], detail: "sample the updater right after the submitter exited (proof it outlives it)" },
-    poll: { kind: "launchctl", args: ["print", target(updaterLabel)], detail: "poll journal (fixture file) and updater PID / last exit code (read-only)" },
-    newWeb: { kind: "launchctl", args: ["print", target(webLabel)], detail: "record the new web PID (+ ps lstart); GET /api/v1/bootstrap with redirect: error" },
-    copyRunnerLog: { kind: "validate", detail: `copy ${join(updates, "apply-runner.log")} (scrubbed, path- and secret-free) into the transcript before cleanup` },
-    copyConsoleEvidence: { kind: "validate", detail: `copy (scrubbed, bounded) the console's web.out.log/web.err.log tails, log-maintenance-status.json, log-monitor-status.json and any maintenance intent from ${join(home, ".mono-agent", "web")} into the transcript before cleanup` },
-    crossCheck: { kind: "validate", detail: "fail unless the journal's web newPid AND newProcessStartedAt equal launchd's final PID and its UTC ps lstart, and that PID answered the last probe" },
-    cleanupUpdater: { kind: "launchctl", args: ["bootout", target(updaterLabel)], detail: "cleanup: remove the updater job if still loaded" },
+    record: { kind: "launchctl", args: ["print", target("<web and agent labels>")], detail: "record old PIDs (+ UTC ps lstart), the console's served build and appearance (GET /api/v1/bootstrap, redirect: error), the agent's manifest build (--probe-child agent)" },
+    probes: { kind: "launchctl", args: ["print", target(allow.webLabel)], detail: "GET http://127.0.0.1:<console>/healthz every ~250 ms through updates #1–#3 (web PID after each success) and about once a second sample all five fixture labels + the console's log/maintenance files; every console outage is classified (replacement | web-maintenance-pass | unexplained → fail)" },
+    candidate1: {
+      kind: "spawn", env: { ...gitEnv, GIT_INDEX_FILE: candidateIndex }, cwd: allow.upstream, writes: [allow.upstream, candidateIndex],
+      argv: [git, "read-tree | hash-object -w --stdin | update-index --add --cacheinfo 100644,<blob>," + CANDIDATE_FILE + " | write-tree | commit-tree -p main | update-ref refs/heads/main <new> <old>"],
+      detail: `candidate commit #1 on the fixture upstream's main (adds ${CANDIDATE_FILE}; plumbing only, inside the bare repository)`,
+    },
+    busyTurn: {
+      kind: "http", port: allow.ports.agentApi,
+      detail: `arm the provider; POST http://127.0.0.1:${String(allow.ports.agentApi)}/v1/chat/completions (stream) as the owner's turn; wait until the provider holds its stream; then --probe-child activity must report busy (turns ≥ 1) for the agent's worker PID`,
+    },
+    update1: {
+      kind: "spawn", env, cwd: allow.checkout, writes: [home],
+      argv: [node, cli, "update"], detail: "update #1, no options: the real CLI preflights, submits the updater and follows the journal to terminal",
+      childEffects: updateEffects("all"),
+    },
+    evidence1: { kind: "validate", detail: "evidence #1 (evaluateFirstUpdate): busy before; held stream closed by the agent side between the update's start and the agent's restart; old worker PID gone; new worker PID's manifest = candidate #1 version+commit+clean; journal agent new (wasRunning, previous/new PIDs) before console new (after the agent); console PID + incarnation = journal; served build = candidate #1 clean; appearance (displayName, theme) unchanged; hold absent; build marker attested at candidate #1; checkout HEAD = candidate #1" },
+    update2: {
+      kind: "spawn", env, cwd: allow.checkout, writes: [],
+      argv: [node, cli, "update"], detail: "update #2: must print \"Nothing to do\", start no operation and load no updater job",
+    },
+    candidate2: {
+      kind: "spawn", env: { ...gitEnv, GIT_INDEX_FILE: candidateIndex }, cwd: allow.upstream, writes: [allow.upstream, candidateIndex],
+      argv: [git, "(same plumbing as candidate #1)"], detail: "candidate commit #2 on the fixture upstream's main",
+    },
+    update3: {
+      kind: "spawn", env, cwd: allow.checkout, writes: [home],
+      argv: [node, cli, "update", "--agent", allow.agentLabel], detail: "update #3: only the fixture agent onto candidate #2 (both are off target; the console is not selected)",
+      childEffects: updateEffects("agent"),
+    },
+    evidence3: { kind: "validate", detail: "evidence #3 (evaluateSubsetUpdate): new operation, target candidate #2, plan selects exactly the agent, agent new with a new PID whose manifest = candidate #2 clean, no console entry touched, console PID and served build unchanged" },
+    copyEvidence: { kind: "validate", detail: `copy the scrubbed runner log ${join(updates, "apply-runner.log")}, the console's log tails and maintenance status into the transcript before cleanup` },
+    closeProvider: { kind: "validate", detail: "close the loopback provider (any still-held stream is closed by the server) and abort the harness's own turn request" },
+    cleanupUpdater: { kind: "launchctl", args: ["bootout", target(allow.updaterLabel)], detail: "cleanup: only if still loaded" },
+    agentStop: {
+      kind: "spawn", env, cwd: allow.agentFolder, writes: [home], cleanup: true,
+      argv: [node, cli, "stop"], detail: "cleanup: stop the fixture agent",
+      childEffects: [`launchctl bootout ${target(allow.helperLabel)}`, `launchctl bootout ${target(allow.agentLabel)}`],
+    },
     webStop: {
-      kind: "spawn", env, argv: [process.execPath, cliPath, "web", "stop"], detail: "cleanup: stop the fixture console",
-      childEffects: [`launchctl bootout ${target(webMaintenanceLabel)}`, `launchctl bootout ${target(webLabel)}`],
+      kind: "spawn", env, cwd: home, writes: [home], cleanup: true,
+      argv: [node, cli, "web", "stop"], detail: "cleanup: stop the fixture console",
+      childEffects: [`launchctl bootout ${target(allow.webMaintenanceLabel)}`, `launchctl bootout ${target(allow.webLabel)}`],
     },
-    cleanupWeb: { kind: "launchctl", args: ["bootout", target(webLabel)], detail: "cleanup: only if still loaded" },
-    cleanupMaintenance: { kind: "launchctl", args: ["bootout", target(webMaintenanceLabel)], detail: "cleanup: only if still loaded" },
-    proveAbsent: { kind: "launchctl", args: ["print", `${target("<each fixture label>")}`], detail: "strict absence proof per label (exit 113 \"Could not find service\")" },
-    remove: { kind: "remove", path: home, detail: "cleanup: remove the fixture account home recursively — ONLY if all three labels are proven absent" },
+    ...Object.fromEntries(allow.labels.map((label, index) => [`cleanupLabel${String(index)}`,
+      { kind: "launchctl", args: ["bootout", target(label)], detail: "cleanup: only if still loaded (fallback when a CLI stop failed)" }])),
+    leftovers: { kind: "signal", match: home, detail: "cleanup: SIGTERM, then SIGKILL after 5 s, only to leftover processes whose argv or cwd is inside the fixture root (e.g. a build the booted-out updater left running)" },
+    proveAbsent: { kind: "launchctl", args: ["print", target("<each of the five fixture labels>")], detail: "strict absence proof per label (exit 113 \"Could not find service\")" },
+    remove: { kind: "remove", path: home, detail: "cleanup: remove the fixture root recursively — ONLY if all five labels are proven absent and no fixture process is left" },
   };
 }
 
 function printStep(step, index) {
   const n = String(index + 1).padStart(2, " ");
   if (step.kind === "launchctl") log(`  ${n}. launchctl ${step.args.join(" ")}  — ${step.detail}`);
-  else if (step.kind === "validate") log(`  ${n}. ${step.detail}`);
+  else if (step.kind === "validate" || step.kind === "listen" || step.kind === "http") log(`  ${n}. ${step.detail}`);
+  else if (step.kind === "signal") log(`  ${n}. signal  — ${step.detail}`);
   else if (step.kind === "spawn") {
     log(`  ${n}. spawn ${step.argv.join(" ")}  — ${step.detail}`);
-    log(`      env: ${Object.keys(step.env).sort().map((key) => (key === "PATH" ? "PATH=…" : `${key}=${step.env[key]}`)).join(" ")}  (no TMPDIR/TMP/TEMP)`);
+    log(`      cwd: ${step.cwd}; env: ${Object.keys(step.env).sort().map((key) => (key === "PATH" ? "PATH=…" : `${key}=${step.env[key]}`)).join(" ")}  (no TMPDIR/TMP/TEMP)`);
     for (const effect of step.childEffects ?? []) log(`      child (fixture-scoped, launchctl-guarded): ${effect}`);
   } else log(`  ${n}. ${step.kind} ${step.path}  — ${step.detail}`);
 }
 
-// ---------------------------------------------------------------- submit child
+// ---------------------------------------------------------------- probe child (read-only, under the fixture env)
 
-async function submitChild() {
+async function probeChild(raw) {
   const home = process.env[FIXTURE_ACCOUNT_HOME_ENV];
-  if (home === undefined) fail("--submit-child requires the fixture account home");
+  if (home === undefined) fail("--probe-child requires the fixture account home");
+  const input = JSON.parse(raw);
   const { accountHomeDirectory } = await import(dist("host/account-home.js"));
-  const { makeLaunchctlRunner } = await import(dist("service/launchd/launchd.js"));
-  const { updatePaths } = await import(dist("service/update/policy.js"));
-  const { admitUpdaterJob } = await import(dist("service/update/apply-updater.js"));
-  const { materializeRunnerLaunch } = await import(dist("service/update/apply-runner-launch.js"));
-  const { ensureManagedBackgroundRuntime } = await import(dist("service/managed-runtime/background-runtime.js"));
   if (accountHomeDirectory() !== home) fail("the seam did not resolve the fixture account home");
-  const launch = await materializeRunnerLaunch({
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: cliPath, nodePath: process.execPath }),
-  });
-  const result = await admitUpdaterJob({
-    paths: updatePaths(home),
-    runner: makeLaunchctlRunner(),
-    uid: process.getuid(),
-    now: () => new Date(),
-    operationId: `fixture-${randomBytes(8).toString("hex")}`,
-    checkoutPath: realpathSync(repoRoot),
-    launch,
-  });
-  log(JSON.stringify(result));
-  process.exit(result.kind === "submitted" ? 0 : 1);
+  const launchd = await import(dist("service/launchd/launchd.js"));
+  if (input.op === "label") {
+    log(JSON.stringify({ label: launchd.deriveLaunchdLabel(input.configPath) }));
+    return;
+  }
+  if (input.op === "agent") {
+    const [{ agentRunningState }, { defaultHostUpdateEnvironment }, { readProcessIncarnation }] = await Promise.all([
+      import(dist("service/update/apply-cutover-lifecycle.js")),
+      import(dist("service/update/host-update.js")),
+      import("@mono-agent/conversation/process-incarnation"),
+    ]);
+    const env = await defaultHostUpdateEnvironment();
+    const state = await agentRunningState({
+      runner: launchd.makeLaunchctlRunner(), uid: process.getuid(), homeDir: home,
+      globalSources: async () => await env.inventory?.traceSources?.(),
+    }, input.label, async (pid) => (await readProcessIncarnation(pid))?.processStartId);
+    log(JSON.stringify(state));
+    return;
+  }
+  if (input.op === "activity") {
+    const { probeWorkerActivity } = await import(dist("durable-state/activity-snapshot.js"));
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    log(JSON.stringify({ pid: input.pid, ...await probeWorkerActivity(input.label, launchd.launchdPathsFor(input.label, home), input.pid, alive) }));
+    return;
+  }
+  fail(`unknown probe ${String(input.op)}`);
 }
 
 // ---------------------------------------------------------------- main
@@ -365,23 +576,27 @@ async function submitChild() {
 function parseArguments(argv) {
   const [mode, ...rest] = argv;
   let transcript;
+  let deadlineMinutes = DEFAULT_DEADLINE_MINUTES;
+  if (mode === "--probe-child") return { mode, probe: rest[0] };
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === "--transcript" && rest[index + 1] !== undefined) { transcript = rest[index + 1]; index += 1; continue; }
+    if (rest[index] === "--deadline-minutes" && /^\d+$/u.test(rest[index + 1] ?? "")) { deadlineMinutes = Number(rest[index + 1]); index += 1; continue; }
     fail(`unknown argument ${rest[index]}`);
   }
-  return { mode, transcript };
+  if (deadlineMinutes < 5 || deadlineMinutes > 180) fail("--deadline-minutes must be 5–180");
+  return { mode, transcript, deadlineMinutes };
 }
 
 async function main() {
-  const { mode, transcript: transcriptArg } = parseArguments(process.argv.slice(2));
-  if (mode === "--submit-child") return await submitChild();
+  const { mode, transcript: transcriptArg, deadlineMinutes, probe } = parseArguments(process.argv.slice(2));
+  if (mode === "--probe-child") return await probeChild(probe);
   if (mode !== "--plan" && mode !== "--execute") {
-    process.stderr.write("Usage: node packages/app/scripts/fixture-update-apply-harness.mjs --plan [--transcript <file>] | --execute --transcript <file>\n");
+    process.stderr.write("Usage: node packages/app/scripts/fixture-update-apply-harness.mjs --plan [--transcript <file>] | --execute --transcript <file> [--deadline-minutes <n>]\n");
     process.exit(2);
   }
   if (process.env[FIXTURE_ACCOUNT_HOME_ENV] !== undefined) fail("run the harness itself outside any fixture scope");
   if (process.platform !== "darwin") fail("the harness requires macOS launchd");
-  if (!existsSync(cliPath)) fail("build this worktree first (pnpm run build)");
+  if (!existsSync(worktreeCli)) fail("build this worktree first (pnpm run build)");
   const plan = mode === "--plan";
   if (!plan && transcriptArg === undefined) fail("--execute requires --transcript <file>");
   const uid = process.getuid();
@@ -391,55 +606,87 @@ async function main() {
   const tempParent = validatedTempParent(realHome);
   const transcriptPath = validatedTranscriptPath(transcriptArg, realHome, tempParent);
   const fixtureId = randomBytes(16).toString("hex");
-  const port = await ephemeralLoopbackPort();
-  if (port === 0 || port === 5050) fail("could not choose a non-default loopback port");
-  const build = expectedBuild();
-  const before = await snapshot({ labels: [] }, real);
-  const fixtureHome = plan ? join(tempParent, "mono-agent-fixture-XXXXXX") : mkdtempSync(join(tempParent, "mono-agent-fixture-"));
-  const allow = buildAllowlist({ fixtureId, fixtureHome, port });
+  const fixtureHome = join(tempParent, `mono-agent-fixture-${fixtureId.slice(0, 16)}`);
+  if (existsSync(fixtureHome)) fail(`${fixtureHome} already exists`);
+  const consolePort = await ephemeralLoopbackPort([5050]);
+  const agentApiPort = await ephemeralLoopbackPort([5050, consolePort]);
+  if (consolePort === 0 || agentApiPort === 0) fail("could not choose loopback ports");
+
+  const { resolveGitExecutable } = await import(dist("service/update/git.js"));
+  const { defaultResolveTools } = await import(dist("service/update/apply-preflight.js"));
+  const git = await resolveGitExecutable();
+  if (git === undefined) fail("no trusted git executable");
+  const source = await worktreeSource(git);
+  const pinned = /^pnpm@(\d+\.\d+\.\d+)/u.exec(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).packageManager ?? "")?.[1];
+  if (pinned === undefined) fail("the root package.json pins no pnpm version");
+  const tools = await defaultResolveTools(repoRoot, pinned);
+  if ("code" in tools) fail(`pnpm: ${tools.message}`);
+  const ownerStore = await ownerPnpmStore(tools.pnpm, realHome);
+  const fixtureStore = join(fixtureHome, "Library", "pnpm", "store", basename(ownerStore));
+  const version = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")).version;
+  const allow = buildAllowlist({ fixtureId, fixtureHome, ports: { console: consolePort, agentApi: agentApiPort } });
+  const inputs = { git, pnpm: tools.pnpm, ownerStore, fixtureStore, sourceHead: source.head, sourceRef: source.ref };
+  const before = await snapshot([], real);
 
   log(`[harness] mode: ${plan ? "plan (dry run — nothing is mutated)" : "execute"}`);
   log(`[harness] temp parent: ${tempParent} (realpath of /tmp; root-owned, sticky, disjoint from the real home; children get no TMPDIR)`);
+  log(`[harness] source: this worktree's committed HEAD ${source.head} (${source.ref})${source.dirty ? " — WARNING: the worktree has uncommitted changes; the fixture builds only the commit" : ""}`);
   log("[harness] ALLOWLIST");
   for (const label of allow.labels) log(`  launchd label: gui/${String(uid)}/${label}`);
-  log(`  filesystem root: ${allow.root}${plan ? "  (exact suffix chosen by mkdtemp at execution)" : ""}`);
-  log(`  port: 127.0.0.1:${String(allow.port)} (console); plus each console's notification ingress on 127.0.0.1:<ephemeral, port 0>`);
+  log(`    (agent label = com.mono-agent.fx${fixtureId.slice(0, 16)}-sha256("${allow.agentConfig}")[0..8]; helper likewise; both re-derived by the fixture's own code before the agent starts)`);
+  log(`  filesystem root: ${allow.root}  (created exclusively; everything below is written only there)`);
+  log(`  ports: console 127.0.0.1:${String(consolePort)}; agent OpenAI-compatible channel 127.0.0.1:${String(agentApiPort)}; loopback provider 127.0.0.1:<ephemeral, bound by the harness itself>; plus the console's notification ingress 127.0.0.1:<ephemeral, port 0>`);
   log(`  console name: ${allow.consoleName} (the bootstrap probe accepts only this console)`);
   log(`  fixture id: ${fixtureId}`);
   log(`  macOS launcher identity: ${allow.launcher.id} ("${allow.launcher.name}.app"; TCC ${allow.launcher.tccPrefix}.*) — asserted after web start; never dev.mono-agent.launcher`);
-  log(`  expected served build: ${JSON.stringify(build)}`);
+  log(`  read-only sources: ${repoRoot} (git fetch of ${source.ref}), the owner's pnpm store ${ownerStore} (APFS clone)`);
+  log(`  tools: node ${process.execPath}; git ${git}; pnpm ${tools.pnpm.join(" ")} (${tools.pnpmVersion})`);
+  log(`  expected build after each update: @mono-agent/app ${String(version)} at the candidate commit, sourceState clean`);
   log(`  transcript: ${transcriptPath ?? "(none)"}${plan && transcriptPath !== undefined ? " (validated; would be written by --execute)" : ""}`);
+  log(`[harness] EXPECTED RUNTIME (overall deadline ${String(deadlineMinutes)} min; cleanup always runs)`);
+  for (const [name, duration] of EXPECTED_RUNTIME) log(`  ${duration.padEnd(10, " ")} ${name}`);
+  log(`  disk: the fixture tree is ~1 GB apparent (clones share blocks); the update preflight needs ≥ 3.5 GiB free on the /private/tmp volume`);
   log("[harness] SNAPSHOT (before)");
   describeSnapshot("before", before);
-  const steps = stepsFor(allow, uid);
+  const steps = stepsFor(allow, uid, inputs);
   for (const step of Object.values(steps)) if (step.kind !== "launchctl" || step.args[0] !== "print") assertAllowed(allow, step);
   log("[harness] SEQUENCE");
   Object.values(steps).forEach(printStep);
   if (plan) {
-    const after = await snapshot({ labels: [] }, real);
-    const problems = compareSnapshots(before, after);
+    const after = await snapshot([], real);
+    const problems = compareEvidence(before, after).problems;
     log("[harness] SNAPSHOT (after plan)");
     describeSnapshot("after", after);
     if (problems.length > 0) fail(`state changed during a read-only plan: ${problems.join("; ")}`);
     log("[harness] plan complete: no launchctl mutation and no file write was performed.");
     return;
   }
-  await execute({ allow, steps, uid, real, before, build, transcriptPath, tempParent });
+  await execute({ allow, steps, uid, real, before, version, transcriptPath, tempParent, inputs, deadlineMs: deadlineMinutes * 60_000 });
 }
 
-async function execute({ allow, steps, uid, real, before, build, transcriptPath, tempParent }) {
-  const [webLabel, , updaterLabel] = allow.labels;
+// ---------------------------------------------------------------- execute
+
+async function execute({ allow, steps, uid, real, before, version, transcriptPath, tempParent, inputs, deadlineMs }) {
   const home = allow.root;
   const env = fixtureEnvironment(home);
+  const { readBuildAttestation } = await import(dist("service/update/install.js"));
+  const { readApplyJournal } = await import(dist("service/update/apply-journal.js"));
+  const { readUpdatePolicy, updatePaths } = await import(dist("service/update/policy.js"));
+  const paths = updatePaths(home);
   const transcript = {
-    schema: "mono-agent.fixture-update-apply-transcript.v1",
+    schema: "mono-agent.fixture-update-apply-transcript.v2",
     startedAt: new Date().toISOString(),
     fixtureId: allow.scope.fixtureId,
     labels: allow.labels,
-    port: allow.port,
-    expectedBuild: build,
-    phases: [],
+    ports: allow.ports,
+    source: { head: inputs.sourceHead, ref: inputs.sourceRef },
+    timings: [],
+    runs: {},
     failures: [],
+  };
+  const timed = async (name, operation) => {
+    const started = Date.now();
+    try { return await operation(); } finally { transcript.timings.push({ name, ms: Date.now() - started }); }
   };
   const launchctl = async (args) => {
     assertAllowed(allow, { kind: "launchctl", args });
@@ -457,18 +704,56 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
       lastExit: /^\tlast exit code = (.+)$/mu.exec(printed.stdout)?.[1],
     };
   };
-  const startTime = async (pid) => (pid === undefined ? undefined : (await runCapture("/bin/ps", ["-o", "lstart=", "-p", String(pid)])).stdout.trim() || undefined);
   // Same form as the runner's process-incarnation start id (UTC `ps lstart`).
   const startIdentity = async (pid) => {
     if (pid === undefined) return undefined;
-    const printed = await runCapture("/bin/ps", ["-p", String(pid), "-o", "lstart="], { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" });
+    const printed = await runCapture("/bin/ps", ["-p", String(pid), "-o", "lstart="], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" } });
     const normalized = printed.stdout.trim().replace(/\s+/gu, " ");
     return printed.code === 0 && normalized.length > 0 ? `posix-utc-lstart:${normalized}` : undefined;
   };
-  const spawnStep = async (step) => {
-    assertAllowed(allow, step);
-    return await runCapture(step.argv[0], step.argv.slice(1), env, 600_000);
+  // Once finishing starts (deadline, signal, end), only cleanup children may start.
+  let stopping = false;
+  const spawnStep = async (step, overrides = {}) => {
+    const resolved = { ...step, ...overrides };
+    if (stopping && resolved.cleanup !== true) throw new Error("the run is finishing; no further steps start");
+    assertAllowed(allow, resolved);
+    return await runCapture(resolved.argv[0], resolved.argv.slice(1), { env: resolved.env, cwd: resolved.cwd, timeoutMs: overrides.timeoutMs ?? 20 * 60_000 });
   };
+  const must = (result, what) => {
+    if (result.code !== 0) throw new Error(`${what} exited ${String(result.code)}: ${boundedTail(`${result.stdout}\n${result.stderr}`, scrubRunnerLogMessage, 12).join(" | ")}`);
+    return result;
+  };
+  const tail = (result) => boundedTail(`${result.stdout}\n${result.stderr}`, scrubRunnerLogMessage, 60);
+  const gitOut = async (cwd, args, extraEnv = {}, stdin) => {
+    const step = { kind: "spawn", env: { ...gitEnvironment(home), ...extraEnv }, cwd, writes: [cwd], argv: [inputs.git, ...args] };
+    if (stopping) throw new Error("the run is finishing; no further steps start");
+    assertAllowed(allow, step);
+    if (stdin === undefined) return must(await runCapture(step.argv[0], step.argv.slice(1), { env: step.env, cwd }), `git ${args[0]}`).stdout.trim();
+    return await new Promise((resolvePromise, reject) => {
+      const child = spawn(step.argv[0], step.argv.slice(1), { env: step.env, cwd, stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (chunk) => { out += chunk; });
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolvePromise(out.trim()) : reject(new Error(`git ${args[0]} exited ${String(code)}`))));
+      child.stdin.end(stdin);
+    });
+  };
+  const probe = async (input) => {
+    const step = { ...steps.agentLabelCheck, argv: [process.execPath, fileURLToPath(import.meta.url), "--probe-child", JSON.stringify(input)] };
+    const result = must(await spawnStep(step, { timeoutMs: 60_000 }), `probe ${input.op}`);
+    return JSON.parse(result.stdout.trim().split("\n").at(-1));
+  };
+  const bootstrapConsole = async () => {
+    const response = await fetch(`http://127.0.0.1:${String(allow.ports.console)}/api/v1/bootstrap`, { signal: AbortSignal.timeout(5_000), redirect: "error" });
+    const body = response.ok ? await response.json() : undefined;
+    const consoleInfo = body?.console;
+    return {
+      build: consoleInfo?.build ?? null,
+      appearance: { displayName: consoleInfo?.displayName, theme: consoleInfo?.theme },
+    };
+  };
+  const journalNow = async () => { const read = await readApplyJournal(paths); return read.kind === "valid" ? read.journal : undefined; };
+
   // Read-only, fixture-only evidence about the console's logs and maintenance state.
   const webState = join(home, ".mono-agent", "web");
   const fixtureWebFiles = () => {
@@ -493,8 +778,8 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
       return scrubJson(JSON.parse(readFileSync(path, "utf8")), scrubRunnerLogMessage);
     } catch { return undefined; }
   };
-  const consoleEvidence = async () => {
-    const tail = (name) => {
+  const consoleEvidence = () => {
+    const logTail = (name) => {
       const path = join(webState, "logs", name);
       try {
         const details = lstatSync(path);
@@ -506,40 +791,69 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
         return boundedTail(buffer.toString("utf8"), scrubRunnerLogMessage);
       } catch { return undefined; }
     };
-    const intents = fixtureWebFiles().filter((file) => /^logs\/\.mono-agent-launchd-log-.*-maintenance\.v1\.json$/u.test(file.name));
     return {
       files: fixtureWebFiles(),
-      consoleStdoutTail: tail("web.out.log"),
-      consoleStderrTail: tail("web.err.log"),
+      consoleStdoutTail: logTail("web.out.log"),
+      consoleStderrTail: logTail("web.err.log"),
       maintenanceStatus: readSmallJson(join(webState, "log-maintenance-status.json")),
       monitorStatus: readSmallJson(join(webState, "log-monitor-status.json")),
-      maintenanceIntents: intents.map((file) => ({ name: file.name, content: readSmallJson(join(webState, file.name)) })),
     };
+  };
+
+  let provider;
+  let turnRequest;
+  /** Fixture processes left behind (argv or cwd inside the root): read-only listing. */
+  const fixtureProcesses = async () => {
+    const pids = new Set();
+    const listed = await runCapture("/bin/ps", ["-axo", "pid=,command="], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
+    for (const line of listed.stdout.split("\n")) {
+      const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
+      if (match !== null && match[2].includes(home) && Number(match[1]) !== process.pid) pids.add(Number(match[1]));
+    }
+    const cwd = await runCapture("/usr/sbin/lsof", ["-a", "-d", "cwd", "-u", String(uid), "-Fpn"], { env: { PATH: "/usr/bin:/bin:/usr/sbin", LC_ALL: "C" }, timeoutMs: 30_000 });
+    let current;
+    for (const line of cwd.stdout.split("\n")) {
+      if (line.startsWith("p")) current = Number(line.slice(1));
+      else if (line.startsWith("n") && current !== undefined && current !== process.pid && isInsideOrEqual(line.slice(1), home)) pids.add(current);
+    }
+    return [...pids];
   };
 
   let cleanupPromise;
   const cleanup = () => (cleanupPromise ??= (async () => {
     const result = { labels: {}, rootRemoved: false };
+    const started = Date.now();
     try {
-      if ((await printLabel(updaterLabel)).state === "loaded") await launchctl(["bootout", `gui/${String(uid)}/${updaterLabel}`]);
-      if (existsSync(cliPath) && existsSync(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE))) {
-        const stopped = await spawnStep(steps.webStop);
-        result.webStopExit = stopped.code;
+      turnRequest?.destroy();
+      if (provider !== undefined) { await provider.close(); transcript.provider = provider.records(); }
+      if ((await printLabel(allow.updaterLabel)).state === "loaded") await launchctl(["bootout", `gui/${String(uid)}/${allow.updaterLabel}`]);
+      if (existsSync(allow.fixtureCli) && existsSync(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE))) {
+        if (existsSync(allow.agentConfig)) result.agentStopExit = (await spawnStep(steps.agentStop, { timeoutMs: 120_000 })).code;
+        result.webStopExit = (await spawnStep(steps.webStop, { timeoutMs: 120_000 })).code;
       }
       for (const label of allow.labels) {
         if ((await printLabel(label)).state === "loaded") await launchctl(["bootout", `gui/${String(uid)}/${label}`]);
       }
+      assertAllowed(allow, steps.leftovers);
+      let leftovers = await fixtureProcesses();
+      result.leftoverProcesses = leftovers.length;
+      for (const pid of leftovers) { try { process.kill(pid, "SIGTERM"); } catch { /* gone */ } }
+      if (leftovers.length > 0) await new Promise((resolvePromise) => { setTimeout(resolvePromise, 5_000); });
+      leftovers = await fixtureProcesses();
+      for (const pid of leftovers) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+      if (leftovers.length > 0) await new Promise((resolvePromise) => { setTimeout(resolvePromise, 1_000); });
+      result.processesLeft = (await fixtureProcesses()).length;
     } catch (error) {
       result.error = String(error);
     }
     for (const label of allow.labels) {
-      const probe = await printLabel(label).catch(() => ({ state: "unknown", code: -1 }));
-      result.labels[label] = { state: probe.state, printExit: probe.code };
+      const probed = await printLabel(label).catch(() => ({ state: "unknown", code: -1 }));
+      result.labels[label] = { state: probed.state, printExit: probed.code };
     }
     const allAbsent = allow.labels.every((label) => result.labels[label].state === "absent");
-    if (allAbsent) {
-      assertAllowed(allow, { kind: "remove", path: home });
-      if (existsSync(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE)) || readdirSync(home).length === 0) {
+    if (allAbsent && result.processesLeft === 0) {
+      assertAllowed(allow, steps.remove);
+      if (existsSync(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE)) || (existsSync(home) && readdirSync(home).length === 0)) {
         rmSync(home, { recursive: true, force: true });
         result.rootRemoved = !existsSync(home);
       }
@@ -548,6 +862,7 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
         .filter((label) => result.labels[label].state !== "absent")
         .map((label) => `launchctl bootout gui/${String(uid)}/${label}`);
     }
+    result.ms = Date.now() - started;
     return result;
   })());
 
@@ -556,7 +871,9 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
   const finish = async (reason) => {
     if (finished) return;
     finished = true;
+    stopping = true;
     if (reason !== undefined) transcript.failures.push(reason);
+    killActiveChildren();
     await stopProbe().catch(() => undefined);
     // Path- and secret-free by construction (scrubbed at write; pinned by test).
     try {
@@ -565,16 +882,17 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
         transcript.runnerLog = readFileSync(runnerLog, "utf8").split("\n").filter((line) => line.length > 0);
       }
     } catch (error) { transcript.runnerLogError = String(error); }
-    try { transcript.consoleEvidence = await consoleEvidence(); } catch (error) { transcript.consoleEvidenceError = String(error); }
+    try { transcript.consoleEvidence = consoleEvidence(); } catch (error) { transcript.consoleEvidenceError = String(error); }
     transcript.cleanup = await cleanup();
     if (Object.values(transcript.cleanup.labels).some((entry) => entry.state !== "absent")) {
       transcript.failures.push("a fixture label could not be proven absent; the fixture root was kept");
     }
+    if (transcript.cleanup.processesLeft !== 0) transcript.failures.push("fixture processes were left running; the fixture root was kept");
     let after;
-    try { after = await snapshot(allow, real); } catch (error) { transcript.failures.push(`after-snapshot failed: ${String(error)}`); }
-    transcript.snapshots = { before: summarizeSnapshot(before), ...(after === undefined ? {} : { after: summarizeSnapshot(after) }) };
+    try { after = await snapshot(allow.labels, real); } catch (error) { transcript.failures.push(`after-snapshot failed: ${String(error)}`); }
+    transcript.snapshots = { before: summarizeEvidence(before), ...(after === undefined ? {} : { after: summarizeEvidence(after) }) };
     if (after !== undefined) {
-      const problems = compareSnapshots(before, after);
+      const problems = compareEvidence(before, after).problems;
       if (problems.length > 0) transcript.failures.push(`limited snapshot evidence changed: ${problems.join("; ")}`);
     }
     transcript.finishedAt = new Date().toISOString();
@@ -584,16 +902,21 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
     try { writeFileSync(transcriptPath, `${JSON.stringify(transcript, undefined, 2)}\n`, { mode: 0o600, flag: "wx" }); }
     catch (error) { process.stderr.write(`[harness] could not write the transcript: ${String(error)}\n`); transcript.ok = false; }
     for (const line of transcript.cleanup.manualCleanup ?? []) process.stderr.write(`[harness] manual cleanup required: ${line}\n`);
-    if (transcript.cleanup.manualCleanup !== undefined) process.stderr.write(`[harness] fixture root kept: ${home} (remove after the bootouts)\n`);
+    if (!transcript.cleanup.rootRemoved) process.stderr.write(`[harness] fixture root kept: ${home} (remove it after the bootouts)\n`);
     process.stderr.write(transcript.ok ? "[harness] OK\n" : `[harness] FAIL: ${transcript.failures.join("; ")}\n`);
     process.exit(transcript.ok ? 0 : 1);
   };
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => { void finish(`interrupted by ${signal}`); });
   }
+  const deadline = setTimeout(() => { void finish(`the overall deadline of ${String(deadlineMs / 60_000)} min passed`); }, deadlineMs);
+  deadline.unref();
 
   try {
+    // 1. Fixture home, marker, owner-private parents, seam validation.
     if (!isInsideOrEqual(home, tempParent) || home === tempParent) throw new Error("the fixture is not inside the temp parent");
+    assertAllowed(allow, steps.mkdirHome);
+    mkdirSync(home, { mode: 0o700 });
     chmodSync(home, 0o700);
     assertAllowed(allow, steps.marker);
     writeFileSync(steps.marker.path, JSON.stringify({ schema: FIXTURE_ACCOUNT_HOME_MARKER_SCHEMA, fixtureId: allow.scope.fixtureId }), { mode: 0o600, flag: "wx" });
@@ -602,19 +925,102 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
       mkdirSync(step.path, { mode: 0o700 });
       chmodSync(step.path, 0o700);
     }
-    // The seam's own validation, against the temp root every child will see.
     resolveFixtureAccountScope(home, { HOME: home }, { ...defaultFixtureAccountHomeProbe(), tmpdir: () => TEMP_PARENT_INPUT });
 
-    const started = await spawnStep(steps.webStart);
-    if (started.code !== 0) throw new Error(`fixture web start exited ${String(started.code)}: ${started.stderr.slice(0, 400)}`);
-    transcript.launcherIdentity = assertFixtureLauncherIdentity(allow);
-    const oldWeb = await printLabel(webLabel);
-    transcript.oldWeb = { pid: oldWeb.pid, startedAt: await startTime(oldWeb.pid) };
+    // 2. Fixture upstream and checkout of this worktree's HEAD.
+    await timed("git upstream + checkout", async () => {
+      must(await spawnStep(steps.upstreamInit), "git init");
+      must(await spawnStep(steps.upstreamFetch), "git fetch");
+      if (await gitOut(allow.upstream, ["rev-parse", "refs/heads/main"]) !== inputs.sourceHead) throw new Error("the fixture upstream's main is not this worktree's HEAD");
+      must(await spawnStep(steps.checkoutClone), "git clone");
+      if (await gitOut(allow.checkout, ["rev-parse", "HEAD"]) !== inputs.sourceHead) throw new Error("the fixture checkout is not at this worktree's HEAD");
+      if (await gitOut(allow.checkout, ["symbolic-ref", "HEAD"]) !== "refs/heads/main") throw new Error("the fixture checkout is not on main");
+      if (await gitOut(allow.checkout, ["config", "--get", "remote.origin.url"]) !== allow.upstream) throw new Error("the fixture checkout's origin is not the fixture upstream");
+    });
 
-    // Probe the console every ~250 ms through the WHOLE run (every outage, with
-    // launchd's PID right after each success), and sample the three fixture
-    // labels plus the console's log/maintenance files about once a second,
-    // keeping only changes. Together they explain every outage.
+    // 3. The fixture's own pnpm store (APFS clone), offline install, build.
+    await timed("pnpm store clone", async () => {
+      const storePath = lastPathLine(must(await spawnStep(steps.storePath, { timeoutMs: 60_000 }), "pnpm store path").stdout);
+      if (storePath !== inputs.fixtureStore) throw new Error(`pnpm resolves the fixture store to ${String(storePath)}, not ${inputs.fixtureStore}`);
+      assertAllowed(allow, { kind: "mkdir", path: dirname(inputs.fixtureStore) });
+      mkdirSync(dirname(inputs.fixtureStore), { recursive: true, mode: 0o700 });
+      must(await spawnStep(steps.storeClone, { timeoutMs: 15 * 60_000 }), "cp -c -R (store clone)");
+      assertAllowed(allow, steps.storeProjects);
+      rmSync(steps.storeProjects.path, { recursive: true, force: true });
+    });
+    await timed("pnpm install --offline", async () => { transcript.install = tail(must(await spawnStep(steps.install, { timeoutMs: 15 * 60_000 }), "pnpm install")); });
+    await timed("pnpm run build (initial)", async () => { must(await spawnStep(steps.build, { timeoutMs: 20 * 60_000 }), "pnpm run build"); });
+    const initialMarker = (await readBuildAttestation(allow.checkout)).attestation;
+    if (initialMarker.state !== "attested" || initialMarker.commit !== inputs.sourceHead || initialMarker.sourceState !== "clean") {
+      throw new Error("the initial fixture build is not attested clean at HEAD");
+    }
+
+    // 4. Enrollment and trust of the local upstream (production trust rules).
+    await timed("enroll + trust", async () => {
+      transcript.enroll = tail(must(await spawnStep(steps.enroll, { timeoutMs: 120_000 }), "update status --channel nightly"));
+      assertAllowed(allow, steps.trustUpstream);
+      const policy = JSON.parse(readFileSync(paths.policyPath, "utf8"));
+      const temporary = `${paths.policyPath}.fixture-${randomBytes(4).toString("hex")}`;
+      writeFileSync(temporary, `${JSON.stringify({ ...policy, trustedUpstreams: [allow.upstream] }, undefined, 2)}\n`, { mode: 0o600, flag: "wx" });
+      renameSync(temporary, paths.policyPath);
+      const read = await readUpdatePolicy(paths);
+      if (read.kind !== "valid" || read.policy.channel !== "nightly" || read.policy.checkoutPath !== allow.checkout
+        || read.policy.trustedUpstreams?.[0] !== allow.upstream) {
+        throw new Error(`the fixture policy is not a valid nightly enrollment of the fixture checkout trusting the fixture upstream (${read.kind})`);
+      }
+    });
+
+    // 5. Loopback provider and the fixture agent's files.
+    const apiKey = randomBytes(16).toString("hex");
+    provider = await startLoopbackProvider({ apiKey, model: PROVIDER_MODEL });
+    allow.ports.provider = provider.port;
+    assertAllowed(allow, { ...steps.provider, port: provider.port });
+    assertAllowed(allow, { kind: "mkdir", path: join(home, "agents") });
+    mkdirSync(join(home, "agents"), { mode: 0o700 });
+    assertAllowed(allow, steps.agentFolder);
+    mkdirSync(allow.agentFolder, { mode: 0o700 });
+    assertAllowed(allow, steps.agentFiles);
+    writeFileSync(join(allow.agentFolder, "IDENTITY.md"), "# Identity\n\n## Role\n\nA disposable fixture agent. Answer briefly.\n", { mode: 0o600, flag: "wx" });
+    writeFileSync(join(allow.agentFolder, ".env"), `${KEY_ENV}=${apiKey}\n`, { mode: 0o600, flag: "wx" });
+    writeFileSync(allow.agentConfig, `${JSON.stringify({
+      agent: { name: "Fixture Agent" },
+      runtime: { model: `${PROVIDER_ID}:${PROVIDER_MODEL}`, workspace: "." },
+      context: { identityPath: "IDENTITY.md", selectedSkills: [] },
+      tools: { allowedTools: [], disallowedTools: [] },
+      providers: { [PROVIDER_ID]: { type: "openai_compat", baseUrl: provider.baseUrl, apiKeyEnv: KEY_ENV, models: [{ name: PROVIDER_MODEL, capabilities: { context_window: 32768 } }] } },
+      openaiApi: { enabled: true, host: "127.0.0.1", port: allow.ports.agentApi, modelId: AGENT_MODEL_ID },
+    }, undefined, 2)}\n`, { mode: 0o600, flag: "wx" });
+    if (realpathSync(allow.agentConfig) !== allow.agentConfig) throw new Error("the agent config path is not canonical");
+    const derived = (await probe({ op: "label", configPath: allow.agentConfig })).label;
+    if (derived !== allow.agentLabel) throw new Error(`the fixture derives the agent label ${String(derived)}, not the allowlisted ${allow.agentLabel}`);
+
+    // 6. Console and agent from the fixture checkout.
+    await timed("web start", async () => { transcript.webStart = tail(must(await spawnStep(steps.webStart, { timeoutMs: 10 * 60_000 }), "web start")); });
+    transcript.launcherIdentity = assertFixtureLauncherIdentity(allow);
+    await timed("agent start", async () => { transcript.agentStart = tail(must(await spawnStep(steps.agentStart, { timeoutMs: 10 * 60_000 }), "start (agent)")); });
+    const agentModels = async () => {
+      assertAllowed(allow, { kind: "http", port: allow.ports.agentApi });
+      const response = await fetch(`http://127.0.0.1:${String(allow.ports.agentApi)}/v1/models`, { signal: AbortSignal.timeout(2_000), redirect: "error" });
+      return response.ok;
+    };
+    const agentUp = Date.now() + 120_000;
+    while (!await agentModels().catch(() => false)) {
+      if (Date.now() > agentUp) throw new Error("the fixture agent's OpenAI-compatible channel did not answer");
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
+    }
+    const oldWeb = await printLabel(allow.webLabel);
+    const consoleBefore = await bootstrapConsole();
+    const oldAgent = await probe({ op: "agent", label: allow.agentLabel });
+    transcript.before = {
+      console: { pid: oldWeb.pid, startIdentity: await startIdentity(oldWeb.pid), build: consoleBefore.build, appearance: consoleBefore.appearance },
+      agent: oldAgent, helper: await printLabel(allow.helperLabel),
+    };
+    if (oldWeb.pid === undefined || oldAgent.state !== "running" || oldAgent.pid === undefined) throw new Error("the fixture console or agent is not running");
+    if (oldAgent.build?.commit !== inputs.sourceHead || consoleBefore.build?.commit !== inputs.sourceHead) {
+      throw new Error(`the fixture services do not run the initial build (agent manifest ${String(oldAgent.build?.commit ?? "not found")}, console ${String(consoleBefore.build?.commit ?? "unreadable")})`);
+    }
+
+    // 7. Console probes and samples through all three updates.
     const probes = [];
     const samples = [];
     let probing = true;
@@ -623,26 +1029,26 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
         const at = new Date().toISOString();
         let ok = false;
         try {
-          const response = await fetch(`http://127.0.0.1:${String(allow.port)}/healthz`, { signal: AbortSignal.timeout(1_000), redirect: "error" });
+          const response = await fetch(`http://127.0.0.1:${String(allow.ports.console)}/healthz`, { signal: AbortSignal.timeout(1_000), redirect: "error" });
           ok = response.ok;
           await response.arrayBuffer().catch(() => undefined);
         } catch { ok = false; }
         const entry = { at, ok };
-        if (ok) entry.pid = (await printLabel(webLabel)).pid;
-        if (probes.length < 4_000) probes.push(entry);
+        if (ok) entry.pid = (await printLabel(allow.webLabel)).pid;
+        if (probes.length < 8_000) probes.push(entry);
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
       }
     })();
     let lastSample = "";
     const sampleLoop = (async () => {
       while (probing) {
-        const sample = { labels: {}, files: fixtureWebFiles(), status: readSmallJson(join(home, ".mono-agent", "web", "log-maintenance-status.json")) };
+        const sample = { labels: {}, files: fixtureWebFiles(), status: readSmallJson(join(webState, "log-maintenance-status.json")) };
         for (const label of allow.labels) {
           const printed = await launchctl(["print", `gui/${String(uid)}/${label}`]).catch(() => undefined);
           sample.labels[label] = printed === undefined ? { state: "unknown" } : printed.code === 0 ? printExcerpt(printed.stdout) : { state: "absent" };
         }
         const key = JSON.stringify(sample);
-        if (key !== lastSample && samples.length < 600) { samples.push({ at: new Date().toISOString(), ...sample }); lastSample = key; }
+        if (key !== lastSample && samples.length < 1_200) { samples.push({ at: new Date().toISOString(), ...sample }); lastSample = key; }
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_000));
       }
     })();
@@ -651,11 +1057,10 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
       probing = false;
       await Promise.all([probeLoop, sampleLoop]);
       transcript.samples = samples;
-      const helperLabel = allow.labels[1];
       const outages = classifyOutages(outagesFromProbes(probes), {
-        launchBoundaryAt: transcript.phases.find((phase) => phase.name === "web:launch-boundary")?.at,
+        launchBoundaryAt: transcript.runs.first?.journal?.phases?.find((phase) => phase.name === "web:launch-boundary")?.at,
         helperStatuses: samples.flatMap((sample) => (sample.status === undefined ? [] : [sample.status])),
-        helperRunning: samples.filter((sample) => sample.labels[helperLabel]?.pid !== undefined).map((sample) => ({ at: sample.at })),
+        helperRunning: samples.filter((sample) => sample.labels[allow.webMaintenanceLabel]?.pid !== undefined).map((sample) => ({ at: sample.at })),
       });
       transcript.consoleOutages = { probes: probes.length, outages };
       for (const outage of outages) {
@@ -663,86 +1068,124 @@ async function execute({ allow, steps, uid, real, before, build, transcriptPath,
         if (outage.firstSuccessAt === undefined) transcript.failures.push(`the console did not answer again after the outage at ${outage.firstFailureAt}`);
       }
       const replacements = outages.filter((outage) => outage.explanation === "replacement");
-      if (replacements.length !== 1) transcript.failures.push(`expected exactly one outage bracketing web:launch-boundary, saw ${String(replacements.length)}`);
+      if (replacements.length !== 1) transcript.failures.push(`expected exactly one console outage bracketing update #1's web:launch-boundary, saw ${String(replacements.length)}`);
       if (replacements[0]?.pidAfter !== undefined && replacements[0].pidAfter === replacements[0].pidBefore) {
         transcript.failures.push("the console that answered after the replacement outage still has the previous PID");
       }
     };
-    const submitted = await spawnStep(steps.submit);
-    transcript.submitter = { pid: submitted.pid, exitCode: submitted.code, exitedAt: submitted.exitedAt, output: submitted.stdout.trim().slice(0, 400) };
-    const sample = await printLabel(updaterLabel);
-    transcript.updaterAfterSubmitterExit = { sampledAt: new Date().toISOString(), state: sample.state, jobState: sample.jobState, pid: sample.pid };
-    if (submitted.code !== 0) throw new Error("the submitting process did not admit the updater job");
 
-    const journalPath = join(home, ".mono-agent", "updates", "apply-journal.json");
-    const deadline = Date.now() + JOURNAL_DEADLINE_MS;
-    const seen = new Set();
-    let journal;
-    while (Date.now() < deadline) {
-      try { journal = JSON.parse(readFileSync(journalPath, "utf8")); } catch { journal = undefined; }
-      for (const phase of journal?.phases ?? []) {
-        const key = `${phase.name}@${phase.at}`;
-        if (!seen.has(key)) { seen.add(key); transcript.phases.push({ name: phase.name, at: phase.at }); }
-      }
-      if (journal?.state === "running" && transcript.updater === undefined) {
-        const updater = await printLabel(updaterLabel);
-        transcript.updater = {
-          pid: updater.pid,
-          startedAt: await startTime(updater.pid),
-          journalPid: journal.updater.pid,
-          journalProcessStartedAt: journal.updater.processStartedAt,
-        };
-      }
-      if (journal?.state === "terminal") break;
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
-    }
-    transcript.outcome = journal?.outcome ?? null;
-    // Keep probing a few seconds past terminal so the last outage is seen closed.
-    const probeDeadline = Date.now() + 30_000;
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 3_000));
-    while (probes.at(-1)?.ok !== true && Date.now() < probeDeadline) {
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
-    }
-    await stopProbe();
-    transcript.services = journal?.services ?? [];
-    const newWeb = await printLabel(webLabel);
-    transcript.newWeb = { pid: newWeb.pid, startedAt: await startTime(newWeb.pid), startIdentity: await startIdentity(newWeb.pid) };
-    // The runner's recorded incarnation must be the console answering at the end.
-    const recorded = transcript.services.find((service) => service.id === "web");
-    const answeredLast = probes.filter((probe) => probe.ok).at(-1)?.pid;
-    if (recorded?.newPid === undefined || recorded.newPid !== newWeb.pid || answeredLast !== recorded.newPid) {
-      transcript.failures.push("the console answering at the end is not the PID the journal recorded as newPid");
-    }
-    if (recorded?.newProcessStartedAt === undefined || recorded.newProcessStartedAt !== transcript.newWeb.startIdentity) {
-      transcript.failures.push("the console answering at the end is not the incarnation the journal recorded (start identity differs)");
-    }
-    try {
-      const response = await fetch(`http://127.0.0.1:${String(allow.port)}/api/v1/bootstrap`, {
-        signal: AbortSignal.timeout(5_000),
-        redirect: "error",
+    // 8. Candidate #1 on the fixture upstream.
+    const pushCandidate = async (n) => {
+      assertAllowed(allow, steps.candidate1);
+      const indexEnv = { GIT_INDEX_FILE: join(home, ".candidate-index") };
+      const old = await gitOut(allow.upstream, ["rev-parse", "refs/heads/main"]);
+      await gitOut(allow.upstream, ["read-tree", "refs/heads/main"], indexEnv);
+      const blob = await gitOut(allow.upstream, ["hash-object", "-w", "--stdin"], indexEnv, `Fixture update candidate ${String(n)} (${allow.scope.fixtureId.slice(0, 16)}).\n`);
+      await gitOut(allow.upstream, ["update-index", "--add", "--cacheinfo", `100644,${blob},${CANDIDATE_FILE}`], indexEnv);
+      const tree = await gitOut(allow.upstream, ["write-tree"], indexEnv);
+      const commit = await gitOut(allow.upstream, ["commit-tree", tree, "-p", old, "-m", `test: fixture update candidate ${String(n)}`], indexEnv);
+      await gitOut(allow.upstream, ["update-ref", "refs/heads/main", commit, old], indexEnv);
+      rmSync(indexEnv.GIT_INDEX_FILE, { force: true });
+      return commit;
+    };
+    const candidate1 = { version, commit: await timed("candidate #1", async () => await pushCandidate(1)) };
+    transcript.candidates = [candidate1.commit];
+
+    // 9. Busy: an owner turn whose provider stream the loopback server holds open.
+    await timed("busy turn", async () => {
+      assertAllowed(allow, steps.busyTurn);
+      provider.arm();
+      turnRequest = request({
+        host: "127.0.0.1", port: allow.ports.agentApi, path: "/v1/chat/completions", method: "POST",
+        headers: { "content-type": "application/json" },
+      }, (response) => {
+        transcript.turnResponse = { status: response.statusCode };
+        response.on("data", () => undefined);
+        response.on("close", () => { transcript.turnResponse.closedAt = new Date().toISOString(); });
+        response.on("error", () => undefined);
       });
-      const body = response.ok ? await response.json() : undefined;
-      transcript.servedBuild = body?.console?.build ?? null;
-      transcript.servedConsoleName = body?.console?.displayName ?? null;
-    } catch (error) {
-      transcript.servedBuild = null;
-      transcript.servedError = String(error);
-    }
-    const updaterJob = await printLabel(updaterLabel);
-    transcript.updaterJob = { state: updaterJob.state, jobState: updaterJob.jobState, lastExit: updaterJob.lastExit };
+      turnRequest.on("error", (error) => { transcript.turnRequestError = { at: new Date().toISOString(), code: error.code ?? "error" }; });
+      turnRequest.end(JSON.stringify({ model: AGENT_MODEL_ID, stream: true, messages: [{ role: "user", content: "Fixture: start a long answer." }] }));
+      await provider.waitForHeld(120_000);
+      // Only this turn's stream is held: anything later (e.g. a resumed turn in
+      // the new worker) is answered at once.
+      provider.disarm();
+      let busy;
+      const until = Date.now() + 20_000;
+      do {
+        busy = await probe({ op: "activity", label: allow.agentLabel, pid: oldAgent.pid });
+        if (busy.disposition === "busy") break;
+        await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
+      } while (Date.now() < until);
+      transcript.busy = busy;
+      if (busy.disposition !== "busy") throw new Error(`the agent is not busy with the held turn (activity ${String(busy.disposition)})`);
+    });
 
-    if (journal?.state !== "terminal") transcript.failures.push("the journal did not reach terminal before the deadline");
-    else if (journal.outcome?.result !== "succeeded") transcript.failures.push(`the operation ended ${String(journal.outcome?.result)}: ${String(journal.outcome?.detail ?? "")}`);
-    if (transcript.servedConsoleName !== allow.consoleName) transcript.failures.push("the answering console is not this fixture's console");
-    if (transcript.servedBuild?.version !== build.version || transcript.servedBuild?.commit !== build.commit) {
-      transcript.failures.push("the served build does not match this worktree's build");
-    }
-    if (transcript.oldWeb.pid === undefined || transcript.newWeb.pid === undefined || transcript.oldWeb.pid === transcript.newWeb.pid) {
-      transcript.failures.push("no distinct old and new web PIDs were observed");
-    }
+    // 10. Update #1: no options.
+    const oldAgentIdentity = await startIdentity(oldAgent.pid);
+    const updateStartedAt = new Date().toISOString();
+    const update1 = await timed("update #1", async () => await spawnStep(steps.update1, { timeoutMs: 30 * 60_000 }));
+    const journal1 = await journalNow();
+    transcript.runs.first = { exitCode: update1.code, output: tail(update1), startedAt: updateStartedAt, journal: journal1 };
+    await provider.waitForHeldClosed(15_000).catch(() => undefined);
+    const newWeb = await printLabel(allow.webLabel);
+    const consoleAfter = await bootstrapConsole().catch(() => ({ build: null, appearance: {} }));
+    const newAgent = await probe({ op: "agent", label: allow.agentLabel });
+    const oldAlive = await startIdentity(oldAgent.pid);
+    const hold = existsSync(paths.holdPath);
+    const marker1 = (await readBuildAttestation(allow.checkout)).attestation;
+    const head1 = await gitOut(allow.checkout, ["rev-parse", "HEAD"]);
+    const evidence1 = {
+      journal: journal1, candidate: candidate1, agentLabel: allow.agentLabel,
+      busy: transcript.busy, oldAgent: { pid: oldAgent.pid }, newAgent: { pid: newAgent.pid, build: newAgent.build },
+      // Alive only when the same PID still has the same OS incarnation.
+      oldAgentAlive: oldAlive !== undefined && oldAlive === oldAgentIdentity,
+      oldConsole: { pid: oldWeb.pid }, newConsole: { pid: newWeb.pid, startIdentity: await startIdentity(newWeb.pid) },
+      updateStartedAt, held: provider.held().map(({ closedAt, closedBy }) => ({ closedAt, closedBy })),
+      servedBuild: consoleAfter.build, consoleName: allow.consoleName,
+      appearanceBefore: consoleBefore.appearance, appearanceAfter: consoleAfter.appearance,
+      holdPresent: hold, attestation: marker1, checkoutHead: head1,
+    };
+    transcript.runs.first.evidence = { ...evidence1, journal: undefined };
+    const problems1 = evaluateFirstUpdate(evidence1);
+    if (update1.code !== 0) problems1.push(`update #1 exited ${String(update1.code)}`);
+    const answeredLast = probes.filter((entry) => entry.ok).at(-1)?.pid;
+    if (answeredLast !== undefined && answeredLast !== newWeb.pid) problems1.push("the console answering the probes is not launchd's new console PID");
+    transcript.failures.push(...problems1.map((problem) => `update #1: ${problem}`));
+    if (problems1.length > 0) throw new Error("update #1 evidence failed; later runs skipped");
+
+    // 11. Update #2: nothing to do.
+    const update2 = await timed("update #2", async () => await spawnStep(steps.update2, { timeoutMs: 10 * 60_000 }));
+    const journal2 = await journalNow();
+    const updater2 = await printLabel(allow.updaterLabel);
+    const problems2 = evaluateNothingToDo({
+      exitCode: update2.code, stdout: update2.stdout, operationBefore: journal1?.operationId, operationAfter: journal2?.operationId,
+      updaterLoaded: updater2.state !== "absent",
+    });
+    transcript.runs.second = { exitCode: update2.code, output: tail(update2) };
+    transcript.failures.push(...problems2.map((problem) => `update #2: ${problem}`));
+
+    // 12. Update #3: --agent only, onto candidate #2.
+    const candidate2 = { version, commit: await timed("candidate #2", async () => await pushCandidate(2)) };
+    transcript.candidates.push(candidate2.commit);
+    const consoleMid = { pid: newWeb.pid, servedCommit: consoleAfter.build?.commit };
+    const update3 = await timed("update #3 --agent", async () => await spawnStep(steps.update3, { timeoutMs: 30 * 60_000 }));
+    const journal3 = await journalNow();
+    const agent3 = await probe({ op: "agent", label: allow.agentLabel });
+    const web3 = await printLabel(allow.webLabel);
+    const console3 = await bootstrapConsole().catch(() => ({ build: null }));
+    const problems3 = evaluateSubsetUpdate({
+      journal: journal3, previousOperationId: journal1?.operationId, candidate: candidate2, agentLabel: allow.agentLabel,
+      oldAgentPid: newAgent.pid, newAgent: { pid: agent3.pid, build: agent3.build },
+      consoleBefore: consoleMid, consoleAfter: { pid: web3.pid, servedCommit: console3.build?.commit },
+    });
+    if (update3.code !== 0) problems3.push(`update #3 exited ${String(update3.code)}`);
+    transcript.runs.third = { exitCode: update3.code, output: tail(update3), journal: journal3 };
+    transcript.failures.push(...problems3.map((problem) => `update #3: ${problem}`));
   } catch (error) {
     transcript.failures.push(`run failed: ${error instanceof Error ? error.message : String(error)}`);
   }
+  clearTimeout(deadline);
   await finish();
 }
 

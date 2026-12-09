@@ -175,3 +175,119 @@ export function scrubJson(value, scrub, depth = 0) {
   }
   return value;
 }
+
+// ---------------------------------------------------------------- phase-5 update proofs
+
+const time = (at) => (typeof at === "string" ? Date.parse(at) : Number.NaN);
+
+function sameBuild(build, expected) {
+  return build !== undefined && build !== null && build.version === expected.version
+    && build.commit === expected.commit && build.sourceState === "clean";
+}
+
+function describeBuild(build) {
+  return build === undefined || build === null ? "none" : `${String(build.version)} ${String(build.commit).slice(0, 12)} ${String(build.sourceState)}`;
+}
+
+/**
+ * The first `mono-agent update` (no options): the BUSY fixture agent was
+ * interrupted and restarted onto the candidate, then the console, and the
+ * update left nothing behind. Returns one message per failed assertion.
+ */
+export function evaluateFirstUpdate(input) {
+  const problems = [];
+  const { journal, candidate, agentLabel } = input;
+  const busy = input.busy ?? {};
+  if (busy.disposition !== "busy" || busy.pid !== input.oldAgent?.pid || !(busy.counts?.turns >= 1)) {
+    problems.push(`the agent was not proven busy before the update (activity ${String(busy.disposition)}, turns ${String(busy.counts?.turns)})`);
+  }
+  if (journal?.state !== "terminal" || journal.outcome?.result !== "succeeded") {
+    problems.push(`the update did not succeed (journal ${String(journal?.state)}, ${String(journal?.outcome?.result)}: ${String(journal?.outcome?.detail ?? "")})`);
+  }
+  if (journal?.target?.commit !== candidate.commit) problems.push("the journal's target is not the candidate commit");
+  const services = journal?.services ?? [];
+  const agentIndex = services.findIndex((service) => service.id === agentLabel);
+  const webIndex = services.findIndex((service) => service.id === "web");
+  const agent = services[agentIndex];
+  const web = services[webIndex];
+  if (agent?.state !== "new" || agent.wasRunning !== true) {
+    problems.push(`the agent is journaled ${String(agent?.state)}${agent?.wasRunning === true ? "" : " without wasRunning"}, not new (was running)`);
+  }
+  if (agent?.previousPid !== input.oldAgent?.pid || agent?.newPid === undefined || agent.newPid !== input.newAgent?.pid || agent.newPid === input.oldAgent?.pid) {
+    problems.push("the agent's journaled PIDs are not the observed old and new worker PIDs");
+  }
+  if (input.oldAgentAlive !== false) problems.push("the old agent worker process is still alive");
+  if (!sameBuild(input.newAgent?.build, candidate)) {
+    problems.push(`the new agent worker's manifest is ${describeBuild(input.newAgent?.build)}, not the candidate (clean)`);
+  }
+  if (web?.state !== "new" || web.newPid === undefined || web.newPid !== input.newConsole?.pid || web.newPid === input.oldConsole?.pid) {
+    problems.push(`the console is journaled ${String(web?.state)} with PIDs that are not the observed old and new console PIDs`);
+  }
+  if (web?.newProcessStartedAt === undefined || web.newProcessStartedAt !== input.newConsole?.startIdentity) {
+    problems.push("the answering console is not the incarnation the journal recorded");
+  }
+  const webRestarting = (journal?.phases ?? []).find((phase) => phase.name === "web:restarting")?.at;
+  if (agentIndex < 0 || webIndex < 0 || agentIndex > webIndex || !(time(agent?.updatedAt) <= time(webRestarting))) {
+    problems.push("the console was not replaced after the agent");
+  }
+  const held = input.held ?? [];
+  if (held.length === 0) problems.push("no provider stream was held open");
+  for (const record of held) {
+    if (record.closedBy !== "peer") problems.push(`a held provider stream was closed by ${String(record.closedBy ?? "nobody")}, not by the agent side`);
+    else if (!(time(record.closedAt) >= time(input.updateStartedAt)) || !(time(record.closedAt) <= time(agent?.updatedAt))) {
+      problems.push("a held provider stream did not end between the update's start and the agent's restart");
+    }
+  }
+  if (!sameBuild(input.servedBuild, candidate)) problems.push(`the console serves ${describeBuild(input.servedBuild)}, not the candidate (clean)`);
+  const before = input.appearanceBefore ?? {};
+  const after = input.appearanceAfter ?? {};
+  if (before.displayName !== input.consoleName || after.displayName !== before.displayName || after.theme !== before.theme) {
+    problems.push("the console's appearance changed across the update");
+  }
+  if (input.holdPresent !== false) problems.push("the update hold was not cleared");
+  const attestation = input.attestation ?? {};
+  if (attestation.state !== "attested" || attestation.commit !== candidate.commit || attestation.sourceState !== "clean") {
+    problems.push(`the checkout's build marker is ${String(attestation.state)} ${String(attestation.commit ?? "").slice(0, 12)}, not attested at the candidate (clean)`);
+  }
+  if (input.checkoutHead !== candidate.commit) problems.push("the fixture checkout's HEAD is not the candidate commit");
+  return problems;
+}
+
+/** A second `mono-agent update` with everything on target: "Nothing to do" and no new operation or job. */
+export function evaluateNothingToDo(input) {
+  const problems = [];
+  if (input.exitCode !== 0 || !/Nothing to do:/u.test(input.stdout ?? "")) problems.push(`the second update did not report "Nothing to do" (exit ${String(input.exitCode)})`);
+  if (input.operationBefore !== input.operationAfter) problems.push("the second update started a new operation");
+  if (input.updaterLoaded !== false) problems.push("an updater job is loaded after the second update");
+  return problems;
+}
+
+/**
+ * `mono-agent update --agent <fixture agent>` onto a second candidate: only
+ * the agent is restarted; the console keeps its PID and its build.
+ */
+export function evaluateSubsetUpdate(input) {
+  const problems = [];
+  const { journal, candidate, agentLabel } = input;
+  if (journal?.state !== "terminal" || journal.outcome?.result !== "succeeded") {
+    problems.push(`the --agent update did not succeed (journal ${String(journal?.state)}, ${String(journal?.outcome?.result)}: ${String(journal?.outcome?.detail ?? "")})`);
+  }
+  if (journal?.operationId === input.previousOperationId) problems.push("the --agent update did not start a new operation");
+  if (journal?.target?.commit !== candidate.commit) problems.push("the --agent update's target is not the second candidate");
+  const selection = journal?.plan?.selection;
+  if (selection?.console !== false || !Array.isArray(selection?.agents) || selection.agents.length !== 1 || selection.agents[0] !== agentLabel) {
+    problems.push("the --agent update's plan does not select exactly the fixture agent");
+  }
+  const agent = (journal?.services ?? []).find((service) => service.id === agentLabel);
+  if (agent?.state !== "new" || agent.previousPid !== input.oldAgentPid || agent.newPid !== input.newAgent?.pid || agent.newPid === input.oldAgentPid) {
+    problems.push(`the agent is journaled ${String(agent?.state)} with PIDs that are not the observed old and new worker PIDs`);
+  }
+  if (!sameBuild(input.newAgent?.build, candidate)) {
+    problems.push(`the agent's manifest is ${describeBuild(input.newAgent?.build)}, not the second candidate (clean)`);
+  }
+  const web = (journal?.services ?? []).find((service) => service.id === "web");
+  if (web !== undefined && ["restarting", "new", "failed"].includes(web.state)) problems.push(`the console was touched by an --agent update (${String(web.state)})`);
+  if (input.consoleAfter?.pid === undefined || input.consoleAfter.pid !== input.consoleBefore?.pid) problems.push("the console's PID changed during the --agent update");
+  if (input.consoleAfter?.servedCommit !== input.consoleBefore?.servedCommit) problems.push("the console's served build changed during the --agent update");
+  return problems;
+}
