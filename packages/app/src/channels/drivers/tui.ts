@@ -30,9 +30,7 @@ import { buildChannelConfigView } from "../channel-config-view.js";
 import type { ChannelDriver, ChannelStartInput, RunningChannel } from "../types.js";
 import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { appPackageVersion } from "../../host/package-version.js";
-import { buildProviderModelCatalog } from "../../providers/provider-model-catalog.js";
-import { createAgentSettingsService } from "../../setup/agent-settings.js";
-type AgentSettingsOwner = Omit<Parameters<typeof createAgentSettingsService>[0], "loaded" | "catalog">;
+import { buildProviderModelCatalog, type ProviderModelCatalog } from "../../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../../composition/runtime-routes.js";
 import { createSkillRegistryMonitor, MAX_SKILL_REGISTRY_BYTES } from "../../skills/skill-registry.js";
 import type { CronOperatorRegistry } from "../../cron/cron-operator-service.js";
@@ -258,6 +256,7 @@ function projectInfoProviders(
 }
 
 const APP_OWNED_TUI_START = Symbol("app-owned-tui-start");
+type AgentSettingsOwner = (catalog: ProviderModelCatalog) => NonNullable<TuiAdapterOptions["agentSettings"]>;
 
 interface AppOwnedTuiChannelDriver extends ChannelDriver<TuiAdapterConfig> {
   [APP_OWNED_TUI_START](
@@ -551,7 +550,7 @@ export function createTuiChannelDriver(
         ...(providerAuth === undefined ? {} : { providerAuth }),
         ...(capabilitySetup === undefined ? {} : { capabilitySetup }),
         ...(capabilityActions === undefined ? {} : { capabilityActions }),
-        ...(settingsOwner === undefined ? {} : { agentSettings: createAgentSettingsService({ ...settingsOwner, loaded: input.coreConfig, catalog }) }),
+        ...(settingsOwner === undefined ? {} : { agentSettings: settingsOwner(catalog) }),
         ...(credentialSetup === undefined ? {} : { credentialSetup }),
         ...(providerUsage === undefined ? {} : { providerUsage }),
         ...(restart === undefined ? {} : { restart }),

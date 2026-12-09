@@ -1,3 +1,4 @@
+import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { isAgentToolAllowed } from "../tools/known-tools.js";
@@ -315,14 +316,14 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
       }, { runtimeProvenanceDetail }) : undefined,
       controller.buildIdentity,
-      driver.id === "tui" ? {
-        cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
+      driver.id === "tui" ? (catalog) => createAgentSettingsService({
+        cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         log: (message) => {
           if (controller.logger?.info) controller.logger.info(message);
           else console.info(message);
         },
-      } : undefined,
+      }) : undefined,
     );
     const runningChannel = await (appOwnedTuiStart ?? driver.start(channelStartInput));
     if (!isCurrentGeneration()) {

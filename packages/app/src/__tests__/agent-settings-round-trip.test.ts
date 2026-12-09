@@ -6,6 +6,8 @@ import { parseAgentSettingsPreview, parseAgentSettingsSnapshot } from "@mono-age
 import { startWebServer } from "@mono-agent/web";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createTuiChannelDriver, startAppOwnedTuiChannel } from "../channels/drivers/tui.js";
+import { createAgentSettingsService } from "../setup/agent-settings.js";
+import type { ProviderModelCatalog } from "../providers/provider-model-catalog.js";
 
 it("runs the app-owned operator and Web path, with no restart or publication until confirmed", async () => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "agent-settings-roundtrip-")));
@@ -19,7 +21,7 @@ it("runs the app-owned operator and Web path, with no restart or publication unt
     const driver = createTuiChannelDriver({ discoverModels: async () => [], discoverProviders: async () => [] });
     const channelInput = { cwd, coreConfig: resolveJsonMonoAgentConfig({ cwd, json }), config: await driver.loadConfig({ cwd, configPath, env: {} }),
       responder: { respond: vi.fn(async () => ({ text: "unused" })) }, onFailure: vi.fn() };
-    const owner = { cwd, configPath, env: {}, provenance: async () => "Synthetic", routeInputsKnown: true, log: vi.fn() };
+    const owner = (catalog: ProviderModelCatalog) => createAgentSettingsService({ cwd, configPath, env: {}, loaded: channelInput.coreConfig, catalog, provenance: async () => "Synthetic", routeInputsKnown: true, log: vi.fn() });
     expect(startAppOwnedTuiChannel({ ...driver }, channelInput, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, owner)).toBeUndefined();
     const channel = await startAppOwnedTuiChannel(driver, channelInput, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, owner);
     if (!channel) throw new Error("App-owned driver not available");
