@@ -367,7 +367,8 @@ reports the channel (`nightly` for a source checkout, `stable` for an npm
 install), the installed build, the target, what changed, and which managed
 services need a restart; `--channel <stable|nightly>` selects the channel. On a
 macOS source checkout, `mono-agent update` then builds the target in place and
-restarts every running agent and the web console onto it (see the
+restarts every running agent (busy ones are interrupted; stopped ones are not
+started) and the web console onto it (see the
 [`update` command](/observability/cli-reference/#update)). An npm install is
 upgraded with the installer or npm as above.
 

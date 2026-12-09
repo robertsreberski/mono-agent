@@ -5,20 +5,27 @@
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
 - Add `mono-agent update`: on a macOS source checkout it builds the channel
-  target in place, then restarts every owned running agent (busy agents are
-  interrupted) and finally the web console onto that build, in a one-shot
-  background job with a per-service journal. `--agent <name>` (repeatable) and
-  `--console` restart only those services. Agents that are not running are
-  not started; the first failed restart stops the sequence, and running it
-  again restarts only what is not on the target yet. `update status` shows
-  the last operation and each service's state.
+  target in place, then restarts every owned running agent and finally the
+  web console onto that build, in a one-shot background job with a
+  per-service journal. Every selected running agent is restarted: a busy
+  agent is interrupted by the same graceful stop `mono-agent restart` uses.
+  Agents that are not running are never started; they use the new build when
+  next started. `--agent <name>` (repeatable) and `--console` restart only
+  those services. The first failed restart stops the sequence; a failed agent
+  keeps its definitions and recovery helper, and running the update again
+  retries it and restarts only what is not on the target yet. A service
+  restarted from another install while the update ran is left untouched.
+  Settings-made console appearance is kept.
 - **Breaking:** `mono-agent update` with no arguments now updates instead of
   showing status. `mono-agent update status` now runs the paced update check
-  itself; `update check`, `update channel`, `update console-apply` and
-  `update auto-check` are removed (use `--channel <stable|nightly>` on either
-  command). Console-started updates are now allowed by default; opt out with
+  itself and shows what an update would do to each service; `update check`,
+  `update channel`, `update console-apply` and `update auto-check` are
+  removed (use `--channel <stable|nightly>` on either command).
+  Console-started updates are now allowed by default; opt out with
   `"allowConsoleApply": false` (or `"autoCheck": false` for background checks)
-  in `~/.mono-agent/updates/policy.json`.
+  in `~/.mono-agent/updates/policy.json`. The update policy file moves to a
+  new version: a console still running an older build shows its Updates
+  view's policy as invalid until it is updated too.
 
 - Stop repeating a subagent's route inside its expanded Activity row. The
   route badge already shows it; the row now adds a route note only when the

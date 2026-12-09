@@ -46,7 +46,7 @@ target and restarts its managed services onto it. `mono-agent update status`
 shows which build the install offers and what its channel targets.
 
 ```bash
-mono-agent update status                    # check the channel (paced) and show the status
+mono-agent update status                    # check the channel (paced), show the status and what an update would do
 mono-agent update status --channel stable   # select and remember the channel, then show it
 mono-agent update                           # build the target, restart every running agent, then the console
 mono-agent update --agent personal --console  # build the target, restart only these services
@@ -65,11 +65,22 @@ mono-agent update --agent personal --console  # build the target, restart only t
   replaced and the command being interrupted; the command follows it and
   prints each step. Before the first restart, every selected agent is
   validated and the new runtime is staged once; any problem stops the update
-  with nothing restarted. The first failed restart stops the sequence: later
-  services keep their old build and the console is not touched; nothing
-  already restarted is rolled back. Running `mono-agent update` again builds
-  nothing new and restarts only the services that are not on the target yet;
-  when everything already runs it, it says so and starts no job. Refusals
+  with nothing restarted. Right before each restart, under that service's
+  lifecycle lock, the update re-checks that the service is still the one it
+  planned (loaded state, definition, owner); a service restarted or stopped
+  from elsewhere meanwhile is left untouched and reported as changed. The
+  first failed restart stops the sequence: later services keep their old
+  build and the console is not touched; nothing already restarted is rolled
+  back. A failed agent keeps both of its definitions and its recovery helper.
+  Running `mono-agent update` again builds nothing new and restarts only the
+  services that are not on the target yet (including an agent a failed update
+  left stopped); when everything already runs it, it says so and starts no
+  job. On target means the target commit with clean source provenance. An
+  updater that ended without finishing is reconciled by the next update.
+  After a failed in-place build, build the checkout by hand
+  (`pnpm install --frozen-lockfile && pnpm run build`) before updating again:
+  the updater itself is built from the checkout. The console replacement
+  keeps the console's Settings-made appearance. Refusals
   (dirty or diverged checkout, another build running, low disk space, an
   agent whose recovery helper predates the build guard, and others) are all
   listed before anything changes. The last operation and each service's state
@@ -112,13 +123,19 @@ mono-agent update --agent personal --console  # build the target, restart only t
   An update holds the checkout while it builds and restarts, so scheduled
   recovery stays on its private runtime; the hold is cleared when the update
   ends.
+- **Plan view.** When a target is known, `update status` lists what
+  `mono-agent update` would do to each service: will restart, on target, not
+  running, or managed elsewhere (`forecast` in JSON). It uses the same
+  evidence the update uses, including an agent's own trace registry when it
+  does not publish to the machine-wide one, and starts nothing.
 - **Policy.** `--channel` writes one owner-private policy file under
   `~/.mono-agent/updates/` (the first `mono-agent update` enrolls the install
   with its default channel). The policy is bound to one install; another
   install reports a mismatch until it is re-enrolled with `--channel`.
   Console-started updates and background checks are on by default; opt out by
   adding `"allowConsoleApply": false` or `"autoCheck": false` to the policy
-  file.
+  file. This version writes a new policy file version; a console still
+  running an older build reports the policy as invalid until it is updated.
 - **Background checks.** With `autoCheck` on (the default), the managed
   web console checks shortly after it starts and then about every 6 hours; a
   scheduled check re-reads `autoCheck` under the check lock, so disabling it

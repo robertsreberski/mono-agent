@@ -283,7 +283,10 @@ GitHub release notes only when an update is offered; nightly on an npm install
 makes no upstream request. The view is read-only: to update, run
 `mono-agent update` on the host (it builds the target and restarts every
 running agent, then the console); choose the channel with
-`mono-agent update status --channel <stable|nightly>`. A foreground `web run`, a console on another platform, a console
+`mono-agent update status --channel <stable|nightly>`. Busy agents are interrupted by the
+update; agents that are not running are not started. A console still running
+a build from before the two-command `update` reports its update policy as
+invalid until the console itself is updated. A foreground `web run`, a console on another platform, a console
 started before this version (until one `mono-agent web restart`), or a console
 whose loaded definition no longer matches its service record reports that the
 view is unavailable; an older console server reports that updates are not
