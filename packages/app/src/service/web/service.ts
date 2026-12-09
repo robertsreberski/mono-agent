@@ -202,6 +202,15 @@ export interface WebReplacementApplyPolicy {
   readonly onMainLaunchBoundary?: () => void | Promise<void>;
   /** Path-free lifecycle milestones for the updater's step timings; never throws into the lifecycle. */
   readonly onStep?: (step: WebReplacementStep) => void;
+  /**
+   * The CLI whose closure the replacement stages: the checkout's freshly
+   * attested `dist/cli.js` (default: the CLI running this lifecycle). It is
+   * also recorded as the console's controller, as an ordinary restart from
+   * that CLI would.
+   */
+  readonly currentCliPath?: string;
+  /** Stage the runtime through the updater's memoised stager (one closure for the whole cohort). */
+  readonly ensureManagedRuntime?: NonNullable<RunWebCommandDeps["ensureManagedRuntime"]>;
 }
 
 export type WebReplacementStep =
@@ -480,10 +489,10 @@ export async function startWebBackground(
     // installation fails, the current pair remains untouched and no rollback
     // needs authority that was not captured.
     await ensureWebDirectories(paths);
-    const currentCliPath = fileURLToPath(new URL("../../cli.js", import.meta.url));
+    const currentCliPath = apply?.currentCliPath ?? fileURLToPath(new URL("../../cli.js", import.meta.url));
     let runtime: ManagedRuntimeResult;
     try {
-      runtime = await (deps.ensureManagedRuntime ?? ((input) => ensureManagedBackgroundRuntime(input)))({
+      runtime = await (apply?.ensureManagedRuntime ?? deps.ensureManagedRuntime ?? ((input) => ensureManagedBackgroundRuntime(input)))({
         currentCliPath,
         nodePath: process.execPath,
         onProgress: (progress) => stdout.write(ui.hint(formatManagedRuntimeProgress(progress))),

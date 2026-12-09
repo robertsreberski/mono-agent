@@ -37,7 +37,6 @@ async function planFor(f: UpdateFixture, latest?: string): Promise<ApplyPlan> {
   const result = await runApplyPreflight({
     env: f.env({ platform: "darwin", ...(latest === undefined ? {} : { metadata: fakeMetadata({ latest }) }) }),
     operationId: "op-0123456789",
-    restartMode: "now",
     resolveTools: async () => TOOLS,
     freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }),
     guiDomain: async () => true,
@@ -51,7 +50,7 @@ function runningJournal(plan: ApplyPlan): ApplyJournal {
   return {
     schema: APPLY_JOURNAL_SCHEMA, operationId: plan.operationId, checkoutPath: plan.checkoutPath,
     target: { channel: plan.channel, commit: plan.targetCommit, ...(plan.targetVersion === undefined ? {} : { version: plan.targetVersion }) },
-    plan, restartMode: plan.restartMode, state: "running", createdAt: at, updatedAt: at,
+    plan, state: "running", createdAt: at, updatedAt: at,
     phases: [{ name: "submitting", at }, { name: "running", at }], services: [],
     updater: { label: "com.mono-agent-update", pid: 4242, processStartedAt: "example" }, outcome: null,
   };
@@ -357,6 +356,59 @@ describe("in-place build — corrections", () => {
     expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
     expect((await readBuildAttestation(f.checkout)).attestation).toEqual({ state: "unattested", reason: "missing" });
     expect(await inspectMaintenanceSource(join(f.packageRoot, "dist", "cli.js"), f.home)).toMatchObject({ kind: "unavailable", reason: "build marker missing" });
+  });
+
+  it("an already-built re-run goes straight to the cutover; the hold stays through it and is cleared at the terminal write", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const plan = await planFor(f);
+    expect(plan.alreadyBuilt).toBe(true);
+    const { paths, mutate } = await diskJournal(f, plan);
+    const observed: Observed = { calls: [] };
+    let holdDuringCutover: string | undefined;
+    const journal = await runPlannedApply({
+      ...deps(f, plan, observed), mutate,
+      cutover: async () => {
+        holdDuringCutover = (await readUpdateHoldRecord(paths)).kind;
+        expect((await readApplyJournal(paths)).kind === "valid" && (await readApplyJournal(paths) as { journal: ApplyJournal }).journal.state).toBe("running");
+        return { ok: true, restarted: 2, notRunning: 1, onTarget: 1 };
+      },
+    });
+    expect(observed.calls).toEqual([]);
+    expect(holdDuringCutover).toBe("valid");
+    expect(journal.state).toBe("terminal");
+    expect(journal.outcome).toMatchObject({ result: "succeeded", detail: "Already built; 2 restarted onto the new build, 1 already on it, 1 not running (they use the new build when started)." });
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
+  });
+
+  it("a failed cutover fails the operation naming the service and still clears the hold; a failed build never reaches the cutover", async () => {
+    const f = fixture = createUpdateFixture();
+    f.writePolicy();
+    f.publish("feat: newer main");
+    const plan = await planFor(f);
+    const { paths, mutate } = await diskJournal(f, plan);
+    const journal = await runPlannedApply({
+      ...deps(f, plan, { calls: [] }), mutate,
+      cutover: async () => ({ ok: false, service: "com.mono-agent.bravo-0123abcd", restarted: 1,
+        detail: "com.mono-agent.bravo-0123abcd: the restart failed: readiness. Later services were not restarted. 1 service was restarted onto the new build and keeps running it." }),
+    });
+    expect(journal.outcome).toMatchObject({ result: "failed", detail: expect.stringMatching(/^Built in place, but the restart failed — com\.mono-agent\.bravo-0123abcd: .* Run the update again to restart the rest\.$/u) });
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
+
+    await clearUpdateHold(paths, plan.operationId);
+    const g = fixture = createUpdateFixture();
+    g.writePolicy();
+    g.publish("feat: newer main");
+    const failing = await planFor(g);
+    const disk = await diskJournal(g, failing);
+    let cutoverRan = false;
+    const observed: Observed = { calls: [] };
+    const failed = await runPlannedApply({ ...deps(g, failing, observed, { run: fakePnpm(g, observed, { build: 2 }) }), mutate: disk.mutate,
+      cutover: async () => { cutoverRan = true; return { ok: true, restarted: 0, notRunning: 0, onTarget: 0 }; } });
+    expect(failed.outcome?.result).toBe("failed");
+    expect(cutoverRan).toBe(false);
+    f.cleanup();
   });
 
   it("fails the build step when the checkout changes during install, and names a foreign complete build at attestation without removing it", async () => {

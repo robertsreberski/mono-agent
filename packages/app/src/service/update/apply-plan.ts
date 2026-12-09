@@ -64,7 +64,30 @@ export interface ApplyPlan {
   readonly managedElsewhere: readonly string[];
   /** Owned agents with no loaded job: excluded; they use the new build when started. */
   readonly notRunning: readonly string[];
-  readonly restartMode: "when-idle" | "now";
+  /** Which cohort services the cutover restarts (the build always covers the whole checkout). */
+  readonly selection: ApplySelection;
+}
+
+/**
+ * The owner's choice of services to restart. `agents: "all"` means every
+ * owned running agent; a list names exact agent labels. The console is
+ * restarted last when selected. No options = every agent and the console.
+ */
+export interface ApplySelection {
+  readonly agents: "all" | readonly string[];
+  readonly console: boolean;
+}
+
+export const APPLY_SELECT_EVERYTHING: ApplySelection = { agents: "all", console: true };
+
+/** Cohort members the cutover restarts, agents first (sorted by label), the console last. */
+export function selectedCutoverServices(plan: Pick<ApplyPlan, "cohort" | "selection">): readonly ApplyPlanService[] {
+  const { agents, console } = plan.selection;
+  const chosen = plan.cohort.filter((service) => service.kind === "agent"
+    && (agents === "all" || agents.includes(service.label)));
+  const ordered = [...chosen].sort((left, right) => (left.label < right.label ? -1 : left.label > right.label ? 1 : 0));
+  const web = console ? plan.cohort.filter((service) => service.kind === "web-console") : [];
+  return [...ordered, ...web];
 }
 
 const COMMIT = /^[0-9a-f]{40,64}$/u;
@@ -89,7 +112,7 @@ function exactKeys(value: Record<string, unknown>, required: readonly string[], 
 export function parseApplyPlan(value: unknown): ApplyPlan | string {
   if (!isObject(value) || !exactKeys(value, [
     "schema", "operationId", "checkoutPath", "checkoutIdentity", "controllerCli", "channel", "targetCommit", "currentCommit", "currentBranch",
-    "alreadyBuilt", "tools", "cohort", "managedElsewhere", "notRunning", "restartMode",
+    "alreadyBuilt", "tools", "cohort", "managedElsewhere", "notRunning", "selection",
   ], ["targetVersion"])) return "the apply plan has unexpected fields";
   if (value.schema !== "mono-agent.update-apply-plan.v1") return "the apply plan schema is unsupported";
   if (typeof value.operationId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/u.test(value.operationId)) return "the plan operation id is invalid";
@@ -123,6 +146,13 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
     if (!Array.isArray(list) || list.length > APPLY_MAX_ROSTER
       || !list.every((label: unknown) => typeof label === "string" && LABEL.test(label))) return "the plan exclusions are invalid";
   }
-  if (value.restartMode !== "when-idle" && value.restartMode !== "now") return "the plan restart mode is invalid";
+  const selection = value.selection;
+  if (!isObject(selection) || !exactKeys(selection, ["agents", "console"]) || typeof selection.console !== "boolean"
+    || !(selection.agents === "all" || (Array.isArray(selection.agents) && selection.agents.length <= APPLY_MAX_ROSTER
+      && selection.agents.every((label: unknown) => typeof label === "string" && LABEL.test(label))
+      && new Set(selection.agents).size === selection.agents.length))) return "the plan selection is invalid";
+  if (selection.agents !== "all" && (selection.agents as readonly string[]).length === 0 && selection.console !== true) {
+    return "the plan selects no service";
+  }
   return value as unknown as ApplyPlan;
 }

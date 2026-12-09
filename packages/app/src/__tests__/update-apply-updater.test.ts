@@ -53,7 +53,6 @@ function journal(overrides: Partial<ApplyJournal> = {}): ApplyJournal {
     operationId: "op-0123456789",
     checkoutPath: "/home/example/checkout",
     target: null,
-    restartMode: "now",
     state: "submitting",
     createdAt: AT.toISOString(),
     updatedAt: AT.toISOString(),
@@ -83,7 +82,7 @@ function fakeLaunchctl(script: { print: () => { code: number; stdout: string; st
 function admission(paths: UpdatePaths, runner: LaunchctlRunner) {
   return admitUpdaterJob({
     paths, runner, uid: 501, now: () => AT, operationId: "op-0123456789",
-    checkoutPath: "/home/example/checkout", restartMode: "now", launch: LAUNCH, lockWaitMs: 200,
+    checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200,
   });
 }
 
@@ -516,7 +515,7 @@ describe("pre-bootstrap admission failure", () => {
     const fake = fakeLaunchctl({ print: () => ABSENT });
     const result = await admitUpdaterJob({
       paths, runner: fake.runner, uid: 501, now: () => AT, operationId: "op-0123456789",
-      checkoutPath: "/home/example/checkout", restartMode: "now", launch: LAUNCH, lockWaitMs: 200,
+      checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200,
       writePrivateFile: async () => { throw new Error("example write refusal"); },
     });
     expect(result).toMatchObject({ kind: "refused", reason: "submission-failed" });
@@ -578,14 +577,14 @@ describe("phase-2 plan in the journal", () => {
     checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/home/example/checkout/packages/app/dist/cli.js",
     channel: "nightly" as const, targetCommit: "c".repeat(40), currentCommit: "d".repeat(40), currentBranch: "main" as const,
     alreadyBuilt: false, tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
-    cohort: [], managedElsewhere: [], notRunning: [], restartMode: "now" as const,
+    cohort: [], managedElsewhere: [], notRunning: [], selection: { agents: "all" as const, console: true },
   };
 
   it("admission pins the plan and its target; the strict reader rejects a disagreeing plan", async () => {
     const paths = await freshPaths();
     expect(await admitUpdaterJob({
       paths, runner: fakeLaunchctl({ print: () => ABSENT }).runner, uid: 501, now: () => AT, operationId: "op-0123456789",
-      checkoutPath: "/home/example/checkout", restartMode: "now", launch: LAUNCH, lockWaitMs: 200, plan,
+      checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200, plan,
     })).toEqual({ kind: "submitted", reconciled: false });
     const read = await readApplyJournal(paths);
     expect(read.kind === "valid" && read.journal.target).toEqual({ channel: "nightly", commit: "c".repeat(40) });
@@ -593,8 +592,8 @@ describe("phase-2 plan in the journal", () => {
     expect(typeof parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "e".repeat(40) } }), plan })).toBe("string");
     // Exactly two operation kinds: a target without a plan is unreadable, never the harness path.
     expect(parseApplyJournal(journal({ target: { channel: "nightly", commit: "c".repeat(40) } }))).toBe("an apply operation with a target has no plan");
-    expect(parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40) }, restartMode: "when-idle" }), plan }))
-      .toBe("the apply plan disagrees with its restart mode");
+    expect(parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40) } }), plan: { ...plan, selection: { agents: [], console: false } } }))
+      .toBe("the plan selects no service");
     expect(parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40), version: "0.28.0" } }), plan }))
       .toBe("the apply plan disagrees with its target");
     expect(typeof parseApplyJournal({ ...journal({ target: { channel: "nightly", commit: "c".repeat(40) } }), plan })).toBe("object");

@@ -65,19 +65,15 @@ async function authenticatedRun(
 ): Promise<number> {
   const [
     { readProcessIncarnation },
-    { makeLaunchctlRunner, WEB_LAUNCHD_LABEL },
+    { makeLaunchctlRunner },
     { authenticateUpdaterRunner, mutateApplyJournalLocked },
-    { loadedDefinitionEnvironment, runWebReplacement },
-    { readWebRecordBinding },
-    { startWebBackground },
+    { runWebReplacement },
     { processBuildIdentity },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
     import("./service/launchd/launchd.js"),
     import("./service/update/apply-updater.js"),
     import("./service/update/apply-runner.js"),
-    import("./service/update/host-update.js"),
-    import("./service/web/service.js"),
     import("./provenance/build-identity.js"),
   ]);
   if (typeof process.getuid !== "function") throw new Error("The updater runner requires a POSIX user id.");
@@ -111,62 +107,10 @@ async function authenticatedRun(
   // installed file); its duration is logged because it precedes web:restarting.
   const build = await processBuildIdentity();
   note(`step build-identity-verified +${String(Math.round(performance.now() - buildStarted))}ms`);
-  const silent = { write: (): void => undefined };
-  const journal = await runWebReplacement({
-    paths,
-    operationId: args.operationId,
-    runner,
-    uid,
-    now,
-    readWebBinding: async () => {
-      const binding = await readWebRecordBinding(homeDir);
-      if (binding?.host === undefined || binding.port === undefined) return undefined;
-      return {
-        host: binding.host,
-        port: binding.port,
-        ...(binding.theme === undefined ? {} : { theme: binding.theme }),
-        ...(binding.name === undefined ? {} : { name: binding.name }),
-      };
-    },
-    loadedWebEnvironment: async () => {
-      const printed = await runner(["print", `gui/${String(uid)}/${WEB_LAUNCHD_LABEL}`]);
-      return printed.code === 0 ? loadedDefinitionEnvironment(printed.stdout) : undefined;
-    },
-    restartWeb: async (options, policy) => await startWebBackground(options, { stdout: silent, stderr: silent }, true, policy),
-    isAlive: (pid) => {
-      try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-    },
-    processStartedAt: async (pid) => (await readProcessIncarnation(pid))?.processStartId,
-    fetchServedBuild: async (host, port) => {
-      try {
-        const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
-          signal: AbortSignal.timeout(3_000),
-          redirect: "error",
-        });
-        if (!response.ok) return undefined;
-        const body = await response.json() as { console?: { displayName?: unknown; build?: { version?: unknown; commit?: unknown } } };
-        const served = body.console?.build;
-        return {
-          ...(typeof served?.version === "string" ? { version: served.version } : {}),
-          ...(typeof served?.commit === "string" ? { commit: served.commit } : {}),
-          ...(typeof body.console?.displayName === "string" ? { displayName: body.console.displayName } : {}),
-        };
-      } catch {
-        return undefined;
-      }
-    },
-    expectedBuild: build === undefined ? undefined : {
-      version: build.version,
-      ...(build.commit === undefined ? {} : { commit: build.commit }),
-    },
-    sleep: async (ms) => await new Promise((resolve) => { setTimeout(resolve, ms); }),
-    note,
-    mutate: async (journalPaths, operationId, change) => {
-      const next = await mutateApplyJournalLocked(journalPaths, operationId, change);
-      note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
-      return next;
-    },
-  });
+  const journal = await runWebReplacement(await consoleReplacementDeps({
+    paths, operationId: args.operationId, runner, uid, homeDir, note,
+    expectedBuild: build === undefined ? undefined : { version: build.version, ...(build.commit === undefined ? {} : { commit: build.commit }) },
+  }));
   note(`outcome ${journal.outcome?.result ?? "none"}${journal.outcome?.detail === undefined ? "" : `: ${journal.outcome.detail}`}`);
   return journal.outcome?.result === "succeeded" ? 0 : 1;
 }
@@ -181,10 +125,10 @@ if (process.argv[1] !== undefined && basename(process.argv[1]) === UPDATE_APPLY_
 }
 
 /**
- * Phase 2: build in place, then end the operation (service cutover arrives in
- * phase 3). SIGTERM/SIGINT/SIGHUP (e.g. launchd booting the updater out)
- * abort the active child's process group; the step then fails and the journal
- * still ends deliberately.
+ * Build in place, restart the selected services onto the attested build, then
+ * end the operation. SIGTERM/SIGINT/SIGHUP (e.g. launchd booting the updater
+ * out) abort the active build child's process group, or stop the cutover
+ * after the in-flight restart; the journal still ends deliberately.
  */
 async function planRun(
   plan: import("./service/update/apply-plan.js").ApplyPlan,
@@ -214,6 +158,7 @@ async function planRun(
   };
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, onSignal);
+  const git = createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir), stop.signal);
   try {
     const logged = async (change: Parameters<typeof mutate>[0]) => {
       const next = await mutate(change);
@@ -228,7 +173,7 @@ async function planRun(
       note,
       mutate: logged,
       signal: stop.signal,
-      git: createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir), stop.signal),
+      git,
       run: async (argv, options) => await runBoundedProcess(argv[0]!, argv.slice(1), options),
       roster: async () => {
         try {
@@ -243,6 +188,7 @@ async function planRun(
           return `the service roster could not be re-read completely: ${errorText(error)}`;
         }
       },
+      cutover: async () => await cutoverRun({ plan, paths, homeDir, uid, note, signal: stop.signal, git, mutate: logged }),
       drain: async (label, timeoutMs) => {
         const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, homeDir) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
         if (release === undefined) return false;
@@ -255,4 +201,162 @@ async function planRun(
   } finally {
     for (const signal of signals) process.off(signal, onSignal);
   }
+}
+
+type ServedBuild = import("./service/update/apply-runner.js").ServedConsoleBuild;
+
+function processIsAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+/** GET `/api/v1/bootstrap` of the console on its recorded loopback/bind address; never follows redirects. */
+async function fetchServedBuild(host: string, port: number): Promise<ServedBuild | undefined> {
+  try {
+    const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
+      signal: AbortSignal.timeout(3_000),
+      redirect: "error",
+    });
+    if (!response.ok) return undefined;
+    const body = await response.json() as { console?: { displayName?: unknown; build?: { version?: unknown; commit?: unknown } } };
+    const served = body.console?.build;
+    return {
+      ...(typeof served?.version === "string" ? { version: served.version } : {}),
+      ...(typeof served?.commit === "string" ? { commit: served.commit } : {}),
+      ...(typeof body.console?.displayName === "string" ? { displayName: body.console.displayName } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The in-process console replacement, shared by the harness path and the Apply cutover. */
+async function consoleReplacementDeps(input: {
+  readonly paths: import("./service/update/policy.js").UpdatePaths;
+  readonly operationId: string;
+  readonly runner: import("./service/launchd/launchd.js").LaunchctlRunner;
+  readonly uid: number;
+  readonly homeDir: string;
+  readonly note: (message: string) => void;
+  readonly expectedBuild: ServedBuild | undefined;
+  readonly currentCliPath?: string;
+  readonly ensureManagedRuntime?: import("./service/web/service.js").WebReplacementApplyPolicy["ensureManagedRuntime"];
+}): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
+  const [
+    { readProcessIncarnation }, { WEB_LAUNCHD_LABEL }, { mutateApplyJournalLocked }, { loadedDefinitionEnvironment },
+    { readWebRecordBinding }, { startWebBackground },
+  ] = await Promise.all([
+    import("@mono-agent/conversation/process-incarnation"),
+    import("./service/launchd/launchd.js"),
+    import("./service/update/apply-updater.js"),
+    import("./service/update/apply-runner.js"),
+    import("./service/update/host-update.js"),
+    import("./service/web/service.js"),
+  ]);
+  const silent = { write: (): void => undefined };
+  return {
+    paths: input.paths,
+    operationId: input.operationId,
+    runner: input.runner,
+    uid: input.uid,
+    now: () => new Date(),
+    readWebBinding: async () => {
+      const binding = await readWebRecordBinding(input.homeDir);
+      if (binding?.host === undefined || binding.port === undefined) return undefined;
+      return {
+        host: binding.host,
+        port: binding.port,
+        ...(binding.theme === undefined ? {} : { theme: binding.theme }),
+        ...(binding.name === undefined ? {} : { name: binding.name }),
+      };
+    },
+    loadedWebEnvironment: async () => {
+      const printed = await input.runner(["print", `gui/${String(input.uid)}/${WEB_LAUNCHD_LABEL}`]);
+      return printed.code === 0 ? loadedDefinitionEnvironment(printed.stdout) : undefined;
+    },
+    restartWeb: async (options, policy) => await startWebBackground(options, { stdout: silent, stderr: silent }, true, policy),
+    isAlive: processIsAlive,
+    processStartedAt: async (pid) => (await readProcessIncarnation(pid))?.processStartId,
+    fetchServedBuild,
+    expectedBuild: input.expectedBuild,
+    sleep: async (ms) => await new Promise((resolve) => { setTimeout(resolve, ms); }),
+    note: input.note,
+    mutate: async (journalPaths, operationId, change) => {
+      const next = await mutateApplyJournalLocked(journalPaths, operationId, change);
+      input.note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
+      return next;
+    },
+    ...(input.currentCliPath === undefined ? {} : { currentCliPath: input.currentCliPath }),
+    ...(input.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: input.ensureManagedRuntime }),
+  };
+}
+
+/**
+ * Phase 3: restart the selected services onto the attested build (see
+ * service/update/apply-cutover.ts). Runs inside the build's hold.
+ */
+async function cutoverRun(input: {
+  readonly plan: import("./service/update/apply-plan.js").ApplyPlan;
+  readonly paths: import("./service/update/policy.js").UpdatePaths;
+  readonly homeDir: string;
+  readonly uid: number;
+  readonly note: (message: string) => void;
+  readonly signal: AbortSignal;
+  readonly git: import("./service/update/git.js").GitRunner;
+  readonly mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>;
+}): Promise<import("./service/update/apply-cutover.js").CutoverResult> {
+  const [
+    { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { replaceWebConsole },
+    { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover }, { agentCutoverLifecycle, memoiseManagedRuntime },
+    { defaultBackgroundDeps },
+  ] = await Promise.all([
+    import("@mono-agent/conversation/process-incarnation"),
+    import("./service/launchd/launchd.js"),
+    import("./service/update/apply-updater.js"),
+    import("./service/update/apply-runner.js"),
+    import("./service/update/host-update.js"),
+    import("./service/update/check.js"),
+    import("./service/update/apply-cutover.js"),
+    import("./service/update/apply-cutover-lifecycle.js"),
+    import("./service/background/deps.js"),
+  ]);
+  const { plan, note } = input;
+  const version = plan.targetVersion ?? await packageVersionAt(input.git, plan.checkoutPath, plan.targetCommit);
+  if (version === undefined) return { ok: false, detail: "the target's package version could not be read; no service was restarted", restarted: 0 };
+  // The candidate is this install's own CLI inside the attested checkout.
+  const candidateCli = plan.controllerCli;
+  if (!candidateCli.startsWith(`${plan.checkoutPath}/`)) {
+    return { ok: false, detail: "the install's CLI is not inside the attested checkout; no service was restarted", restarted: 0 };
+  }
+  const expectedBuild = { version, commit: plan.targetCommit };
+  const runner = makeLaunchctlRunner();
+  const processStartedAt = async (pid: number) => (await readProcessIncarnation(pid))?.processStartId;
+  const background = defaultBackgroundDeps();
+  const stage = memoiseManagedRuntime(background.ensureManagedRuntime);
+  const sources = defaultInventorySources(input.homeDir, {}, input.uid);
+  const lifecycle = agentCutoverLifecycle({
+    homeDir: input.homeDir, uid: input.uid, runner, candidateCli,
+    backgroundDeps: { ...background, ensureManagedRuntime: stage },
+    traceSources: async () => await sources.traceSources?.(),
+    processStartedAt, note,
+  });
+  const consoleDeps = await consoleReplacementDeps({
+    paths: input.paths, operationId: plan.operationId, runner, uid: input.uid, homeDir: input.homeDir, note,
+    expectedBuild, currentCliPath: candidateCli, ensureManagedRuntime: stage,
+  });
+  return await runApplyCutover({
+    plan, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
+    ...lifecycle,
+    processStartedAt,
+    isAlive: processIsAlive,
+    inspectConsole: async () => {
+      const probe = await probeLaunchdLabelStrict(runner, WEB_LAUNCHD_LABEL, input.uid);
+      if (probe.state === "unknown") return { state: "unknown", detail: probe.detail };
+      if (probe.state === "absent") return { state: "not-running" };
+      const binding = await readWebRecordBinding(input.homeDir);
+      const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
+        ? undefined : await fetchServedBuild(binding.host, binding.port);
+      return { state: "running", onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version };
+    },
+    replaceConsole: async () => await replaceWebConsole(consoleDeps),
+  });
 }

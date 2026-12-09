@@ -331,7 +331,6 @@ async function submitChild() {
     now: () => new Date(),
     operationId: `fixture-${randomBytes(8).toString("hex")}`,
     checkoutPath: realpathSync(repoRoot),
-    restartMode: "now",
     launch,
   });
   log(JSON.stringify(result));

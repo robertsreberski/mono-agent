@@ -31,7 +31,6 @@ function preflight(f: UpdateFixture, overrides: Partial<ApplyPreflightInput> = {
   return runApplyPreflight({
     env: f.env({ platform: "darwin", ...(latest === undefined ? {} : { metadata: fakeMetadata({ latest }) }) }),
     operationId: "op-0123456789",
-    restartMode: "when-idle",
     resolveTools: async () => TOOLS,
     freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }),
     guiDomain: async () => true,
@@ -59,7 +58,7 @@ describe("apply preflight — nightly", () => {
     if (result.kind !== "plan") return;
     expect(result.plan).toMatchObject({
       operationId: "op-0123456789", checkoutPath: f.checkout, channel: "nightly", targetCommit: target,
-      currentCommit: before, currentBranch: "main", alreadyBuilt: false, tools: TOOLS, cohort: [], managedElsewhere: [], notRunning: [], restartMode: "when-idle",
+      currentCommit: before, currentBranch: "main", alreadyBuilt: false, tools: TOOLS, cohort: [], managedElsewhere: [], notRunning: [], selection: { agents: "all", console: true },
       controllerCli: join(f.packageRoot, "dist", "cli.js"),
     });
     expect(result.plan.checkoutIdentity.root).toMatch(/^\d+:\d+$/u);
@@ -137,7 +136,7 @@ describe("apply preflight — nightly", () => {
     await writeUpdateHold(paths, { checkoutPath: f.checkout, operationId: "op-earlier-0001", createdAt: "2026-11-28T09:00:00.000Z" });
     await writeApplyJournal(paths, {
       schema: "mono-agent.update-apply-journal.v1", operationId: "op-earlier-0001", checkoutPath: f.checkout, target: null,
-      restartMode: "now", state: "running", createdAt: "2026-11-28T09:00:00.000Z", updatedAt: "2026-11-28T09:00:00.000Z",
+      state: "running", createdAt: "2026-11-28T09:00:00.000Z", updatedAt: "2026-11-28T09:00:00.000Z",
       phases: [{ name: "submitting", at: "2026-11-28T09:00:00.000Z" }, { name: "running", at: "2026-11-28T09:00:00.000Z" }],
       services: [], updater: { label: "com.mono-agent-update", pid: 4242, processStartedAt: "example" }, outcome: null,
     });
@@ -147,7 +146,7 @@ describe("apply preflight — nightly", () => {
 
   it("refuses a non-macOS host and an unavailable GUI domain", async () => {
     const f = setup();
-    expect(codes(await runApplyPreflight({ env: f.env(), operationId: "op-0123456789", restartMode: "now" }))).toEqual(["unsupported-platform"]);
+    expect(codes(await runApplyPreflight({ env: f.env(), operationId: "op-0123456789" }))).toEqual(["unsupported-platform"]);
     expect(codes(await preflight(f, { guiDomain: async () => false }))).toContain("no-gui-domain");
   });
 

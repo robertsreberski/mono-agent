@@ -4,9 +4,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
 import { readApplyJournal } from "./apply-journal.js";
-import type { ApplyRestartMode } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
-import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools } from "./apply-plan.js";
+import { APPLY_SELECT_EVERYTHING, selectedCutoverServices } from "./apply-plan.js";
+import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools, ApplySelection } from "./apply-plan.js";
 import { describeBuildLock, inspectBuildLock } from "./build-lock.js";
 import {
   fetchPrivateRef,
@@ -69,7 +69,8 @@ export type ApplyRefusalCode =
   | "not-fast-forward"
   | "stable-tag-not-on-main"
   | "stable-tag-version-mismatch"
-  | "stable-downgrade";
+  | "stable-downgrade"
+  | "selection-invalid";
 
 export interface ApplyRefusal {
   readonly code: ApplyRefusalCode;
@@ -79,9 +80,27 @@ export interface ApplyRefusal {
 }
 
 export type ApplyPreflightResult =
-  | { readonly kind: "plan"; readonly plan: ApplyPlan }
-  | { readonly kind: "already-built"; readonly plan: ApplyPlan }
+  | ({ readonly kind: "plan" | "already-built"; readonly plan: ApplyPlan } & ApplyRestartForecast)
   | { readonly kind: "refused"; readonly refusals: readonly ApplyRefusal[] };
+
+/** What the cutover is expected to restart, from the preflight's own (read-only) evidence. */
+export interface ApplyRestartForecast {
+  /** Selected cohort labels that are loaded and not proven on the target build, in cutover order. */
+  readonly restart: readonly string[];
+  /** Selected loaded labels whose verified running build already is the target. */
+  readonly onTarget: readonly string[];
+}
+
+/** `already-built` and nothing selected needs a restart: no updater job is submitted. */
+export function applyHasNothingToDo(result: ApplyPreflightResult): boolean {
+  return result.kind === "already-built" && result.restart.length === 0;
+}
+
+/** Agents by name as the owner types them: the exact label, `<folder>-<hash>` or the folder name. */
+export interface ApplySelectionRequest {
+  readonly agents: "all" | readonly string[];
+  readonly console: boolean;
+}
 
 /** Measured: node_modules ≈ 0.5 GB, build output ≈ 55 MB, one runtime closure ≈ 0.45 GB (see RESULT). */
 export const MIN_FREE_CHECKOUT_BYTES = 2 * 1024 ** 3;
@@ -100,7 +119,10 @@ const IN_PROGRESS_MARKERS: readonly [string, string][] = [
 export interface ApplyPreflightInput {
   readonly env: HostUpdateEnvironment;
   readonly operationId: string;
-  readonly restartMode: ApplyRestartMode;
+  /** Services to restart; default: every owned running agent and the console. */
+  readonly selection?: ApplySelectionRequest;
+  /** Build the managed console serves now (its `/api/v1/bootstrap`), when it can be read. */
+  readonly consoleBuild?: () => Promise<{ readonly version?: string; readonly commit?: string } | undefined>;
   /** Tests: a fixed approved endpoint (otherwise resolved from the checkout's origin). */
   readonly upstream?: UpstreamResolution;
   /** Resolve the build tools for the pnpm version the TARGET commit pins. */
@@ -170,6 +192,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
 
   // Strict cohort.
   let roster: ApplyRoster | undefined;
+  let inventoryServices: { readonly label: string; readonly loaded: boolean | null; readonly runningBuild: UpdateInventory["services"][number]["runningBuild"] }[] = [];
   try {
     const inventory = await collectUpdateInventory(install.cliPath, {
       ...env.inventory,
@@ -184,6 +207,9 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     const assessed = applyRosterFromInventory(inventory);
     roster = assessed.roster;
     refusals.push(...assessed.refusals);
+    inventoryServices = inventory.services.map((service, index) => ({
+      label: inventory.details[index]!.label, loaded: service.loaded, runningBuild: service.runningBuild,
+    }));
   } catch (error) {
     if (error instanceof StrictInventoryRefusal) {
       refusals.push(refusal("inventory-incomplete", `${error.message} Apply needs a complete roster.`, error.services.map((service) => service.label)));
@@ -253,7 +279,15 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
       else tools = resolved;
     }
   }
-  if (refusals.length > 0 || "refusals" in target || tools === undefined || roster === undefined) return { kind: "refused", refusals };
+  let selection: ApplySelection | undefined;
+  if (roster !== undefined) {
+    const resolved = resolveApplySelection(input.selection ?? APPLY_SELECT_EVERYTHING, roster);
+    if ("code" in resolved) refusals.push(resolved);
+    else selection = resolved;
+  }
+  if (refusals.length > 0 || "refusals" in target || tools === undefined || roster === undefined || selection === undefined) {
+    return { kind: "refused", refusals };
+  }
 
   const alreadyBuilt = state.head === target.commit && attestation.state === "attested"
     && attestation.commit === target.commit && attestation.sourceState === "clean";
@@ -273,9 +307,65 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     cohort: roster.cohort,
     managedElsewhere: roster.managedElsewhere,
     notRunning: roster.notRunning,
-    restartMode: input.restartMode,
+    selection,
   };
-  return alreadyBuilt ? { kind: "already-built", plan } : { kind: "plan", plan };
+  const forecast = await restartForecast(plan, inventoryServices, input.consoleBuild);
+  return alreadyBuilt ? { kind: "already-built", plan, ...forecast } : { kind: "plan", plan, ...forecast };
+}
+
+/**
+ * Resolve the owner's agent names against the strict roster. A name matches
+ * an exact label, the label without its `com.mono-agent.` prefix, or the
+ * folder name without the hash suffix; it must match exactly one owned agent.
+ * A selected agent that is owned but not loaded is accepted (the cutover
+ * journals it `not-running`); one managed by another install is refused.
+ */
+export function resolveApplySelection(request: ApplySelectionRequest, roster: ApplyRoster): ApplySelection | ApplyRefusal {
+  if (request.agents === "all") return { agents: "all", console: request.console };
+  const owned = [...roster.cohort.filter((service) => service.kind === "agent").map((service) => service.label), ...roster.notRunning];
+  const names = (label: string): readonly string[] => {
+    const suffix = label.replace(/^com\.mono-agent\./u, "");
+    return [label, suffix, suffix.replace(/-[0-9a-f]{8}$/u, "")];
+  };
+  const labels: string[] = [];
+  for (const name of request.agents) {
+    const matches = owned.filter((label) => names(label).includes(name));
+    if (matches.length === 1) {
+      if (!labels.includes(matches[0]!)) labels.push(matches[0]!);
+      continue;
+    }
+    const elsewhere = roster.managedElsewhere.filter((label) => names(label).includes(name));
+    return refusal("selection-invalid", matches.length > 1
+      ? `The agent name \`${name}\` matches more than one agent; use one of the full labels.`
+      : elsewhere.length > 0
+        ? `The agent \`${name}\` is managed by another mono-agent install; update it from that install.`
+        : `No agent managed by this install is named \`${name}\`; see \`mono-agent update status\`.`,
+    matches.length > 1 ? matches : elsewhere);
+  }
+  if (labels.length === 0 && !request.console) return refusal("selection-invalid", "Select at least one agent or the console.");
+  return { agents: labels.sort(), console: request.console };
+}
+
+async function restartForecast(
+  plan: ApplyPlan,
+  services: readonly { readonly label: string; readonly loaded: boolean | null; readonly runningBuild: UpdateInventory["services"][number]["runningBuild"] }[],
+  consoleBuild: ApplyPreflightInput["consoleBuild"],
+): Promise<ApplyRestartForecast> {
+  const restart: string[] = [];
+  const onTarget: string[] = [];
+  for (const service of selectedCutoverServices(plan)) {
+    const known = services.find((entry) => entry.label === service.label);
+    if (known?.loaded !== true) continue;
+    let build: { readonly commit?: string; readonly sourceState?: string } | undefined = known.runningBuild.state === "known" ? known.runningBuild : undefined;
+    if (service.kind === "web-console" && build === undefined && consoleBuild !== undefined) {
+      const served = await consoleBuild().catch(() => undefined);
+      build = served === undefined ? undefined : { ...(served.commit === undefined ? {} : { commit: served.commit }) };
+    }
+    // Agents prove a clean source through their manifest; the console's served build names only the commit.
+    const isTarget = build?.commit === plan.targetCommit && (service.kind === "web-console" || build.sourceState === "clean");
+    (isTarget ? onTarget : restart).push(service.label);
+  }
+  return { restart, onTarget };
 }
 
 /** The roster lists a plan pins; the runner re-derives and compares them at the hold. */

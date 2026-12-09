@@ -11,6 +11,7 @@ import type { ApplyRoster } from "./apply-preflight.js";
 import { acquireBuildLock, releaseBuildLock } from "./build-lock.js";
 import type { BuildLockHandle } from "./build-lock.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
+import type { CutoverResult } from "./apply-cutover.js";
 import { isAncestor, packageVersionAt } from "./check.js";
 import type { GitRunner } from "./git.js";
 import { readBuildAttestation } from "./install.js";
@@ -76,6 +77,12 @@ export interface ApplyBuildDeps {
   readonly homeDir: string;
   /** Aborted when the updater is told to stop (SIGTERM/SIGINT/SIGHUP): the active child group is killed. */
   readonly signal?: AbortSignal;
+  /**
+   * Phase 3: restart the selected services onto the attested build. Runs only
+   * after `build:attested`, under the same hold; the terminal write (which
+   * clears the hold) follows it.
+   */
+  readonly cutover?: () => Promise<CutoverResult>;
 }
 
 /**
@@ -215,23 +222,45 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
 }
 
 /**
- * The whole planned operation: build, then end the journal deliberately. An
- * exception from the terminal write itself is the only path left to
- * reconciliation (the next admission records the operation abandoned).
+ * The whole planned operation: build, then restart the selected services
+ * onto the attested build, then end the journal deliberately. An exception
+ * from the terminal write itself is the only path left to reconciliation
+ * (the next admission records the operation abandoned).
  */
 export async function runPlannedApply(deps: ApplyBuildDeps): Promise<ApplyJournal> {
   const result = await runApplyBuild(deps);
+  let cutover: CutoverResult | undefined;
+  if (result.ok && deps.cutover !== undefined) {
+    try {
+      cutover = await deps.cutover();
+    } catch (error) {
+      cutover = { ok: false, detail: `the cutover stopped unexpectedly: ${errorText(error)}`, restarted: 0 };
+      deps.note?.(`cutover failed: ${errorText(error)}`);
+    }
+  }
   const at = deps.now().toISOString();
+  const built = result.ok && result.built ? "Built in place" : "Already built";
   return await deps.mutate((journal) => {
     const failedStep = result.ok ? undefined : `${result.step}: ${result.detail}`;
     const phased = failedStep === undefined ? journal : withApplyPhase(journal, "build:failed", at, {}, failedStep);
     return withApplyPhase(phased, "terminal", at, {
       state: "terminal",
-      outcome: result.ok
-        ? { result: "succeeded", at, detail: result.built ? "built in place; services are not restarted in this version" : "already built; services are not restarted in this version" }
-        : { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. ${buildFailureEffect(failedStep!)} Run apply again or build manually.`) },
+      outcome: !result.ok
+        ? { result: "failed", at, detail: boundedDetail(`the ${result.step} step failed: ${result.detail}. ${buildFailureEffect(failedStep!)} Run the update again or build manually.`) }
+        : cutover === undefined
+          ? { result: "succeeded", at, detail: `${built}; no service restart was requested.` }
+          : cutover.ok
+            ? { result: "succeeded", at, detail: boundedDetail(`${built}; ${cutoverSummary(cutover)}.`) }
+            : { result: "failed", at, detail: boundedDetail(`${built}, but the restart failed — ${cutover.detail} Run the update again to restart the rest.`) },
     });
   });
+}
+
+function cutoverSummary(cutover: Extract<CutoverResult, { ok: true }>): string {
+  const parts = [`${String(cutover.restarted)} restarted onto the new build`];
+  if (cutover.onTarget > 0) parts.push(`${String(cutover.onTarget)} already on it`);
+  if (cutover.notRunning > 0) parts.push(`${String(cutover.notRunning)} not running (they use the new build when started)`);
+  return parts.join(", ");
 }
 
 function rosterChange(plan: ApplyPlan, roster: ApplyRoster): string | undefined {

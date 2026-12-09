@@ -1,0 +1,417 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { TraceSourceListItem } from "@mono-agent/observability";
+
+import { encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
+import type { BackgroundSnapshot } from "../service/background/background-snapshot.js";
+import type { BackgroundDeps, InstanceTarget } from "../service/background/types.js";
+import { buildLaunchdProgramArguments } from "../service/launchd/launchd.js";
+import type { LaunchctlRunner } from "../service/launchd/launchd.js";
+import { runApplyCutover } from "../service/update/apply-cutover.js";
+import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState } from "../service/update/apply-cutover.js";
+import { agentCutoverLifecycle, memoiseManagedRuntime } from "../service/update/apply-cutover-lifecycle.js";
+import { APPLY_JOURNAL_SCHEMA, parseApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyPlan, ApplySelection } from "../service/update/apply-plan.js";
+
+// Fictional fleet: three agents and the console, all under /home/example.
+const TARGET = "c".repeat(40);
+const OLD = "b".repeat(40);
+const EXPECTED = { version: "0.30.0", commit: TARGET };
+const ALPHA = "com.mono-agent.alpha-0123abcd";
+const BRAVO = "com.mono-agent.bravo-0123abcd";
+const CHARLIE = "com.mono-agent.charlie-0123abcd";
+const WEB = "com.mono-agent-web";
+const AT = "2026-12-01T10:00:00.000Z";
+
+function plan(selection: ApplySelection = { agents: "all", console: true }, extra: Partial<ApplyPlan> = {}): ApplyPlan {
+  return {
+    schema: "mono-agent.update-apply-plan.v1", operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
+    checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/home/example/checkout/packages/app/dist/cli.js",
+    channel: "nightly", targetCommit: TARGET, currentCommit: OLD, currentBranch: "main", alreadyBuilt: false,
+    tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
+    // Deliberately unsorted: the cutover orders agents by label and puts the console last.
+    cohort: [
+      { id: "w", kind: "web-console", label: WEB, helperSourceGuard: null },
+      { id: "c", kind: "agent", label: CHARLIE, helperSourceGuard: true },
+      { id: "a", kind: "agent", label: ALPHA, helperSourceGuard: true },
+      { id: "b", kind: "agent", label: BRAVO, helperSourceGuard: true },
+    ],
+    managedElsewhere: ["com.mono-agent.delta-0123abcd"], notRunning: ["com.mono-agent.echo-0123abcd"], selection, ...extra,
+  };
+}
+
+function runningJournal(p: ApplyPlan): ApplyJournal {
+  return {
+    schema: APPLY_JOURNAL_SCHEMA, operationId: p.operationId, checkoutPath: p.checkoutPath,
+    target: { channel: p.channel, commit: p.targetCommit }, plan: p, state: "running", createdAt: AT, updatedAt: AT,
+    phases: [{ name: "submitting", at: AT }, { name: "running", at: AT }], services: [],
+    updater: { label: "com.mono-agent-update", pid: 4242, processStartedAt: "example" }, outcome: null,
+  };
+}
+
+interface FakeFleet {
+  readonly deps: ApplyCutoverDeps;
+  readonly journal: () => ApplyJournal;
+  readonly events: string[];
+}
+
+/**
+ * Orchestration seams with fake agents. Each agent has a PID; a restart gives
+ * it a new PID that reports `build` (the target unless overridden).
+ */
+function fakeFleet(p: ApplyPlan, options: {
+  readonly states?: Partial<Record<string, CutoverAgentState>>;
+  readonly prepare?: Partial<Record<string, string>>;
+  readonly restart?: Partial<Record<string, (pid: number) => AgentRestartResult>>;
+  readonly console?: Awaited<ReturnType<ApplyCutoverDeps["inspectConsole"]>>;
+  readonly consoleOk?: boolean;
+  readonly signal?: AbortSignal;
+  readonly onRestart?: (label: string) => void;
+} = {}): FakeFleet {
+  let journal = runningJournal(p);
+  const events: string[] = [];
+  let clock = Date.parse(AT);
+  const pids = new Map<string, number>([[ALPHA, 101], [BRAVO, 102], [CHARLIE, 103]]);
+  const alive = new Set<number>(pids.values());
+  let nextPid = 500;
+  const deps: ApplyCutoverDeps = {
+    plan: p,
+    expectedBuild: EXPECTED,
+    now: () => new Date((clock += 1_000)),
+    mutate: async (change) => {
+      const next = change(journal);
+      const parsed = parseApplyJournal(next);
+      if (typeof parsed === "string") throw new Error(parsed);
+      journal = next;
+      return next;
+    },
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+    inspectAgent: async (label) => {
+      events.push(`inspect ${label}`);
+      return options.states?.[label] ?? { state: "running", pid: pids.get(label)!, startId: `start-${String(pids.get(label))}`, build: { version: "0.29.0", commit: OLD, sourceState: "clean" } };
+    },
+    prepareAgent: async (label) => {
+      events.push(`prepare ${label}`);
+      return options.prepare?.[label] ?? { label };
+    },
+    stageCandidate: async (agents) => { events.push(`stage ${String(agents.length)}`); return undefined; },
+    restartAgent: async ({ label }) => {
+      events.push(`restart ${label}`);
+      options.onRestart?.(label);
+      const previous = pids.get(label)!;
+      alive.delete(previous);
+      const pid = nextPid++;
+      pids.set(label, pid);
+      alive.add(pid);
+      return options.restart?.[label]?.(pid) ?? { ok: true, source: { pid, startedAtMs: clock + 1, build: { ...EXPECTED, sourceState: "clean" } } };
+    },
+    workerPid: async (label) => pids.get(label),
+    processStartedAt: async (pid) => (alive.has(pid) ? `start-${String(pid)}` : undefined),
+    isAlive: (pid) => alive.has(pid),
+    inspectConsole: async () => options.console ?? { state: "running", onTarget: false },
+    replaceConsole: async () => {
+      events.push("replace console");
+      const ok = options.consoleOk ?? true;
+      await deps.mutate((current) => ({ ...current, services: current.services.map((service) => service.id === "web"
+        ? { ...service, state: ok ? "new" : "failed", updatedAt: current.updatedAt } : service) }));
+      return { ok, detail: ok ? "replaced" : "the replacement console did not serve /api/v1/bootstrap" };
+    },
+  };
+  return { deps, journal: () => journal, events };
+}
+
+const stateOf = (journal: ApplyJournal, id: string) => journal.services.find((service) => service.id === id)?.state;
+
+describe("apply cutover — sequence", () => {
+  it("restarts every selected agent sorted by label, then the console last, after a whole-cohort preflight", async () => {
+    const fleet = fakeFleet(plan());
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toEqual({ ok: true, restarted: 4, notRunning: 1, onTarget: 0 });
+    // Every prepare and the single staging precede the first restart.
+    expect(fleet.events).toEqual([
+      `inspect ${ALPHA}`, `inspect ${BRAVO}`, `inspect ${CHARLIE}`,
+      `prepare ${ALPHA}`, `prepare ${BRAVO}`, `prepare ${CHARLIE}`, "stage 3",
+      `restart ${ALPHA}`, `restart ${BRAVO}`, `restart ${CHARLIE}`, "replace console",
+    ]);
+    const journal = fleet.journal();
+    expect(journal.services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", previousPid: 101, newPid: 500, newProcessStartedAt: "start-500" });
+    expect(stateOf(journal, "web")).toBe("new");
+    expect(stateOf(journal, "com.mono-agent.echo-0123abcd")).toBe("not-running");
+    expect(stateOf(journal, "com.mono-agent.delta-0123abcd")).toBe("skipped-managed-elsewhere");
+    expect(journal.phases.map((phase) => phase.name)).toEqual(["submitting", "running", "cutover:preflight", "cutover:ready"]);
+  });
+
+  it("restarts only the selected subset and leaves the console alone unless it is selected", async () => {
+    const fleet = fakeFleet(plan({ agents: [BRAVO], console: false }));
+    expect(await runApplyCutover(fleet.deps)).toMatchObject({ ok: true, restarted: 1 });
+    expect(fleet.events.filter((event) => event.startsWith("restart") || event === "replace console")).toEqual([`restart ${BRAVO}`]);
+    expect(fleet.journal().services.map((service) => service.id).sort()).toEqual([BRAVO, "com.mono-agent.delta-0123abcd"].sort());
+  });
+
+  it("journals a not-loaded agent not-running and never starts it; it does not block the others", async () => {
+    const fleet = fakeFleet(plan(), { states: { [BRAVO]: { state: "not-running" } } });
+    expect(await runApplyCutover(fleet.deps)).toMatchObject({ ok: true, restarted: 3, notRunning: 2 });
+    expect(fleet.events).not.toContain(`prepare ${BRAVO}`);
+    expect(fleet.events).not.toContain(`restart ${BRAVO}`);
+    expect(stateOf(fleet.journal(), BRAVO)).toBe("not-running");
+  });
+
+  it("a cohort preflight failure stops nothing", async () => {
+    const fleet = fakeFleet(plan(), { prepare: { [CHARLIE]: "its folder does not validate (Model); run `mono-agent validate` in it" } });
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toMatchObject({ ok: false, service: CHARLIE, restarted: 0 });
+    expect(!result.ok && result.detail).toMatch(/No service was restarted/u);
+    expect(fleet.events.some((event) => event.startsWith("restart") || event === "replace console" || event.startsWith("stage"))).toBe(false);
+    expect(stateOf(fleet.journal(), CHARLIE)).toBe("failed");
+    expect(stateOf(fleet.journal(), ALPHA)).toBe("pending");
+    expect(fleet.journal().phases.at(-1)).toMatchObject({ name: "cutover:failed" });
+  });
+
+  it("the first failure stops the sequence: later services stay pending, the console is untouched, earlier ones stay new", async () => {
+    const fleet = fakeFleet(plan(), { restart: { [BRAVO]: () => ({ ok: false, detail: "readiness — the worker did not report ready" }) } });
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toMatchObject({ ok: false, service: BRAVO, restarted: 1 });
+    expect(!result.ok && result.detail).toMatch(/Later services were not restarted\. 1 service was restarted onto the new build/u);
+    const journal = fleet.journal();
+    expect([stateOf(journal, ALPHA), stateOf(journal, BRAVO), stateOf(journal, CHARLIE), stateOf(journal, "web")])
+      .toEqual(["new", "failed", "pending", "pending"]);
+    expect(fleet.events).not.toContain("replace console");
+  });
+
+  it("fails a restart whose new incarnation reports another build", async () => {
+    const fleet = fakeFleet(plan({ agents: [ALPHA], console: false }), {
+      restart: { [ALPHA]: (pid) => ({ ok: true, source: { pid, startedAtMs: Date.parse(AT) + 60_000, build: { version: "0.29.0", commit: OLD, sourceState: "clean" } } }) },
+    });
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toMatchObject({ ok: false, service: ALPHA });
+    expect(fleet.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "failed", newPid: 500, detail: expect.stringMatching(/not the target build/u) });
+  });
+
+  it("fails when launchd's worker is not the process that reported ready", async () => {
+    const fleet = fakeFleet(plan({ agents: [ALPHA], console: false }), {
+      restart: { [ALPHA]: () => ({ ok: true, source: { pid: 999, startedAtMs: Date.parse(AT) + 60_000, build: { ...EXPECTED, sourceState: "clean" } } }) },
+    });
+    expect(await runApplyCutover(fleet.deps)).toMatchObject({ ok: false, service: ALPHA });
+    expect(fleet.journal().services.find((service) => service.id === ALPHA)?.detail).toMatch(/not the process that reported ready/u);
+  });
+
+  it("a failed console replacement fails the operation after every agent is new", async () => {
+    const fleet = fakeFleet(plan(), { consoleOk: false });
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toMatchObject({ ok: false, restarted: 3, service: WEB });
+    expect(stateOf(fleet.journal(), "web")).toBe("failed");
+  });
+
+  it("a re-run touches only the services that are not on the target yet", async () => {
+    const onTarget: CutoverAgentState = { state: "running", pid: 101, startId: "start-101", build: { ...EXPECTED, sourceState: "clean" } };
+    const fleet = fakeFleet(plan(), { states: { [ALPHA]: onTarget }, console: { state: "running", onTarget: true } });
+    expect(await runApplyCutover(fleet.deps)).toEqual({ ok: true, restarted: 2, notRunning: 1, onTarget: 2 });
+    expect(fleet.events.filter((event) => event.startsWith("restart") || event === "replace console")).toEqual([`restart ${BRAVO}`, `restart ${CHARLIE}`]);
+    expect(stateOf(fleet.journal(), ALPHA)).toBe("on-target");
+    expect(stateOf(fleet.journal(), "web")).toBe("on-target");
+  });
+
+  it("a stop signal lets the in-flight restart finish, then ends with the rest pending", async () => {
+    const stop = new AbortController();
+    const fleet = fakeFleet(plan(), { signal: stop.signal, onRestart: (label) => { if (label === ALPHA) stop.abort(); } });
+    const result = await runApplyCutover(fleet.deps);
+    expect(result).toMatchObject({ ok: false, restarted: 1 });
+    expect(!result.ok && result.detail).toMatch(/told to stop/u);
+    expect([stateOf(fleet.journal(), ALPHA), stateOf(fleet.journal(), BRAVO), stateOf(fleet.journal(), "web")]).toEqual(["new", "pending", "pending"]);
+  });
+});
+
+// ---------------------------------------------------------------- real lifecycle
+
+const HOME = "/home/example";
+
+function agentTarget(label: string, cliPath: string): InstanceTarget {
+  const folder = label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "");
+  const logDir = `${HOME}/.mono-agent/logs`;
+  const target: InstanceTarget = {
+    cwd: `${HOME}/agents/${folder}`, configPath: `${HOME}/agents/${folder}/mono-agent.config.json`, label,
+    registryDir: `${HOME}/.mono-agent/trace-sources`, staleAfterMs: 30_000,
+    paths: {
+      launchAgentsDir: `${HOME}/Library/LaunchAgents`, logDir,
+      plistPath: `${HOME}/Library/LaunchAgents/${label}.plist`,
+      stdoutPath: `${logDir}/${label}.out.log`, stderrPath: `${logDir}/${label}.err.log`,
+    },
+    // resolveInstanceTarget pins the updater's own Node, as it does for the recovery helper.
+    nodePath: process.execPath, cliPath, controllerCliPath: cliPath,
+    configurationEnvironment: { PATH: "/usr/bin:/bin" }, environment: { PATH: "/usr/bin:/bin", MONO_AGENT_MANAGED_WORKER: "1" },
+  };
+  return { ...target, expectedSnapshot: snapshotFor(target) };
+}
+
+function snapshotFor(target: InstanceTarget): BackgroundSnapshot {
+  return {
+    schema: "mono-agent.background-snapshot.v1", configPath: target.configPath, configFingerprint: "config-fp",
+    dotenvPath: `${target.cwd}/.env`, dotenvFingerprint: "dotenv-fp", identityPath: `${target.cwd}/IDENTITY.md`,
+    identityFingerprint: "identity-fp", operationalEnvironmentFingerprint: "env-fp",
+  };
+}
+
+/** One agent and its helper under a stateful fake launchctl; the trace registry follows the processes. */
+function fakeAgentHost(label: string, options: { readonly stubbornMain?: boolean; readonly newBuild?: { readonly version: string; readonly commit: string } } = {}) {
+  const target = agentTarget(label, "/home/example/checkout/packages/app/dist/cli.js");
+  const helperLabel = label.replace("com.mono-agent.", "com.mono-agent-maintenance.");
+  const main: { loaded: boolean; pid?: number } = { loaded: true, pid: 4321 };
+  const helper: { loaded: boolean; pid?: number } = { loaded: true };
+  const alive = new Set<number>([4321]);
+  let clock = Date.parse(AT);
+  let nextPid = 7000;
+  const calls: string[][] = [];
+  const sources: TraceSourceListItem[] = [traceSource(target, 4321, new Date(clock - 3_600_000).toISOString(), { version: "0.29.0", commit: OLD, sourceState: "clean" })];
+  const print = (pid: number | undefined): string => {
+    const args = buildLaunchdProgramArguments({
+      label, nodePath: target.nodePath, cliPath: `${HOME}/.mono-agent/runtimes/agent-app/old/dist/cli.js`, configPath: target.configPath,
+      cwd: target.cwd, expectedBackgroundSnapshot: encodeBackgroundSnapshot(target.expectedSnapshot!), expectedManagedRuntimeLaunch: "old-proof",
+      stdoutPath: target.paths.stdoutPath, stderrPath: target.paths.stderrPath, environment: target.environment,
+    });
+    return `gui/501/${label} = {\n\tpath = ${target.paths.plistPath}\n\tprogram = ${args[0]}\n\targuments = {\n${args.map((arg) => `\t\t${arg}`).join("\n")}\n\t}\n`
+      + `\tworking directory = ${target.cwd}\n\tstdout path = ${target.paths.stdoutPath}\n\tstderr path = ${target.paths.stderrPath}\n`
+      + `${pid === undefined ? "" : `\tpid = ${String(pid)}\n`}}\n`;
+  };
+  const runner: LaunchctlRunner = async (args) => {
+    calls.push([...args]);
+    const name = args[0] === "bootstrap" ? args[2] ?? "" : args[1]?.split("/").at(-1) ?? "";
+    const isHelper = name.includes("com.mono-agent-maintenance.");
+    const state = isHelper ? helper : main;
+    if (args[0] === "print") {
+      if (!state.loaded) return { code: 113, stdout: "", stderr: "Could not find service" };
+      return { code: 0, stdout: isHelper ? `gui/501/${helperLabel} = {\n}\n` : print(state.pid), stderr: "" };
+    }
+    if (args[0] === "bootout") {
+      if (!isHelper && options.stubbornMain === true) return { code: 5, stdout: "", stderr: "Boot-out failed: 5: Input/output error" };
+      if (state.pid !== undefined) alive.delete(state.pid);
+      state.loaded = false;
+      delete state.pid;
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "bootstrap") {
+      state.loaded = true;
+      if (!isHelper) {
+        const pid = nextPid++;
+        state.pid = pid;
+        alive.add(pid);
+        sources.push(traceSource(target, pid, new Date(clock).toISOString(), { ...(options.newBuild ?? EXPECTED), sourceState: "clean" }));
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const allowUnattendedStop = vi.fn(async () => false);
+  const staged: string[] = [];
+  const deps: BackgroundDeps = {
+    runner, getuid: () => 501, currentPid: () => 9001,
+    now: () => clock, sleep: async (ms) => { clock += ms; },
+    listRecordedRuns: async () => ({ totalRuns: 0, runs: [], warnings: [] }),
+    listTraceSources: (async (input: { registryDir: string }) => ({ registryDir: input.registryDir, sources: [...sources], warnings: [] })) as unknown as BackgroundDeps["listTraceSources"],
+    writeFile: async () => undefined, mkdir: async () => undefined, rm: async () => undefined,
+    inspectLaunchdLogs: async () => { throw new Error("an explicit restart never inspects logs for an activity gate"); },
+    rotateStoppedLaunchdLogs: async () => undefined,
+    readLaunchdLogMaintenanceIntent: async () => undefined,
+    beginLaunchdLogMaintenanceIntent: async () => undefined,
+    markLaunchdLogMaintenanceStopped: async (_paths, intent) => ({ ...intent, phase: "stopped" }),
+    markLaunchdLogMaintenanceRestoring: async (_paths, intent) => ({ ...intent, phase: "restoring" }),
+    markLaunchdLogMaintenanceStopping: async (_paths, intent) => ({ ...intent, phase: "stopping" }),
+    clearLaunchdLogMaintenanceIntent: async () => undefined,
+    verifyLaunchdPlist: async () => "plist-identity",
+    isAlive: (pid) => alive.has(pid),
+    ensureManagedRuntime: async (input) => {
+      staged.push(input.currentCliPath);
+      return { cliPath: `${HOME}/.mono-agent/runtimes/agent-app/target/dist/cli.js`, nodePath: input.nodePath, installRoot: `${HOME}/.mono-agent/runtimes/agent-app/target`,
+        packageVersion: EXPECTED.version, cliSha256: "a".repeat(64), nodeAbi: "137", verificationMode: "fast-reuse", launchProof: "target-proof" };
+    },
+    inspectManagedRuntimeSourceIdentity: async () => ({ packageVersion: EXPECTED.version, cliSha256: "a".repeat(64) }),
+    verifyManagedRuntimeLaunch: async () => ({ installRoot: `${HOME}/.mono-agent/runtimes/agent-app/target`, packageVersion: EXPECTED.version,
+      cliSha256: "a".repeat(64), sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules, provenanceDetail: "verified" }),
+    acquireLifecycleLock: async () => async () => undefined,
+    acquireRuntimePublicationBarrier: async () => ({ path: `${HOME}/.mono-agent/locks/runtime.lock`, ownerPid: 9001, release: async () => undefined }),
+    captureSnapshot: async (input) => input.expectedSnapshot ?? snapshotFor(input),
+    allowUnattendedStop,
+    stdout: () => undefined, stderr: () => undefined, spawnTail: async () => 0,
+  };
+  return { target, deps: { ...deps, ensureManagedRuntime: memoiseManagedRuntime(deps.ensureManagedRuntime) }, runner, calls, alive, staged, allowUnattendedStop, sources, helperLabel, helper, main, clock: () => clock };
+}
+
+function traceSource(target: InstanceTarget, pid: number, startedAt: string, build: { readonly version: string; readonly commit: string; readonly sourceState: string }): TraceSourceListItem {
+  return {
+    schema: "agent-runtime.trace-source.v1", sourceId: `mono-agent-${String(pid)}`, label: "Mono Agent", artifactDir: `${target.cwd}/.mono-agent/artifacts`,
+    pid, status: "running", startedAt, updatedAt: startedAt, configPath: target.configPath, health: "running", warnings: [],
+    metadata: { reason: "startup-complete", lifecycle: { startupCompleted: true }, channels: {}, backgroundSnapshot: target.expectedSnapshot, build },
+  } as unknown as TraceSourceListItem;
+}
+
+function realLifecycleCutover(host: ReturnType<typeof fakeAgentHost>, p: ApplyPlan) {
+  let journal = runningJournal(p);
+  const lifecycle = agentCutoverLifecycle({
+    homeDir: HOME, uid: 501, runner: host.runner, candidateCli: host.target.cliPath, backgroundDeps: host.deps,
+    traceSources: async () => host.sources.map((source) => ({ pid: source.pid!, configPath: source.configPath!, health: source.health, metadata: source.metadata as Record<string, unknown> })),
+    processStartedAt: async (pid) => (host.alive.has(pid) ? `start-${String(pid)}` : undefined),
+  });
+  const deps: ApplyCutoverDeps = {
+    plan: p, expectedBuild: EXPECTED, now: () => new Date(host.clock()),
+    mutate: async (change) => {
+      const next = change(journal);
+      const parsed = parseApplyJournal(next);
+      if (typeof parsed === "string") throw new Error(parsed);
+      journal = next;
+      return next;
+    },
+    ...lifecycle,
+    // Folder validation reads real files; the reconstructed target is the fixture's.
+    prepareAgent: async (label) => ({ label, target: host.target }),
+    processStartedAt: async (pid) => (host.alive.has(pid) ? `start-${String(pid)}` : undefined),
+    isAlive: (pid) => host.alive.has(pid),
+    inspectConsole: async () => ({ state: "not-running" }),
+    replaceConsole: async () => ({ ok: false, detail: "not expected" }),
+  };
+  return { deps, journal: () => journal };
+}
+
+describe("apply cutover — real lifecycle with a fake launchctl", () => {
+  it("interrupts a busy agent with the ordinary restart, stages the candidate once and verifies the new incarnation", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const p = plan({ agents: [ALPHA], console: false });
+    const cutover = realLifecycleCutover(host, p);
+    const result = await runApplyCutover(cutover.deps);
+    expect(result).toEqual({ ok: true, restarted: 1, notRunning: 0, onTarget: 0 });
+    // No activity probe is consulted: a busy agent is restarted like `mono-agent restart` would.
+    expect(host.allowUnattendedStop).not.toHaveBeenCalled();
+    // The closure staged from the attested checkout CLI exactly once (preflight), reused by the lifecycle.
+    expect(host.staged).toEqual([host.target.cliPath]);
+    const verbs = host.calls.filter((call) => call[0] !== "print").map((call) => `${call[0]} ${(call[1] === "gui/501" ? call[2] : call[1])?.split("/").at(-1) ?? ""}`);
+    expect(verbs).toEqual([
+      `bootout ${host.helperLabel}`, `bootout ${ALPHA}`, `bootstrap ${host.helperLabel}.plist`, `bootstrap ${ALPHA}.plist`,
+    ]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", previousPid: 4321, newPid: 7000, newProcessStartedAt: "start-7000" });
+  });
+
+  it("fails an agent whose new incarnation reports another build", async () => {
+    const host = fakeAgentHost(ALPHA, { newBuild: { version: "0.29.0", commit: OLD } });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: false, service: ALPHA });
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "failed", detail: expect.stringMatching(/not the target build/u) });
+  });
+
+  it("an old PID that never exits fails the agent, restores its unchanged helper and stops the sequence", async () => {
+    const host = fakeAgentHost(ALPHA, { stubbornMain: true });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA, BRAVO], console: true }));
+    // Only alpha is hosted here; bravo would follow it.
+    const inspect = cutover.deps.inspectAgent;
+    const result = await runApplyCutover({ ...cutover.deps, inspectConsole: async () => ({ state: "running", onTarget: false }),
+      inspectAgent: async (label) => (label === ALPHA ? await inspect(label) : { state: "running", pid: 55 }) });
+    expect(result).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    // The helper was booted out before the stop, then bootstrapped again from its unchanged definition.
+    const helperCalls = host.calls.filter((call) => call[0] !== "print" && (call[1]?.includes(host.helperLabel) === true || call[2]?.includes(host.helperLabel) === true)).map((call) => call[0]);
+    expect(helperCalls).toEqual(["bootout", "bootstrap"]);
+    expect(host.helper.loaded).toBe(true);
+    expect(host.alive.has(4321)).toBe(true);
+    const alpha = cutover.journal().services.find((service) => service.id === ALPHA);
+    expect(alpha).toMatchObject({ state: "failed", previousPid: 4321, detail: expect.stringMatching(/restart failed: launchctl — Failed to restart/u) });
+    expect(cutover.journal().services.find((service) => service.id === BRAVO)?.state).toBe("pending");
+    expect(cutover.journal().services.find((service) => service.id === "web")?.state).toBe("pending");
+  });
+});

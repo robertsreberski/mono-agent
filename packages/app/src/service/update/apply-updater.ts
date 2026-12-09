@@ -13,7 +13,7 @@ import {
   withApplyPhase,
   writeApplyJournal,
 } from "./apply-journal.js";
-import type { ApplyJournal, ApplyRestartMode } from "./apply-journal.js";
+import type { ApplyJournal } from "./apply-journal.js";
 import { clearUpdateHold, readUpdateHoldRecord } from "./apply-hold.js";
 import type { ApplyPlan } from "./apply-plan.js";
 import { ensurePrivateUpdatesDirectory, isErrno, UpdateLockBusyError, withUpdateLock } from "./policy.js";
@@ -148,7 +148,6 @@ export interface AdmissionInput {
   readonly now: () => Date;
   readonly operationId: string;
   readonly checkoutPath: string;
-  readonly restartMode: ApplyRestartMode;
   readonly launch: UpdaterRunnerLaunch;
   readonly writePrivateFile?: (path: string, contents: string) => Promise<void>;
   readonly lockWaitMs?: number;
@@ -171,8 +170,7 @@ export type AdmissionResult =
  */
 export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionResult> {
   const { paths } = input;
-  if (input.plan !== undefined && (input.plan.restartMode !== input.restartMode
-    || input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath)) {
+  if (input.plan !== undefined && (input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath)) {
     throw new Error("The apply plan does not belong to this admission.");
   }
   const apply = applyPaths(paths);
@@ -228,7 +226,6 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
           ...(input.plan.targetVersion === undefined ? {} : { version: input.plan.targetVersion }),
         },
         ...(input.plan === undefined ? {} : { plan: input.plan }),
-        restartMode: input.restartMode,
         state: "submitting",
         createdAt: at,
         updatedAt: at,

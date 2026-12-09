@@ -41,6 +41,10 @@ export interface WebReplacementDeps {
   readonly note?: (message: string) => void;
   /** Monotonic milliseconds for step timings. */
   readonly clock?: () => number;
+  /** Apply: the candidate CLI the replacement stages (default: the runner's own closure). */
+  readonly currentCliPath?: string;
+  /** Apply: the updater's memoised runtime stager. */
+  readonly ensureManagedRuntime?: WebReplacementApplyPolicy["ensureManagedRuntime"];
 }
 
 /** `step <name> +<ms since previous step>ms (<ms since start>ms)`; path-free by construction. */
@@ -60,32 +64,50 @@ function webEntry(at: string, state: ApplyServiceEntry["state"], extra: Partial<
   return { id: WEB_SERVICE_ID, kind: "web", label: WEB_LAUNCHD_LABEL, state, updatedAt: at, ...extra };
 }
 
+export interface WebReplacementOutcome {
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
 /**
- * Phase-1 runner action: replace the scope's managed web console in-process
- * through the existing lifecycle, recording `running → web:restarting →
- * [web:launch-boundary] → web:new | web:failed → terminal`. Verification is
- * independent of the lifecycle exit code: the old PID is gone, launchd owns a
- * new PID, and `/api/v1/bootstrap` serves the expected build.
+ * Phase-1 runner action (the harness path): replace the console and end the
+ * operation (`terminal`).
  */
 export async function runWebReplacement(deps: WebReplacementDeps): Promise<ApplyJournal> {
   const mutate = deps.mutate ?? mutateApplyJournalLocked;
+  const outcome = await replaceWebConsole(deps);
+  const at = deps.now().toISOString();
+  return await mutate(deps.paths, deps.operationId, (journal) => withApplyPhase(journal, "terminal", at, {
+    state: "terminal",
+    outcome: { result: outcome.ok ? "succeeded" : "failed", at, ...(outcome.ok ? {} : { detail: boundedDetail(outcome.detail) }) },
+  }));
+}
+
+/**
+ * Replace the scope's managed web console in-process through the existing
+ * lifecycle, recording `web:restarting → [web:launch-boundary] → web:new |
+ * web:failed` and the console's service entry; the caller ends the
+ * operation. Verification is independent of the lifecycle exit code: the old
+ * PID is gone, launchd owns a new PID, `/api/v1/bootstrap` serves the
+ * expected build, and the answering process is the incarnation this run
+ * launched.
+ */
+export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebReplacementOutcome> {
+  const mutate = deps.mutate ?? mutateApplyJournalLocked;
   const record = async (change: (journal: ApplyJournal) => ApplyJournal): Promise<ApplyJournal> =>
     await mutate(deps.paths, deps.operationId, change);
-  const finish = async (ok: boolean, detail: string, extra: Partial<ApplyServiceEntry> = {}): Promise<ApplyJournal> => {
+  const finish = async (ok: boolean, detail: string, extra: Partial<ApplyServiceEntry> = {}): Promise<WebReplacementOutcome> => {
     const at = deps.now().toISOString();
-    return await record((journal) => {
+    await record((journal) => {
       const withService = withApplyService(journal, webEntry(at, ok ? "new" : "failed", {
         ...(journal.services.find((service) => service.id === WEB_SERVICE_ID)?.previousPid === undefined ? {}
           : { previousPid: journal.services.find((service) => service.id === WEB_SERVICE_ID)!.previousPid! }),
         ...extra,
         ...(ok ? {} : { detail: boundedDetail(detail) }),
       }));
-      const phased = withApplyPhase(withService, ok ? "web:new" : "web:failed", at, {}, ok ? undefined : detail);
-      return withApplyPhase(phased, "terminal", at, {
-        state: "terminal",
-        outcome: { result: ok ? "succeeded" : "failed", at, ...(ok ? {} : { detail: boundedDetail(detail) }) },
-      });
+      return withApplyPhase(withService, ok ? "web:new" : "web:failed", at, {}, ok ? undefined : detail);
     });
+    return { ok, detail };
   };
 
   const mark = stepTimer(deps.note, deps.clock);
@@ -117,6 +139,8 @@ export async function runWebReplacement(deps: WebReplacementDeps): Promise<Apply
     ...(binding.name === undefined ? {} : { name: binding.name }),
   }, {
     suppressRestoreAfterMainLaunch: true,
+    ...(deps.currentCliPath === undefined ? {} : { currentCliPath: deps.currentCliPath }),
+    ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
     onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();

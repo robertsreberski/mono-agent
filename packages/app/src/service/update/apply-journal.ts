@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
 import { ensurePrivateUpdatesDirectory, isErrno, verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
-import { parseApplyPlan } from "./apply-plan.js";
+import { APPLY_MAX_ROSTER, parseApplyPlan } from "./apply-plan.js";
 import type { ApplyPlan } from "./apply-plan.js";
 import { UPDATE_CHANNELS } from "./types.js";
 import type { UpdateChannel } from "./types.js";
@@ -15,13 +15,12 @@ import type { UpdateChannel } from "./types.js";
  * every transition. Status only ever reads it.
  */
 export const APPLY_JOURNAL_SCHEMA = "mono-agent.update-apply-journal.v1";
-const MAX_JOURNAL_BYTES = 128 * 1024;
+/** A full roster (256 services, each with a bounded detail) plus the pinned plan fits. */
+const MAX_JOURNAL_BYTES = 512 * 1024;
 const MAX_PHASES = 64;
-const MAX_SERVICES = 64;
+/** Every cohort agent plus the console. */
+const MAX_SERVICES = APPLY_MAX_ROSTER + 1;
 const MAX_DETAIL = 500;
-
-export const APPLY_RESTART_MODES = ["when-idle", "now"] as const;
-export type ApplyRestartMode = (typeof APPLY_RESTART_MODES)[number];
 
 export const APPLY_JOURNAL_STATES = ["submitting", "running", "terminal"] as const;
 export type ApplyJournalState = (typeof APPLY_JOURNAL_STATES)[number];
@@ -40,18 +39,28 @@ export const APPLY_PHASE_NAMES = [
   "build:build",
   "build:attested",
   "build:failed",
+  "cutover:preflight",
+  "cutover:ready",
+  "cutover:failed",
   "terminal",
 ] as const;
 export type ApplyPhaseName = (typeof APPLY_PHASE_NAMES)[number];
 
+/**
+ * Per-service cutover states. `pending → restarting → new | failed`; a
+ * service that is not loaded is `not-running` (never started by apply; it
+ * picks up the new build when next started); `on-target` already runs the
+ * target build (re-run) and is not touched; `skipped-managed-elsewhere` is
+ * owned by another install and is never touched.
+ */
 export const APPLY_SERVICE_STATES = [
   "pending",
   "restarting",
   "new",
   "failed",
-  "unknown",
+  "not-running",
+  "on-target",
   "skipped-managed-elsewhere",
-  "deferred-busy",
 ] as const;
 export type ApplyServiceState = (typeof APPLY_SERVICE_STATES)[number];
 
@@ -104,7 +113,6 @@ export interface ApplyJournal {
   readonly operationId: string;
   readonly checkoutPath: string;
   readonly target: ApplyTarget | null;
-  readonly restartMode: ApplyRestartMode;
   readonly state: ApplyJournalState;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -187,7 +195,7 @@ function isCanonicalPath(value: unknown): value is string {
 export function parseApplyJournal(value: unknown): ApplyJournal | string {
   if (!isObject(value)) return "the apply journal is not an object";
   if (!hasOnlyKeys(value, [
-    "schema", "operationId", "checkoutPath", "target", "restartMode", "state",
+    "schema", "operationId", "checkoutPath", "target", "state",
     "createdAt", "updatedAt", "phases", "services", "updater", "outcome",
   ], ["plan"])) return "the apply journal has unexpected fields";
   if (value.schema !== APPLY_JOURNAL_SCHEMA) return "the apply journal schema is unsupported";
@@ -201,7 +209,6 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
       || (target.version !== undefined && (typeof target.version !== "string"
         || !/^[0-9A-Za-z.+-]{1,64}$/u.test(target.version)))) return "the apply target is invalid";
   }
-  if (!includes(APPLY_RESTART_MODES, value.restartMode)) return "the apply restart mode is invalid";
   if (!includes(APPLY_JOURNAL_STATES, value.state)) return "the apply state is invalid";
   if (!isIsoTimestamp(value.createdAt) || !isIsoTimestamp(value.updatedAt)
     || Date.parse(value.updatedAt) < Date.parse(value.createdAt)) return "the apply timestamps are invalid";
@@ -248,7 +255,7 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
     }
   }
   // Exactly two operation kinds: no plan <=> target null (the phase-1 harness
-  // web replacement); a plan pins every target field and the restart mode.
+  // web replacement); a plan pins every target field and the selection.
   // Anything else is unreadable, never silently a different action.
   if (value.plan === undefined) {
     if (target !== null) return "an apply operation with a target has no plan";
@@ -258,7 +265,6 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
     if (plan.operationId !== value.operationId || plan.checkoutPath !== value.checkoutPath) return "the apply plan names another operation";
     if (target === null || target.commit !== plan.targetCommit || target.channel !== plan.channel
       || target.version !== plan.targetVersion) return "the apply plan disagrees with its target";
-    if (plan.restartMode !== value.restartMode) return "the apply plan disagrees with its restart mode";
   }
   if ((value.state === "terminal") !== (outcome !== null)) return "the apply outcome does not match its state";
   if (value.state === "submitting" && updater.pid !== undefined) return "a submitting apply already names an updater process";
