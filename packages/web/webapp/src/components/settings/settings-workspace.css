@@ -388,6 +388,7 @@ h1.settings-directory-title { outline: 0; }
   .settings-page .settings-related-link, .settings-page .settings-group > button.settings-row { min-height: var(--settings-hit-height); }
   .settings-page .capability-details > summary { min-height: var(--settings-hit-height); }
   .settings-page :is(.capability-choice select, .usage-bucket-select select, .settings-provider-flow :is(textarea, select)) { font-size: var(--settings-field-type); }
+  .settings-page .settings-provider-flow select { min-height: var(--settings-field-height); }
   .settings-page .browser-data-modes { width: min(100%, 300px); border-radius: 10px; }
   .settings-page .browser-data-modes .wake-segment { min-height: var(--settings-hit-height); border-radius: 9px; font-size: 12.5px; }
   .browser-cache-confirm .settings-button { min-height: 44px; }

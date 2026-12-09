@@ -5,7 +5,7 @@ import { agent } from "../../test/fixtures";
 import { discardSettingsDraft, setSettingsDraft } from "../../settings-drafts";
 import { UsageAnalyticsView } from "../usage-analytics/UsageAnalyticsView";
 import { usageAnalyticsFixture } from "../../test/usage-analytics-fixtures";
-import type { AgentSummary } from "../../types";
+import type { AgentSummary, ProviderAuthSessionSnapshot } from "../../types";
 import "../../styles.css";
 
 declare module "@vitest/browser/context" {
@@ -13,7 +13,7 @@ declare module "@vitest/browser/context" {
 }
 
 const store = vi.hoisted(() => ({ bootstrap: { console: { build: { version: "1.2.3", commit: "a".repeat(40) } } }, selectedAgent: null as AgentSummary | null, agents: [] as AgentSummary[], activeThreads: null, catalogByProvider: {}, catalogBySource: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
-const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn() }));
+const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn(), beginProviderAuth: vi.fn(), providerAuthSession: vi.fn(), cancelProviderAuth: vi.fn() }));
 vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mocks }));
 import { AgentSettingsScreen } from "./AgentSettingsScreen";
@@ -75,6 +75,30 @@ describe("settings provider density", () => {
       try { await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320)); }
       finally { document.documentElement.style.fontSize = ""; }
     }
+  });
+  it("gives provider authentication selects a full 44px coarse hit target", async () => {
+    if (!touch) return;
+    await commands.emulateReducedMotion("reduce");
+    await page.viewport(390, 844);
+    expect(matchMedia("(pointer: coarse)").matches).toBe(true);
+    const session = {
+      schema: "mono-agent.provider-auth-session.v1", id: "example-session", providerId: "anthropic",
+      authType: "oauth", strategy: "paste_back", state: "awaiting_input",
+      createdAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", expiresAt: "2030-01-02T12:10:00Z",
+      prompt: { id: "route", type: "select", message: "Choose a sign-in route", options: [{ id: "example", label: "Example route" }] },
+    } satisfies ProviderAuthSessionSnapshot;
+    mocks.beginProviderAuth.mockResolvedValueOnce(session);
+    mocks.providerAuthSession.mockResolvedValue(session);
+    mocks.cancelProviderAuth.mockResolvedValue(undefined);
+    render(<AgentSettingsScreen section="providers" layout="stacked" onClose={() => undefined} onNotice={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Authenticate Claude" }));
+    const prompt = await screen.findByRole("combobox", { name: "Choose a sign-in route" });
+    expect(prompt.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(getComputedStyle(prompt).fontSize).toBe("16px");
+    expectTouchTarget(prompt);
+    fireEvent.change(prompt, { target: { value: "example" } });
+    expect(prompt).toHaveValue("example");
+    expect(screen.getByRole("button", { name: "Submit once" })).toBeEnabled();
   });
   it("keeps save, discard and back controls in 44px coarse-pointer hitboxes", async () => {
     if (!touch) return;

@@ -1460,11 +1460,20 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
       // hierarchy here; the static desktop fixture checks the one-line layout.
       fireEvent.click(analytics.getAllByText("Quota observations and account boundaries")[0]!);
       const table = analytics.getByRole("region", { name: "Codex quota observations" });
-      const cells = table.querySelectorAll("tbody > tr:first-child td");
+      const cells = table.querySelectorAll<HTMLTableCellElement>("tbody > tr:first-child td");
       expect(getComputedStyle(cells[0]!).fontWeight).toBe("600");
+      const supporting = within(cells[0]!).getByText(/checks in stored span/);
+      expect(getComputedStyle(supporting).fontWeight).toBe("400");
       expect(getComputedStyle(cells[1]!).fontWeight).toBe("400");
       expect(getComputedStyle(cells[1]!).fontSize).toBe("12px");
       expect(getComputedStyle(cells[1]!).fontVariantNumeric).toBe("tabular-nums");
+      fireEvent.change(analytics.getByRole("combobox", { name: "Inspect bucket" }), { target: { value: "12" } });
+      const breakdown = within(analytics.getByRole("table", { name: /Model breakdown/ }));
+      const rowHead = getComputedStyle(breakdown.getAllByRole("rowheader")[0]!);
+      expect(rowHead.fontSize).toBe("12px");
+      expect(rowHead.fontWeight).toBe("600");
+      expect(getComputedStyle(breakdown.getAllByRole("cell")[0]!).fontSize).toBe(rowHead.fontSize);
+      expect(getComputedStyle(breakdown.getByRole("columnheader", { name: "Provider / model" })).fontSize).toBe("11px");
     }
     const card = await analytics.findByRole("heading", { name: "Codex", level: 3 });
     expect(getComputedStyle(card).fontSize).toBe(width <= 900 ? "13px" : "12px");
