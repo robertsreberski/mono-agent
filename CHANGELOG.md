@@ -5,6 +5,15 @@
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
 
+- Keep what earlier attempts spent when a turn retries or falls back to
+  another model. A run's cost, its streamed cost updates and its recorded
+  summary now cover every attempt that actually ran, instead of only the last
+  one: an attempt that spent $0.30 before a fallback spent $0.70 now reports
+  $1.00. Summary requests and synchronous subagents are still counted once,
+  routes skipped before dispatch add nothing, and an earlier attempt's unknown
+  cost keeps the turn's total unknown with its priced part shown. The total is
+  attributed to the model that ran last.
+
 - Stop repeating a subagent's route inside its expanded Activity row. The
   route badge already shows it; the row now adds a route note only when the
   child fell back, retried or ran differently from its request.

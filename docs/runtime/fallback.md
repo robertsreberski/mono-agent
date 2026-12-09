@@ -449,6 +449,13 @@ The creation review prints every selected route and effort,
 the number of real readiness calls, and how many may be billed before it
 asks whether to create the agent.
 
+A turn's reported cost covers every attempt that actually ran, not only the
+route that answered: an attempt that spent money before a retry or fallback
+stays in the turn's total, its streamed cost updates and its recorded summary.
+Routes skipped before dispatch add nothing, summary requests count once, and an
+earlier attempt's unknown cost keeps the total unknown with the priced part
+shown. The total is attributed to the model that ran last.
+
 ## Related
 
 - [Multi-model fallback chain](/playbooks/multi-model-fallback-chain/)
