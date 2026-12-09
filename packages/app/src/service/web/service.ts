@@ -7,6 +7,7 @@ import { launchdWorkerInfo, LaunchdWriterHistory } from "../launchd/launchd-work
 import { publishedLauncherForm } from "../launchd/launcher-publication.js";
 import { unloadLaunchdService } from "../background/background-lifecycle-utils.js";
 import { MANAGED_WEB_WORKER_ENV } from "./web-service-definition.js";
+import { isLoopbackHost } from "@mono-agent/contracts";
 import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
@@ -31,8 +32,9 @@ import {
   decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
+import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
-import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
+import { ensureOwnerPrivateLaunchdDirectory, ensureOwnerPrivateLaunchdLogFile } from "../launchd/launchd-private-files.js";
 import { inspectOwnerPrivateLaunchdPlist, readOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
 import { selectBackgroundOperationalEnvironment } from "../background/background-environment.js";
 import { ensureManagedBackgroundRuntime } from "../managed-runtime/background-runtime.js";
@@ -130,7 +132,10 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     // standalone consoles answer `unsupported`. Construction does no I/O: the
     // listener binds first and `start()` below does the update work.
     hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
-      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
+      // A fixture console never runs host update checks (they fetch into the checkout).
+      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1"
+        && (deps.platform ?? process.platform) === "darwin"
+        && activeFixtureAccountScope() === undefined,
       homeDir: deps.homeDir,
       build,
     });
@@ -184,15 +189,67 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
   return 0;
 }
 
+/**
+ * Apply-only replacement policy. Ordinary `mono-agent web start/restart` never
+ * passes it and keeps today's rollback. Under it, once the replacement main
+ * LaunchAgent bootstrap has been attempted (the "may-have-written" boundary:
+ * the new console may have migrated owner state), a failure never relaunches
+ * the previous worker nor republishes its definition.
+ */
+export interface WebReplacementApplyPolicy {
+  readonly suppressRestoreAfterMainLaunch: true;
+  /** Called immediately before the replacement main bootstrap is attempted. */
+  readonly onMainLaunchBoundary?: () => void | Promise<void>;
+  /** Path-free lifecycle milestones for the updater's step timings; never throws into the lifecycle. */
+  readonly onStep?: (step: WebReplacementStep) => void;
+  /**
+   * The CLI whose closure the replacement stages: the checkout's freshly
+   * attested `dist/cli.js` (default: the CLI running this lifecycle). It is
+   * also recorded as the console's controller, as an ordinary restart from
+   * that CLI would.
+   */
+  readonly currentCliPath?: string;
+  /** Stage the runtime through the updater's memoised stager (one closure for the whole cohort). */
+  readonly ensureManagedRuntime?: NonNullable<RunWebCommandDeps["ensureManagedRuntime"]>;
+  /**
+   * Called under the web lifecycle lock before anything is touched; a reason
+   * means the console changed owner, state or definition since it was
+   * planned, and the lifecycle returns without any change.
+   */
+  readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /** Wait up to this long for the web lifecycle lock (the console's helper holds it during a pass) instead of refusing. */
+  readonly lifecycleLockWaitMs?: number;
+}
+
+export type WebReplacementStep =
+  | "runtime-ready"
+  | "previous-stopped"
+  | "published"
+  | "helper-bootstrapped"
+  | "main-bootstrapped"
+  | "ready";
+
 export async function startWebBackground(
   options: RunWebCommandOptions,
   deps: RunWebCommandDeps,
   restart: boolean,
+  apply?: WebReplacementApplyPolicy,
 ): Promise<number> {
   const guard = requireDarwin(deps, restart ? "restart" : "start");
   if (guard !== undefined) return guard;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
+  if (activeFixtureAccountScope() !== undefined) {
+    // A fixture console must never contend for the owner's port or a tailnet route.
+    if (options.shareTailnet === true) {
+      stderr.write(ui.errorLine("Refusing to publish a Tailscale route from the internal fixture account home."));
+      return 1;
+    }
+    if (options.port === undefined || options.port === DEFAULT_WEB_PORT || !isLoopbackHost(effectiveHost(options))) {
+      stderr.write(ui.errorLine("The internal fixture account home requires an explicit non-default port on a loopback host."));
+      return 1;
+    }
+  }
   const launchctl = deps.launchctl ?? makeLaunchctlRunner();
   const getuid = deps.getuid ?? requiredUid;
   const paths = managedWebPaths(deps.homeDir);
@@ -202,7 +259,7 @@ export async function startWebBackground(
     stderr.write(ui.errorLine(`Could not prepare the owner-private web state: ${errorMessage(error)}`));
     return 1;
   }
-  const release = await (deps.acquireLifecycleLock ?? acquireWebLifecycleLock)(paths);
+  const release = await (deps.acquireLifecycleLock ?? (async (current: ManagedWebPaths) => await acquireWebLifecycleLock(current, apply?.lifecycleLockWaitMs)))(paths);
   if (release === undefined) {
     stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
     return 1;
@@ -216,11 +273,21 @@ export async function startWebBackground(
   let releaseRuntimePin: (() => void) | undefined;
   let replacementLaunchAttempted = false;
   const replacementWriters = new LaunchdWriterHistory();
+  let mainLaunchAttempted = false;
+  const step = (name: WebReplacementStep): void => {
+    try { apply?.onStep?.(name); } catch { /* timing hooks never affect the lifecycle */ }
+  };
   let publicationAttempted = false;
   let publicationSnapshot: WebPublicationSnapshot | undefined;
   let pendingMaintenanceIntent: Awaited<ReturnType<typeof readLaunchdLogMaintenanceIntent>>;
   const fail = async (message: string, error?: unknown): Promise<number> => {
     stderr.write(ui.errorLine(`${message}${error === undefined ? "" : `: ${errorMessage(error)}`}`));
+    if (apply?.suppressRestoreAfterMainLaunch === true && mainLaunchAttempted) {
+      stderr.write(ui.style.yellow(
+        "⚠ The replacement web worker may already have started, so the previous worker and its definition were deliberately not restored.\n",
+      ));
+      return 1;
+    }
     if (previousStopped && previous !== undefined) {
       const recovery = await restorePreviousWebService(previous, paths, launchctl, getuid(), deps, replacementWriters, launcherMigration, previousHelperStopped);
       if (recovery.ok) {
@@ -271,6 +338,15 @@ export async function startWebBackground(
     return 1;
   };
   try {
+    if (apply?.verifyUnchanged !== undefined) {
+      // Apply only: under this lifecycle lock, before anything is touched, the
+      // console must still be the one the updater inspected and planned for.
+      const changed = await apply.verifyUnchanged();
+      if (changed !== undefined) {
+        stderr.write(ui.errorLine(`The console changed since the update planned it; it was left untouched: ${changed}`));
+        return 1;
+      }
+    }
     await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
       .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const uid = getuid();
@@ -430,10 +506,10 @@ export async function startWebBackground(
     // installation fails, the current pair remains untouched and no rollback
     // needs authority that was not captured.
     await ensureWebDirectories(paths);
-    const currentCliPath = fileURLToPath(new URL("../../cli.js", import.meta.url));
+    const currentCliPath = apply?.currentCliPath ?? fileURLToPath(new URL("../../cli.js", import.meta.url));
     let runtime: ManagedRuntimeResult;
     try {
-      runtime = await (deps.ensureManagedRuntime ?? ((input) => ensureManagedBackgroundRuntime(input)))({
+      runtime = await (apply?.ensureManagedRuntime ?? deps.ensureManagedRuntime ?? ((input) => ensureManagedBackgroundRuntime(input)))({
         currentCliPath,
         nodePath: process.execPath,
         onProgress: (progress) => stdout.write(ui.hint(formatManagedRuntimeProgress(progress))),
@@ -441,6 +517,7 @@ export async function startWebBackground(
     } catch (error) {
       return await fail("Could not install the durable web runtime", error);
     }
+    step("runtime-ready");
     let launcherPath: string | undefined;
     try {
       const home = deps.homeDir ?? accountHomeDirectory();
@@ -515,6 +592,7 @@ export async function startWebBackground(
         return 1;
       }
       previousStopped = restart && previous !== undefined;
+      step("previous-stopped");
     }
 
     const host = effectiveHost(options, prior?.host);
@@ -550,19 +628,11 @@ export async function startWebBackground(
       ? await readTailscaleDnsName(tailscaleRunner, deps.sleep) ?? recordedTailscaleDnsName
       : undefined;
     const allowedHosts = mergeWebAllowedHosts(options.env.MONO_AGENT_WEB_ALLOWED_HOSTS, tailscaleDnsName);
-    const environment = {
-      ...selectBackgroundOperationalEnvironment(options.env),
-      PATH: defaultPathEnv(options.env),
-      [MANAGED_WEB_WORKER_ENV]: "1",
-      [WEB_APPEARANCE_STARTUP_ENV]: await managedAppearanceStartup(paths.stateDir, options),
-      ...(options.env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR === undefined
-        ? {}
-        : { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: options.env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR }),
-      ...(allowedHosts === undefined ? {} : { MONO_AGENT_WEB_ALLOWED_HOSTS: allowedHosts }),
-      ...(options.env.MONO_AGENT_WEB_PUSH_SUBJECT === undefined
-        ? {}
-        : { MONO_AGENT_WEB_PUSH_SUBJECT: options.env.MONO_AGENT_WEB_PUSH_SUBJECT }),
-    };
+    const environment = managedWebWorkerEnvironment(
+      options.env,
+      allowedHosts,
+      await managedAppearanceStartup(paths.stateDir, options),
+    );
     const record: WebServiceRecord = {
       schema: WEB_SERVICE_SCHEMA,
       host,
@@ -598,22 +668,34 @@ export async function startWebBackground(
       return await fail("Could not publish the web LaunchAgent definition", error);
     }
 
+    step("published");
     replacementLaunchAttempted = true;
     const helperBootstrapped = await bootstrap(launchctl, paths.maintenancePlistPath, uid);
     if (helperBootstrapped.code !== 0) {
       writeCommandDetail(stderr, helperBootstrapped);
       return await fail(`launchctl could not start mono-agent web maintenance (exit ${String(helperBootstrapped.code)})`);
     }
+    step("helper-bootstrapped");
+    if (apply?.onMainLaunchBoundary !== undefined) {
+      try {
+        await apply.onMainLaunchBoundary();
+      } catch (error) {
+        return await fail("Could not record the replacement launch boundary", error);
+      }
+    }
+    mainLaunchAttempted = true;
     const bootstrapped = await bootstrap(launchctl, paths.launchd.plistPath, uid);
     if (bootstrapped.code !== 0) {
       writeCommandDetail(stderr, bootstrapped);
       return await fail(`launchctl could not start mono-agent web (exit ${String(bootstrapped.code)})`);
     }
+    step("main-bootstrapped");
     const ready = await waitForWebReady(host, port, launchctl, uid, deps, replacementWriters);
     if (!ready) {
       stderr.write(ui.hint("Inspect `mono-agent web logs`, then retry `mono-agent web restart`."));
       return await fail("mono-agent web did not become healthy before the startup timeout");
     }
+    step("ready");
     if (pendingMaintenanceIntent !== undefined) {
       try {
         await inspectInstalledWebMaintenanceHelper(paths, undefined, deps.verifyMaintenanceEntrypoint);
@@ -739,6 +821,37 @@ export async function startWebBackground(
     });
     finishSignals();
   }
+}
+
+/**
+ * The deliberately allowlisted, non-secret environment of the managed web
+ * worker plist. Under the internal fixture account home it carries the fixture
+ * HOME (the worker derives the scope from it) and never a temp-root override,
+ * so every fixture hop resolves the same system temporary directory the scope
+ * was validated against.
+ */
+export function managedWebWorkerEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+  allowedHosts: string | undefined,
+  appearanceStartup?: string,
+): Readonly<Record<string, string>> {
+  const operational = withoutFixtureTempOverrides(selectBackgroundOperationalEnvironment(env));
+  return {
+    ...operational,
+    PATH: defaultPathEnv(env),
+    [MANAGED_WEB_WORKER_ENV]: "1",
+    ...(appearanceStartup === undefined ? {} : { [WEB_APPEARANCE_STARTUP_ENV]: appearanceStartup }),
+    ...(env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR === undefined
+      ? {}
+      : { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: env.MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR }),
+    ...(allowedHosts === undefined ? {} : { MONO_AGENT_WEB_ALLOWED_HOSTS: allowedHosts }),
+    ...(env.MONO_AGENT_WEB_PUSH_SUBJECT === undefined
+      ? {}
+      : { MONO_AGENT_WEB_PUSH_SUBJECT: env.MONO_AGENT_WEB_PUSH_SUBJECT }),
+    // Empty in production; a fixture console derives its scope from HOME
+    // (the signed launcher admits no fixture-only variable).
+    ...fixtureManagedChildEnvironment(),
+  };
 }
 
 export async function stopWebBackground(options: RunWebCommandOptions, deps: RunWebCommandDeps): Promise<number> {
@@ -999,6 +1112,8 @@ async function ensureWebDirectories(paths: ManagedWebPaths): Promise<void> {
   ]) {
     await ensureOwnerPrivateLaunchdDirectory(path);
   }
+  // Owner-only console log files before bootstrap (launchd would create them 0644; #1523).
+  for (const path of [paths.launchd.stdoutPath, paths.launchd.stderrPath]) await ensureOwnerPrivateLaunchdLogFile(path);
 }
 
 function maintenanceInputsForRuntime(
@@ -1125,10 +1240,18 @@ async function maintainStoppedWebLogsBeforePublication(
   return intent;
 }
 
-async function acquireWebLifecycleLock(paths: ManagedWebPaths): Promise<(() => Promise<void>) | undefined> {
+async function acquireWebLifecycleLock(paths: ManagedWebPaths, waitTimeoutMs?: number): Promise<(() => Promise<void>) | undefined> {
   await ensureOwnerPrivateLaunchdDirectory(dirname(paths.stateDir));
   await ensureOwnerPrivateLaunchdDirectory(paths.stateDir);
-  return await acquireFilesystemLifecycleLock({ label: WEB_LAUNCHD_LABEL, paths: paths.launchd });
+  return await acquireFilesystemLifecycleLock({ label: WEB_LAUNCHD_LABEL, paths: paths.launchd },
+    waitTimeoutMs === undefined ? {} : { purpose: "lifecycle", waitTimeoutMs });
+}
+
+/** Update apply: the console's launchd state read under its lifecycle lock (its helper's bootout → bootstrap never shows). */
+export async function withWebLifecycleLock<T>(paths: ManagedWebPaths, waitTimeoutMs: number, operation: () => Promise<T>): Promise<T | undefined> {
+  const release = await acquireWebLifecycleLock(paths, waitTimeoutMs);
+  if (release === undefined) return undefined;
+  try { return await operation(); } finally { await release().catch(() => undefined); }
 }
 
 async function stopLaunchdOnly(

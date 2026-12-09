@@ -1,7 +1,8 @@
 import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { readOwnerPrivateLaunchdPlist } from "./plist-files.js";
-import { deriveLaunchdLabel, parseLaunchdManagedWorkerArguments, readLaunchdPlistArguments } from "./launchd.js";
-import { WEB_LAUNCHD_LABEL, type LauncherLayout } from "./launcher-paths.js";
+// WEB_LAUNCHD_LABEL: the console's service label as this process sees it (fixture-scoped under the seam).
+import { deriveLaunchdLabel, parseLaunchdManagedWorkerArguments, readLaunchdPlistArguments, WEB_LAUNCHD_LABEL } from "./launchd.js";
+import type { LauncherLayout } from "./launcher-paths.js";
 import type { LaunchdWorkerServiceInfo } from "./launchd-worker.js";
 
 /** A stopped job's existing definition still owns its launch mode. */

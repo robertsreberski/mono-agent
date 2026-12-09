@@ -412,8 +412,9 @@ export default {
     "packages/app": {
       paths,
       entry: [
-        "src/{index,cli}.ts!",
+        "src/{index,cli,update-apply-runner-entry}.ts!",
         "scripts/smoke-continuity-pack.mjs",
+        "scripts/fixture-update-apply-harness.mjs",
         "scripts/smoke-subagent-stop.mjs",
         "scripts/smoke-subagent-steer.mjs",
         "src/__tests__/fixtures/managed-subagent-proof.mjs",

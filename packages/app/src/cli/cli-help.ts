@@ -360,24 +360,23 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
   {
     command: "update",
     group: "Maintain",
-    short: "update [status|check|...]",
-    summary: "Show which build this install offers and what its update channel targets.",
+    short: "update [status]",
+    summary: "Update this install to its channel target and restart its agents and web console, or show its update status.",
     json: true,
-    signature: "mono-agent update [status] [--json]\n" +
-      "                  update check [--json]\n" +
-      "                  update channel <stable|nightly> [--json]\n" +
-      "                  update console-apply <enable|disable> [--json]\n" +
-      "                  update auto-check <enable|disable> [--json]",
+    signature: "mono-agent update [--agent <name>]... [--console] [--channel <stable|nightly>] [--json]\n" +
+      "                  update status [--channel <stable|nightly>] [--json]",
     lines: [
-      "Read-only update check for the install that runs this CLI (source checkout or npm package).",
-      "status reads local state only: channel, built commit or version, the last check and the",
-      "launchd services this install controls (others are reported as managed elsewhere).",
-      "check refreshes the target: nightly is the trusted origin/main tip compared by commit;",
-      "stable is the npm `latest` release and its v<version> tag. A downgrade is never offered.",
-      "check only fetches into private refs; it never changes the checkout, builds, installs or restarts.",
-      "channel selects what to check; console-apply records whether the console may later apply updates.",
-      "auto-check (default on) lets the managed console check shortly after start and about every 6 hours.",
-      "status also shows each service's running build and which owned services need a restart.",
+      "update builds the channel target in this source checkout (macOS launchd installs), then restarts",
+      "every owned running agent (sorted by name, busy ones are interrupted) and finally the web console;",
+      "services already on the target are left alone.",
+      "--agent <name> (repeatable) and --console restart only those services; the target is still built.",
+      "Agents that are not running are not started (they use the new build when next started), except",
+      "one an earlier failed update left stopped: the next update starts it again.",
+      "The work runs in a one-shot background job; the first failed restart stops the sequence.",
+      "status checks the channel (at most once per interval; fetches only into private refs) and shows",
+      "the built commit or version, the target, and each service's running build and whether it needs a restart.",
+      "nightly is the trusted origin/main tip; stable is the npm `latest` release and its v<version> tag.",
+      "--channel selects and remembers the channel. A downgrade is never offered.",
     ],
   },
   {

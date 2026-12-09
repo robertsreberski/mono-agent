@@ -11337,7 +11337,7 @@
         },
         "allowConsoleApply": {
           "type": "boolean",
-          "description": "Recorded host choice for the later console apply; changed only with `mono-agent update console-apply`."
+          "description": "The effective console-started-update preference of the host's update policy: true without a policy, and for an enrolled policy unless it sets `\"allowConsoleApply\": false` (a legacy v1 policy's false is read as true); false for an invalid policy or one that enrolls another install. This version's console cannot start an update (`apply.available` is always false); updates run with `mono-agent update` on the host."
         },
         "apply": {
           "type": "object",

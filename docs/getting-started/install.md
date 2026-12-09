@@ -361,15 +361,19 @@ npm i -g "@mono-agent/app@$version"
 npm exec --package "@mono-agent/app@$version" -- mono-agent init
 ```
 
-To see whether a newer build is available before upgrading, run
-`mono-agent update status` (local only) or `mono-agent update check` (asks the
-trusted upstream and the npm registry). Both report the channel (`nightly` for
-a source checkout, `stable` for an npm install), the installed build, the
-target, what changed, and which managed services would need a restart.
-`mono-agent update channel <stable|nightly>`, `update console-apply
-<enable|disable>`, and `update auto-check <enable|disable>` only change what is
-checked and recorded; none of them installs, builds, or restarts anything yet,
-so upgrade with the installer or npm as above.
+To see whether a newer build is available, run `mono-agent update status`. It
+checks the channel (at most once a minute); what that contacts depends on the
+install and channel: nightly on a source checkout fetches from the trusted git
+upstream, stable on a source checkout reads the npm registry and fetches the
+release tag, stable on an npm install reads the npm registry, and nightly on an
+npm install makes no upstream request. It reports the channel (by default `nightly` for a source checkout and
+`stable` for an npm install), the installed build, the target, what changed, and which managed
+services need a restart; `--channel <stable|nightly>` selects the channel. On a
+macOS source checkout, `mono-agent update` then builds the target in place and
+restarts every owned running agent that is not already on it (busy ones are
+interrupted; stopped ones are not started) and the web console onto it (see the
+[`update` command](/observability/cli-reference/#update)). An npm install is
+upgraded with the installer or npm as above.
 
 Source collaborators can review each version's notes in the repository
 `CHANGELOG.md` and match them to its immutable source tag. Public installers can

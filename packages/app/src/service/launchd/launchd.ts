@@ -3,8 +3,20 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
-import { isLauncherRuntimePaths, launcherConfigHash, installedLauncherLayout, WEB_LAUNCHD_LABEL, type LauncherLayout } from "./launcher-paths.js";
+import {
+  isLauncherRuntimePaths,
+  launcherConfigHash,
+  installedLauncherLayout,
+  WEB_LAUNCHD_LABEL as CANONICAL_WEB_LAUNCHD_LABEL,
+  type LauncherLayout,
+} from "./launcher-paths.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
+import {
+  activeFixtureAccountScope,
+  assertFixtureLaunchctlArguments,
+  fixtureAgentLabelSegment,
+  scopedFixedServiceLabel,
+} from "../../host/fixture-account-home.js";
 import {
   isBackgroundOperationalEnvName,
   MANAGED_BACKGROUND_WORKER_ENV,
@@ -83,7 +95,8 @@ export interface MaintenancePlistInput {
 }
 
 export interface WebMaintenancePlistInput {
-  readonly label: typeof WEB_MAINTENANCE_LAUNCHD_LABEL;
+  /** Must equal WEB_MAINTENANCE_LAUNCHD_LABEL; validated by the builder. */
+  readonly label: string;
   readonly nodePath: string;
   /** The same attested lightweight entry used by agent maintenance. */
   readonly cliPath: string;
@@ -155,8 +168,17 @@ const PATH_EXTRAS = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 export const INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND = "__launchd-log-maintenance";
 export const MANAGED_LAUNCHD_LOG_MAINTENANCE_ENV = "MONO_AGENT_MANAGED_LOG_MAINTENANCE";
-export { WEB_LAUNCHD_LABEL };
-export const WEB_MAINTENANCE_LAUNCHD_LABEL = "com.mono-agent-web-maintenance";
+/** Production identities; the effective labels below differ only under the internal fixture account home. */
+export const PRODUCTION_WEB_LAUNCHD_LABEL: string = CANONICAL_WEB_LAUNCHD_LABEL;
+export const PRODUCTION_WEB_MAINTENANCE_LAUNCHD_LABEL = "com.mono-agent-web-maintenance";
+// Evaluated once at module load: a misconfigured fixture seam refuses here,
+// before any launchd label can be addressed.
+const FIXTURE_SCOPE_AT_LOAD = activeFixtureAccountScope();
+export const WEB_LAUNCHD_LABEL: string = scopedFixedServiceLabel(PRODUCTION_WEB_LAUNCHD_LABEL, FIXTURE_SCOPE_AT_LOAD);
+export const WEB_MAINTENANCE_LAUNCHD_LABEL: string = scopedFixedServiceLabel(
+  PRODUCTION_WEB_MAINTENANCE_LAUNCHD_LABEL,
+  FIXTURE_SCOPE_AT_LOAD,
+);
 export const INTERNAL_WEB_LOG_MAINTENANCE_COMMAND = "__web-log-maintenance";
 
 /**
@@ -175,6 +197,9 @@ export function deriveLaunchdLabel(configPath: string): string {
     .slice(0, MAX_FOLDER_SEGMENT)
     .replace(/-+$/gu, "");
   const hash = launcherConfigHash(resolved).slice(0, 8);
+  // Under the internal fixture account home every agent label is fixture-scoped
+  // (never a real agent's label); production labels are unchanged.
+  if (FIXTURE_SCOPE_AT_LOAD !== undefined) return `${LABEL_PREFIX}.${fixtureAgentLabelSegment(FIXTURE_SCOPE_AT_LOAD)}-${hash}`;
   return `${LABEL_PREFIX}.${folder.length === 0 ? "agent" : folder}-${hash}`;
 }
 
@@ -627,6 +652,9 @@ export function serviceTarget(label: string, uid: number): string {
 export function makeLaunchctlRunner(timeoutMs = 90_000): LaunchctlRunner {
   return (args) =>
     new Promise<LaunchctlResult>((resolvePromise) => {
+      // No-op in production; under the fixture seam a mutation outside the
+      // fixture allowlist throws (rejects) before anything is spawned.
+      assertFixtureLaunchctlArguments(args);
       // A stuck `launchctl print` must not hold agent info/turn admission or
       // leave an inspection child alive after a restart check times out.
       const child = spawn("/bin/launchctl", [...args], { stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs });

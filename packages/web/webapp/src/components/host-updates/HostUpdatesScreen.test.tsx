@@ -41,7 +41,7 @@ describe("console Updates screen", () => {
     expect(within(services).getByText(/Running 0\.27\.0 · cccccccc \(differs from install\)/u)).toBeVisible();
     expect(screen.getByText("Source checkout")).toBeVisible();
     expect(screen.getByText("0.27.1 · aaaaaaaa")).toBeVisible();
-    expect(screen.getByText(/Applying updates is done from the CLI in a later version/u)).toBeVisible();
+    expect(screen.getByText(/To update, run/u)).toBeVisible();
   });
 
   it("renders stable release notes as plain text", async () => {

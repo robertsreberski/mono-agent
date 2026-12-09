@@ -10,7 +10,7 @@ import { accountHomeDirectory } from "../../host/account-home.js";
 import { packageRootForCli } from "../managed-runtime/layout.js";
 import { deriveLaunchdLabel, readLaunchdArguments, readLaunchdField, type LaunchctlResult, type LaunchctlRunner } from "./launchd.js";
 import { launcherAbi, launcherIdentifier, launcherInfoPlist, launcherPaths, readPerServiceLauncher,
-  readSharedLauncher, sharedLauncherEntitlementsPlist, sharedLauncherPaths, SHARED_LAUNCHER_ID, SHARED_LAUNCHER_NAME,
+  readSharedLauncher, sharedLauncherDisplayName, sharedLauncherEntitlementsPlist, sharedLauncherId, sharedLauncherName, sharedLauncherPaths,
   SHARED_LAUNCHER_PRIVACY, WEB_LAUNCHD_LABEL, type LauncherBundlePaths, type LauncherLayout } from "./launcher-paths.js";
 
 const exec = promisify(execFile);
@@ -81,7 +81,7 @@ export async function prepareLaunchdLauncher(input: PrepareLaunchdLauncherInput,
 
     const installed = readSharedLauncher(home, uid);
     if (installed !== undefined) {
-      await verifyBundle(installed, uid, SHARED_LAUNCHER_ID, undefined, codesign);
+      await verifyBundle(installed, uid, sharedLauncherId(), undefined, codesign);
     } else {
       if (input.preserveLayout === "shared") throw new Error("The published shared launcher is missing");
       for (const dir of [dirname(destination.root), destination.root]) {
@@ -93,7 +93,7 @@ export async function prepareLaunchdLauncher(input: PrepareLaunchdLauncherInput,
       await withPublicationLock(destination.root, async () => {
         const existing = readSharedLauncher(home, uid);
         if (existing === undefined) await createSharedBundle(input.runtimeCliPath, destination, uid, codesign);
-        else await verifyBundle(existing, uid, SHARED_LAUNCHER_ID, undefined, codesign);
+        else await verifyBundle(existing, uid, sharedLauncherId(), undefined, codesign);
       });
     }
     return {
@@ -145,14 +145,14 @@ async function createSharedBundle(runtimeCliPath: string, destination: ReturnTyp
     const bundle = resolve(staging, destination.bundleName);
     const contents = resolve(bundle, "Contents");
     const macos = resolve(contents, "MacOS");
-    const executable = resolve(macos, SHARED_LAUNCHER_NAME);
+    const executable = resolve(macos, sharedLauncherName());
     const entitlements = resolve(staging, "entitlements.plist");
     for (const dir of [bundle, contents, macos]) await mkdir(dir, { mode: 0o700 });
     await writeFile(executable, bytes, { mode: 0o700, flag: "wx" });
-    await writeFile(resolve(contents, "Info.plist"), launcherInfoPlist(SHARED_LAUNCHER_ID, SHARED_LAUNCHER_NAME, "shared"), { mode: 0o600, flag: "wx" });
+    await writeFile(resolve(contents, "Info.plist"), launcherInfoPlist(sharedLauncherId(), sharedLauncherDisplayName(), "shared"), { mode: 0o600, flag: "wx" });
     await writeFile(entitlements, sharedLauncherEntitlementsPlist(), { mode: 0o600, flag: "wx" });
     await sign(codesign, ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, "--timestamp=none", bundle]);
-    await verifyBundle({ ...destination, bundle, executable }, uid, SHARED_LAUNCHER_ID, undefined, codesign);
+    await verifyBundle({ ...destination, bundle, executable }, uid, sharedLauncherId(), undefined, codesign);
     await rename(bundle, destination.bundle);
   } finally {
     await rm(staging, { recursive: true, force: true });

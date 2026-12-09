@@ -863,8 +863,9 @@ its source commit and clean/dirty state in `dist`, so those facts travel with
 packed installs and managed runtimes. A package-only build clears that stamp.
 The identity never consults the current checkout or an npm dist-tag.
 
-`mono-agent update status|check|channel|console-apply|auto-check` is a
-read-only update check (`src/service/update/`). It detects the install from
+`mono-agent update status` is the update check (`src/service/update/`),
+paced to at most one check per interval (one check may contact both the npm
+registry and the git upstream). It detects the install from
 the CLI's own package root, compares the provenance-marked build with the
 nightly (`origin/main` by commit) or stable (npm `latest` plus its verified tag)
 target, fetches only into private `refs/mono-agent-update/*` refs of the
@@ -872,9 +873,11 @@ approved upstream, and lists managed launchd services as owned, managed
 elsewhere, or unknown with their running builds (bound to the loaded PID).
 The managed web console injects the same snapshot as a host-update adapter and
 checks in the background about every 6 hours unless `autoCheck` is disabled.
-Nothing is installed, built, or restarted. CLI `update status` also reports
-whether a checkout update hold is present or unreadable; its JSON reports
-whether each owned agent's loaded recovery helper has the source guard.
+CLI `update status` also reports whether a checkout update hold is present or
+unreadable and the last update operation; its JSON reports whether each owned
+agent's loaded recovery helper has the source guard. `mono-agent update`
+builds the target in a source checkout and restarts the owned running
+services onto it (see Update apply below).
 
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker
@@ -1761,6 +1764,7 @@ path:
 | MCP Apps storage | `mcp-apps/mcp-apps.ts`, `mcp-apps/audit-storage.ts`, `mcp-apps/artifact-store.ts` | Bridge lifetime delegates to one process-global audit inventory and bounded artifact publication; stored identities and action-audit fences are unchanged. |
 | Memory command reads and bundles | `cli/commands/memory-command.ts`, `cli/commands/memory/` | Usage-first dispatch composes lazy read, health/intake, bundle, private-plan, context and presentation owners; early CLI refusals load only bounded failure leaves. |
 | Memory command mutations | `cli/commands/memory/forget.ts`, `cli/commands/memory/replay-adoption.ts`, `cli/commands/memory/curate.ts` | Stopped-store adapters retain private-plan validation, lazy model construction, closed refusals and package-owned writer/backup/recovery ordering. |
+| Update apply | `cli/commands/update-command.ts`, `update-apply-runner-entry.ts`, `service/update/apply-*.ts`, `service/update/build-lock.ts`, `host/fixture-account-home.ts` | `mono-agent update` runs a read-only admission preflight (`apply-preflight.ts`: an exact plan with the owner's service selection, or every refusal) and admits a one-shot private updater LaunchAgent (`apply-updater.ts`) whose runner (`dist/update-apply-runner-entry.js`) authenticates its own closure, PID and journal operation and writes a capped owner-only `apply-runner.log`. The runner holds the checkout (`apply-hold.ts`), drains the recovery helpers, builds in place under a build lock wire-compatible with `scripts/lib/build-provenance.mjs` (`apply-build.ts`), then cuts the selected services over (`apply-cutover.ts`): every agent to restart is reconstructed and validated as its recovery helper would, the candidate closure is staged once, then each agent is restarted through the explicit restart lifecycle (`apply-cutover-lifecycle.ts`; busy agents are interrupted) and verified by PID, incarnation and the build its ready trace manifest reports; the console is replaced last without restoring the previous worker after the launch boundary (`apply-runner.ts`). The first failure stops the sequence; not-running agents are journaled and never started; services already on the target are left alone. A failed build ends `failed` naming the step: before the marker is invalidated (verify-plan, hold, drain, lock) nothing changed, later the checkout stays where it stopped with an invalid build marker (scheduled helpers keep their private closures). The updater never overwrites ignored files, never runs owner-configured content filters, autostash or submodule recursion, and refuses sparse or submodule checkouts. `MONO_AGENT_INTERNAL_FIXTURE_ACCOUNT_HOME` is an internal test seam for the opt-in real-launchd harness (`scripts/fixture-update-apply-harness.mjs`); it refuses to run unless it names a private, marked temp directory. |
 | Host services | `request-tools/run-history.ts`, `request-tools/session-history.ts`, `request-tools/conversation-title.ts`, `mcp/request-scoped-mcp.ts`, `process-jobs/`, `continuations/`, `memory/memory-*.ts` | Shared request-scoped guards, bounded prior-run/tool-lifecycle evidence, bounded local memory chronology, automatic web conversation titles, local process-job ownership/wake/recovery, durable continuations, and memory operations. |
 
 ## Public API

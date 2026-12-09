@@ -29,7 +29,7 @@ import {
 import { resolveConfiguredManagedRuntimePackages } from "../managed-runtime/managed-runtime-packages.js";
 import { removeLaunchdLogMonitorStatus } from "../launchd/launchd-log-monitor-status.js";
 import { acquireManagedRuntimePublicationBarrier } from "../managed-runtime/managed-runtime-publication.js";
-import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
+import { ensureOwnerPrivateLaunchdDirectory, ensureOwnerPrivateLaunchdLogFile } from "../launchd/launchd-private-files.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
 import { isErrno } from "./background-lifecycle-utils.js";
 import { inspectOwnerPrivateLaunchdPlist, readOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
@@ -55,6 +55,7 @@ export function defaultBackgroundDeps(): BackgroundDeps {
     listTraceSources,
     writeFile: writeOwnerPrivateLaunchdFile,
     mkdir: ensureOwnerPrivateLaunchdDirectory,
+    prepareLaunchdLogFile: ensureOwnerPrivateLaunchdLogFile,
     rm: (path) => rm(path, { force: true }),
     inspectLaunchdLogs: async (paths) => await inspectLaunchdLogs(paths),
     rotateStoppedLaunchdLogs: async (paths) => {

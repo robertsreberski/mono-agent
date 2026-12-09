@@ -1,6 +1,8 @@
 import { lstat, realpath } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
+
+import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 
 import {
   resolveAppTraceGlobalDiscovery,
@@ -18,11 +20,13 @@ export function managedBackgroundEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
   return {
-    ...selectBackgroundOperationalEnvironment(env),
+    ...withoutFixtureTempOverrides(selectBackgroundOperationalEnvironment(env)),
     PATH: defaultPathEnv({ ...env }),
     // This is a lifecycle marker, not a config override. It tells cli.ts to
     // discard launchd's ambient environment before loading the chosen dotenv.
     [MANAGED_BACKGROUND_WORKER_ENV]: "1",
+    // Empty in production; a fixture worker derives its scope from HOME.
+    ...fixtureManagedChildEnvironment(),
   };
 }
 
@@ -31,11 +35,13 @@ export function managedLaunchdLogMaintenanceEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
   return {
-    ...selectBackgroundOperationalEnvironment(env),
+    ...withoutFixtureTempOverrides(selectBackgroundOperationalEnvironment(env)),
     // This unattended helper needs only pinned system tools. Do not persist a
     // caller-controlled PATH that could shadow launchctl on a later run.
     PATH: "/usr/bin:/bin",
     [MANAGED_LAUNCHD_LOG_MAINTENANCE_ENV]: "1",
+    // Empty in production; a fixture helper derives its scope from HOME.
+    ...fixtureManagedChildEnvironment(),
   };
 }
 
@@ -45,11 +51,18 @@ export function managedLaunchdLogMaintenanceEnvironment(
  * detached launcher can find the worker's manifest without any IPC.
  */
 export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): Promise<InstanceTarget> {
+  const scope = activeFixtureAccountScope();
   const lexicalCwd = resolve(input.cwd);
   const [cwd, configPath] = await Promise.all([
     realpath(lexicalCwd),
     canonicalBackgroundConfigPath(lexicalCwd, input.args.configPath),
   ]);
+  if (scope !== undefined && (!strictlyInside(cwd, scope.home) || !strictlyInside(configPath, scope.home))) {
+    // A fixture process may only address fixture agents: their folder and
+    // config live inside the fixture home (and their labels are fixture-scoped).
+    throw new Error("Under the internal fixture account home, agent folders and configs must be inside the fixture home.");
+  }
+  if (scope !== undefined) await assertFixtureTargetFiles(configPath, cwd, input.args.envFile, scope.home);
   const configInput = { env: input.env, cwd, configPath };
   const [registryDir, staleAfterMs, globalDiscovery] = await Promise.all([
     resolveAppTraceRegistryDir(configInput),
@@ -75,6 +88,34 @@ export async function resolveInstanceTarget(input: ResolveInstanceTargetInput): 
     configurationEnvironment: { ...input.env },
     environment: managedBackgroundEnvironment(input.env),
   };
+}
+
+/**
+ * Under the fixture seam, nothing the target names may lead outside the
+ * fixture: the config may not be a symlink (its target is never followed),
+ * and an explicit dotenv file must lie inside the fixture both as written and
+ * canonically (a symlink to elsewhere is refused).
+ */
+async function assertFixtureTargetFiles(configPath: string, cwd: string, envFile: string | undefined, home: string): Promise<void> {
+  const refuse = (what: string): never => {
+    throw new Error(`Under the internal fixture account home, ${what} must be inside the fixture home.`);
+  };
+  try {
+    if ((await lstat(configPath)).isSymbolicLink()) refuse("the agent config (not a symlink to elsewhere)");
+  } catch (error) {
+    if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
+  }
+  if (envFile === undefined) return;
+  const lexical = resolve(cwd, envFile);
+  let canonical = lexical;
+  try { canonical = await realpath(lexical); } catch (error) {
+    if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
+  }
+  if (!strictlyInside(lexical, home) || !strictlyInside(canonical, home)) refuse("the dotenv file");
+}
+
+function strictlyInside(child: string, parent: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
 }
 
 /**

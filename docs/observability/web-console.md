@@ -274,15 +274,22 @@ shortly; the header icon stays hidden until then.
 The console serves cached host state from memory (`GET /api/v1/host/update`,
 no network and no git or launchd calls per request) and only checks on **Check
 now** or on its background schedule: shortly after the managed console starts
-and then about every 6 hours, unless `mono-agent update auto-check disable`
-turned it off. What a check contacts depends on the install and channel:
+and then about every 6 hours, unless the host's update policy opts out with
+`"autoCheck": false`. What a check contacts depends on the install and channel:
 nightly on a source checkout fetches from the trusted git upstream; stable on a
 source checkout reads the npm registry and fetches the release tag from the git
 upstream; stable on an npm install reads the npm registry and requests the
 GitHub release notes only when an update is offered; nightly on an npm install
-makes no upstream request. Applying updates is a later CLI feature; channel,
-console-apply and background checks change only with `mono-agent update …` on
-the host. A foreground `web run`, a console on another platform, a console
+makes no upstream request. The view is read-only. To update a macOS source
+checkout, run `mono-agent update` on the host (it builds the target and
+restarts every owned running service not already on it, agents first and the
+console last); an npm install is upgraded with npm instead
+(`npm update -g create-mono-agent`, or `npm update -g @mono-agent/app` for a
+direct host install). Choose the channel with
+`mono-agent update status --channel <stable|nightly>`. Busy agents are interrupted by the
+update; agents that are not running are not started. A console still running
+a build from before the two-command `update` reports its update policy as
+invalid until the console itself is updated. A foreground `web run`, a console on another platform, a console
 started before this version (until one `mono-agent web restart`), or a console
 whose loaded definition no longer matches its service record reports that the
 view is unavailable; an older console server reports that updates are not

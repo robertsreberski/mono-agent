@@ -84,7 +84,7 @@ export function createUpdateFixture(): UpdateFixture {
   git(work, "init", "-q");
   commitIn(work, "chore: initial workspace", {
     "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
-    "package.json": `${JSON.stringify({ name: "mono-agent", private: true })}\n`,
+    "package.json": `${JSON.stringify({ name: "mono-agent", private: true, packageManager: "pnpm@11.18.0" })}\n`,
     "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`,
     "CHANGELOG.md": CHANGELOG,
     ".gitignore": ".mono-agent-build.json\n.mono-agent-build.lock\ndist/\n",
@@ -124,6 +124,8 @@ export function createUpdateFixture(): UpdateFixture {
       const path = join(checkout, ".mono-agent-build.json");
       writeFileSync(path, `${JSON.stringify(marker)}\n`, { mode: 0o600 });
       chmodSync(path, 0o600);
+      // The root provenance build also stamps the app it built.
+      writeFileSync(join(packageRoot, "dist", "build-identity.json"), `${JSON.stringify({ commit, sourceState })}\n`);
     },
     writePolicy(overrides = {}) {
       const directory = join(home, ".mono-agent", "updates");
@@ -155,6 +157,8 @@ export function createUpdateFixture(): UpdateFixture {
         now: () => new Date(),
         // Tests run sequential checks; the default host-wide interval is covered explicitly.
         minCheckIntervalMs: 0,
+        // Strict (apply) inventories never list the real launchd domain in tests.
+        inventory: { listLoadedLabels: async () => [] },
         ...overrides,
       };
     },

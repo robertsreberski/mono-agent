@@ -97,7 +97,11 @@ export interface BackgroundDeps {
   readonly listTraceSources: typeof listTraceSources;
   readonly writeFile: (path: string, data: string) => Promise<void>;
   readonly mkdir: (path: string) => Promise<void>;
+  /** Create a missing launchd log file owner-only before bootstrap (default: real filesystem; absent in unit fakes). */
+  readonly prepareLaunchdLogFile?: (path: string) => Promise<void>;
   readonly rm: (path: string) => Promise<void>;
+  /** Read an owner-private LaunchAgent plist (undefined when absent); default: the real filesystem. */
+  readonly readLaunchdPlist?: (path: string) => Promise<string | undefined>;
   readonly inspectLaunchdLogs: (
     paths: Pick<LaunchdPaths, "logDir" | "stdoutPath" | "stderrPath">,
   ) => Promise<LaunchdLogInspection>;
@@ -181,7 +185,7 @@ export type BackgroundLaunchResult =
   | {
       readonly ok: false;
       readonly action: "start" | "restart";
-      readonly reason: "runtime" | "source-blocked" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout";
+      readonly reason: "runtime" | "source-blocked" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout" | "superseded";
     };
 
 export interface LaunchdControllerOptions {
@@ -209,13 +213,38 @@ export interface BackgroundReadyInternalOptions {
   readonly preserveMaintenanceService?: boolean;
   /** Scheduled recovery keeps both definitions so the calendar schedule can retry. */
   readonly preserveDefinitionsOnFailure?: boolean;
+  /**
+   * Update apply only: a failure after the stop never leaves both jobs
+   * unloaded. Before the main bootstrap (stopped-window log pass, plist
+   * write, helper bootstrap) the previous pair is restored byte for byte and
+   * reloaded as it was, with proof each is loaded again. A refused main
+   * bootstrap keeps the replacement helper (proven loaded) with the coherent
+   * replacement definitions, so the next update (or the helper) can retry.
+   */
+  readonly restorePriorPairOnFailure?: boolean;
   /** Helpers defer immediately; interactive lifecycle commands wait visibly. */
   readonly sharedLockMode?: "automatic" | "interactive";
+  /**
+   * Update apply only: re-proves, under this agent's lifecycle lock and before
+   * anything is staged or stopped, that the service is still the one that was
+   * planned (owner, loaded state, definition). A reason ends the lifecycle
+   * with `superseded` and no change.
+   */
+  readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /**
+   * Update apply only: wait up to this long for the lifecycle lock (a
+   * recovery helper's pass holds it briefly) instead of refusing at once.
+   */
+  readonly lifecycleLockWaitMs?: number;
 }
 
 export type LaunchOutcome =
   | { readonly ok: true; readonly restarted: boolean }
-  | { readonly ok: false; readonly restarted: boolean; readonly failure: LaunchctlResult };
+  | {
+    readonly ok: false; readonly restarted: boolean; readonly failure: LaunchctlResult;
+    /** The replacement helper is loaded and both new definitions are published; only the main bootstrap was refused. */
+    readonly helperKeptAfterMainRefusal?: true;
+  };
 
 export interface StatusBackgroundOptions {
   readonly json?: boolean;

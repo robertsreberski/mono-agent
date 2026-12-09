@@ -12,7 +12,7 @@ import type {
 
 const ERROR_MESSAGES: Readonly<Record<UpdateCheckErrorCode, string>> = {
   unsupported_install: "This install cannot be checked for updates.",
-  policy_install_mismatch: "The update policy enrolls a different install; run `mono-agent update channel <stable|nightly>` from this install to re-enroll it.",
+  policy_install_mismatch: "The update policy enrolls a different install; run `mono-agent update status --channel <stable|nightly>` from this install to re-enroll it.",
   policy_invalid: "The update policy is invalid or not owner-private; repair or remove it.",
   git_unavailable: "No trusted git executable is available.",
   upstream_untrusted: "The checkout's origin is not a trusted mono-agent upstream (or is rewritten); nothing was fetched.",

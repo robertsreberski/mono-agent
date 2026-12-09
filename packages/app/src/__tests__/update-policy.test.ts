@@ -6,6 +6,8 @@ import * as boundedProcess from "../service/update/bounded-process.js";
 import { renderHelp, renderHelpTopic } from "../cli/cli-help.js";
 import { parseCliArgs } from "../cli/cli-args.js";
 import { parseUpdateArgs, runUpdateCommand } from "../cli/commands/update-command.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyPlan } from "../service/update/apply-plan.js";
 import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { ensurePrivateUpdatesDirectory, parseUpdatePolicy, updatePaths, withUpdateLock } from "../service/update/policy.js";
 import { checkoutSnapshot, createUpdateFixture, fakeMetadata, recordingGit } from "./fixtures/update-check-fixture.js";
@@ -51,7 +53,7 @@ describe("update policy", () => {
   });
 
   it.each([
-    ["status"], ["channel", "stable"], ["console-apply", "disable"], ["auto-check", "disable"],
+    ["status"], ["status", "--channel", "stable"],
   ])("forwards both signals for update %s while Git is in flight", async (...args) => {
     const f = fixture();
     const env = f.env();
@@ -91,14 +93,14 @@ describe("update policy", () => {
       channel: "nightly",
       channelSource: "default",
       enrollment: "default",
-      allowConsoleApply: false,
+      allowConsoleApply: true,
       apply: { available: false },
     });
-    expect(report.status.apply.reasons.map((reason) => reason.code)).toEqual(["apply_unavailable", "console_apply_disabled"]);
+    expect(report.status.apply.reasons.map((reason) => reason.code)).toEqual(["apply_unavailable"]);
     expect(() => lstatSync(join(f.home, ".mono-agent", "updates"))).toThrow();
   });
 
-  it("round-trips channel and console-apply through an owner-private file", async () => {
+  it("round-trips the channel through an owner-private file; console updates are on unless the file opts out", async () => {
     const f = fixture();
     const changed = await changeUpdatePolicy(f.env(), { channel: "stable" });
     expect(changed).toMatchObject({ previousChannel: null, enrolled: true });
@@ -106,31 +108,48 @@ describe("update policy", () => {
     expect(lstatSync(policyPath(f)).mode & 0o777).toBe(0o600);
     const stored = JSON.parse(readFileSync(policyPath(f), "utf8")) as Record<string, unknown>;
     expect(stored).toMatchObject({
-      schema: "mono-agent.update-policy.v1",
+      schema: "mono-agent.update-policy.v2",
       sourceKind: "existing-checkout",
       packageRoot: f.packageRoot,
       checkoutPath: f.checkout,
       channel: "stable",
-      allowConsoleApply: false,
     });
-    expect(typeof parseUpdatePolicy(stored)).toBe("object");
-
-    const enabled = await changeUpdatePolicy(f.env(), { allowConsoleApply: true });
-    expect(enabled).toMatchObject({ previousChannel: "stable", enrolled: false, policy: { channel: "stable", allowConsoleApply: true } });
-    const status = (await readHostUpdateStatus(f.env())).status;
+    // The default is not stored: only an explicit opt-out appears in the file.
+    expect(stored).not.toHaveProperty("allowConsoleApply");
+    expect(parseUpdatePolicy(stored)).toMatchObject({ allowConsoleApply: true });
+    let status = (await readHostUpdateStatus(f.env())).status;
     expect(status).toMatchObject({ channel: "stable", channelSource: "policy", enrollment: "enrolled", allowConsoleApply: true });
     expect(status.apply).toEqual({
       available: false,
-      reasons: [{ code: "apply_unavailable", message: expect.stringContaining("not available") }],
+      reasons: [{ code: "apply_unavailable", message: expect.stringContaining("run `mono-agent update` on the host") }],
     });
+
+    // The documented opt-out: edit the policy file. A later channel change keeps it.
+    writeFileSync(policyPath(f), JSON.stringify({ ...stored, allowConsoleApply: false }), { mode: 0o600 });
+    status = (await readHostUpdateStatus(f.env())).status;
+    expect(status.allowConsoleApply).toBe(false);
+    expect(status.apply.reasons.map((reason) => reason.code)).toEqual(["apply_unavailable", "console_apply_disabled"]);
+    await changeUpdatePolicy(f.env(), { channel: "nightly" });
+    expect(JSON.parse(readFileSync(policyPath(f), "utf8"))).toMatchObject({ channel: "nightly", allowConsoleApply: false });
   });
 
-  it("preserves owner overrides and resets console apply when another install re-enrolls", async () => {
+  it("reads a v1 policy as console updates enabled (its false was the written default) and upgrades it on the next write", async () => {
+    const f = fixture();
+    f.writePolicy({ allowConsoleApply: false });
+    expect(JSON.parse(readFileSync(policyPath(f), "utf8"))).toMatchObject({ schema: "mono-agent.update-policy.v1", allowConsoleApply: false });
+    expect((await readHostUpdateStatus(f.env())).status).toMatchObject({ enrollment: "enrolled", allowConsoleApply: true });
+    await changeUpdatePolicy(f.env(), { channel: "stable" });
+    const stored = JSON.parse(readFileSync(policyPath(f), "utf8")) as Record<string, unknown>;
+    expect(stored.schema).toBe("mono-agent.update-policy.v2");
+    expect(stored).not.toHaveProperty("allowConsoleApply");
+  });
+
+  it("preserves owner overrides and never carries another install's console choice over when re-enrolling", async () => {
     const f = fixture();
     f.writePolicy({
       checkoutPath: "/home/example/src/other-checkout",
       packageRoot: "/home/example/src/other-checkout/packages/app",
-      allowConsoleApply: true,
+      allowConsoleApply: false,
       registry: "https://registry.example.invalid",
     });
     let status = (await readHostUpdateStatus(f.env())).status;
@@ -141,7 +160,7 @@ describe("update policy", () => {
     const changed = await changeUpdatePolicy(f.env(), { channel: "nightly" });
     expect(changed.enrolled).toBe(true);
     expect(changed.policy).toMatchObject({
-      checkoutPath: f.checkout, allowConsoleApply: false, registry: "https://registry.example.invalid", trustedUpstreams: [f.upstream],
+      checkoutPath: f.checkout, allowConsoleApply: true, registry: "https://registry.example.invalid", trustedUpstreams: [f.upstream],
     });
     status = (await readHostUpdateStatus(f.env())).status;
     expect(status.enrollment).toBe("enrolled");
@@ -179,11 +198,12 @@ describe("update policy", () => {
     };
     const first = f.env({ packageRoot: npmRoot("prefix-a") });
     const second = f.env({ packageRoot: npmRoot("prefix-b") });
-    await changeUpdatePolicy(first, { allowConsoleApply: true });
-    expect((await readHostUpdateStatus(first)).status).toMatchObject({ enrollment: "enrolled", allowConsoleApply: true });
+    await changeUpdatePolicy(first, { allowConsoleApply: false });
+    expect((await readHostUpdateStatus(first)).status).toMatchObject({ enrollment: "enrolled", allowConsoleApply: false });
     expect((await readHostUpdateStatus(second)).status).toMatchObject({ enrollment: "mismatch", allowConsoleApply: false });
     const changed = await changeUpdatePolicy(second, { channel: "stable" });
-    expect(changed).toMatchObject({ enrolled: true, policy: { sourceKind: "npm-install", packageRoot: second.packageRoot, allowConsoleApply: false } });
+    // The first install's opt-out is not inherited: the second gets the default.
+    expect(changed).toMatchObject({ enrolled: true, policy: { sourceKind: "npm-install", packageRoot: second.packageRoot, allowConsoleApply: true } });
     expect((await readHostUpdateStatus(first)).status).toMatchObject({ enrollment: "mismatch", allowConsoleApply: false });
   });
 
@@ -193,7 +213,7 @@ describe("update policy", () => {
     const status = (await readHostUpdateStatus(f.env())).status;
     expect(status).toMatchObject({ enrollment: "mismatch", allowConsoleApply: false });
     const changed = await changeUpdatePolicy(f.env(), { channel: "nightly" });
-    expect(changed.policy).toMatchObject({ packageRoot: f.packageRoot, allowConsoleApply: false });
+    expect(changed.policy).toMatchObject({ packageRoot: f.packageRoot, allowConsoleApply: true });
   });
 
   it("reports a policy with malformed remote encodings as invalid instead of throwing", async () => {
@@ -239,48 +259,59 @@ describe("update policy", () => {
 
 describe("update CLI", () => {
   it("is listed in help and parsed as a host-level command", () => {
-    expect(renderHelp()).toContain("update [status|check|...]");
+    expect(renderHelp()).toContain("update [status]");
     const topic = renderHelpTopic("update");
-    expect(topic.ok && topic.text).toContain("update channel <stable|nightly>");
-    expect(parseCliArgs(["update", "check", "--json"])).toMatchObject({ command: "update", positionals: ["check", "--json"] });
+    expect(topic.ok && topic.text).toContain("update status [--channel <stable|nightly>]");
+    expect(topic.ok && topic.text).toContain("[--agent <name>]... [--console]");
+    // Accurate help: the console is restarted too, on-target services are skipped, and a retry can start a stopped agent.
+    expect(renderHelp()).toContain("restart its agents and web console");
+    expect(topic.ok && topic.text).toContain("services already on the target are left alone");
+    expect(topic.ok && topic.text).toContain("one an earlier failed update left stopped: the next update starts it again");
+    expect(parseCliArgs(["update", "status", "--json"])).toMatchObject({ command: "update", positionals: ["status", "--json"] });
   });
 
-  it("parses subcommands strictly", () => {
-    expect(parseUpdateArgs([])).toEqual({ action: "status", json: false });
-    expect(parseUpdateArgs(["check", "--json"])).toEqual({ action: "check", json: true });
-    expect(parseUpdateArgs(["channel", "stable"])).toEqual({ action: "channel", channel: "stable", json: false });
-    expect(parseUpdateArgs(["console-apply", "enable"])).toEqual({ action: "console-apply", enabled: true, json: false });
-    expect(parseUpdateArgs(["auto-check", "disable", "--json"])).toEqual({ action: "auto-check", enabled: false, json: true });
-    expect(() => parseUpdateArgs(["auto-check", "sometimes"])).toThrow();
-    expect(() => parseUpdateArgs(["channel", "beta"])).toThrow();
-    expect(() => parseUpdateArgs(["apply"])).toThrow();
+  it("parses the two commands strictly and points retired verbs at their replacement", () => {
+    expect(parseUpdateArgs([])).toEqual({ action: "apply", selection: { agents: "all", console: true }, json: false });
+    expect(parseUpdateArgs(["--agent", "alpha", "--agent", "bravo", "--json"])).toEqual({ action: "apply", selection: { agents: ["alpha", "bravo"], console: false }, json: true });
+    expect(parseUpdateArgs(["--console", "--channel", "stable"])).toEqual({ action: "apply", channel: "stable", selection: { agents: [], console: true }, json: false });
+    expect(parseUpdateArgs(["status", "--json"])).toEqual({ action: "status", json: true });
+    expect(parseUpdateArgs(["status", "--channel", "nightly"])).toEqual({ action: "status", channel: "nightly", json: false });
+    expect(() => parseUpdateArgs(["status", "--agent", "alpha"])).toThrow(/only to `mono-agent update`/u);
+    expect(() => parseUpdateArgs(["--channel", "beta"])).toThrow(/stable or nightly/u);
+    expect(() => parseUpdateArgs(["--agent"])).toThrow(/requires a value/u);
+    expect(() => parseUpdateArgs(["check"])).toThrow(/now part of `mono-agent update status`/u);
+    expect(() => parseUpdateArgs(["apply"])).toThrow(/now `mono-agent update`/u);
+    expect(() => parseUpdateArgs(["channel", "stable"])).toThrow(/--channel/u);
+    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/cannot start updates in this version/u);
+    expect(() => parseUpdateArgs(["auto-check", "disable"])).toThrow(/autoCheck/u);
     expect(() => parseUpdateArgs(["status", "--path", "/tmp"])).toThrow();
   });
 
-  it("reports the current check's error separately from the cached status error", async () => {
+  it("status runs the paced check itself and reports its error separately from the cached status error", async () => {
     const f = fixture();
     const paths = updatePaths(f.home);
     await ensurePrivateUpdatesDirectory(paths);
     const output: string[] = [];
     let code = -1;
     await withUpdateLock(paths.checkLockPath, "Another update check", async () => {
-      code = await runUpdateCommand(["check", "--json"], { ...f.env(), checkLockWaitMs: 100 }, (text) => { output.push(text); });
+      code = await runUpdateCommand(["status", "--json"], { ...f.env(), checkLockWaitMs: 100 }, (text) => { output.push(text); });
     });
-    expect(code).toBe(1);
+    expect(code).toBe(0);
     const parsed = JSON.parse(output.join("")) as { ok: boolean; checkError: { code: string }; status: { error: unknown } };
-    expect(parsed).toMatchObject({ ok: false, checkError: { code: "busy" }, status: { error: null } });
+    expect(parsed).toMatchObject({ ok: true, checkError: { code: "busy" }, status: { error: null } });
   });
 
-  it("reports a check inside the minimum interval as recently_checked with exit 0", async () => {
+  it("status inside the minimum interval does not fetch again and reports no error", async () => {
     const f = fixture();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     f.writePolicy();
     const env = f.env({ minCheckIntervalMs: 60_000 });
-    expect(await runUpdateCommand(["check"], env, () => undefined)).toBe(0);
+    expect(await runUpdateCommand(["status"], env, () => undefined)).toBe(0);
+    const calls: string[][] = [];
     const output: string[] = [];
-    expect(await runUpdateCommand(["check", "--json"], env, (text) => { output.push(text); })).toBe(0);
-    const parsed = JSON.parse(output.join("")) as { ok: boolean; checkError: { code: string } };
-    expect(parsed).toMatchObject({ ok: true, checkError: { code: "recently_checked" } });
+    expect(await runUpdateCommand(["status", "--json"], { ...env, git: recordingGit(env.git!, calls) }, (text) => { output.push(text); })).toBe(0);
+    expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+    expect(JSON.parse(output.join(""))).toMatchObject({ ok: true, checkError: null, status: { lastCheckedAt: expect.any(String) } });
   });
 
   it("strips terminal controls from human output", async () => {
@@ -296,35 +327,80 @@ describe("update CLI", () => {
     expect(output.join("")).not.toContain("\u001b");
   });
 
-  it("toggles background checks in the policy only", async () => {
-    const f = fixture();
-    const output: string[] = [];
-    expect(await runUpdateCommand(["auto-check", "disable"], f.env(), (text) => { output.push(text); })).toBe(0);
-    expect(output.join("")).toContain("outbound requests to the trusted git upstream and the npm registry");
-    expect((await readHostUpdateStatus(f.env())).status.autoCheck).toBe(false);
-    expect(JSON.parse(readFileSync(policyPath(f), "utf8"))).toMatchObject({ autoCheck: false });
-    await changeUpdatePolicy(f.env(), { channel: "stable" });
-    expect((await readHostUpdateStatus(f.env())).status).toMatchObject({ autoCheck: false, channel: "stable" });
-    expect(await runUpdateCommand(["auto-check", "enable", "--json"], f.env(), () => undefined)).toBe(0);
-    expect((await readHostUpdateStatus(f.env())).status.autoCheck).toBe(true);
-  });
-
-  it("prints status, channel changes and usage errors", async () => {
+  it("prints status, selects the channel with --channel and reports usage errors", async () => {
     const f = fixture();
     f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
     const output: string[] = [];
     const write = (text: string) => { output.push(text); };
-    expect(await runUpdateCommand(["channel", "stable"], f.env(), write)).toBe(0);
+    expect(await runUpdateCommand(["status", "--channel", "stable"], f.env(), write)).toBe(0);
     expect(output.join("")).toContain("Update channel: stable.");
+    // This release ships the CLI only: the status never claims the console can start an update.
+    expect(output.join("")).toContain("Console-started updates: not offered by this version\n");
     output.length = 0;
     expect(await runUpdateCommand(["status", "--json"], f.env(), write)).toBe(0);
     const parsed = JSON.parse(output.join("")) as { ok: boolean; status: { channel: string }; detail: { checkoutRoot: string } };
     expect(parsed).toMatchObject({ ok: true, status: { channel: "stable" }, detail: { checkoutRoot: f.checkout } });
     output.length = 0;
-    expect(await runUpdateCommand(["status"], f.env(), write)).toBe(0);
-    expect(output.join("")).toContain("Target: not checked yet");
-    output.length = 0;
-    expect(await runUpdateCommand(["channel", "beta", "--json"], f.env(), write)).toBe(2);
+    expect(await runUpdateCommand(["status", "--channel", "beta", "--json"], f.env(), write)).toBe(2);
     expect(JSON.parse(output.join(""))).toMatchObject({ ok: false, code: "update_usage" });
+    output.length = 0;
+    expect(await runUpdateCommand(["auto-check", "disable"], f.env(), write)).toBe(2);
+    expect(output.join("")).toContain("\"autoCheck\": false");
+  });
+});
+
+describe("update CLI — apply", () => {
+  const plan = (f: UpdateFixture): ApplyPlan => ({
+    schema: "mono-agent.update-apply-plan.v1", operationId: "op-0123456789", checkoutPath: f.checkout,
+    checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: join(f.packageRoot, "dist", "cli.js"), channel: "nightly",
+    targetCommit: "c".repeat(40), currentCommit: "c".repeat(40), currentBranch: "main", alreadyBuilt: true,
+    tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
+    cohort: [{ id: "a", kind: "agent", label: "com.mono-agent.alpha-0123abcd", helperSourceGuard: true }],
+    managedElsewhere: [], notRunning: [], selection: { agents: "all", console: true },
+  });
+
+  it("already built with every selected running service on target: nothing to do, no updater job", async () => {
+    const f = fixture();
+    const submit = vi.fn();
+    const output: string[] = [];
+    const code = await runUpdateCommand([], f.env({ platform: "darwin" }), (text) => { output.push(text); }, {
+      reconcile: async () => undefined,
+      preflight: async () => ({ kind: "already-built", plan: plan(f), restart: [], onTarget: ["com.mono-agent.alpha-0123abcd"] }),
+      submit,
+    });
+    expect(code).toBe(0);
+    expect(submit).not.toHaveBeenCalled();
+    expect(output.join("")).toContain("Nothing to do");
+  });
+
+  it("passes the selection to the preflight, submits one job and follows it to the terminal outcome", async () => {
+    const f = fixture();
+    const seen: unknown[] = [];
+    const output: string[] = [];
+    const code = await runUpdateCommand(["--agent", "alpha", "--console"], f.env({ platform: "darwin" }), (text) => { output.push(text); }, {
+      // An ended updater is reconciled before the preflight reads the hold and journal.
+      reconcile: async () => { seen.push("reconciled"); },
+      probes: () => ({}),
+      preflight: async (input) => { seen.push(input.selection); return { kind: "plan", plan: { ...plan(f), alreadyBuilt: false }, restart: ["com.mono-agent.alpha-0123abcd", "com.mono-agent-web"], onTarget: [] }; },
+      submit: async () => ({ kind: "submitted", reconciled: false }),
+      follow: async () => ({ outcome: { result: "succeeded", at: "2026-12-01T10:00:00.000Z" } }) as unknown as ApplyJournal,
+    });
+    expect(seen).toEqual(["reconciled", { agents: ["alpha"], console: true }]);
+    expect(code).toBe(0);
+    expect(output.join("")).toContain("Restart, in order (busy agents are interrupted): alpha, web console");
+  });
+
+  it("prints every refusal and changes nothing", async () => {
+    const f = fixture();
+    const submit = vi.fn();
+    const output: string[] = [];
+    const code = await runUpdateCommand([], f.env({ platform: "darwin" }), (text) => { output.push(text); }, {
+      reconcile: async () => undefined,
+      preflight: async () => ({ kind: "refused", refusals: [{ code: "checkout-dirty", message: "The checkout has uncommitted or untracked changes." }] }),
+      submit,
+    });
+    expect(code).toBe(1);
+    expect(submit).not.toHaveBeenCalled();
+    expect(output.join("")).toContain("Nothing was changed. The update cannot start:");
   });
 });

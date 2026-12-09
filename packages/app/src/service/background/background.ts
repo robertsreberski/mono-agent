@@ -351,7 +351,9 @@ export async function ensureBackgroundReady(
   poll?: PollOptions,
   options: BackgroundReadyInternalOptions = {},
 ): Promise<BackgroundLaunchResult> {
-  const release = await deps.acquireLifecycleLock(target);
+  const release = options.lifecycleLockWaitMs === undefined
+    ? await deps.acquireLifecycleLock(target)
+    : await deps.acquireLifecycleLock(target, { purpose: "lifecycle", waitTimeoutMs: options.lifecycleLockWaitMs });
   if (release === undefined) {
     deps.stderr(ui.errorLine(`Another lifecycle command is already active for ${target.label}.`));
     deps.stderr(ui.hint("No LaunchAgent changes were made. Wait for that command to finish, then retry."));
@@ -383,6 +385,13 @@ async function ensureBackgroundReadyUnlocked(
   readinessPoll: PollOptions,
   options: BackgroundReadyInternalOptions = {},
 ): Promise<BackgroundLaunchResult> {
+  if (options.verifyUnchanged !== undefined) {
+    const changed = await options.verifyUnchanged();
+    if (changed !== undefined) {
+      deps.stderr(ui.errorLine(`${target.label} changed since the update planned it; it was left untouched: ${changed}`));
+      return { ok: false, action: "start", reason: "superseded" };
+    }
+  }
   if (options.preserveMaintenanceService !== true) await recoverLifecycleArtifacts(target, deps);
   if (target.expectedSnapshot === undefined) {
     deps.stderr(ui.errorLine("Refusing to launch a managed worker without an approved background snapshot."));
@@ -538,6 +547,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
   }
 
   let previous: AgentLauncherMigration | undefined;
+  let priorPair: PriorLaunchPair | undefined;
   let retireLauncher: PreparedLauncher["retire"];
   try {
     if (deps.prepareLauncher !== undefined) {
@@ -566,10 +576,20 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
     reportLifecycleException(target, deps, "prepare the macOS privacy identity", error);
     return { ok: false, action: "start", reason: "preparation" };
   }
+  if (options.restorePriorPairOnFailure === true && previous === undefined) {
+    // A launcher migration already snapshots and restores the pair.
+    try {
+      priorPair = await snapshotPriorLaunchPair(launchTarget, deps, uid, releaseBarrier);
+    } catch (error) {
+      reportLifecycleException(target, deps, "snapshot the current definitions for a restorable restart", error);
+      return { ok: false, action: "start", reason: "preparation" };
+    }
+  }
   try {
-    return await replaceBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous, retireLauncher);
+    return await replaceBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous, retireLauncher, priorPair);
   } finally {
     try { previous?.releasePin?.(); } catch (error) { reportLifecycleException(target, deps, "release the retained runtime references", error); }
+    try { priorPair?.releasePin?.(); } catch (error) { reportLifecycleException(target, deps, "release the retained runtime references", error); }
   }
 }
 
@@ -583,6 +603,7 @@ async function replaceBackgroundWorker(
   options: BackgroundReadyInternalOptions,
   previous: AgentLauncherMigration | undefined,
   retireLauncher: PreparedLauncher["retire"],
+  priorPair: PriorLaunchPair | undefined,
 ): Promise<BackgroundLaunchResult> {
   // Exact-closure copying and integrity verification can take time. Recheck the
   // approved files after runtime preparation and before writing any
@@ -632,7 +653,7 @@ async function replaceBackgroundWorker(
   };
   try {
     return await publishBackgroundWorker(launchTarget, deps, uid, controlPoll, readinessPoll, releaseBarrier, options, previous, retireLauncher,
-      releaseOnce);
+      releaseOnce, priorPair);
   } finally {
     await releaseOnce();
   }
@@ -649,6 +670,7 @@ async function publishBackgroundWorker(
   previous: AgentLauncherMigration | undefined,
   retireLauncher: PreparedLauncher["retire"],
   releaseSharedLogLock: () => Promise<void>,
+  priorPair?: PriorLaunchPair,
 ): Promise<BackgroundLaunchResult> {
   const migration = previous?.migration;
   const maintenance = maintenancePathsForTarget(launchTarget);
@@ -673,9 +695,13 @@ async function publishBackgroundWorker(
         }
       }
       await restorePrevious();
-      deps.stderr(ui.hint("The failed launcher migration was rolled back to the previous definitions."));
+      deps.stderr(ui.hint(migration !== undefined
+        ? "The failed launcher migration was rolled back to the previous definitions."
+        : "The failed restart was rolled back: the previous definitions are restored and loaded as they were."));
     } catch (error) {
-      reportLifecycleException(launchTarget, deps, "restore the previous launcher and definitions after migration failed", error);
+      reportLifecycleException(launchTarget, deps, migration !== undefined
+        ? "restore the previous launcher and definitions after migration failed"
+        : "restore the previous definitions after the restart failed", error);
     }
   };
   let sinceMs = deps.now();
@@ -747,6 +773,12 @@ async function publishBackgroundWorker(
         });
         await previous.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
       };
+      else if (priorPair !== undefined) restorePrevious = async () => {
+        await parkedApprovals?.restore().catch((error: unknown) => {
+          reportLifecycleException(launchTarget, deps, "restore the parked startup approvals; proceeding with definition rollback", error);
+        });
+        await priorPair.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
+      };
       try {
         const stoppingIntent = interruptedMaintenance;
         if (stoppingIntent?.phase === "stopping" || stoppingIntent?.phase === "restoring") {
@@ -763,10 +795,14 @@ async function publishBackgroundWorker(
         // Once journal recovery finishes under the stopped-writer proof, cancel
         // its old restore authority before replacing either plist.
         await deps.clearLaunchdLogMaintenanceIntent(launchTarget.paths, interruptedMaintenance);
-        if (previous !== undefined && deps.parkApprovedSnapshots !== undefined) {
+        // A restorable replacement (launcher migration, or Apply's prior pair) parks the
+        // label's startup approvals instead of revoking them: a rollback restores them
+        // with the old definitions; commit (or keeping the new pair) discards them.
+        const restorable = previous ?? priorPair;
+        if (restorable !== undefined && deps.parkApprovedSnapshots !== undefined) {
           const argv = readLaunchdPlistArguments(mainXml);
           if (argv === undefined) throw new Error("The replacement worker plist has no valid launch arguments.");
-          parkedApprovals = await deps.parkApprovedSnapshots(launchTarget, { previous: previous.previousIdentity,
+          parkedApprovals = await deps.parkApprovedSnapshots(launchTarget, { previous: restorable.previousIdentity,
             replacement: startupApprovalDefinitionHash(argv) });
         } else {
           await deps.invalidateApprovedSnapshots?.(launchTarget);
@@ -780,7 +816,8 @@ async function publishBackgroundWorker(
       // launchd respawn only after the stopped-window commit is complete.
       await releaseBarrier();
       publicationComplete = true;
-    }, { preserveMaintenanceService: options.preserveMaintenanceService === true, checkUnattendedActivity });
+    }, { preserveMaintenanceService: options.preserveMaintenanceService === true, checkUnattendedActivity,
+      keepHelperOnMainRefusal: priorPair !== undefined });
   } catch (error) {
     if (error instanceof MaintenanceDeferred) return { ok: false, action: "start", reason: "deferred-busy" };
     await releaseSharedLogLock();
@@ -797,7 +834,11 @@ async function publishBackgroundWorker(
   }
   const action = outcome.restarted ? "restart" as const : "start" as const;
   if (!outcome.ok) {
-    await rollback();
+    // Apply: a refused main bootstrap keeps the verified replacement helper and
+    // the coherent replacement definitions (never both jobs unloaded); the old
+    // definitions' parked approvals no longer apply.
+    if (outcome.helperKeptAfterMainRefusal !== true) await rollback();
+    else await parkedApprovals?.discard();
     reportLaunchFailure(launchTarget, deps, action, outcome.failure);
     return { ok: false, action, reason: "launchctl" };
   }
@@ -812,7 +853,10 @@ async function publishBackgroundWorker(
   } catch (error) {
     reportReadinessException(deps, error);
     if (migration !== undefined) await rollback();
-    else reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    else {
+      await parkedApprovals?.discard();
+      reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    }
     return { ok: false, action, reason: "readiness" };
   }
   if (ready === undefined) {
@@ -822,6 +866,7 @@ async function publishBackgroundWorker(
         reportSnapshotDrift(launchTarget, deps);
         return { ok: false, action, reason: "snapshot" };
       }
+      await parkedApprovals?.discard();
       const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers) ? 0 : 1;
       reportSnapshotDrift(launchTarget, deps);
       if (stopped === 0) {
@@ -833,7 +878,10 @@ async function publishBackgroundWorker(
     }
     reportTimeout(deps);
     if (migration !== undefined) await rollback();
-    else reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    else {
+      await parkedApprovals?.discard();
+      reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    }
     return { ok: false, action, reason: "timeout" };
   }
   // Successful explicit start/restart also satisfies an older helper episode.
@@ -852,6 +900,50 @@ async function publishBackgroundWorker(
   const completedAction = outcome.restarted ? "restarted" as const : "started" as const;
   printInstanceInfo(ready, launchTarget, deps, completedAction);
   return { ok: true, action: completedAction, source: ready };
+}
+
+/** The current plist pair, restorable after a failure in the stopped window (Apply only). */
+interface PriorLaunchPair {
+  readonly releasePin: (() => void) | undefined;
+  /** Startup-approval definition hash of the current main plist's arguments (null when absent). */
+  readonly previousIdentity: string | null;
+  restore(mainWasLoaded: boolean, helperWasLoaded: boolean, poll: PollOptions): Promise<void>;
+}
+
+async function snapshotPriorLaunchPair(target: InstanceTarget, deps: BackgroundDeps, uid: number,
+  releaseBarrier: () => Promise<void>): Promise<PriorLaunchPair> {
+  const maintenance = maintenancePathsForTarget(target);
+  const paths = [target.paths.plistPath, maintenance.plistPath] as const;
+  const readIfPresent = deps.readLaunchdPlist ?? (async (path: string) => {
+    try { return (await readOwnerPrivateLaunchdPlist(path)).contents; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  });
+  const snapshots = await Promise.all(paths.map(readIfPresent));
+  for (const [i, label] of [target.label, maintenance.label].entries()) {
+    const contents = snapshots[i];
+    if (contents === undefined) continue;
+    const fields = [...contents.matchAll(/<key>Label<\/key>\s*<string>([^<]*)<\/string>/gu)];
+    if (fields.length !== 1 || fields[0]?.[1] !== label) throw new Error(`The current LaunchAgent plist does not name ${label}.`);
+  }
+  const home = workerOptions(target, deps).home;
+  const priorArgs = snapshots[0] === undefined ? undefined : readLaunchdPlistArguments(snapshots[0]);
+  return {
+    previousIdentity: priorArgs === undefined ? null : startupApprovalDefinitionHash(priorArgs),
+    releasePin: await pinInstallerRollbackReferences(home, target.paths.launchAgentsDir, snapshots),
+    async restore(mainWasLoaded, helperWasLoaded, poll) {
+      for (const [i, path] of paths.entries()) {
+        const contents = snapshots[i];
+        if (await readIfPresent(path).catch(() => null) === contents) continue;
+        if (contents === undefined) await deps.rm(path);
+        else await deps.writeFile(path, contents);
+      }
+      await releaseBarrier();
+      await reloadPriorLaunchJobs(target, deps, uid, mainWasLoaded, helperWasLoaded, poll);
+    },
+  };
 }
 
 interface AgentLauncherMigration {
@@ -933,6 +1025,9 @@ async function prepareLaunchdDirectories(target: InstanceTarget, deps: Backgroun
   await deps.mkdir(dirname(target.paths.logDir));
   await deps.mkdir(target.paths.logDir);
   await deps.mkdir(target.paths.launchAgentsDir);
+  // Owner-only log files before bootstrap, so launchd never creates them 0644
+  // and the first helper pass has no permission repair (restart) to do.
+  for (const path of [target.paths.stdoutPath, target.paths.stderrPath]) await deps.prepareLaunchdLogFile?.(path);
 }
 
 function mainPlistForTarget(target: InstanceTarget): string {
@@ -998,7 +1093,12 @@ async function bootstrapOrRestart(
   poll: PollOptions,
   beforeMainBootout: () => Promise<void>,
   whileStopped: (mainStopProven: boolean, maintenanceWasLoaded: boolean) => Promise<void>,
-  options: { readonly preserveMaintenanceService?: boolean; readonly checkUnattendedActivity?: () => Promise<void> } = {},
+  options: {
+    readonly preserveMaintenanceService?: boolean;
+    readonly checkUnattendedActivity?: () => Promise<void>;
+    /** Apply: a refused main bootstrap leaves the (proven loaded) replacement helper loaded. */
+    readonly keepHelperOnMainRefusal?: boolean;
+  } = {},
 ): Promise<LaunchOutcome> {
   const maintenance = maintenancePathsForTarget(target);
   const [service, maintenanceService] = await Promise.all([
@@ -1101,6 +1201,14 @@ async function bootstrapOrRestart(
       ok: false,
       restarted,
       failure: lifecycleFailure(booted, "main service did not load; scheduled recovery remains loaded for retry"),
+    };
+  }
+  if (options.keepHelperOnMainRefusal === true) {
+    return {
+      ok: false,
+      restarted,
+      failure: lifecycleFailure(booted, "main service did not load; its recovery helper and the new definitions were kept for retry"),
+      helperKeptAfterMainRefusal: true,
     };
   }
   const maintenanceServiceAfterFailure = await launchdServiceInfo(deps.runner, maintenance.label, uid);

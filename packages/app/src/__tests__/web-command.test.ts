@@ -1319,6 +1319,35 @@ describe("runWebCommand", () => {
     ]);
   });
 
+  it("creates both console log files owner-only before the first bootstrap, so the helper has no permission repair to do (#1523)", async () => {
+    const home = await testHome();
+    const paths = managedWebPaths(home);
+    await mkdir(join(home, "Library"), { recursive: true, mode: 0o700 });
+    const launchd = pairedLaunchctlFixture();
+    const modesAtBootstrap: (number | string)[] = [];
+    const runner: typeof launchd.runner = async (args) => {
+      if (args[0] === "bootstrap" && args.at(-1) === paths.launchd.plistPath) {
+        for (const path of [paths.launchd.stdoutPath, paths.launchd.stderrPath]) {
+          modesAtBootstrap.push(await stat(path).then((details) => details.mode & 0o777, () => "missing"));
+        }
+      }
+      return await launchd.runner(args);
+    };
+    await expect(runWebCommand(
+      { positionals: ["start"], env: {}, loopback: true },
+      {
+        platform: "darwin", homeDir: home, getuid: () => 501, prepareState,
+        acquireLifecycleLock: async () => async () => undefined, launchctl: runner, tailscale: unavailableTailscaleRunner(),
+        ensureManagedRuntime: async () => ({ cliPath: "/managed/dist/cli.js", nodePath: "/managed/node", launchProof: "cHJvb2Y" }),
+        healthcheck: async () => true, isAlive: launchd.isAlive, stdout: { write: () => undefined }, stderr: { write: () => undefined },
+      },
+    )).resolves.toBe(0);
+    expect(modesAtBootstrap).toEqual([0o600, 0o600]);
+    const { inspectLaunchdLogs } = await import("../service/launchd/launchd-logs.js");
+    const { logPermissionRepairNeeded } = await import("../service/launchd/launchd-maintenance-activity.js");
+    expect(logPermissionRepairNeeded(await inspectLaunchdLogs(paths.launchd))).toBe(false);
+  });
+
   it("prints preparation progress for both fresh web start and missing-helper repair", async () => {
     const home = await testHome();
     const paths = managedWebPaths(home);

@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { extractChangelogSection } from "./changelog-section.js";
+import { scrubCredentials } from "./diagnostic-scrub.js";
 import type { GitRunner, GitRunResult } from "./git.js";
 import type { DetectedInstall } from "./install.js";
 import { installSummary } from "./install.js";
@@ -26,7 +27,7 @@ import { APP_PACKAGE_NAME, describeRemote, githubRepositoryOf, matchTrustedRemot
 import type { ApprovedEndpoint } from "./upstream.js";
 
 /**
- * The read-only target resolution behind `mono-agent update check`.
+ * The read-only target resolution behind the update check (`mono-agent update status`).
  *
  * Git writes are confined to private refs under `refs/mono-agent-update/` and
  * the objects they need. Fetches target the approved trusted-set endpoint
@@ -287,7 +288,8 @@ async function commitRelation(git: GitRunner, root: string, built: BuildAttestat
     : { relation: "unknown", unknown: "history_incomplete" };
 }
 
-async function hasIncompleteHistory(
+/** True unless every shallow boundary is provably unreachable from the given tips (and a clean attested build commit). */
+export async function hasIncompleteHistory(
   git: GitRunner,
   root: string,
   built: BuildAttestation,
@@ -369,13 +371,13 @@ async function readShallowFile(path: string): Promise<string> {
   }
 }
 
-async function isAncestor(git: GitRunner, root: string, ancestor: string, descendant: string): Promise<boolean | undefined> {
+export async function isAncestor(git: GitRunner, root: string, ancestor: string, descendant: string): Promise<boolean | undefined> {
   const outcome = await git(["merge-base", "--is-ancestor", ancestor, descendant], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS });
   if (outcome.timedOut) return undefined;
   return outcome.code === 0 ? true : outcome.code === 1 ? false : undefined;
 }
 
-async function packageVersionAt(git: GitRunner, root: string, revision: string): Promise<string | undefined> {
+export async function packageVersionAt(git: GitRunner, root: string, revision: string): Promise<string | undefined> {
   const shown = await git(["show", "--no-color", "--end-of-options", `${revision}:packages/app/package.json`], {
     cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: MAX_MANIFEST_BYTES,
   });
@@ -388,7 +390,7 @@ async function packageVersionAt(git: GitRunner, root: string, revision: string):
   }
 }
 
-async function fetchPrivateRef(
+export async function fetchPrivateRef(
   git: GitRunner,
   root: string,
   endpoint: ApprovedEndpoint,
@@ -423,7 +425,7 @@ async function fetchPrivateRef(
   throw new UpdateCheckFailure("fetch_failed", `Fetching ${display} from the trusted upstream failed: ${gitDetail(fetched)}.`);
 }
 
-async function resolveCommit(git: GitRunner, root: string, ref: string, display: string): Promise<string> {
+export async function resolveCommit(git: GitRunner, root: string, ref: string, display: string): Promise<string> {
   const resolved = await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`], {
     cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024,
   });
@@ -508,6 +510,9 @@ function errorDetail(error: unknown): string {
 }
 
 function boundedDetail(text: string): string {
-  const detail = sanitizeUntrustedText(text, { maxBytes: MAX_ERROR_DETAIL_BYTES, multiline: false }).text.replace(/\.$/u, "");
+  // Git and registry errors can name a credential-bearing URL: never cached or shown.
+  // scrubCredentials normalizes escapes and controls first; the sanitizer then
+  // collapses whitespace, trims and bounds the scrubbed text.
+  const detail = sanitizeUntrustedText(scrubCredentials(text), { maxBytes: MAX_ERROR_DETAIL_BYTES, multiline: false }).text.replace(/\.$/u, "");
   return detail.length === 0 ? "unknown error" : detail;
 }

@@ -1,6 +1,8 @@
 import { dirname } from "node:path";
 import { launchdWorkerInfo, LaunchdWriterHistory } from "./launchd-worker.js";
-import { WEB_LAUNCHD_LABEL } from "./launcher-paths.js";
+// The console's service label as this process sees it (fixture-scoped under the fixture seam),
+// not the launcher-directory constant, which names only the production bundle layout.
+import { WEB_LAUNCHD_LABEL } from "./launchd.js";
 import type { AdditionalLaunchdLogInspection, LaunchdLogMaintenanceDeps } from "../background/log-maintenance-types.js";
 import type { ManagedLaunchdLogMonitorOutcome, ManagedLaunchdLogMonitorStatus } from "./launchd-log-monitor-status.js";
 import { logEmergencySize, logPermissionRepairNeeded, maintenanceCeilingReached, type MaintenanceActivityRequest } from "./launchd-maintenance-activity.js";
@@ -337,6 +339,17 @@ export async function maintainLaunchdLogsWithLifecycleLockOperation(
   }
 }
 
+/**
+ * The account home a maintained service's launcher lives under, from its log
+ * directory: `<home>/.mono-agent/web/logs` for the console (compared with the
+ * console label this process uses, fixture-scoped under the fixture seam),
+ * `<home>/.mono-agent/logs` for agents.
+ */
+export function launcherHomeForLogDir(target: Pick<BackgroundLifecycleTarget, "label" | "paths">): string {
+  return target.label === WEB_LAUNCHD_LABEL
+    ? dirname(dirname(dirname(target.paths.logDir))) : dirname(dirname(target.paths.logDir));
+}
+
 /** Execute log maintenance only while the caller owns per-agent then shared leases. */
 export async function maintainLaunchdLogsWithSharedLockOperation(
   target: BackgroundLifecycleTarget,
@@ -346,8 +359,7 @@ export async function maintainLaunchdLogsWithSharedLockOperation(
   await deps.recordMaintenancePhase?.("inspecting");
   const uid = deps.getuid();
   const worker = {
-    home: deps.launcherHome ?? (target.label === WEB_LAUNCHD_LABEL
-      ? dirname(dirname(dirname(target.paths.logDir))) : dirname(dirname(target.paths.logDir))),
+    home: deps.launcherHome ?? launcherHomeForLogDir(target),
     ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
   };
   const readWorker = async () => await launchdWorkerInfo(deps.runner, target.label, uid, worker);

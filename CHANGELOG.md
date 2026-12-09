@@ -4,6 +4,35 @@
 
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
+- A newly started console or agent no longer stops and restarts itself once,
+  a minute or two after its first start: its log files are now created
+  owner-only before launchd starts it, so its maintenance helper has no
+  permission repair to do (#1523).
+- Add `mono-agent update`: on a macOS source checkout it builds the channel
+  target in place, then restarts every owned running agent and finally the
+  web console onto that build, in a one-shot background job with a
+  per-service journal. Every selected running agent that is not already on
+  the target is restarted: a busy agent is interrupted by the same graceful
+  stop `mono-agent restart` uses.
+  Agents that are not running are never started; they use the new build when
+  next started. `--agent <name>` (repeatable) and `--console` restart only
+  those services. The first failed restart stops the sequence; a failed agent
+  keeps its definitions and recovery helper, and running the update again
+  retries it (or a console a failed update left down) and restarts only what
+  is not on the target yet. A service
+  restarted from another install while the update ran is left untouched.
+  Settings-made console appearance is kept.
+- **Breaking:** `mono-agent update` with no arguments now updates instead of
+  showing status. `mono-agent update status` now runs the paced update check
+  itself and shows what an update would do to each service; `update check`,
+  `update channel`, `update console-apply` and `update auto-check` are
+  removed (use `--channel <stable|nightly>` on either command).
+  Updates are started from the CLI; the console's Updates view stays
+  read-only in this release. `"allowConsoleApply": false` in
+  `~/.mono-agent/updates/policy.json` is kept as the opt-out for
+  console-started updates once the console offers them; `"autoCheck": false`
+  turns off background checks. The update policy file moves to a new version: a console still running an older build shows its Updates
+  view's policy as invalid until it is updated too.
 
 - Keep what earlier attempts spent when a turn retries or falls back to
   another model. A run's cost, its streamed cost updates and its recorded

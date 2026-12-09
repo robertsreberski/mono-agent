@@ -1,3 +1,4 @@
+import { activeFixtureAccountScope, isFixtureScopedServiceLabel } from "../../host/fixture-account-home.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
 import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
@@ -5,7 +6,7 @@ import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { createHash } from "node:crypto";
 import { parseBuildIdentity } from "@mono-agent/contracts";
 import type { BuildIdentity } from "@mono-agent/contracts";
-import { readdir, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -17,10 +18,12 @@ import {
   readLaunchdField,
   serviceTarget,
   WEB_LAUNCHD_LABEL,
+  WEB_MAINTENANCE_LAUNCHD_LABEL,
 } from "../launchd/launchd.js";
 import type { LaunchctlResult } from "../launchd/launchd.js";
 import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
+import { APPLY_MAX_ROSTER } from "./apply-plan.js";
 import { runBoundedProcess } from "./bounded-process.js";
 import type {
   UpdateInventory,
@@ -69,6 +72,34 @@ export interface UpdateInventoryDeps {
   readonly signal?: AbortSignal;
   /** CLI-only: verify each owned loaded helper's immutable runtime declaration. */
   readonly includeHelperCapabilities?: boolean;
+  /**
+   * Apply admission only: a listing failure, a truncated listing or any
+   * service of unknown ownership throws `StrictInventoryRefusal` instead of
+   * degrading, so a failed listing can never become an empty cohort.
+   * Status and the console never set it.
+   */
+  readonly strict?: boolean;
+  /**
+   * Strict only: the labels loaded in this GUI domain (one bounded
+   * `launchctl list`). A loaded mono-agent job without its definition on
+   * disk is a refusal, so a deleted-but-loaded agent or helper can never be
+   * missing from the cohort.
+   */
+  readonly listLoadedLabels?: () => Promise<readonly string[]>;
+}
+
+export type StrictInventoryRefusalCode = "listing-failed" | "listing-truncated" | "unknown-ownership" | "loaded-without-definition";
+
+export class StrictInventoryRefusal extends Error {
+  constructor(
+    readonly code: StrictInventoryRefusalCode,
+    message: string,
+    /** Display names and reasons of the services whose ownership is unknown. */
+    readonly services: readonly { readonly label: string; readonly reason: string }[] = [],
+  ) {
+    super(message);
+    this.name = "StrictInventoryRefusal";
+  }
 }
 
 export interface WebRecordBinding {
@@ -168,13 +199,30 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
   let names: readonly string[];
   try {
     names = await listDirectory(launchAgentsDir);
-  } catch {
+  } catch (error) {
+    if (input.strict === true) {
+      const code = (error as { code?: unknown }).code;
+      // An absent LaunchAgents directory is a real, empty roster; anything else is unknown.
+      if (code !== "ENOENT") throw new StrictInventoryRefusal("listing-failed", "The LaunchAgents directory could not be listed.");
+    }
     names = [];
   }
-  const labels = names
+  const allLabels = names
     .filter((name) => name.endsWith(".plist") && !name.startsWith("."))
-    .map((name) => name.slice(0, -".plist".length))
-    .slice(0, MAX_PLISTS);
+    .map((name) => name.slice(0, -".plist".length));
+  let labels: readonly string[];
+  if (input.strict === true) {
+    // Unrelated LaunchAgents never count toward the cap that refuses.
+    labels = allLabels.filter(isManagedNamespaceLabel);
+    // Every service derives from at least one listed label, so a roster within
+    // this cap always fits the plan parser's limits (admission can persist it).
+    if (labels.length > APPLY_MAX_ROSTER) {
+      throw new StrictInventoryRefusal("listing-truncated", `The LaunchAgents directory lists more than ${String(APPLY_MAX_ROSTER)} mono-agent plists; the roster would be incomplete.`);
+    }
+    await reconcileLoadedLabels(input, labels);
+  } else {
+    labels = allLabels.slice(0, MAX_PLISTS);
+  }
   const agents = new Set<string>();
   for (const label of labels) {
     const agent = AGENT_LABEL.exec(label)?.[1] ?? HELPER_LABEL.exec(label)?.[1];
@@ -228,6 +276,7 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       label,
       plistPath: join(launchAgentsDir, `${label}.plist`),
       ...(reportCapability ? { helperSourceGuard: null } : {}),
+      ...(input.strict === true && assessed.helperLoaded !== undefined ? { helperLoaded: assessed.helperLoaded } : {}),
       ...(helper === undefined
         ? {}
         : { controllerCliPath: helper.controllerCliPath, configPath: helper.configPath, cwd: helper.agentCwd }),
@@ -282,7 +331,111 @@ export async function collectUpdateInventory(installCliPath: string, input: Upda
       }
     }
   }
+  if (input.strict === true) {
+    const unknown = services.flatMap((service, index) => service.ownership === "unknown"
+      ? [{ label: details[index]?.label ?? service.id, reason: service.ownershipReason }]
+      : []);
+    if (unknown.length > 0) {
+      throw new StrictInventoryRefusal("unknown-ownership", "Some mono-agent services have unknown ownership.", unknown);
+    }
+  }
   return { platform: "launchd", services, details };
+}
+
+/**
+ * Ownership of ONE agent or the console, by exactly the rules of the roster
+ * above (helper record / service record, loaded definitions agreeing with
+ * it, canonical controller CLI). The update cutover re-proves each service
+ * with it under that service's lifecycle lock, after the build: another
+ * install may have restarted (taken over) the service meanwhile.
+ */
+export async function assessServiceOwnership(
+  installCliPath: string,
+  input: Pick<UpdateInventoryDeps, "homeDir" | "uid" | "launchctl" | "readPlist" | "canonicalPath" | "webRecord" | "probeLauncher">,
+  label: string,
+): Promise<{ readonly ownership: UpdateServiceOwnership; readonly reason: string }> {
+  const readPlist = input.readPlist ?? readOwnerPrivateLaunchdPlist;
+  const canonicalPath = input.canonicalPath ?? realpath;
+  const launchAgentsDir = join(input.homeDir, "Library", "LaunchAgents");
+  let ownCli: string;
+  try {
+    ownCli = await canonicalPath(installCliPath);
+  } catch {
+    ownCli = installCliPath;
+  }
+  const deps: UpdateInventoryDeps = { ...input, platform: "darwin" };
+  if (label === WEB_LAUNCHD_LABEL) {
+    let record: WebRecordBinding | undefined;
+    try {
+      record = await input.webRecord?.();
+    } catch {
+      record = undefined;
+    }
+    const assessed = await assessWebConsole(record, await printState(deps, label), ownCli, canonicalPath, input.homeDir);
+    return { ownership: assessed.ownership, reason: assessed.reason };
+  }
+  const suffix = AGENT_LABEL.exec(label)?.[1];
+  if (suffix === undefined) return { ownership: "unknown", reason: "not a managed agent label" };
+  const helperLabel = `com.mono-agent-maintenance.${suffix}`;
+  // Existence as the roster's directory listing sees it: a plist that is present
+  // but unreadable or unsafe is "present", and its read below makes it unknown.
+  const present = async (name: string): Promise<boolean> => {
+    try {
+      await lstat(join(launchAgentsDir, `${name}.plist`));
+      return true;
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") return false;
+      throw error;
+    }
+  };
+  const assessed = await assessAgent({
+    deps, readPlist, canonicalPath, ownCli, label, helperLabel,
+    main: await printState(deps, label),
+    helperPath: join(launchAgentsDir, `${helperLabel}.plist`),
+    hasMain: await present(label),
+    hasHelper: await present(helperLabel),
+  });
+  return { ownership: assessed.ownership, reason: assessed.reason };
+}
+
+function isManagedNamespaceLabel(label: string): boolean {
+  return AGENT_LABEL.test(label) || HELPER_LABEL.test(label)
+    || label === WEB_LAUNCHD_LABEL || label === WEB_MAINTENANCE_LAUNCHD_LABEL;
+}
+
+/** Strict: every loaded job in the managed namespaces must have its definition in the listing. */
+async function reconcileLoadedLabels(input: UpdateInventoryDeps, onDisk: readonly string[]): Promise<void> {
+  let loaded: readonly string[];
+  try {
+    loaded = await (input.listLoadedLabels ?? listLoadedLaunchdLabels)();
+  } catch {
+    throw new StrictInventoryRefusal("listing-failed", "The loaded launchd jobs could not be listed.");
+  }
+  const present = new Set(onDisk);
+  // Under the internal fixture account home only fixture-scoped labels belong
+  // to this roster; the owner's real jobs are outside it by construction.
+  const scope = activeFixtureAccountScope();
+  const inRoster = (label: string): boolean => isManagedNamespaceLabel(label) && (scope === undefined || isFixtureScopedServiceLabel(label, scope));
+  const orphans = [...new Set(loaded.filter((label) => inRoster(label) && !present.has(label)))].sort();
+  if (orphans.length > 0) {
+    throw new StrictInventoryRefusal("loaded-without-definition",
+      "Some mono-agent jobs are loaded in launchd but their LaunchAgent plist is missing; stop them (or restore their plists) first.",
+      orphans.map((label) => ({ label, reason: "loaded without a LaunchAgent plist" })));
+  }
+}
+
+/** One bounded, read-only `launchctl list` of this GUI domain's labels. */
+async function listLoadedLaunchdLabels(): Promise<readonly string[]> {
+  const listed = await runBoundedProcess("/bin/launchctl", ["list"], {
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" }, timeoutMs: PRINT_TIMEOUT_MS, maxOutputBytes: 4 * 1024 * 1024,
+  });
+  if (listed.code !== 0 || listed.timedOut || listed.truncated) throw new Error("launchctl list failed");
+  const lines = listed.stdout.split("\n");
+  if (!/^PID\tStatus\tLabel$/u.test(lines[0] ?? "")) throw new Error("unexpected launchctl list header");
+  return lines.slice(1).flatMap((line) => {
+    const label = line.split("\t")[2];
+    return label === undefined || label.length === 0 ? [] : [label];
+  });
 }
 
 interface AgentAssessment {
@@ -291,6 +444,7 @@ interface AgentAssessment {
   readonly reason: string;
   readonly helper?: HelperDefinition;
   readonly loadedHelper?: HelperDefinition;
+  readonly helperLoaded?: boolean;
 }
 
 async function loadedHelperSourceGuard(helper: HelperDefinition, homeDir: string, signal: AbortSignal): Promise<boolean | null> {
@@ -373,6 +527,7 @@ async function assessAgent(input: {
     reason: live ? `${classified.reason} (verified against the loaded definitions)` : `${classified.reason} (${diskOnly})`,
     helper,
     ...(loadedHelper === undefined ? {} : { loadedHelper }),
+    helperLoaded: helperState.state === "loaded",
   };
 }
 
