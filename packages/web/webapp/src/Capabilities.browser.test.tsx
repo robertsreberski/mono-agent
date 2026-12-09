@@ -82,8 +82,10 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width));
     for (const card of cards) expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(width);
     const first = cards[0]!.getBoundingClientRect(); const second = cards[1]!.getBoundingClientRect();
-    if (width === 1440) expect(second.left).toBeGreaterThan(first.left);
-    else expect(second.left).toBe(first.left);
+    expect(second.left).toBe(first.left);
+    expect(second.width).toBe(first.width);
+    expect(second.top).toBeGreaterThan(first.bottom);
+    expect(first.width).toBeLessThanOrEqual(680);
     expect(cards.every((card) => !card.querySelector("details")!.open)).toBe(true);
     expect(getComputedStyle(cards[0]!.querySelector(".capability-purpose")!).webkitLineClamp).toBe("2");
     if (shots) await page.screenshot({ path: `${shots}/capabilities-synthetic-${width}-mixed.png` });
@@ -166,7 +168,7 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
     await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
     await screen.findByText("Restarting Garden Agent · synthetic");
-    await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
     expect(await screen.findByText("Restarting Garden Agent · synthetic")).toBeVisible();
     expect(screen.getByText("Requesting").getAttribute("aria-current")).toBe("step");
@@ -175,7 +177,7 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
     resolveRequest(operation);
     vi.mocked(api.restartStatus).mockResolvedValue({ ...operation, stage: "back_online", outcome: "success" });
     await screen.findByText(/Garden Agent · synthetic is back online/, {}, { timeout: 5000 });
-    await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
     await screen.findByText(/Back online\. Refresh capability status/);
     // A fresh generation plus agent-owned loaded-state evidence, not a saved DTO, proves activation.
     vi.mocked(api.capabilityActions).mockResolvedValue({ ...capabilityActions, process: { ...preview.process, startedAt: "2026-08-01T10:01:00Z" }, actions: eligibleCronActions.actions.map((action) => action.id === "cron-controls" ? { ...action, active: true, reason: "already-configured" as const } : action) });
@@ -216,7 +218,7 @@ it("leaves confirmed settings pending after a managed restart refusal, with no a
   await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
   await screen.findByText(/Restart failed:.*Synthetic refusal/);
-  await userEvent.click(screen.getByRole("button", { name: "Capabilities" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
   await screen.findByText("Restart failed or was not confirmed. Saved settings remain; no automatic rollback.");
   expect(save).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Saved; applies on next start")).toBeVisible();

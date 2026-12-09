@@ -84,7 +84,7 @@ A route that names a provider in none of `providers`, Pi's built-in catalog, nor
 ### Provider authentication in Agent Settings
 
 Every current app-owned running agent advertises provider auth by default. The
-web console's **Agent settings** dialog lists only providers used by its effective
+web console’s **Settings → Agent → Providers** page lists only providers used by its effective
 primary/fallback routes, agent-host memory LLM, and enabled static cron/webhook
 overrides. Each row distinguishes credential detection (`present`, `expired`,
 `missing`, or keyless `not applicable`) from proof by a successful live model
@@ -103,22 +103,22 @@ needs action. Environment API-key presence may establish only
 The headless login flow is provider-owned by the bundled Pi version (0.99.2):
 
 - GitHub Copilot and OpenAI Codex use native device authorization: open the
-  displayed URL on any browser, enter the displayed code, and leave the dialog
+  displayed URL on any browser, enter the displayed code, and leave the Providers page
   open while the agent host polls.
 - Anthropic has no device-code flow in this Pi release. Open its authorization
   URL and, when the browser cannot reach the callback on the remote host, paste
-  the complete final localhost redirect URL into the dialog. Pi validates the
+  the complete final localhost redirect URL into the Providers page. Pi validates the
   callback state before exchange.
 - `openai` offers **Sign in with ChatGPT** or **OpenAI API key**. A successful
   selection replaces the previous stored `openai` method, leaving other
   providers unchanged; cancellation leaves it intact. The ChatGPT callback
   listens on the agent host at `127.0.0.1:1455`. In a remote browser, or when
   that port is busy, paste the **entire** final redirect URL from the browser's
-  address bar into Agent settings. A code alone is not accepted, and a bad paste
+  address bar into **Settings → Agent → Providers**. A code alone is not accepted, and a bad paste
   ends the attempt: restart sign-in. The authorization URL carries an
   installation identifier to OpenAI; it is not stored in console history.
 - OpenCode-Go and other Pi API-key providers render their provider-owned prompts
-  in the dialog. Secret prompts are masked and cleared as they are submitted.
+  on the Providers page. Secret prompts are masked and cleared as they are submitted.
 
 There is no `--device-auth` CLI flag. Browser login uses Pi's real device-code or
 manual-code interaction contract; CLI syntax remains `mono-agent auth login`.

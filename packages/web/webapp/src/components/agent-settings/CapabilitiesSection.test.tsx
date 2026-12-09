@@ -52,8 +52,8 @@ describe("Capabilities section", () => {
     }
     expect(new Set(next).size).toBe(next.length);
     expect(within(screen.getByRole("article", { name: "Slack" })).getByText(/Set the .env tokens and add the slack block/)).toBeTruthy();
-    expect(screen.getByText(/Explore optional features\. Eligible Memory Lite/)).toBeTruthy();
-    expect(screen.getByText(/Supported cards also offer write-only credential entry/)).toBeVisible();
+    expect(screen.getByText(/Preview and save supported setup changes/)).toBeTruthy();
+    expect(screen.getByText(/Credential values are write-only/)).toBeVisible();
     expect(screen.queryByText(/durable configuration inputs|loaded runtime/)).toBeNull();
   });
   it("announces a pending read as progress so a multi-second check does not look hung", async () => {

@@ -1,5 +1,6 @@
-import { userEvent } from "storybook/test";
+import { userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { CommandPalette } from "../../App";
 import { Preview } from "../dialogs-settings/AgentSettingsStoryFixture";
 
 /** Full shell composition with a live Dashboard and covered conversation column. */
@@ -14,8 +15,8 @@ export const PhoneUnsaved: Story = { args: { variant: "unsaved", section: "new-c
 export const PhoneOffline: Story = { args: { variant: "offline", section: null, layout: "stacked" } };
 export const RestartFailure: Story = { args: { variant: "failure", section: "agent", layout: "split" } };
 
-export const CapabilitiesDesktop: Story = { args: { variant: "capabilities", section: "capabilities", layout: "split" } };
-export const CapabilitiesPhone: Story = { args: { variant: "capabilities", section: "capabilities", layout: "stacked" }, globals: { viewport: { value: "phone" } } };
+export const CapabilitiesDesktop: Story = { args: { variant: "capabilities", section: "capabilities", layout: "split", switcher: "active" } };
+export const CapabilitiesPhone: Story = { args: { variant: "capabilities", section: "capabilities", layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
 export const CapabilitiesOlderAgent: Story = { args: { variant: "base", section: "capabilities", layout: "split" } };
 export const CapabilitiesOffline: Story = { args: { variant: "offline", section: "capabilities", layout: "stacked" } };
 
@@ -54,3 +55,39 @@ export const PhoneAppearanceDraft: Story = { args: { variant: "base", section: "
     back.click();
   },
 };
+
+
+export const CollapsedAttention: Story = {
+  args: { variant: "unsaved", section: null, layout: "split" },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByRole("button", { name: "Providers Sign-in required" });
+    await userEvent.click(canvas.getByRole("button", { name: "Agent", expanded: true }));
+  },
+};
+// The preview serves the locally confirmed restart fixture for this story ID.
+export const UpdatesRestartPending: Story = {
+  ...Updates,
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("button", { name: "Updates Restart pending" });
+  },
+};
+export const UsageAnalytics: Story = { args: { variant: "base", section: "usage", layout: "split", switcher: "active" } };
+export const PhoneUsageAnalytics: Story = { args: { variant: "base", section: "usage", layout: "stacked", switcher: "active" }, globals: { viewport: { value: "phone" } } };
+export const DarkCapabilities: Story = { ...CapabilitiesDesktop, globals: { scheme: "dark" } };
+export const PhoneDirectoryBack: Story = {
+  ...PhoneSwitcherClosed,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: /^Providers/ }));
+    await userEvent.click(await canvas.findByRole("button", { name: "Back to settings" }));
+  },
+};
+export const SettingsPalette: Story = {
+  render: () => <CommandPalette open onClose={() => undefined} onOpenSettings={() => undefined} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.type(await within(canvasElement).findByRole("textbox", { name: "Search commands" }), "settings");
+  },
+};
+
+export const SettingsPaletteUnfiltered: Story = { render: SettingsPalette.render };

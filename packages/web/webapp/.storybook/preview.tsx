@@ -1,5 +1,6 @@
-import { availableNightly, view as hostUpdateView } from "../src/test/host-update-fixtures";
+import { availableNightly, restartPending, view as hostUpdateView } from "../src/test/host-update-fixtures";
 import { capabilitySnapshot, capabilityActions, credentialSnapshot } from "../src/test/capability-fixtures";
+import { usageAnalyticsFixture } from "../src/test/usage-analytics-fixtures";
 import type { Preview } from "@storybook/react-vite";
 import { useEffect } from "react";
 import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
@@ -30,10 +31,17 @@ const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const pathname = new URL(url, location.href).pathname;
-  if (new URLSearchParams(location.search).get("id")?.startsWith("screens-agentsettings--")) {
-    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-    if (pathname === "/api/v1/host/update" && method === "GET") return Promise.resolve(Response.json(hostUpdateView(availableNightly)));
-    if (pathname === "/api/v1/host/update/check" && method === "POST") return Promise.resolve(Response.json({ ...hostUpdateView(availableNightly), checkError: null }));
+  const story = new URLSearchParams(location.search).get("id");
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  if (story?.startsWith("screens-agentsettings--")) {
+    const hostStatus = story.endsWith("--updates-restart-pending") ? restartPending : availableNightly;
+    if (pathname === "/api/v1/host/update" && method === "GET") return Promise.resolve(Response.json(hostUpdateView(hostStatus)));
+    if (pathname === "/api/v1/host/update/check" && method === "POST") return Promise.resolve(Response.json({ ...hostUpdateView(hostStatus), checkError: null }));
+  }
+  const settingsUsage = /^\/api\/v1\/agents\/(atlas-story-settings-[a-z-]+)\/(usage-analytics|provider-usage\/history)$/.exec(pathname);
+  if (settingsUsage && method === "GET") {
+    const { data, history } = usageAnalyticsFixture();
+    return Promise.resolve(Response.json(settingsUsage[2] === "usage-analytics" ? { ...data, sourceId: settingsUsage[1] } : history));
   }
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/capability-actions" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(capabilityActions));
   if (pathname === "/api/v1/agents/atlas-story-settings-capabilities/credentials" && (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() === "GET") return Promise.resolve(Response.json(credentialSnapshot));

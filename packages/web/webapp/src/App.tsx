@@ -44,6 +44,7 @@ interface PaletteAction {
   readonly id: string;
   readonly label: string;
   readonly hint?: string;
+  readonly aliases?: string;
   readonly icon: IconName;
   readonly disabled?: boolean;
   readonly run: () => void;
@@ -175,17 +176,34 @@ function useModalFocus(
  * business subscribing to anything or building a list nobody can see. A shell
  * with no hooks of its own is what makes that early return legal.
  */
-function CommandPalette({ open, onClose }: { readonly open: boolean; readonly onClose: () => void }) {
+type PaletteSettingsProps = {
+  readonly settingsSourceId?: string;
+  readonly onOpenSettings: (leaf: SettingsLeaf | null) => void;
+};
+
+export function CommandPalette({ open, ...props }: { readonly open: boolean; readonly onClose: () => void } & PaletteSettingsProps) {
   if (!open) return null;
-  return <OpenCommandPalette onClose={onClose} />;
+  return <OpenCommandPalette {...props} />;
 }
 
-function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
+const settingsCommands = [
+  { id: "defaults", leaf: "new-conversations", label: "Settings: New conversations", aliases: "model defaults reasoning effort context 1m", icon: "settings", agent: true },
+  { id: "providers", leaf: "providers", label: "Settings: Providers", aliases: "sign in login authenticate credentials subscription current limits", icon: "settings", agent: true },
+  { id: "usage", leaf: "usage", label: "Settings: Usage analytics", aliases: "quota usage history cost spend tokens", icon: "activity", agent: true },
+  { id: "capabilities", leaf: "capabilities", label: "Settings: Capabilities", aliases: "advanced setup readiness enable features", icon: "settings", agent: true },
+  { id: "restart", leaf: "agent", label: "Settings: Restart & status", aliases: "relaunch agent health last operation", icon: "settings", agent: true },
+  { id: "agent-about", leaf: "agent-about", label: "Settings: About this agent", aliases: "agent build version commit source", icon: "agent", agent: true },
+  { id: "console-about", leaf: "console-about", label: "Settings: About this console", aliases: "console build version commit", icon: "settings", agent: false },
+] as const satisfies readonly { id: string; leaf: SettingsLeaf; label: string; aliases: string; icon: IconName; agent: boolean }[];
+
+function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { readonly onClose: () => void } & PaletteSettingsProps) {
   const store = useConsoleStore();
   const dataModeSetting = useDataModeSetting();
   const dataMode = useDataMode();
   const dataUsage = useDataUsage();
   const [query, setQuery] = useState("");
+  const settingsAgent = settingsSourceId === undefined || store.selectedAgent?.sourceId === settingsSourceId
+    ? store.selectedAgent : store.agents.find(agent => agent.sourceId === settingsSourceId);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
 
@@ -203,23 +221,25 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
       },
       {
         id: "agent-settings",
-        label: `Agent settings${store.selectedAgent ? ` · ${store.selectedAgent.label}` : ""}`,
+        label: `Agent settings${settingsAgent ? ` · ${settingsAgent.label}` : ""}`,
         icon: "settings",
-        disabled: !store.selectedAgent,
-        run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings")),
+        aliases: "settings directory",
+        run: () => onOpenSettings(null),
       },
       {
         id: "console-appearance",
-        label: "Console appearance",
+        label: "Settings: Appearance",
         icon: "settings",
-        run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "console" } })),
+        aliases: "console appearance theme name icon monogram",
+        run: () => onOpenSettings("console"),
       },
       {
         // Console-wide: reachable even when no agent is discovered or selected.
         id: "console-updates",
-        label: "Console updates",
+        label: "Settings: Updates",
         icon: "download",
-        run: () => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "updates" } })),
+        aliases: "console updates update available host rollout release",
+        run: () => onOpenSettings("updates"),
       },
       {
         id: "rename",
@@ -292,6 +312,11 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
             run: () => store.setShowOfflineAgents(!store.showOfflineAgents),
           }]
         : []),
+      ...settingsCommands.map(({ id, label, aliases, icon, leaf, agent }) => ({
+        id: `settings:${id}`, label, aliases, icon,
+        disabled: agent && !settingsAgent,
+        run: () => onOpenSettings(leaf),
+      })),
       ...store.visibleAgents.map((agent) => ({
         id: `agent:${agent.sourceId}`,
         label: `Switch to ${agent.label}`,
@@ -300,10 +325,16 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
         run: () => store.selectAgent(agent.sourceId),
       })),
     ],
-    [dataMode, dataModeSetting, dataUsage.bytes, dataUsage.measured, store],
+    [dataMode, dataModeSetting, dataUsage.bytes, dataUsage.measured, onOpenSettings, settingsAgent, store],
   );
-  const normalized = query.trim().toLowerCase();
-  const visible = actions.filter((action) => action.label.toLowerCase().includes(normalized));
+  const normalized = query.trim().toLowerCase().normalize("NFC");
+  const terms = normalized.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  const visible = normalized !== "" && terms.length === 0 ? [] : actions.filter(action => {
+    const searchable = `${action.label} ${action.aliases ?? ""}`.toLowerCase().normalize("NFC");
+    return terms.every(term => searchable.includes(term));
+  });
+
+  const selectedAction = visible.find(action => !action.disabled);
 
   return (
     <div className="dialog-layer" role="presentation" onMouseDown={onClose}>
@@ -324,10 +355,9 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") onClose();
-              const firstAction = visible.find((action) => !action.disabled);
-              if (event.key === "Enter" && firstAction) {
+              if (event.key === "Enter" && selectedAction) {
                 onClose();
-                window.requestAnimationFrame(firstAction.run);
+                window.requestAnimationFrame(selectedAction.run);
               }
             }}
             placeholder="Type a command…"
@@ -336,12 +366,12 @@ function OpenCommandPalette({ onClose }: { readonly onClose: () => void }) {
           <kbd>esc</kbd>
         </div>
         <div className="palette-results" role="listbox">
-          {visible.map((action, index) => (
+          {visible.map((action) => (
             <button
               key={action.id}
               type="button"
               role="option"
-              aria-selected={index === 0}
+              aria-selected={action === selectedAction}
               disabled={action.disabled}
               onClick={() => {
                 onClose();
@@ -504,6 +534,10 @@ export function App() {
     }
     setSettings(current => ({ section, intent: (current?.intent ?? 0) + 1, ...(sourceId === undefined ? {} : { sourceId }) }));
   }, [selectedAgent?.sourceId, settings?.sourceId]);
+  const openSettingsFromPalette = useCallback((leaf: SettingsLeaf | null) => {
+    if (settings === null && document.activeElement instanceof HTMLElement) settingsInvokerRef.current = document.activeElement;
+    navigateSettings(leaf, "external");
+  }, [navigateSettings, settings]);
   const selectSettingsAgent = useCallback((sourceId: string) => {
     const owned = ownedSettingsEntry();
     if (owned) replaceMobileHistoryEntry({ ...owned, sourceId });
@@ -1029,7 +1063,7 @@ export function App() {
           </button>
         </div>
       )}
-      <CommandPalette open={palette} onClose={closePalette} />
+      <CommandPalette open={palette} onClose={closePalette} onOpenSettings={openSettingsFromPalette} {...(settings?.sourceId === undefined ? {} : { settingsSourceId: settings.sourceId })} />
       {settings !== null && (
         <div className="settings-region">
           <AgentSettingsScreen section={settings.section} intent={settings.intent ?? 0}

@@ -1,7 +1,8 @@
 import "../settings/settings-workspace.css";
 import { consoleHandoffTarget } from "../../settings-navigation";
-import { CapabilitiesSection, useCapabilitySession } from "./CapabilitiesSection";
+import { CapabilitiesSection, capabilityNeedsAttention, useCapabilitySession } from "./CapabilitiesSection";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { MouseEvent } from "react";
 import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
 import { clearSettingsDraftIfEqual, hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
@@ -36,10 +37,11 @@ const RestartOwnerBridge = memo(function RestartOwnerBridge({ agent, onChange }:
   return null;
 });
 
-import { hostUpdateNeedsAttention, useHostUpdate } from "../../host-update";
+import { useHostUpdate } from "../../host-update";
 import { ConsoleAppearanceFields, useConsoleAppearanceDraft } from "../console-appearance/ConsoleAppearanceScreen";
 import { HostUpdatesScreen } from "../host-updates/HostUpdatesScreen";
 import { UsageAnalyticsScreen } from "../usage-analytics/UsageAnalyticsScreen";
+import { aggregateSettingsBadges, providerSettingsBadge, settingsWarning, updateSettingsBadge, type SettingsBadge } from "../settings/settings-badges";
 
 
 type Scope = "Agent" | "Console";
@@ -59,16 +61,22 @@ const advancedItems = ["capabilities", "agent", "agent-about"] as const;
 const consoleItems = ["console", "updates", "console-about"] as const;
 const ignoreNavigation = () => {};
 
-type Badge = { text: string; tone: "warning" | "accent" };
 function Status({ agent, dot = false }: { agent: AgentSummary; dot?: boolean }) {
   return <span className={`chat-status is-${agent.status === "online" ? "ready" : agent.status}`}>{dot && <i aria-hidden="true" />}{agent.status}</span>;
 }
-function NavBadge({ badge }: { badge: Badge }) {
+function NavBadge({ badge }: { badge: SettingsBadge }) {
   return <span className={`settings-nav-badge is-${badge.tone}`}>{badge.text}</span>;
 }
-function combinedBadge(items: readonly SettingsLeaf[], badges: Partial<Record<SettingsLeaf, Badge>>): Badge | undefined {
-  const flagged = items.flatMap(item => badges[item] ?? []);
-  return flagged.length > 1 ? { text: `${flagged.length} need attention`, tone: "warning" } : flagged[0];
+function RelatedSettingsLink({ sourceId, leaf, children, onNavigate }: {
+  readonly sourceId: string; readonly leaf: "providers" | "usage"; readonly children: string;
+  readonly onNavigate: (leaf: SettingsLeaf) => void;
+}) {
+  const open = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    onNavigate(leaf);
+  };
+  return <a className="context-display-history-link settings-related-link" href={`?agent=${encodeURIComponent(sourceId)}&settings=${leaf}`} onClick={open}>{children}</a>;
 }
 
 export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNotice,
@@ -157,15 +165,15 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   useEffect(() => {
     if (draftOwner !== undefined) clearSettingsDraftIfEqual(draftOwner, { model: savedModel, effort: savedEffort, context1M: savedContext });
   }, [draftOwner, savedModel, savedEffort, savedContext]);
-  const update = useHostUpdate().view;
-  const badges: Partial<Record<SettingsLeaf, Badge>> = {};
-  if (appearance.dirty) badges.console = { text: "Unsaved", tone: "warning" };
-  if (agent && Object.values(capabilitySession.credentialsBySource.get(agent.sourceId) ?? {}).some(entry => entry.notice?.outcome === "unknown" && !entry.notice.inFlight)) badges.capabilities = { text: "Needs attention", tone: "warning" };
-  if (agent && hasSettingsDraft(draft, agent.runSettings.override)) badges["new-conversations"] = { text: "Unsaved", tone: "warning" };
-  if (agent?.status === "online" && provider?.status?.providers.some(row => row.state === "missing")) badges.providers = { text: "Sign-in required", tone: "warning" };
-  else if (agent?.status === "online" && provider?.status?.providers.some(row => row.lastFailure?.kind === "provider_auth")) badges.providers = { text: "Needs attention", tone: "warning" };
-  if (hostUpdateNeedsAttention(update)) badges.updates = update?.update.state === "ready" && update.update.status.availability?.state === "available"
-    ? { text: "Update available", tone: "accent" } : { text: "Restart pending", tone: "warning" };
+  const providerBadge = providerSettingsBadge(agent, provider?.statusRead === "ready" ? provider.status : null);
+  const updatesBadge = updateSettingsBadge(useHostUpdate());
+  const badges: Partial<Record<SettingsLeaf, SettingsBadge | undefined>> = {
+    providers: providerBadge,
+    updates: updatesBadge,
+    ...(appearance.dirty ? { console: settingsWarning("Unsaved") } : {}),
+    ...(agent && hasSettingsDraft(draft, agent.runSettings.override) ? { "new-conversations": settingsWarning("Unsaved") } : {}),
+    ...(agent && capabilityNeedsAttention(agent, capabilitySession) ? { capabilities: settingsWarning("Needs attention") } : {}),
+  };
 
   useLayoutEffect(() => {
     if (lastNav.current?.section === section && lastNav.current.intent === intent) return;
@@ -252,13 +260,13 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     ? `The requested agent ${target} is unavailable.` : noAgent;
   const renderScope = (scope: Scope) => {
     const isAgent = scope === "Agent";
-    const badge = expanded[scope] ? undefined : combinedBadge(isAgent ? [...agentItems, ...advancedItems] : consoleItems, badges);
+    const badge = expanded[scope] ? undefined : aggregateSettingsBadges((isAgent ? [...agentItems, ...advancedItems] : consoleItems).map(item => badges[item]));
     return <li className="settings-scope">
       <div className="dashboard-section-label settings-scope-head">
         <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scope}`}
           aria-describedby={badge ? `${id}-badge-${scope}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
           <span className="dashboard-section-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>{scope}
-          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "None connected" : "Unavailable") : "Shared by all agents"}</span>}
+          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : "Shared by all agents"}</span>}
         </button>
         {badge && <span id={`${id}-badge-${scope}`}><NavBadge badge={badge} /></span>}
       </div>
@@ -306,7 +314,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
       <header className="settings-header">
         {mobile && backButton(directLeaf ? "Back from settings" : "Back to settings")}
         <div className="settings-title-block">
-          <span className="eyebrow">{registered?.scope === "Agent" ? `Agent${!hasLeafPicker && agent ? ` · ${agent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
+          <span className="eyebrow" title={registered?.scope === "Agent" && !hasLeafPicker ? agent?.label : undefined}>{registered?.scope === "Agent" ? `Agent${!hasLeafPicker && agent ? ` · ${agent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
           <h1 ref={headerTitle} id={`${id}-title`} tabIndex={-1} className="settings-agent-name">{registered?.title ?? "Overview"}</h1>
         </div>
         {registered?.scope === "Agent" && !hasLeafPicker && agent && <Status agent={agent} dot />}
@@ -320,12 +328,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
         <div className="settings-pane">
           {mobile && directLeaf && <button type="button" className="settings-button is-ghost" onClick={() => navigate(null)}>All settings</button>}
           {registered?.summary && <p className="settings-section-summary">{registered.summary}</p>}
+          {agent && section === "providers" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="usage" onNavigate={navigate}>View usage history</RelatedSettingsLink>}
+          {agent && section === "usage" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="providers" onNavigate={navigate}>Manage provider access</RelatedSettingsLink>}
           {registered?.scope === "Agent" && !agent && <p className="settings-notice">{unavailable}</p>}
           {registered?.scope === "Agent" && agent?.status === "offline" && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
           {section === null && <div className="settings-group">
             {(["Agent", "Console"] as const).map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
               onClick={() => navigate(scope === "Agent" ? "new-conversations" : "console")}>
-              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "None connected" : "Unavailable") : "Shared by all agents"}</span></span>
+              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : "Shared by all agents"}</span></span>
               <Icon name="chevron" size={14} />
             </button>)}
           </div>}

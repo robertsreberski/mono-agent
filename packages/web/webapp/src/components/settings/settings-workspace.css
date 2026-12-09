@@ -73,7 +73,7 @@
 .settings-page .settings-back { display: none; }
 .settings-page .settings-content { padding: 20px var(--gutter-right) 40px var(--gutter-left); }
 .settings-page .settings-pane { max-width: 680px; margin-inline: 0; gap: 16px; }
-.settings-page[data-leaf="capabilities"] .settings-pane, .settings-page[data-leaf="usage"] .settings-pane { max-width: 1040px; }
+.settings-page[data-leaf="usage"] .settings-pane { max-width: 1040px; }
 .settings-page .settings-section-summary { margin: 0; }
 .settings-page .settings-page-section { gap: 12px; }
 /* With the page title in the header, an in-page heading drops to the row scale. */
@@ -84,7 +84,7 @@
 }
 /* Compact split: the app's two-column shell starts at 901px, where the settings region is only 561px wide. */
 @media (min-width: 901px) and (max-width: 1023px) {
-  .settings-workspace { --settings-directory-width: 208px; }
+  .settings-workspace { --settings-directory-width: 220px; }
   .settings-page { --gutter-left: 17px; }
 }
 
@@ -150,7 +150,7 @@
 
 .settings-agent-switch-trigger[role="group"] { cursor: default; }
 .settings-agent-switch-trigger[role="group"]:hover { background: var(--surface-subtle); }
-.settings-workspace .settings-title-block { flex: 1; }
+.settings-workspace .settings-title-block { flex: 1; min-width: 0; }
 .settings-workspace .settings-directory-header.settings-header { min-height: 64px; }
 .settings-workspace .settings-content { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .settings-page .settings-group > button.settings-row { width: 100%; color: inherit; background: transparent; text-align: left; cursor: pointer; }
@@ -215,4 +215,70 @@ h1.settings-directory-title { outline: 0; }
 @media (hover: none), (pointer: coarse) {
   .settings-agent-switch-menu .conversation-menu-item { min-height: 44px; }
   .settings-agent-switch-trigger:is(button):not([aria-expanded="true"]):hover { background: var(--surface-subtle); }
+}
+
+/* Neighboring Agent pages use the same text-link treatment as Context. */
+.settings-page .settings-related-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  margin: -6px 0 0;
+  min-height: 28px;
+  font-size: 11px;
+  font-weight: 650;
+}
+.settings-related-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Only the embedded leaves inherit this scale; standalone usage keeps its own. */
+.settings-page:is([data-leaf="capabilities"], [data-leaf="usage"]) {
+  --settings-detail-type: 12px;
+  --settings-detail-help: 10.5px;
+}
+.settings-page .capability-section-title { margin: 0; }
+.capability-report-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.settings-page[data-leaf="capabilities"] .settings-pane > .settings-notice { margin: 0; }
+@media (min-width: 901px) {
+  /* Override the legacy Capabilities pane width from the two-column layout. */
+  .settings-page[data-leaf="capabilities"] > .settings-content > .settings-pane { max-width: 680px; }
+}
+.settings-page .capability-grid { grid-template-columns: minmax(0, 1fr); }
+.settings-page .capability-card { padding: 12px 14px; }
+.settings-page .capability-heading { gap: 6px 10px; flex-wrap: wrap; }
+.settings-page .capability-heading h3 { font-size: var(--settings-detail-type); font-weight: 650; line-height: 1.3; }
+.settings-page .capability-card h4 { font-size: var(--settings-detail-type); font-weight: 650; }
+.settings-page .capability-card :is(p, li, summary), .settings-page .capability-choice { font-size: var(--settings-detail-type); line-height: 1.45; }
+.settings-page .capability-card :is(.capability-purpose, .capability-next), .settings-page .capability-status { font-size: var(--settings-detail-help); }
+.settings-page .capability-card .capability-purpose { margin-block: 6px; }
+.settings-page .capability-card pre { font-size: 11px; }
+.settings-page .capability-details { margin-top: 8px; padding-top: 4px; }
+.settings-page .capability-card :is(summary, select) { color: var(--text-soft); }
+.settings-page .capability-card summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-page .capability-card :is(input, select) { min-width: 0; max-width: 100%; }
+.settings-page[data-leaf="capabilities"] :is(.settings-pane > details, .settings-pane > p:not([class]), .settings-pane > .settings-notice) { font-size: var(--settings-detail-type); line-height: 1.45; }
+.settings-page[data-leaf="capabilities"] .settings-pane > p:not([class]) { margin: 0; }
+
+@media (max-width: 900px) {
+  .settings-page:is([data-leaf="capabilities"], [data-leaf="usage"]) {
+    --settings-detail-type: 13px;
+    --settings-detail-help: 11.5px;
+  }
+  .settings-page .settings-related-link { font-size: 12px; }
+}
+@media (pointer: coarse), (hover: none) {
+  .settings-page .settings-related-link, .settings-page[data-leaf="capabilities"] :is(summary, .settings-button, .capability-choice input, .capability-choice select) { min-height: 44px; }
+  .settings-page[data-leaf="capabilities"] .capability-choice :is(input, select) { font-size: 16px; }
+}
+
+.settings-page .settings-pane > .capability-scope.settings-notice { padding: 0; color: var(--text-muted); background: none; border: 0; border-radius: 0; font-size: var(--settings-detail-help); }
+.settings-page .credential-form { max-width: 420px; }
+.settings-page .credential-form .capability-choice { color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; line-height: 1.3; text-transform: uppercase; }
+.settings-page .credential-form input { padding: 0 14px; color: var(--text); background: var(--surface-subtle); border-color: var(--line-strong); border-radius: 12px; outline: 0; font-size: 12.5px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.settings-page .credential-form input:focus { background: var(--surface-raised); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.settings-page .credential-form > .settings-button { justify-self: start; }
+.settings-page .capability-action > .settings-button { margin-top: 8px; }
+.settings-page .capability-action > p:not([role]), .settings-page .credential-form > p { margin-block: 6px; color: var(--text-muted); font-size: var(--settings-detail-help); }
+.settings-page .capability-action > p:not([role]) strong { color: var(--text); }
+.settings-page :is(.capability-card, .usage-content) summary::marker { color: var(--text-muted); font-size: 9px; }
+@media (pointer: coarse), (hover: none) {
+  .settings-page[data-leaf="capabilities"] .credential-form input { font-size: 16px; }
 }

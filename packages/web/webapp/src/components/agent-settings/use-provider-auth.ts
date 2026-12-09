@@ -6,6 +6,9 @@ import { checkTerminal, providerAuthResourceAbsent, terminal } from "./provider-
 
 export function useProviderAuth(agent: AgentSummary) {
   const [status, setStatus] = useState<ProviderAuthStatusSnapshot | null>(null);
+  // The pane can still explain the last result after a read fails; the
+  // directory must not advertise it as current evidence.
+  const [statusRead, setStatusRead] = useState<"loading" | "ready" | "error">("loading");
   const [session, setSession] = useState<ProviderAuthSessionSnapshot | null>(null);
   const [check, setCheck] = useState<ProviderAuthCheckSessionSnapshot | null>(null);
   const { snapshot: usage, loading: usageLoading, refreshing: usageRefreshing, feedback: usageFeedback, refresh: refreshUsage } = useProviderUsage(agent, session?.state === "succeeded" ? session.id : undefined);
@@ -50,7 +53,19 @@ export function useProviderAuth(agent: AgentSummary) {
     setRestarting(replacementOperationsRef.current.size > 0);
   };
 
+  const invalidateStatusRefreshes = () => {
+    statusRequestSequenceRef.current += 1;
+    for (const controller of statusRefreshControllersRef.current) controller.abort();
+    statusRefreshControllersRef.current.clear();
+  };
+
   const adoptSession = (next: ProviderAuthSessionSnapshot | null) => {
+    // Admission, cancellation and failure do not replace credentials. Only a
+    // committed sign-in can invalidate the last definite status before a read.
+    if (next?.state === "succeeded") {
+      invalidateStatusRefreshes();
+      setStatusRead("loading");
+    }
     sessionRef.current = next;
     setSession(next);
   };
@@ -67,14 +82,7 @@ export function useProviderAuth(agent: AgentSummary) {
     void cancel(sourceId, id, AbortSignal.timeout(2_000)).catch(() => undefined);
   };
 
-  const invalidateStatusRefreshes = () => {
-    statusRequestSequenceRef.current += 1;
-    for (const controller of statusRefreshControllersRef.current) controller.abort();
-    statusRefreshControllersRef.current.clear();
-  };
-
   const adoptAuthenticatedSession = (next: ProviderAuthSessionSnapshot) => {
-    invalidateStatusRefreshes();
     const retainedCheck = checkRef.current;
     if (retainedCheck !== null && checkTerminal(retainedCheck.state)) adoptCheck(null);
     adoptSession(next);
@@ -85,17 +93,20 @@ export function useProviderAuth(agent: AgentSummary) {
     const requestId = ++statusRequestSequenceRef.current;
     const requestScope = scopeKey;
     statusRefreshControllersRef.current.add(controller);
+    setStatusRead("loading");
     void api.providerAuthStatus(sourceId, controller.signal).then((next) => {
       if (controller.signal.aborted
         || !mountedRef.current
         || scopeRef.current !== requestScope
         || requestId !== statusRequestSequenceRef.current) return;
       setStatus(next);
+      setStatusRead("ready");
     }).catch((caught) => {
       if (controller.signal.aborted
         || !mountedRef.current
         || scopeRef.current !== requestScope
         || requestId !== statusRequestSequenceRef.current) return;
+      setStatusRead("error");
       setAuthError(caught instanceof Error ? caught.message : String(caught));
     }).finally(() => {
       statusRefreshControllersRef.current.delete(controller);
@@ -104,7 +115,10 @@ export function useProviderAuth(agent: AgentSummary) {
   };
 
   useEffect(() => {
-    if (agent.supportsProviderAuth !== true || agent.status === "offline") return;
+    if (agent.supportsProviderAuth !== true || agent.status === "offline") {
+      setStatusRead("loading");
+      return;
+    }
     // A completed usage read may have added passive credential evidence. This
     // re-reads only local auth status; it never starts another vendor request.
     const controller = refresh();
@@ -135,10 +149,9 @@ export function useProviderAuth(agent: AgentSummary) {
 
   useEffect(() => {
     if (session === null || terminal(session.state)) {
-      if (session?.state === "succeeded") {
-        const controller = refresh();
-        return () => controller.abort();
-      }
+      // Status belongs to the source/generation, not to the result panel.
+      // Closing that panel must not cancel the fresh post-write read.
+      if (session?.state === "succeeded") refresh();
       return;
     }
     const controller = new AbortController();
@@ -174,10 +187,9 @@ export function useProviderAuth(agent: AgentSummary) {
 
   useEffect(() => {
     if (check === null || checkTerminal(check.state)) {
-      if (check !== null) {
-        const controller = refresh();
-        return () => controller.abort();
-      }
+      // A replacement flow may clear the completed check while this read
+      // is pending. The source/generation cleanup still aborts it on exit.
+      if (check !== null) refresh();
       return;
     }
     const controller = new AbortController();
@@ -344,5 +356,5 @@ export function useProviderAuth(agent: AgentSummary) {
   };
 
   const checkActive = check !== null && !checkTerminal(check.state);
-  return { status, session, check, usage, usageLoading, usageRefreshing, usageFeedback, refreshUsage, sessionProvider, methodProvider, inputValue, setInputValue, busy, restarting, authError, inputRef, adoptSession, setSessionProvider, setMethodProvider, start, startCheck, cancelCheck, openFlow, submit, cancel, checkActive };
+  return { status, statusRead, session, check, usage, usageLoading, usageRefreshing, usageFeedback, refreshUsage, sessionProvider, methodProvider, inputValue, setInputValue, busy, restarting, authError, inputRef, adoptSession, setSessionProvider, setMethodProvider, start, startCheck, cancelCheck, openFlow, submit, cancel, checkActive };
 }

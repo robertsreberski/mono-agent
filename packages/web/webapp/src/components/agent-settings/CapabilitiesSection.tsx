@@ -8,6 +8,15 @@ import type { AgentSummary, WebCapabilitySetupSnapshot, WebCapabilityActionsSnap
 type Card = WebCapabilitySetupSnapshot["cards"][number];
 const statusLabel = { ok: "Ready", waiting: "Waiting", disabled: "Disabled", error: "Needs attention" } as const;
 const statusIcon = { ok: "✓", waiting: "◷", disabled: "−", error: "!" } as const;
+type CapabilityAction = WebCapabilityActionsSnapshot["actions"][number];
+function subagentsStatus(action: CapabilityAction): "ok" | "error" | "disabled" {
+  // Enabling is proven by the running process, not by a saved candidate.
+  if (action.active) return "ok";
+  return action.reason === "subagents-denied" || action.reason === "candidate-invalid" ? "error" : "disabled";
+}
+function subagentsAction(snapshot: WebCapabilityActionsSnapshot) {
+  return snapshot.actions.find(action => action.id === "subagents-enable");
+}
 function Status({ status }: { readonly status: Card["status"] }) {
   return <span className={`capability-status is-${status}`}><span aria-hidden="true">{statusIcon[status]}</span> {statusLabel[status]}</span>;
 }
@@ -97,11 +106,36 @@ type CredentialEntry = { identity: string; notice: CredentialNotice | null; save
 const noSaves: Record<string, CapabilitySavedState> = {};
 const noCredentials: Record<string, CredentialEntry> = {};
 
+const capabilityIdentity = (agent: AgentSummary) => JSON.stringify([agent.sourceId, agent.generation]);
+
+type ReadErrors = { readonly identity: string; readonly setup?: true; readonly actions?: true };
+function updateReadErrors(previous: ReadonlyMap<string, ReadErrors>, source: string, identity: string, read: "setup" | "actions", failed: boolean) {
+  const entry = previous.get(source);
+  const current = entry?.identity === identity ? entry : undefined;
+  if (entry === current && Boolean(current?.[read]) === failed) return previous;
+  const next = new Map(previous);
+  const retained = { ...current, identity };
+  if (failed) retained[read] = true;
+  else delete retained[read];
+  if (retained.setup || retained.actions) next.set(source, retained);
+  else next.delete(source);
+  return next;
+}
+
 /** Retain outcomes by source during the visit; never retain write-only form fields. */
 export function useCapabilitySession() {
   const [savedBySource, setSavedBySource] = useState<ReadonlyMap<string, Record<string, CapabilitySavedState>>>(() => new Map());
   const [credentialsBySource, setCredentialsBySource] = useState<ReadonlyMap<string, Record<string, CredentialEntry>>>(() => new Map());
-  return { savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource };
+  const [errorsBySource, setErrorsBySource] = useState<ReadonlyMap<string, ReadErrors>>(() => new Map());
+  return { savedBySource, setSavedBySource, credentialsBySource, setCredentialsBySource, errorsBySource, setErrorsBySource };
+}
+
+export function capabilityNeedsAttention(agent: AgentSummary, session: ReturnType<typeof useCapabilitySession>): boolean {
+  const evidence = session.errorsBySource.get(agent.sourceId);
+  return (agent.status === "online" && agent.supportsCapabilitySetup === true && evidence?.identity === capabilityIdentity(agent) &&
+    (evidence.setup === true || agent.supportsCapabilityActions === true && evidence.actions === true)) ||
+    Object.values(session.savedBySource.get(agent.sourceId) ?? {}).some(value => value.uncertain) ||
+    Object.values(session.credentialsBySource.get(agent.sourceId) ?? {}).some(entry => entry.notice?.outcome === "unknown" && !entry.notice.inFlight);
 }
 
 export function CapabilitiesSection({ session, ...props }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session?: ReturnType<typeof useCapabilitySession> }) {
@@ -110,7 +144,7 @@ export function CapabilitiesSection({ session, ...props }: { readonly agent: Age
 }
 
 function CapabilityContent({ agent, restart = null, active = true, session }: { readonly agent: AgentSummary; readonly restart?: CapabilityRestartState; readonly active?: boolean; readonly session: ReturnType<typeof useCapabilitySession> }) {
-  const identity = JSON.stringify([agent.sourceId, agent.generation]);
+  const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
   const [report, setReport] = useState<{ identity: string; snapshot: WebCapabilitySetupSnapshot } | null>(null);
@@ -145,24 +179,36 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     const controller = new AbortController();
     if (identityRef.current !== identity) { setReport(null); identityRef.current = identity; }
     setError(false);
-    if (active && agent.status === "online" && agent.supportsCapabilitySetup === true) {
-      void api.capabilitySetup(agent.sourceId, controller.signal).then((result) => {
-        if (!controller.signal.aborted) setReport({ identity, snapshot: result });
+    const supported = agent.status === "online" && agent.supportsCapabilitySetup === true;
+    const publishError = (hasError: boolean) => session.setErrorsBySource(previous =>
+      updateReadErrors(previous, agent.sourceId, identity, "setup", hasError));
+    if (active || !supported) publishError(false);
+    if (active && supported) {
+      void api.capabilitySetup(agent.sourceId, controller.signal).then(result => {
+        if (controller.signal.aborted || currentIdentity.current !== identity) return;
+        setReport({ identity, snapshot: result });
+        publishError(result.cards.some(card => card.status === "error"));
       }).catch(() => { if (!controller.signal.aborted) setError(true); });
     }
     return () => controller.abort();
-  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilitySetup, revision, active]);
+  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilitySetup, revision, active, session.setErrorsBySource]);
   useEffect(() => {
     const controller = new AbortController(); setActionsError(false); setActions(null);
-    if (active && agent.status === "online" && agent.supportsCapabilityActions === true) {
-      void api.capabilityActions(agent.sourceId, controller.signal).then((snapshot) => { if (!controller.signal.aborted) {
+    const supported = agent.status === "online" && agent.supportsCapabilityActions === true;
+    const publishError = (hasError: boolean) => session.setErrorsBySource(previous =>
+      updateReadErrors(previous, agent.sourceId, identity, "actions", hasError));
+    if (active || !supported) publishError(false);
+    if (active && supported) {
+      void api.capabilityActions(agent.sourceId, controller.signal).then(snapshot => {
+        if (controller.signal.aborted || currentIdentity.current !== identity) return;
         setActions({ identity, snapshot });
+        const subagents = subagentsAction(snapshot);
+        publishError(subagents !== undefined && subagentsStatus(subagents) === "error");
         setSaved((prior) => Object.fromEntries(Object.entries(prior).filter(([id, value]) => value.uncertain || id === "config-undo" || snapshot.actions.some((action) => action.id === id && (action.active || action.reason === "already-configured")))));
-      } })
-        .catch(() => { if (!controller.signal.aborted) setActionsError(true); });
+      }).catch(() => { if (!controller.signal.aborted) setActionsError(true); });
     }
     return () => controller.abort();
-  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision, active]);
+  }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision, active, session.setErrorsBySource]);
   if (!active) return null;
   const actionSnapshot = agent.supportsCapabilityActions === true && actions?.identity === identity ? actions.snapshot : null;
   if (agent.status === "offline") return <>{credentialWarning}<div className="settings-notice">This agent is offline. Capability status is unavailable; no readiness is assumed.</div></>;
@@ -172,12 +218,16 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
   if (snapshot === null) return <>{credentialWarning}{error ? errorNotice : <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}</>;
   return <>
     {error && errorNotice}
-    <p className="settings-section-summary">Explore optional features. Eligible Memory Lite, cron controls and subagent delegation can be previewed and saved. A recovery panel offers one-level Undo when a console save is available. Supported cards also offer write-only credential entry; other setup uses manual instructions.</p>
-    <p className="settings-notice capability-scope">Provider, embedding, browser and server liveness is not probed here. Ready means local configuration checks passed, not live readiness or message delivery. Run <code>mono-agent validate</code> in the owner terminal for live checks.</p>
-    <p className="settings-section-summary">Checked <time dateTime={snapshot.observedAt}>{new Date(snapshot.observedAt).toLocaleTimeString()}</time>. {snapshot.observation === "loaded-snapshot" ? "Uses settings from the agent’s last start, not later edits." : "Uses saved settings."} Restart the agent after editing settings or .env. <button type="button" className="settings-button" onClick={() => setRevision((value) => value + 1)}>Refresh capability status</button></p>
+    <p className="settings-section-summary">Preview and save supported setup changes, or follow manual instructions. The recovery panel can undo the last available console save. Credential values are write-only.</p>
+    <p className="settings-notice capability-scope">Ready means local configuration checks passed, not that providers, embeddings, browsers or servers respond. Run <code>mono-agent validate</code> in the agent folder for live checks.</p>
+    <div className="capability-report-status">
+      <p className="settings-section-summary">Checked <time dateTime={snapshot.observedAt}>{new Date(snapshot.observedAt).toLocaleTimeString()}</time>. {snapshot.observation === "loaded-snapshot" ? "Uses settings from the agent’s last start, not later edits." : "Uses saved settings."} Restart after editing settings or .env.</p>
+      <button type="button" className="settings-button" onClick={() => setRevision((value) => value + 1)}>Refresh capability status</button>
+    </div>
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some((value) => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}
+    <h2 className="settings-section-title capability-section-title">Setup &amp; readiness</h2>
     {actionSnapshot && (() => {
       const undo = actionSnapshot.actions.find((item) => item.id === "config-undo");
       if (undo === undefined || (undo.reason === "undo-unavailable" && saved[undo.id] == null)) return null;
@@ -188,15 +238,11 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
       </article>;
     })()}
     {actionSnapshot && (() => {
-      const subagents = actionSnapshot.actions.find((item) => item.id === "subagents-enable");
+      const subagents = subagentsAction(actionSnapshot);
       if (subagents === undefined) return null;
-      // Same predicate as the loaded-state evidence: Enabled only when the
-      // running process actually registered delegation.
-      const status = subagents.active ? "Enabled" : subagents.reason === "subagents-denied" || subagents.reason === "candidate-invalid" ? "Needs attention" : "Disabled";
-      const statusClass = status === "Enabled" ? "is-ok" : status === "Disabled" ? "is-disabled" : "is-error";
-      const statusIcon = status === "Enabled" ? "✓" : status === "Disabled" ? "−" : "!";
+      const status = subagentsStatus(subagents);
       return <article className="settings-group capability-card" aria-labelledby="capability-subagents">
-        <div className="capability-heading"><h3 id="capability-subagents">Subagents</h3><span className={`capability-status ${statusClass}`}><span aria-hidden="true">{statusIcon}</span> {status}</span></div>
+        <div className="capability-heading"><h3 id="capability-subagents">Subagents</h3><span className={`capability-status is-${status}`}><span aria-hidden="true">{statusIcon[status]}</span> {status === "ok" ? "Enabled" : statusLabel[status]}</span></div>
         <p className="capability-purpose">Let the agent delegate to its configured subagents. Enable turns on delegation and, only for a restrictive explicit allowlist, adds the Agent tool. Omitted or allow-all policy, deny rules and profiles are never changed.</p>
         <CapabilityActionControls agent={agent} action={subagents} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[subagents.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [subagents.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />
         <details className="capability-details"><summary>Details & manual setup</summary>

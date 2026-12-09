@@ -75,7 +75,7 @@
 .usage-link { border: 0; padding: 0; font: inherit; color: var(--accent); text-align: left; background: none; text-decoration: underline; cursor: pointer; }
 .usage-empty { border: 1px dashed var(--border); padding: 16px; border-radius: 8px; }
 .usage-dialog-backdrop { position: fixed; inset: 0; z-index: 90; background: #0008; }
-.usage-confirm { position: fixed; z-index: 91; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(440px, calc(100vw - 32px)); border: 1px solid var(--border); border-radius: 12px; padding: 24px; background: var(--panel); color: var(--text); }
+.usage-confirm { position: fixed; z-index: 91; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(440px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 12px; padding: 24px; background: var(--panel); color: var(--text); }
 .usage-confirm h2 { margin-top: 0; font-size: 19px; }
 .usage-confirm p { line-height: 1.5; font-size: 13px; }
 .context-display-history-link { display: inline-block; margin-top: 9px; font-size: 12px; color: var(--accent); }
@@ -97,3 +97,43 @@
 /* Keep labels readable when numeric columns overflow into the scoped scroller. */
 .usage-content table th:first-child { min-width: 130px; }
 .usage-content table thead th { white-space: nowrap; }
+
+/* Workspace presentation. Chart geometry, axis labels, and standalone analytics stay intact. */
+.settings-page .usage-screen {
+  container: embedded-usage / inline-size;
+  /* The embedded legacy rules read --border; use the workspace hairline. */
+  --border: var(--line);
+}
+.settings-page .usage-content h2 { font-size: 13px; font-weight: 650; line-height: 1.3; }
+.settings-page .usage-content :is(h3, h4) { font-size: var(--settings-detail-type); font-weight: 650; }
+.settings-page .usage-content :is(p, .usage-rankings li) { font-size: var(--settings-detail-type); line-height: 1.45; }
+.settings-page .usage-content :is(p.usage-muted, .usage-status, small, caption) { font-size: var(--settings-detail-help); }
+.settings-page .usage-content :is(.usage-summary, .usage-quota-grid, .usage-rankings) { gap: 12px; margin-block: 12px; }
+.settings-page .usage-content :is(.usage-card, .usage-summary article) { padding: 12px; border-color: var(--line); border-radius: 12px; background: var(--surface-raised); box-shadow: var(--shadow-sm); }
+.settings-page .usage-summary h2 { margin: 0 0 6px; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; line-height: 1.3; text-transform: uppercase; }
+.settings-page .usage-summary strong { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.settings-page .usage-content .usage-summary p { margin: 2px 0 0; color: var(--text-muted); font-size: var(--settings-detail-help); }
+.settings-page .usage-rankings a { color: var(--accent); }
+.settings-page .usage-rankings :is(a, .usage-link) { text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.settings-page .usage-quota-reset-time { color: var(--text-muted); font-size: var(--settings-detail-help); }
+.settings-page .usage-content th, .settings-page .usage-content td { padding: 7px 8px; }
+.settings-page .usage-toolbar legend { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button, summary) { font-size: 11px; font-weight: 650; }
+.settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button) { position: relative; min-height: 32px; padding: 0 12px; color: var(--text-soft); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 9px; line-height: 1; }
+.settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button):hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.settings-page .usage-content .usage-actions button[aria-pressed] { background: var(--surface-raised); border-color: var(--line); }
+.settings-page .usage-content .usage-actions button[aria-pressed="true"] { color: var(--text); background: var(--surface-hover); border-color: var(--line-strong); }
+.settings-page .usage-content .usage-warning { font-size: var(--settings-detail-type); border-left: 2px solid var(--warning); }
+@container embedded-usage (max-width: 600px) {
+  .settings-page .usage-content :is(.usage-quota-grid, .usage-rankings) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse), (hover: none) {
+  /* Reserve the hit bands in layout as well, so they cannot overlap when
+     controls wrap (including at text zoom). The pseudo starts inside the
+     1px border, so -7px gives 6px beyond the drawn control. */
+  .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button) { margin-block: 6px; }
+  .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button)::after { content: ""; position: absolute; inset: -7px 0; }
+  .settings-page .usage-content :is(summary, select) { min-height: 44px; }
+  .settings-page .usage-content summary { align-content: center; }
+  .settings-page .usage-content select { font-size: 16px; }
+}

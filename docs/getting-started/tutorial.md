@@ -193,11 +193,11 @@ Open `http://127.0.0.1:5050`. **You should see** the console with your agent in 
 
 *Works with the published release for both the agent and the console.*
 
-Select **Settings** (the sliders icon next to **New conversation**), then open **Agent → Advanced → Capabilities**. With the agent selected, you can also open `http://127.0.0.1:5050/?settings=capabilities` directly; to open a specific agent's page, use `http://127.0.0.1:5050/?agent=<source-id>&settings=capabilities`, the link shape the `init` console handoff opens.
+Open **Settings → Agent → Advanced → Capabilities** using the sliders icon next to **New conversation**. With the agent selected, you can also open `http://127.0.0.1:5050/?settings=capabilities` directly; to open a specific agent's page, use `http://127.0.0.1:5050/?agent=<source-id>&settings=capabilities`, the link shape the `init` console handoff opens.
 
 **You should see** one card per optional feature: memory, webhook, Telegram, Slack, the OpenAI-compatible API, scheduled jobs (cron), the A2A provider, the sandbox, MCP / tools, built-in tracing, and a separate Subagents card. Each card shows a status (**Ready**, **Waiting**, **Disabled**, or **Needs attention**), a short **Next:** hint, and **Details & manual setup** with the exact config and `.env` steps.
 
-![The Capabilities section of Agent settings for a synthetic agent, showing a grid of feature cards with Ready, Waiting and Disabled statuses.](../assets/getting-started/capabilities-overview.png)
+![The Capabilities page for a synthetic agent, showing a grid of feature cards with Ready, Waiting and Disabled statuses.](../assets/getting-started/capabilities-overview.png)
 
 The statuses come from the agent's own local configuration checks. **Ready** means the configuration checks passed, not that a provider or channel was contacted; run `mono-agent validate` for live checks. An agent from an older version shows `This agent version doesn't report capabilities.` instead of cards.
 
