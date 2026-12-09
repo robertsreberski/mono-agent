@@ -5,7 +5,7 @@ export const AGENT_SETTINGS_MAX_EDITS = 64;
 export const AGENT_SETTINGS_MAX_FALLBACKS = 32;
 export const AGENT_SETTINGS_CLAIM = { version: 1, preview: true, save: true, undo: true } as const;
 
-export const AGENT_SETTINGS_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const AGENT_SETTINGS_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 export type AgentSettingsEffort = typeof AGENT_SETTINGS_EFFORTS[number];
 const fieldKinds = {
   "agent.name": "text",
@@ -75,6 +75,7 @@ export interface AgentSettingsHint {
   readonly min?: number;
   readonly max?: number;
   readonly zeroLabel?: string;
+  readonly nonzeroMin?: number;
 }
 const availability = ["editable", "too-many-routes", "not-representable", "session-per-message", "rollover-off", "continuity-off", "upkeep-off", "compaction-off"] as const;
 export type AgentSettingsAvailability = typeof availability[number];
@@ -147,8 +148,10 @@ export const AGENT_SETTINGS_ERRORS = {
 export type AgentSettingsErrorCode = keyof typeof AGENT_SETTINGS_ERRORS;
 export class AgentSettingsError extends Error {
   readonly status: typeof AGENT_SETTINGS_ERRORS[AgentSettingsErrorCode][0];
-  constructor(readonly code: AgentSettingsErrorCode) {
+  readonly code: AgentSettingsErrorCode;
+  constructor(code: AgentSettingsErrorCode) {
     super(AGENT_SETTINGS_ERRORS[code][1]);
+    this.code = code;
     this.status = AGENT_SETTINGS_ERRORS[code][0];
   }
 }
@@ -189,7 +192,7 @@ const effort = (value: unknown) => choice(value, AGENT_SETTINGS_EFFORTS);
 function route(value: unknown): AgentSettingsRoute {
   const r = object(value, ["model", "canonical", "handle", "effort", "context1M", "attempts"]);
   optional(r.canonical, text); optional(r.handle, token); optional(r.effort, effort);
-  optional(r.context1M, flag); optional(r.attempts, num); text(r.model);
+  optional(r.context1M, flag); optional(r.attempts, (raw) => int(raw, 1, 10)); text(r.model);
   return r as unknown as AgentSettingsRoute;
 }
 function fallbackEdit(value: unknown): AgentSettingsFallbackEdit {
@@ -251,10 +254,10 @@ export function parseAgentSettingsSaveInput(value: unknown): AgentSettingsSaveIn
   return r.confirmed === true ? { ...envelope(r), receipt: token(r.receipt), confirmed: true } : invalid();
 }
 function hint(value: unknown): AgentSettingsHint {
-  const h = object(value, ["control", "unit", "defaultLabel", "min", "max", "zeroLabel"]);
+  const h = object(value, ["control", "unit", "defaultLabel", "min", "max", "zeroLabel", "nonzeroMin"]);
   choice(h.control, ["text", "checkbox", "select", "integer", "duration", "percent", "model", "routes"]);
   optional(h.unit, (raw) => choice(raw, ["ms", "ratio", "tokens", "attempts", "runs", "turns"]));
-  text(h.defaultLabel, 256); optional(h.min, num); optional(h.max, num); optional(h.zeroLabel, (raw) => text(raw, 256));
+  text(h.defaultLabel, 256); optional(h.min, num); optional(h.max, num); optional(h.nonzeroMin, num); optional(h.zeroLabel, (raw) => text(raw, 256));
   return h as unknown as AgentSettingsHint;
 }
 export function parseAgentSettingsSnapshot(value: unknown): AgentSettingsSnapshot {

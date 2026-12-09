@@ -220,7 +220,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           ...(scope.durable.providers?.local === undefined ? {} : { localProviders: scope.durable.providers.local }),
         });
         if (afterEffort !== "none" && (capability?.reasoning !== true || !capability.effortLevels?.includes(String(afterEffort)))) issue("effort-unsupported", field, row);
-        else if (afterEffort === "none" && !replacement && capability?.reasoning === undefined) issue("effort-unsupported", field, row);
+        else if (afterEffort === "none" && capability?.reasoning !== false && !capability?.effortLevels?.includes("none")) issue("effort-unsupported", field, row);
       }
       if ((replacement || !equal(afterContext, beforeContext)) && afterContext !== undefined) {
         if (!supportsPiContext1M(modelReferenceKey(ref)) || scope.definitions?.byId.get(ref.provider)?.type !== undefined || scope.durable === undefined) {
@@ -358,7 +358,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
       busy = true;
       try {
-        const base = await source();
+        const base = await source().catch((error: unknown) => { if (error instanceof AgentSettingsError) throw error; return conflict(); });
         if (base.digest !== reviewed.digest) return conflict();
         const guard = { expectedVersion: base.digest, log: input.log ?? console.info };
         if (reviewed.intent.kind === "undo") {

@@ -1842,7 +1842,8 @@
         "medium",
         "high",
         "xhigh",
-        "max"
+        "max",
+        "ultra"
       ]
     },
     "AgentSettingsFallbackEdit": {
@@ -3005,6 +3006,9 @@
         },
         "zeroLabel": {
           "type": "string"
+        },
+        "nonzeroMin": {
+          "type": "number"
         }
       },
       "required": [

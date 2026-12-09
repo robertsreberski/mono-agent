@@ -36,7 +36,7 @@ const choices = (values: readonly string[]) => (value: unknown) => typeof value 
 export const parseRouteEffort = choices(AGENT_SETTINGS_EFFORTS);
 export const parseRouteAttempts = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 10 ? n : bad;
 const integer = (defaultLabel: string, unit: NonNullable<AgentSettingsHint["unit"]>, min: number, max: number, loaded: ScalarEntry["loaded"], options: { when?: ScalarEntry["when"]; zeroLabel?: string; nonzeroMin?: number } = {}): ScalarEntry => ({
-  hint: { control: unit === "ms" ? "duration" : "integer", defaultLabel, unit, min, max, ...(options.zeroLabel === undefined ? {} : { zeroLabel: options.zeroLabel }) },
+  hint: { control: unit === "ms" ? "duration" : "integer", defaultLabel, unit, min, max, ...(options.nonzeroMin === undefined ? {} : { nonzeroMin: options.nonzeroMin }), ...(options.zeroLabel === undefined ? {} : { zeroLabel: options.zeroLabel }) },
   parse: (n) => typeof n === "number" && Number.isInteger(n) && n >= min && n <= max && (n === 0 || options.nonzeroMin === undefined || n >= options.nonzeroMin) ? n : bad,
   loaded, ...(options.when === undefined ? {} : { when: options.when }),
 });
@@ -110,8 +110,8 @@ export function lookup(json: SettingsJson, path: string): SettingsJsonValue | un
 }
 const authoredBool = (raw: unknown): unknown => {
   if (typeof raw !== "string") return raw;
-  const value = raw.trim().toLowerCase();
-  return ["1", "true", "yes", "on"].includes(value) ? true : ["0", "false", "no", "off", ""].includes(value) ? false : raw;
+  const value = raw.trim();
+  return value === "true" ? true : value === "false" ? false : raw;
 };
 export const primaryRaw = (json: SettingsJson) => lookup(json, "runtime.model");
 export const primaryRef = (json: SettingsJson) => {
@@ -167,7 +167,17 @@ export function settingProjection(id: FieldIdV1, json: SettingsJson, loaded: Mon
   const isRoute = id === "runtime.fallbacks" || id === "runtime.effort" || id.startsWith("runtime.model");
   const saved = id === "runtime.fallbacks" ? fallbacks : projectedScalar(id, json);
   let running: AgentSettingsValue = unknownValue;
-  if (id !== "runtime.fallbacks" && (!isRoute || routeInputsKnown)) {
+  if (id === "runtime.fallbacks" && routeInputsKnown) {
+    const routes = loaded.runtime.fallbacks ?? [];
+    if (routes.length <= AGENT_SETTINGS_MAX_FALLBACKS && routes.every(({ model }) => safeString(modelReferenceKey(model)))) {
+      running = knownValue(routes.map((route) => {
+        const model = modelReferenceKey(route.model);
+        const context1M = loaded.runtime.context1MModels?.[model];
+        return { model, ...(route.effort === undefined ? {} : { effort: route.effort }),
+          ...(route.attempts === undefined ? {} : { attempts: route.attempts }), ...(context1M === undefined ? {} : { context1M }) };
+      }));
+    }
+  } else if (id !== "runtime.fallbacks" && (!isRoute || routeInputsKnown)) {
     const value = (entry as ScalarEntry).loaded(loaded);
     // TUI owns its thread boundary. Its rollover inputs don't establish what
     // is currently loaded across the other channel responders.

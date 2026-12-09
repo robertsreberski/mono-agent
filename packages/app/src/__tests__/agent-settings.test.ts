@@ -64,7 +64,7 @@ it("reorders raw routes with untouched metadata; rejects duplicate, stale and in
   const b = { model: "anthropic:claude-fable-5", effort: "medium" } as const;
   const f = await fixture({ runtime: { model, fallbacks: [a, b] } });
   const snapshot = await f.service.read();
-  const list = snapshot.fields.find(({ id }) => id === "runtime.fallbacks")?.saved;
+  const list = snapshot.fields.find((field) => field.id === "runtime.fallbacks")?.saved;
   if (list?.state !== "value") throw new Error("Missing rows");
   expect(await f.edit([{ kind: "routes", field: "runtime.fallbacks", rows: [{ model: `pi:${model}` }] }])).toMatchObject({ kind: "blocked", issues: [{ code: "duplicate-model", field: "runtime.fallbacks", row: 0 }] });
   expect(await f.edit([{ kind: "routes", field: "runtime.fallbacks", rows: [{ handle: list.value[1]!.handle!, context1M: false }] }])).toMatchObject({ kind: "blocked", issues: [{ code: "context-unsupported" }] });
@@ -113,4 +113,14 @@ it("refuses an Undo after the reviewed raw backup changed and uses the legacy wr
   await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
   await f.save(await f.preview({ kind: "undo" }));
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+});
+
+it("keeps oversized authored routes intact while independent fields remain editable", async () => {
+  const fallbacks = Array.from({ length: 33 }, (_, i) => ({ model: `lab:synthetic-${i}`, attempts: 2 }));
+  const f = await fixture({ runtime: { model, fallbacks }, providers: { lab: { type: "openai_compat", baseUrl: "http://127.0.0.1:23456" } } });
+  const snapshot = await f.service.read();
+  expect(snapshot.fields.find(({ id }) => id === "runtime.fallbacks")).toMatchObject({ availability: "too-many-routes", saved: { state: "unknown" }, count: 33 });
+  expect(await f.edit([{ kind: "unset", field: "runtime.fallbacks" }])).toMatchObject({ kind: "blocked", issues: [{ code: "too-many-routes", field: "runtime.fallbacks" }] });
+  await f.save(await f.edit([{ kind: "set", field: "agent.name", value: "Grove" }]));
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).runtime.fallbacks).toEqual(fallbacks);
 });

@@ -19,7 +19,7 @@ it("rejects unknown edit ids and extra variant fields; preserves explicit false 
 it("advertises its version, rejects malformed bytes and never leaks service error prose", async () => {
   const save = vi.fn(async () => { throw new Error("fictional private detail"); });
   const adapter = await startTuiAdapter({ port: 0, responder: { respond: async () => ({}) }, agentSettings: {
-    read: async () => ({ ...base, revision, catalog: "current", undo: "missing", eligibleProviders: [], fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { defaultLabel: "Default", control: "text" }, availability: "editable" })) }),
+    read: async () => parseAgentSettingsSnapshot({ ...base, revision, catalog: "current", undo: "missing", eligibleProviders: [], fields: AGENT_SETTINGS_FIELD_IDS.map((id) => ({ id, saved: { state: "unset" }, loaded: { state: "unknown" }, hint: { defaultLabel: "Default", control: "text" }, availability: "editable" })) }),
     preview: async () => { throw new Error("fixture"); }, save,
   } });
   try {
