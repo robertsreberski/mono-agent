@@ -92,12 +92,12 @@ const APP_FIELDS: readonly ConfigReferenceField[] = [
   },
   {
     jsonPath: "processJobs.maxConcurrent", env: "--", type: "integer",
-    defaultLabel: "4", defaultValue: 4, example: 4,
+    defaultLabel: "8", defaultValue: 8, example: 8,
     description: "Maximum simultaneously running process jobs (compiled cap 32).",
   },
   {
     jsonPath: "processJobs.maxActivePerConversation", env: "--", type: "integer",
-    defaultLabel: "2", defaultValue: 2, example: 2,
+    defaultLabel: "4", defaultValue: 4, example: 4,
     description: "Maximum simultaneously running or starting jobs per conversation (compiled cap 8); waiting jobs use the global queue. Nested child launches may borrow their running ancestor's conversation slot.",
   },
   {
@@ -576,8 +576,8 @@ function setProcessJobsSchema(root: Record<string, JsonSchema>): void {
       enabled: { type: "boolean", default: false },
       unsafeAllowUnprotectedState: { type: "boolean", default: false },
       stateDir: { type: "string", minLength: 1, default: ".mono-agent/process-jobs" },
-      maxConcurrent: { type: "integer", minimum: 1, maximum: 32, default: 4 },
-      maxActivePerConversation: { type: "integer", minimum: 1, maximum: 8, default: 2 },
+      maxConcurrent: { type: "integer", minimum: 1, maximum: 32, default: 8 },
+      maxActivePerConversation: { type: "integer", minimum: 1, maximum: 8, default: 4 },
       maxQueued: { type: "integer", minimum: 1, maximum: 64, default: 8 },
       maxRuntimeMs: { type: "integer", minimum: 1, maximum: 86_400_000, description: PROCESS_JOBS_RUNTIME_DESCRIPTION },
       maxQueueAgeMs: { type: "integer", minimum: 1, maximum: 3_600_000, default: 300_000 },

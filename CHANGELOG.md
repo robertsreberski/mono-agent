@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Raise the default background job limits to 8 running jobs overall and 4 per
+  conversation (previously 4 and 2), so parallel subagents queue less often.
+  Configs that set `processJobs.maxConcurrent` or
+  `processJobs.maxActivePerConversation` keep their values.
+
 - Give pending web console questions and the conversations awaiting them an
   even warning border on every side instead of a one-sided left stripe.
 

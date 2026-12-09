@@ -108,9 +108,9 @@ Schema: `https://mono-agent.dev/schema.json`
 | `openaiApi.port` | `integer` | `MONO_AGENT_OPENAI_API_PORT` | 0 | `0` | Configures port for the openaiApi section. |
 | `peers` | `object` | `--` | none | `{"finance":{"sourceId":"finance-ai"}}` | Named local ACP peers for PeerAgent. Each sourceId must resolve to a running compatible mono-agent. Names and source IDs must be unique; this does not grant the peer owner approval. |
 | `processJobs.enabled` | `boolean` | `--` | false | `true` | Enable Pi-native background execution for allowed Bash/Exec tools and configured persistent subagents (unsupported on Windows). Init selects native SRT by default with --background-jobs or --background-subagents. |
-| `processJobs.maxActivePerConversation` | `integer` | `--` | 2 | `2` | Maximum simultaneously running or starting jobs per conversation (compiled cap 8); waiting jobs use the global queue. Nested child launches may borrow their running ancestor's conversation slot. |
+| `processJobs.maxActivePerConversation` | `integer` | `--` | 4 | `4` | Maximum simultaneously running or starting jobs per conversation (compiled cap 8); waiting jobs use the global queue. Nested child launches may borrow their running ancestor's conversation slot. |
 | `processJobs.maxChainDepth` | `integer` | `--` | 4 | `4` | Maximum host-owned background wake chain depth (compiled cap 64). |
-| `processJobs.maxConcurrent` | `integer` | `--` | 4 | `4` | Maximum simultaneously running process jobs (compiled cap 32). |
+| `processJobs.maxConcurrent` | `integer` | `--` | 8 | `8` | Maximum simultaneously running process jobs (compiled cap 32). |
 | `processJobs.maxOutputBytes` | `integer` | `--` | 1048576 | `1048576` | Combined retained process-output ceiling (compiled cap 8 MiB). |
 | `processJobs.maxQueueAgeMs` | `integer` | `--` | 300000 | `300000` | Maximum admission-to-spawn queue age (compiled cap one hour). |
 | `processJobs.maxQueued` | `integer` | `--` | 8 | `8` | Maximum waiting process jobs globally, including jobs waiting on a conversation slot (compiled cap 64). |

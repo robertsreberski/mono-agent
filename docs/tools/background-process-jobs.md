@@ -70,8 +70,8 @@ clearing conversation state cannot delete process-job records or output.
     "enabled": true,
     "unsafeAllowUnprotectedState": false,
     "stateDir": ".mono-agent/process-jobs",
-    "maxConcurrent": 4,
-    "maxActivePerConversation": 2,
+    "maxConcurrent": 8,
+    "maxActivePerConversation": 4,
     "maxQueued": 8,
     "maxQueueAgeMs": 300000,
     "maxOutputBytes": 1048576,
@@ -89,8 +89,8 @@ clearing conversation state cannot delete process-job records or output.
 | Setting | Default | Compiled maximum |
 | --- | ---: | ---: |
 | `unsafeAllowUnprotectedState` | `false` | — |
-| `maxConcurrent` | 4 | 32 |
-| `maxActivePerConversation` | 2 | 8 |
+| `maxConcurrent` | 8 | 32 |
+| `maxActivePerConversation` | 4 | 8 |
 | `maxQueued` | 8 | 64 |
 | `maxRuntimeMs` | 30 minutes for Bash/Exec and PeerAgent; requested turn budget plus settlement for detached `Agent`/`AgentManage` | 24 hours |
 | `maxQueueAgeMs` | 5 minutes | 1 hour |
@@ -480,7 +480,7 @@ absent-channel bound.
 
 Admission counts every `pending` wake obligation, including a queued or running
 job whose terminal wake is not due yet. It rejects `process_job_capacity` at
-`retention.maxRecords + maxConcurrent + maxQueued` obligations (1,012 by
+`retention.maxRecords + maxConcurrent + maxQueued` obligations (1,016 by
 default; compiled maximum 10,096). This bounds the number of separate busy-wake
 rearm timers without silently evicting an obligation. Recovery keeps the oldest
 obligations when repairing legacy overflow and records explicit failed-wake
