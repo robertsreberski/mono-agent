@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.29.1 — Settings reorganization and one signed macOS app (2026-12-09)
+
 - Make web console Settings pages match the Dashboard’s density with compact
   fields, divider rows, and consistent values. Touch targets stay at least 44px.
 
