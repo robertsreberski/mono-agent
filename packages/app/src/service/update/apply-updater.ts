@@ -151,8 +151,8 @@ export interface AdmissionInput {
   readonly launch: UpdaterRunnerLaunch;
   readonly writePrivateFile?: (path: string, contents: string) => Promise<void>;
   readonly lockWaitMs?: number;
-  /** The preflight's exact plan (phase 2+); absent only on the phase-1 harness path. */
-  readonly plan?: ApplyPlan;
+  /** The preflight's exact plan: every operation is admitted with one. */
+  readonly plan: ApplyPlan;
 }
 
 export type AdmissionResult =
@@ -169,7 +169,7 @@ export type AdmissionResult =
  */
 export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionResult> {
   const { paths } = input;
-  if (input.plan !== undefined && (input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath)) {
+  if (input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath) {
     throw new Error("The apply plan does not belong to this admission.");
   }
   const apply = applyPaths(paths);
@@ -186,12 +186,12 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
         schema: APPLY_JOURNAL_SCHEMA,
         operationId: input.operationId,
         checkoutPath: input.checkoutPath,
-        target: input.plan === undefined ? null : {
+        target: {
           channel: input.plan.channel,
           commit: input.plan.targetCommit,
           ...(input.plan.targetVersion === undefined ? {} : { version: input.plan.targetVersion }),
         },
-        ...(input.plan === undefined ? {} : { plan: input.plan }),
+        plan: input.plan,
         state: "submitting",
         createdAt: at,
         updatedAt: at,

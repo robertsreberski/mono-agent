@@ -70,7 +70,7 @@ export type ApplyServiceState = (typeof APPLY_SERVICE_STATES)[number];
 export const APPLY_OUTCOMES = ["succeeded", "failed", "abandoned"] as const;
 export type ApplyOutcomeResult = (typeof APPLY_OUTCOMES)[number];
 
-/** Shape only in phase 1; phase 2 fills it from the admitted channel target. */
+/** The admitted channel target (null only in journals written before every admission carried a plan). */
 export interface ApplyTarget {
   readonly channel: UpdateChannel;
   readonly commit: string;
@@ -129,7 +129,7 @@ export interface ApplyJournal {
   readonly services: readonly ApplyServiceEntry[];
   readonly updater: ApplyUpdaterIdentity;
   readonly outcome: ApplyOutcome | null;
-  /** The preflight's pinned plan (phase 2+); absent for the phase-1 harness path. */
+  /** The preflight's pinned plan; absent only in journals written before every admission carried one (the runner refuses those). */
   readonly plan?: ApplyPlan;
 }
 
@@ -264,8 +264,9 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
       return "the apply outcome is invalid";
     }
   }
-  // Exactly two operation kinds: no plan <=> target null (the phase-1 harness
-  // web replacement); a plan pins every target field and the selection.
+  // Exactly two shapes: no plan <=> target null (an operation from an older
+  // build, which the runner ends without acting); a plan pins every target
+  // field and the selection.
   // Anything else is unreadable, never silently a different action.
   if (value.plan === undefined) {
     if (target !== null) return "an apply operation with a target has no plan";

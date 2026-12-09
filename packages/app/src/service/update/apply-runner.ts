@@ -75,20 +75,6 @@ export interface WebReplacementOutcome {
 }
 
 /**
- * Phase-1 runner action (the harness path): replace the console and end the
- * operation (`terminal`).
- */
-export async function runWebReplacement(deps: WebReplacementDeps): Promise<ApplyJournal> {
-  const mutate = deps.mutate ?? mutateApplyJournalLocked;
-  const outcome = await replaceWebConsole(deps);
-  const at = deps.now().toISOString();
-  return await mutate(deps.paths, deps.operationId, (journal) => withApplyPhase(journal, "terminal", at, {
-    state: "terminal",
-    outcome: { result: outcome.ok ? "succeeded" : "failed", at, ...(outcome.ok ? {} : { detail: boundedDetail(outcome.detail) }) },
-  }));
-}
-
-/**
  * Replace the scope's managed web console in-process through the existing
  * lifecycle, recording `web:restarting → [web:launch-boundary] → web:new |
  * web:failed` and the console's service entry; the caller ends the

@@ -27,7 +27,7 @@ import {
   UPDATER_LAUNCHD_LABEL,
   updaterPlistInput,
 } from "../service/update/apply-updater.js";
-import { loadedDefinitionEnvironment, replaceWebConsole, runWebReplacement } from "../service/update/apply-runner.js";
+import { loadedDefinitionEnvironment, replaceWebConsole } from "../service/update/apply-runner.js";
 import { buildWebLaunchdProgramArguments } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
@@ -82,10 +82,18 @@ function fakeLaunchctl(script: { print: () => { code: number; stdout: string; st
   return { runner, calls };
 }
 
+const PLAN = {
+  schema: "mono-agent.update-apply-plan.v1" as const, operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
+  checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/home/example/checkout/packages/app/dist/cli.js",
+  channel: "nightly" as const, targetCommit: "c".repeat(40), currentCommit: "d".repeat(40), currentBranch: "main" as const,
+  alreadyBuilt: false, tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
+  cohort: [], managedElsewhere: [], notRunning: [], selection: { agents: "all" as const, console: true },
+};
+
 function admission(paths: UpdatePaths, runner: LaunchctlRunner) {
   return admitUpdaterJob({
     paths, runner, uid: 501, now: () => AT, operationId: "op-0123456789",
-    checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200,
+    checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200, plan: PLAN,
   });
 }
 
@@ -380,7 +388,15 @@ describe("runner authentication", () => {
   });
 });
 
-describe("phase-1 web replacement", () => {
+describe("web console replacement", () => {
+  /** The console replacement the cutover runs last, plus the journal it recorded. */
+  async function replaced(input: WebReplacementDeps): Promise<{ outcome: Awaited<ReturnType<typeof replaceWebConsole>>; journal: ApplyJournal }> {
+    const outcome = await replaceWebConsole(input);
+    const read = await readApplyJournal(input.paths);
+    if (read.kind !== "valid") throw new Error("the journal is unreadable");
+    return { outcome, journal: read.journal };
+  }
+
   async function runningOperation(): Promise<UpdatePaths> {
     const paths = await freshPaths();
     await writeApplyJournal(paths, journal({
@@ -417,7 +433,7 @@ describe("phase-1 web replacement", () => {
   it("records restarting → launch boundary → new → terminal and verifies PID, readiness and build", async () => {
     const paths = await runningOperation();
     let pid = 777;
-    const result = await runWebReplacement(deps(paths, {
+    const result = await replaced(deps(paths, {
       webPid: () => pid,
       restartWeb: async (options, policy) => {
         expect(policy.suppressRestoreAfterMainLaunch).toBe(true);
@@ -427,9 +443,9 @@ describe("phase-1 web replacement", () => {
         return 0;
       },
     }));
-    expect(result.phases.map((phase) => phase.name)).toEqual(["submitting", "running", "web:restarting", "web:launch-boundary", "web:new", "terminal"]);
-    expect(result.services).toMatchObject([{ id: "web", state: "new", previousPid: 777, newPid: 888 }]);
-    expect(result.outcome?.result).toBe("succeeded");
+    expect(result.journal.phases.map((phase) => phase.name)).toEqual(["submitting", "running", "web:restarting", "web:launch-boundary", "web:new"]);
+    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", previousPid: 777, newPid: 888 }]);
+    expect(result.outcome.ok).toBe(true);
   });
 
   it("fails when the old PID survives, launchd keeps the old PID, or the build is unexpected", async () => {
@@ -440,46 +456,46 @@ describe("phase-1 web replacement", () => {
     ] as Partial<WebReplacementDeps>[]) {
       const paths = await runningOperation();
       let pid = 777;
-      const result = await runWebReplacement(deps(paths, {
+      const result = await replaced(deps(paths, {
         webPid: () => pid,
         restartWeb: async () => { if (override.fetchServedBuild !== undefined || override.isAlive !== undefined) pid = 888; return 0; },
         ...override,
       }));
-      expect(result.outcome?.result).toBe("failed");
-      expect(result.phases.at(-2)?.name).toBe("web:failed");
+      expect(result.outcome.ok).toBe(false);
+      expect(result.journal.phases.at(-1)?.name).toBe("web:failed");
       await rm(home!, { recursive: true, force: true });
     }
   });
 
   it("distinguishes failure before and after the may-have-written boundary", async () => {
     const before = await runningOperation();
-    const early = await runWebReplacement(deps(before, { restartWeb: async () => 1 }));
-    expect(early.outcome?.detail).toContain("before the replacement launch");
-    expect(early.phases.map((phase) => phase.name)).not.toContain("web:launch-boundary");
+    const early = await replaced(deps(before, { restartWeb: async () => 1 }));
+    expect(early.outcome.detail).toContain("before the replacement launch");
+    expect(early.journal.phases.map((phase) => phase.name)).not.toContain("web:launch-boundary");
     await rm(home!, { recursive: true, force: true });
     const after = await runningOperation();
-    const late = await runWebReplacement(deps(after, { restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 1; } }));
-    expect(late.outcome?.detail).toContain("previous worker was not restored");
-    expect(late.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
+    const late = await replaced(deps(after, { restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 1; } }));
+    expect(late.outcome.detail).toContain("previous worker was not restored");
+    expect(late.journal.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
   });
 
   it("verifies the exact incarnation it launched, not just a different PID", async () => {
     // Recorded at web:new: PID plus start identity.
     const ok = await runningOperation();
     let pid = 777;
-    const recorded = await runWebReplacement(deps(ok, {
+    const recorded = await replaced(deps(ok, {
       webPid: () => pid,
       restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); pid = 888; return 0; },
       processStartedAt: async (candidate) => `posix-utc-lstart:start-of-${String(candidate)}`,
     }));
-    expect(recorded.services).toMatchObject([{ state: "new", newPid: 888, newProcessStartedAt: "posix-utc-lstart:start-of-888" }]);
+    expect(recorded.journal.services).toMatchObject([{ state: "new", newPid: 888, newProcessStartedAt: "posix-utc-lstart:start-of-888" }]);
     await rm(home!, { recursive: true, force: true });
     // Something restarts the console while readiness is probed (same PID reused or a new PID): failed.
     for (const restart of ["same-pid-new-start", "new-pid"] as const) {
       const paths = await runningOperation();
       let current = 777;
       let starts = 0;
-      const result = await runWebReplacement(deps(paths, {
+      const result = await replaced(deps(paths, {
         webPid: () => current,
         restartWeb: async () => { current = 888; return 0; },
         processStartedAt: async (candidate) => `start-${String(candidate)}-${String(starts++ === 0 ? 0 : restart === "same-pid-new-start" ? 1 : 0)}`,
@@ -488,8 +504,8 @@ describe("phase-1 web replacement", () => {
           return { version: "0.0.0-example", commit: "a".repeat(40) };
         },
       }));
-      expect(result.outcome?.result).toBe("failed");
-      expect(result.outcome?.detail).toContain("not the incarnation this run launched");
+      expect(result.outcome.ok).toBe(false);
+      expect(result.outcome.detail).toContain("not the incarnation this run launched");
       await rm(home!, { recursive: true, force: true });
     }
   });
@@ -498,13 +514,13 @@ describe("phase-1 web replacement", () => {
     const paths = await runningOperation();
     let pid = 777;
     let passed: Record<string, unknown> | undefined;
-    const result = await runWebReplacement(deps(paths, {
+    const result = await replaced(deps(paths, {
       webPid: () => pid,
       restartWeb: async (options) => { passed = { ...options }; pid = 888; return 0; },
       // The served console may carry any (Settings-made) name; only the launched incarnation is proof.
       fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40) }),
     }));
-    expect(result.outcome?.result).toBe("succeeded");
+    expect(result.outcome.ok).toBe(true);
     expect(passed).toMatchObject({ host: "127.0.0.1", port: 50_123 });
     expect(passed).not.toHaveProperty("theme");
     expect(passed).not.toHaveProperty("name");
@@ -513,14 +529,14 @@ describe("phase-1 web replacement", () => {
   it("requires the served source provenance the plan expects (a dirty build at the target commit is not the target)", async () => {
     const paths = await runningOperation();
     let pid = 777;
-    const result = await runWebReplacement(deps(paths, {
+    const result = await replaced(deps(paths, {
       webPid: () => pid,
       restartWeb: async () => { pid = 888; return 0; },
       expectedBuild: { version: "0.0.0-example", commit: "a".repeat(40), sourceState: "clean" },
       fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40), sourceState: "dirty" }),
     }));
-    expect(result.outcome?.result).toBe("failed");
-    expect(result.outcome?.detail).toContain("unexpected build identity");
+    expect(result.outcome.ok).toBe(false);
+    expect(result.outcome.detail).toContain("unexpected build identity");
   });
 
   it("leaves a console that changed since planning untouched (re-proved under the web lifecycle lock)", async () => {
@@ -562,12 +578,12 @@ describe("phase-1 web replacement", () => {
   it("changes nothing when the web console is not running", async () => {
     const paths = await runningOperation();
     let restarted = false;
-    const result = await runWebReplacement(deps(paths, {
+    const result = await replaced(deps(paths, {
       runner: async () => ABSENT,
       restartWeb: async () => { restarted = true; return 0; },
     }));
     expect(restarted).toBe(false);
-    expect(result.outcome?.result).toBe("failed");
+    expect(result.outcome.ok).toBe(false);
   });
 });
 
@@ -598,7 +614,7 @@ describe("pre-bootstrap admission failure", () => {
     const fake = fakeLaunchctl({ print: () => ABSENT });
     const result = await admitUpdaterJob({
       paths, runner: fake.runner, uid: 501, now: () => AT, operationId: "op-0123456789",
-      checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200,
+      checkoutPath: "/home/example/checkout", launch: LAUNCH, lockWaitMs: 200, plan: PLAN,
       writePrivateFile: async () => { throw new Error("example write refusal"); },
     });
     expect(result).toMatchObject({ kind: "refused", reason: "submission-failed" });
@@ -655,13 +671,7 @@ describe("runner log", () => {
 });
 
 describe("phase-2 plan in the journal", () => {
-  const plan = {
-    schema: "mono-agent.update-apply-plan.v1" as const, operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
-    checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/home/example/checkout/packages/app/dist/cli.js",
-    channel: "nightly" as const, targetCommit: "c".repeat(40), currentCommit: "d".repeat(40), currentBranch: "main" as const,
-    alreadyBuilt: false, tools: { node: "/opt/example/node", pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", git: "/usr/bin/git" },
-    cohort: [], managedElsewhere: [], notRunning: [], selection: { agents: "all" as const, console: true },
-  };
+  const plan = PLAN;
 
   it("admission pins the plan and its target; the strict reader rejects a disagreeing plan", async () => {
     const paths = await freshPaths();

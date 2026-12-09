@@ -67,14 +67,12 @@ async function authenticatedRun(
     { readProcessIncarnation },
     { makeLaunchctlRunner },
     { authenticateUpdaterRunner, mutateApplyJournalLocked },
-    { runWebReplacement },
-    { processBuildIdentity },
+    { withApplyPhase },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
     import("./service/launchd/launchd.js"),
     import("./service/update/apply-updater.js"),
-    import("./service/update/apply-runner.js"),
-    import("./provenance/build-identity.js"),
+    import("./service/update/apply-journal.js"),
   ]);
   if (typeof process.getuid !== "function") throw new Error("The updater runner requires a POSIX user id.");
   const uid = process.getuid();
@@ -100,19 +98,15 @@ async function authenticatedRun(
   if (running.plan !== undefined) {
     return await planRun(running.plan, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
   }
-  // PHASE-1 HARNESS PATH ONLY (target: null): replace the web console from the
-  // runner's own closure. By the end of 3b the runner has no harness-only branch.
-  const buildStarted = performance.now();
-  // Inside a managed closure this verifies the whole closure (re-hashes every
-  // installed file); its duration is logged because it precedes web:restarting.
-  const build = await processBuildIdentity();
-  note(`step build-identity-verified +${String(Math.round(performance.now() - buildStarted))}ms`);
-  const journal = await runWebReplacement(await consoleReplacementDeps({
-    paths, operationId: args.operationId, runner, uid, homeDir, note,
-    expectedBuild: build === undefined ? undefined : { version: build.version, ...(build.commit === undefined ? {} : { commit: build.commit }) },
+  // Every operation an admission writes carries its plan; one without (written
+  // by an older build) ends deliberately without touching anything.
+  const at = now().toISOString();
+  await mutateApplyJournalLocked(paths, args.operationId, (journal) => withApplyPhase(journal, "terminal", at, {
+    state: "terminal",
+    outcome: { result: "failed", at, detail: "the operation has no apply plan; nothing was changed" },
   }));
-  note(`outcome ${journal.outcome?.result ?? "none"}${journal.outcome?.detail === undefined ? "" : `: ${journal.outcome.detail}`}`);
-  return journal.outcome?.result === "succeeded" ? 0 : 1;
+  note("refused: the operation has no apply plan; nothing was changed");
+  return 1;
 }
 
 if (process.argv[1] !== undefined && basename(process.argv[1]) === UPDATE_APPLY_RUNNER_ENTRY_FILE) {
@@ -209,7 +203,7 @@ function processIsAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-/** The in-process console replacement, shared by the harness path and the Apply cutover. */
+/** The in-process console replacement the Apply cutover runs last. */
 async function consoleReplacementDeps(input: {
   readonly paths: import("./service/update/policy.js").UpdatePaths;
   readonly operationId: string;
