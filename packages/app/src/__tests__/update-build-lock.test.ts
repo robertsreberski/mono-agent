@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -93,40 +93,75 @@ describe.skipIf(process.platform === "win32")("reclaiming the lock of a root bui
     const child = spawn(process.execPath, ["--input-type=module", "-e",
       `const { acquireBuildLock } = await import(${JSON.stringify(moduleUrl)}); acquireBuildLock(${JSON.stringify(root)}); setInterval(() => {}, 1000);`],
     { stdio: "ignore", detached: true });
-    // Generous: a loaded host can take seconds to start Node.
-    const deadline = Date.now() + 30_000;
-    while (!existsSync(buildLockPath(root))) {
-      if (Date.now() > deadline) throw new Error("the script did not take the lock");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    return {
-      pid: child.pid!,
-      kill: async () => {
-        const exited = new Promise((resolve) => child.once("exit", resolve));
-        process.kill(-child.pid!, "SIGKILL");
-        await exited;
-      },
+    let exited = false;
+    const exit = new Promise((resolve) => child.once("exit", () => { exited = true; resolve(undefined); }));
+    const kill = async (): Promise<void> => {
+      if (exited) return;
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { /* already gone */ }
+      await exit;
     };
+    try {
+      // A complete, valid record naming the child (not only the pathname), generous for a loaded host.
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const inspection = inspectBuildLock(root);
+        if (inspection.state === "held" && inspection.pid === child.pid) break;
+        if (Date.now() > deadline) throw new Error("the script did not take the lock");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } catch (error) {
+      await kill();
+      throw error;
+    }
+    return { pid: child.pid!, kill };
   }
 
   it("removes exactly the script lock whose writer is proven gone, and keeps a live, older or foreign one", async () => {
     const root = await freshRepo();
     const started = Date.now();
     const holder = await scriptLockHolder(root);
-    // Still running: kept (after the bounded wait).
-    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started, waitMs: 200 })).toMatchObject({ state: "kept", detail: expect.stringMatching(/still running/u) });
-    await holder.kill();
-    // A lock created before this build step started is never this build's: kept.
-    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: Date.now() + 60_000 })).toMatchObject({ state: "kept", detail: expect.stringMatching(/predates/u) });
-    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toEqual({ state: "reclaimed", pid: holder.pid });
-    expect(inspectBuildLock(root)).toEqual({ state: "absent" });
-    // The script (and the TypeScript twin) can build again.
-    const provenance = await script();
-    provenance.releaseBuildLock(root, provenance.acquireBuildLock(root));
-    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toEqual({ state: "absent" });
-    // A legacy or foreign file is never removed.
-    await writeFile(buildLockPath(root), "legacy\n", { mode: 0o600 });
-    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toMatchObject({ state: "kept", detail: expect.stringMatching(/legacy or foreign/u) });
-    expect(existsSync(buildLockPath(root))).toBe(true);
+    try {
+      // Still running: kept (after the bounded wait).
+      expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started, waitMs: 200 })).toMatchObject({ state: "kept", detail: expect.stringMatching(/still running/u) });
+      await holder.kill();
+      // A lock created before this build step started is never this build's: kept.
+      expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: Date.now() + 60_000 })).toMatchObject({ state: "kept", detail: expect.stringMatching(/predates/u) });
+      expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toEqual({ state: "reclaimed", pid: holder.pid });
+      expect(inspectBuildLock(root)).toEqual({ state: "absent" });
+      // The script (and the TypeScript twin) can build again.
+      const provenance = await script();
+      provenance.releaseBuildLock(root, provenance.acquireBuildLock(root));
+      expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toEqual({ state: "absent" });
+      // A legacy or foreign file is never removed.
+      await writeFile(buildLockPath(root), "legacy\n", { mode: 0o600 });
+      expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started })).toMatchObject({ state: "kept", detail: expect.stringMatching(/legacy or foreign/u) });
+      expect(existsSync(buildLockPath(root))).toBe(true);
+    } finally {
+      // Never leak the detached holder, whatever failed above.
+      await holder.kill();
+    }
+  });
+
+  it("keeps a recent lock with a dead PID unless it is byte- and metadata-exact", async () => {
+    const root = await freshRepo();
+    const started = Date.now();
+    const deadPid = 2_147_483_000;
+    const cases: readonly (readonly [string, number])[] = [
+      [`${JSON.stringify({ schemaVersion: 1, pid: deadPid, note: "extra" })}\n`, 0o600],
+      [`{ "schemaVersion": 1, "pid": ${String(deadPid)} }\n`, 0o600],
+      [`${JSON.stringify({ pid: deadPid, schemaVersion: 1 })}\n`, 0o600],
+      [`${JSON.stringify({ schemaVersion: 1, pid: deadPid })}\n`, 0o644],
+    ];
+    for (const [bytes, mode] of cases) {
+      await writeFile(buildLockPath(root), bytes, { mode });
+      await chmod(buildLockPath(root), mode);
+      expect((await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started, isAlive: () => false })).state).toBe("kept");
+      expect(existsSync(buildLockPath(root))).toBe(true);
+      await rm(buildLockPath(root));
+    }
+    // The canonical record, owner-only: reclaimed.
+    await writeFile(buildLockPath(root), `${JSON.stringify({ schemaVersion: 1, pid: deadPid })}\n`, { mode: 0o600 });
+    await chmod(buildLockPath(root), 0o600);
+    expect(await reclaimAbandonedBuildLock(root, { createdAtOrAfterMs: started, isAlive: () => false })).toEqual({ state: "reclaimed", pid: deadPid });
   });
 });

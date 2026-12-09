@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -52,6 +52,11 @@ function syncDirectory(path: string): void {
   }
 }
 
+/** The exact lock bytes both twins write. */
+function lockRecord(pid: number): string {
+  return `${JSON.stringify({ schemaVersion: 1, pid })}\n`;
+}
+
 export function acquireBuildLock(repo: string): BuildLockHandle {
   const path = buildLockPath(repo);
   let fd: number | undefined;
@@ -63,7 +68,8 @@ export function acquireBuildLock(repo: string): BuildLockHandle {
   }
   try {
     fchmodSync(fd, 0o600);
-    writeSync(fd, `${JSON.stringify({ schemaVersion: 1, pid: process.pid })}\n`);
+    // writeFileSync loops until every byte is written (a short write never leaves a truncated lock).
+    writeFileSync(fd, lockRecord(process.pid), "utf8");
     fsyncSync(fd);
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || (stat.mode & 0o777n) !== 0o600n) throw new Error("unsafe build lock");
@@ -128,6 +134,11 @@ export async function reclaimAbandonedBuildLock(repo: string, input: {
   try {
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.size > BigInt(MAX_LOCK_BYTES)) return { state: "kept", detail: "the build lock is not a small regular file" };
+    // Exactly what acquireBuildLock (either twin) creates: owner-only, single-link, ours.
+    if (stat.nlink !== 1n || (stat.mode & 0o7777n) !== 0o600n
+      || (typeof process.getuid === "function" && stat.uid !== BigInt(process.getuid()))) {
+      return { state: "kept", detail: "the build lock does not have the lock's own metadata" };
+    }
     // Birth time where the filesystem records it (APFS), else the change time; 2 s of timestamp slack.
     const createdMs = Number((stat.birthtimeNs > 0n ? stat.birthtimeNs : stat.ctimeNs) / 1_000_000n);
     if (createdMs < input.createdAtOrAfterMs - 2_000) return { state: "kept", detail: "the build lock predates this update's build" };
@@ -138,7 +149,9 @@ export async function reclaimAbandonedBuildLock(repo: string, input: {
       return { state: "kept", detail: "the build lock is a legacy or foreign file" };
     }
     const pid = record?.pid;
-    if (typeof record !== "object" || record === null || record.schemaVersion !== 1 || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+    if (typeof record !== "object" || record === null || record.schemaVersion !== 1 || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0
+      // Byte-exact canonical record: no extra keys, other order or other spacing.
+      || buffer.subarray(0, length).toString("utf8") !== lockRecord(pid)) {
       return { state: "kept", detail: "the build lock is a legacy or foreign file" };
     }
     const deadline = Date.now() + (input.waitMs ?? 5_000);
