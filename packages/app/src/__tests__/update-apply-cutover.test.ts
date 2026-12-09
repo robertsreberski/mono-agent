@@ -261,6 +261,10 @@ function fakeAgentHost(label: string, options: {
   readonly refuseMainBootstrap?: boolean;
   /** A plist write that fails in the stopped window. */
   readonly failWrite?: (path: string) => boolean;
+  /** The stopped-window log rotation fails. */
+  readonly failRotation?: boolean;
+  /** launchd refuses the first helper bootstrap (the replacement helper). */
+  readonly refuseHelperBootstrapOnce?: boolean;
 } = {}) {
   const target = agentTarget(label, "/home/example/checkout/packages/app/dist/cli.js");
   const helperLabel = label.replace("com.mono-agent.", "com.mono-agent-maintenance.");
@@ -276,6 +280,9 @@ function fakeAgentHost(label: string, options: {
   const OLD_MAIN = `<plist><dict><key>Label</key><string>${label}</string><key>Generation</key><string>old</string></dict></plist>\n`;
   const OLD_HELPER = `<plist><dict><key>Label</key><string>${helperLabel}</string><key>Generation</key><string>old</string></dict></plist>\n`;
   const files = new Map<string, string>([[target.paths.plistPath, OLD_MAIN], [helperPlist, OLD_HELPER]]);
+  let helperRefused = false;
+  // The label's startup approval (a supervised restart approved a newer snapshot).
+  const approval: { state: "active" | "parked" | "discarded"; parkedWith?: unknown } = { state: "active" };
   // The runtime the loaded definition points at; another install's restart would change it.
   let loadedCli = `${HOME}/.mono-agent/runtimes/agent-app/old/dist/cli.js`;
   const sources: TraceSourceListItem[] = [traceSource(target, 4321, new Date(clock - 3_600_000).toISOString(), { version: "0.29.0", commit: OLD, sourceState: "clean" })];
@@ -307,6 +314,10 @@ function fakeAgentHost(label: string, options: {
     }
     if (args[0] === "bootstrap") {
       if (!isHelper && options.refuseMainBootstrap === true) return { code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" };
+      if (isHelper && options.refuseHelperBootstrapOnce === true && !helperRefused) {
+        helperRefused = true;
+        return { code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" };
+      }
       state.loaded = true;
       if (!isHelper) {
         const pid = nextPid++;
@@ -332,7 +343,16 @@ function fakeAgentHost(label: string, options: {
     mkdir: async () => undefined, rm: async (path) => { removed.push(path); files.delete(path); },
     readLaunchdPlist: async (path) => files.get(path),
     inspectLaunchdLogs: async () => { throw new Error("an explicit restart never inspects logs for an activity gate"); },
-    rotateStoppedLaunchdLogs: async () => undefined,
+    rotateStoppedLaunchdLogs: async () => { if (options.failRotation === true) throw new Error("log rotation failed: No space left on device"); },
+    parkApprovedSnapshots: async (_target, rollback) => {
+      approval.state = "parked";
+      approval.parkedWith = rollback;
+      return {
+        restore: async () => { approval.state = "active"; },
+        discard: async () => { approval.state = "discarded"; },
+      };
+    },
+    invalidateApprovedSnapshots: async () => { approval.state = "discarded"; },
     readLaunchdLogMaintenanceIntent: async () => undefined,
     beginLaunchdLogMaintenanceIntent: async () => undefined,
     markLaunchdLogMaintenanceStopped: async (_paths, intent) => ({ ...intent, phase: "stopped" }),
@@ -357,7 +377,7 @@ function fakeAgentHost(label: string, options: {
   };
   return { target, deps: { ...deps, ensureManagedRuntime: memoiseManagedRuntime(deps.ensureManagedRuntime) }, runner, calls, alive, staged,
     allowUnattendedStop, sources, helperLabel, helper, main, removed, clock: () => clock, setLoadedCli: (cli: string) => { loadedCli = cli; },
-    files, helperPlist, OLD_MAIN, OLD_HELPER };
+    files, helperPlist, OLD_MAIN, OLD_HELPER, approval };
 }
 
 function traceSource(target: InstanceTarget, pid: number, startedAt: string, build: { readonly version: string; readonly commit: string; readonly sourceState: string }): TraceSourceListItem {
@@ -487,6 +507,37 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     const verbs = host.calls.filter((call) => call[0] !== "print").map((call) => `${call[0]} ${(call[1] === "gui/501" ? call[2] : call[1])?.split("/").at(-1) ?? ""}`);
     expect(verbs).toEqual([`bootout ${host.helperLabel}`, `bootout ${ALPHA}`, `bootstrap ${host.helperLabel}.plist`, `bootstrap ${ALPHA}.plist`]);
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "failed", wasRunning: true, previousPid: 4321 });
+    // The startup approval was parked (not revoked) before the rewrite and is back with the old pair.
+    expect(host.approval).toMatchObject({ state: "active", parkedWith: { previous: null, replacement: expect.stringMatching(/^[0-9a-f]{64}$/u) } });
+  });
+
+  it("a stopped-window log rotation failure reloads the unchanged previous pair and never touches the startup approval", async () => {
+    const host = fakeAgentHost(ALPHA, { failRotation: true });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.files.get(host.target.paths.plistPath)).toBe(host.OLD_MAIN);
+    expect(host.files.get(host.helperPlist)).toBe(host.OLD_HELPER);
+    expect(host.helper.loaded).toBe(true);
+    expect(host.main.loaded).toBe(true);
+    expect(host.approval.state).toBe("active");
+  });
+
+  it("a refused replacement-helper bootstrap restores the previous pair and its parked startup approval", async () => {
+    const host = fakeAgentHost(ALPHA, { refuseHelperBootstrapOnce: true });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.files.get(host.target.paths.plistPath)).toBe(host.OLD_MAIN);
+    expect(host.files.get(host.helperPlist)).toBe(host.OLD_HELPER);
+    expect(host.helper.loaded).toBe(true);
+    expect(host.main.loaded).toBe(true);
+    expect(host.approval.state).toBe("active");
+  });
+
+  it("parks the startup approval during a successful restart and discards it at commit", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: true, restarted: 1 });
+    expect(host.approval).toMatchObject({ state: "discarded", parkedWith: expect.objectContaining({ previous: null }) });
   });
 
   it("a refused main bootstrap keeps the proven-loaded replacement helper and the coherent new definitions (never both unloaded)", async () => {
@@ -505,6 +556,8 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     const alpha = cutover.journal().services.find((service) => service.id === ALPHA);
     expect(alpha).toMatchObject({ state: "failed", wasRunning: true, detail: expect.stringMatching(/restart failed: launchctl/u) });
     expect(applyRetryLabels({ kind: "valid", journal: cutover.journal() })).toEqual([ALPHA]);
+    // The old definitions are gone for good: their parked approvals are discarded, not restored.
+    expect(host.approval.state).toBe("discarded");
   });
 
   it("waits out a recovery helper's bootout → bootstrap under the lifecycle lock, then restarts the agent onto the candidate", async () => {

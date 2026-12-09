@@ -774,6 +774,9 @@ async function publishBackgroundWorker(
         await previous.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
       };
       else if (priorPair !== undefined) restorePrevious = async () => {
+        await parkedApprovals?.restore().catch((error: unknown) => {
+          reportLifecycleException(launchTarget, deps, "restore the parked startup approvals; proceeding with definition rollback", error);
+        });
         await priorPair.restore(mainStopProven, maintenanceWasLoaded, controlPoll);
       };
       try {
@@ -792,10 +795,14 @@ async function publishBackgroundWorker(
         // Once journal recovery finishes under the stopped-writer proof, cancel
         // its old restore authority before replacing either plist.
         await deps.clearLaunchdLogMaintenanceIntent(launchTarget.paths, interruptedMaintenance);
-        if (previous !== undefined && deps.parkApprovedSnapshots !== undefined) {
+        // A restorable replacement (launcher migration, or Apply's prior pair) parks the
+        // label's startup approvals instead of revoking them: a rollback restores them
+        // with the old definitions; commit (or keeping the new pair) discards them.
+        const restorable = previous ?? priorPair;
+        if (restorable !== undefined && deps.parkApprovedSnapshots !== undefined) {
           const argv = readLaunchdPlistArguments(mainXml);
           if (argv === undefined) throw new Error("The replacement worker plist has no valid launch arguments.");
-          parkedApprovals = await deps.parkApprovedSnapshots(launchTarget, { previous: previous.previousIdentity,
+          parkedApprovals = await deps.parkApprovedSnapshots(launchTarget, { previous: restorable.previousIdentity,
             replacement: startupApprovalDefinitionHash(argv) });
         } else {
           await deps.invalidateApprovedSnapshots?.(launchTarget);
@@ -828,8 +835,10 @@ async function publishBackgroundWorker(
   const action = outcome.restarted ? "restart" as const : "start" as const;
   if (!outcome.ok) {
     // Apply: a refused main bootstrap keeps the verified replacement helper and
-    // the coherent replacement definitions (never both jobs unloaded).
+    // the coherent replacement definitions (never both jobs unloaded); the old
+    // definitions' parked approvals no longer apply.
     if (outcome.helperKeptAfterMainRefusal !== true) await rollback();
+    else await parkedApprovals?.discard();
     reportLaunchFailure(launchTarget, deps, action, outcome.failure);
     return { ok: false, action, reason: "launchctl" };
   }
@@ -844,7 +853,10 @@ async function publishBackgroundWorker(
   } catch (error) {
     reportReadinessException(deps, error);
     if (migration !== undefined) await rollback();
-    else reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    else {
+      await parkedApprovals?.discard();
+      reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    }
     return { ok: false, action, reason: "readiness" };
   }
   if (ready === undefined) {
@@ -854,6 +866,7 @@ async function publishBackgroundWorker(
         reportSnapshotDrift(launchTarget, deps);
         return { ok: false, action, reason: "snapshot" };
       }
+      await parkedApprovals?.discard();
       const stopped = await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers) ? 0 : 1;
       reportSnapshotDrift(launchTarget, deps);
       if (stopped === 0) {
@@ -865,7 +878,10 @@ async function publishBackgroundWorker(
     }
     reportTimeout(deps);
     if (migration !== undefined) await rollback();
-    else reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    else {
+      await parkedApprovals?.discard();
+      reportReadinessCleanup(launchTarget, deps, await cleanUpUnreadyBackground(launchTarget, deps, controlPoll, options, writers), options);
+    }
     return { ok: false, action, reason: "timeout" };
   }
   // Successful explicit start/restart also satisfies an older helper episode.
@@ -889,6 +905,8 @@ async function publishBackgroundWorker(
 /** The current plist pair, restorable after a failure in the stopped window (Apply only). */
 interface PriorLaunchPair {
   readonly releasePin: (() => void) | undefined;
+  /** Startup-approval definition hash of the current main plist's arguments (null when absent). */
+  readonly previousIdentity: string | null;
   restore(mainWasLoaded: boolean, helperWasLoaded: boolean, poll: PollOptions): Promise<void>;
 }
 
@@ -911,7 +929,9 @@ async function snapshotPriorLaunchPair(target: InstanceTarget, deps: BackgroundD
     if (fields.length !== 1 || fields[0]?.[1] !== label) throw new Error(`The current LaunchAgent plist does not name ${label}.`);
   }
   const home = workerOptions(target, deps).home;
+  const priorArgs = snapshots[0] === undefined ? undefined : readLaunchdPlistArguments(snapshots[0]);
   return {
+    previousIdentity: priorArgs === undefined ? null : startupApprovalDefinitionHash(priorArgs),
     releasePin: await pinInstallerRollbackReferences(home, target.paths.launchAgentsDir, snapshots),
     async restore(mainWasLoaded, helperWasLoaded, poll) {
       for (const [i, path] of paths.entries()) {
