@@ -41,7 +41,7 @@ const RETIRED: Readonly<Record<string, string>> = {
   check: "`update check` is now part of `mono-agent update status`.",
   apply: "`update apply` is now `mono-agent update`.",
   channel: "`update channel` is now `--channel <stable|nightly>` on `mono-agent update status` or `mono-agent update`.",
-  "console-apply": "`update console-apply` was removed. The console cannot start updates in this version (run `mono-agent update`); `\"allowConsoleApply\": false` in ~/.mono-agent/updates/policy.json is kept as the opt-out for when it can.",
+  "console-apply": "`update console-apply` was removed. Console-started updates are on by default (Settings → Console → Updates); set `\"allowConsoleApply\": false` in ~/.mono-agent/updates/policy.json to opt out.",
   "auto-check": "`update auto-check` was removed: opt out of background checks with `\"autoCheck\": false` in ~/.mono-agent/updates/policy.json.",
 };
 

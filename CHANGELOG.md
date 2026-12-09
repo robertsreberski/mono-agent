@@ -7,8 +7,8 @@
   the target and restart scope, then follow per-service progress and the final
   result even if the console restarts. Busy agents being updated are interrupted.
   Both entry points require a verified current build before starting the updater.
-  Prior results stay in update history, and Apply can be retried if the host
-  reports no new operation after an uncertain submission.
+  The latest result stays visible after it finishes, and Apply can be retried if
+  the host reports no new operation after an uncertain submission.
 
 - Fix `mono-agent restore-settings --config <path>` argument handling and keep
   competing restart requests out while Undo is preparing. Keep recovery status

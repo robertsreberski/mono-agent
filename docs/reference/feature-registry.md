@@ -16,6 +16,7 @@ is added to any package, add a row here and update the skill references.
 | --- | --- |
 | `config` | Declarable in `mono-agent.config.json`; an env override exists only where one is listed (`--` means JSON-only / no env form) |
 | `cli` | Reached through a `mono-agent` CLI flag/command |
+| `web` | Reached through the web console |
 | `auto` | Always active when the app runs; needs no declaration |
 | `code` | Programmatic escape hatch only (`startMonoAgentApp` options / lower-level packages) — intentional |
 | `dev` | Development/test-time tooling, not part of a running agent |

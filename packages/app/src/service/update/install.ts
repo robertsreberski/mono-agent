@@ -182,9 +182,10 @@ export async function runnerSourceRefusal(checkout: string): Promise<{
   const { attestation } = await readBuildAttestation(checkout);
   if (attestation.state === "attested") return undefined;
   const reason = attestation.state === "unattested" && attestation.reason === "building" ? "building" : "unattested";
-  const why = reason === "building" ? "a build is running in the checkout"
-    : "the checkout's build is not attested (a build or an earlier update did not finish)";
-  return { reason, detail: `${why}; the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${checkout}, then \`mono-agent update\` again.` };
+  if (reason === "building") {
+    return { reason, detail: `a build is running in ${checkout}; the updater is built from it. Wait for that build to finish, then run \`mono-agent update\` again.` };
+  }
+  return { reason, detail: `the checkout's build is not attested (a build or an earlier update did not finish); the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${checkout}, then \`mono-agent update\` again.` };
 }
 
 function parseBuildMarkerText(text: string): BuildAttestation | undefined {

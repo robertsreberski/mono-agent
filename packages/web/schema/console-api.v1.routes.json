@@ -383,7 +383,8 @@
         202
       ],
       "requiresClaimedOrigin": true,
-      "originPolicy": "exact"
+      "originPolicy": "exact",
+      "requiresOriginHeader": true
     },
     {
       "method": "GET",

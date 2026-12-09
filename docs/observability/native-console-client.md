@@ -149,14 +149,18 @@ returns `{ operation }`, the latest journal projection for this install, or
 operation ID through console restarts, or poll the latest journal after an
 uncertain admission or lost response. Do not resubmit an uncertain request.
 Follow progress or confirm on the host that no job started before trying
-again. The Origin guard is not authentication; restrict access to trusted
+again. A `503` with `update_progress_unreadable` means the journal exists but
+could not be read; `host_update_unavailable` means progress is temporarily
+unavailable (for example right after the console starts). Neither means no
+operation exists; retry the read. The Origin guard is not authentication; restrict access to trusted
 clients.
 
 Messages are fixed texts keyed by `code`; commit subjects and release notes are
 untrusted plain text. Validate the envelope and treat an unknown `state`,
 `reason` or enum value as "not available in this client version" rather than
-failing; an older server answers 404. `apply.available` is always `false` in
-this version.
+failing; an older server answers 404. `apply.available` is `true` when this
+host's policy and checks allow a console-started update; the host checks again
+when it admits one.
 Follow page cursors rather than
 assuming bootstrap contains all conversations. Read the selected thread and its
 message pages; reconcile individual messages through their message GET route.

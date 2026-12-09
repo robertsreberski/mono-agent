@@ -282,7 +282,7 @@ describe("update CLI", () => {
     expect(() => parseUpdateArgs(["check"])).toThrow(/now part of `mono-agent update status`/u);
     expect(() => parseUpdateArgs(["apply"])).toThrow(/now `mono-agent update`/u);
     expect(() => parseUpdateArgs(["channel", "stable"])).toThrow(/--channel/u);
-    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/cannot start updates in this version/u);
+    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/on by default.*allowConsoleApply.*opt out/u);
     expect(() => parseUpdateArgs(["auto-check", "disable"])).toThrow(/autoCheck/u);
     expect(() => parseUpdateArgs(["status", "--path", "/tmp"])).toThrow();
   });
