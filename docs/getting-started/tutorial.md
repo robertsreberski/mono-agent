@@ -208,14 +208,14 @@ Now turn on Memory Lite, which keeps useful information across conversations wit
 2. Review the preview. It shows only the `memory` block that will be written. Unrelated settings are kept, and a private backup of the previous file is saved.
 3. Select **Confirm Save**, or **Cancel** to write nothing.
 
-![An earlier console view after selecting Enable Memory Lite, showing the memory block that will be saved and the Cancel and Confirm Save buttons.](../assets/getting-started/capabilities-enable-memory-lite.png)
+![The expanded Memory row previews the Memory Lite configuration block and offers Cancel and Confirm Save.](../assets/getting-started/capabilities-enable-memory-lite.png)
 
 Saving changes the config file but does not change the running agent. The row says **Saved; applies on next start**:
 
 - **Background agent:** select **Restart to apply…**, then **Confirm restart** in the Restart section. After the agent is back, select **Refresh capability status**. The Memory controls show **Active** once the new start has loaded the setting.
 - **Foreground agent:** press Ctrl-C in terminal 1 and run `mono-agent start --foreground` again.
 
-![An earlier console view after a confirmed save, showing Saved; applies on next start and a Restart to apply button.](../assets/getting-started/capabilities-restart-to-apply.png)
+![After saving, the Memory row shows Restart pending, Saved; applies on next start, and the Restart to apply button.](../assets/getting-started/capabilities-restart-to-apply.png)
 
 Changed your mind? While nothing else has edited the file since, the **Configuration recovery** panel below the capability groups offers **Undo last console save…**, which restores the exact previous file. Restart again to apply the undo.
 

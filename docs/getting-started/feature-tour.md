@@ -75,9 +75,9 @@ Every console save changes the config file, not the running agent. The row says 
 
 ## Credential fields
 
-![An earlier console view showing write-only credential fields for Telegram, Slack and the OpenAI-compatible API.](../assets/getting-started/capabilities-credentials.png)
+![The expanded Telegram row under Channels & automation, showing an empty bot credential field, allowed chat IDs, and Confirm Save credentials.](../assets/getting-started/capabilities-credentials.png)
 
-*Synthetic example. Credential fields are always empty; status shows only "set" or "not set".*
+*Fictional example. The bot credential is not set; the console never fills the field with a saved value.*
 
 Credential fields are write-only. Values are saved only to the agent's owner-only `.env` file and never shown again, and status shows only whether a value is set. A blank field keeps the saved value. **Confirm Save credentials** checks local prerequisites, then writes `.env` and the config. Telegram and Slack need an allowlist (or an explicit allow-all setting you made yourself); the console never sets allow-all. No vendor calls are made, and nothing is active until the next start. Model-provider sign-in is not on these rows: use `mono-agent auth login` or **Settings → Agent → Providers**.
 
@@ -85,7 +85,7 @@ If the `.env` save succeeds but the config write does not, the row shows **Saved
 
 ## Undo a console save
 
-![An earlier console view showing Configuration recovery with Undo last console save and the separate Enable subagents action.](../assets/getting-started/capabilities-undo.png)
+![Configuration recovery below the capability groups, with the Undo last console save button available.](../assets/getting-started/capabilities-undo.png)
 
 After a console save, the **Configuration recovery** panel offers **Undo last console save…**. Undo restores the exact previous file, including its formatting, and then restart applies it. There is one level of undo: a second Undo is refused, and any manual edit after the save makes Undo unavailable instead of guessing. Undo never deletes `.env` credentials or memory data, so credential rows can still show "set" afterwards.
 
