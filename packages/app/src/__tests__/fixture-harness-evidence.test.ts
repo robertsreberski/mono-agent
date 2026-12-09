@@ -37,11 +37,15 @@ const LIST = [
   "",
 ].join("\n");
 
-function snap(list: string, allow: readonly string[] = ["com.mono-agent-web.fixture-0123456789abcdef"]): Promise<Snapshot> {
+function snap(
+  list: string,
+  allow: readonly string[] = ["com.mono-agent-web.fixture-0123456789abcdef"],
+  files: { readonly launchAgents?: readonly string[]; readonly stateRoot?: readonly string[] } = {},
+): Promise<Snapshot> {
   return evidence().then((module) => ({
     ...module.labelEvidence(module.parseLaunchctlList(list), allow),
-    launchAgents: ["com.mono-agent.example-0123abcd.plist\t100\t1"],
-    stateRoot: ["logs\tdir"],
+    launchAgents: files.launchAgents ?? ["com.mono-agent.example-0123abcd.plist\t100\t1"],
+    stateRoot: files.stateRoot ?? ["logs\tdir"],
   }));
 }
 
@@ -77,6 +81,24 @@ describe("harness evidence", () => {
     expect(module.compareEvidence(before, consoleRestarted).problems).toEqual(["mono-agent namespace labels: 1 changed PID"]);
     const unloaded = await snap(LIST.replace("4102\t0\tcom.mono-agent-web\n", ""));
     expect(module.compareEvidence(before, unloaded).problems).toEqual(["mono-agent namespace labels: 0 added, 1 removed"]);
+    // A stopped main agent that became running is a change too (none → PID).
+    const stoppedBefore = await snap(LIST.replace("4101\t0\tcom.mono-agent.example", "-\t0\tcom.mono-agent.example"));
+    expect(module.compareEvidence(stoppedBefore, before).problems).toEqual(["mono-agent namespace labels: 1 changed PID"]);
+  });
+
+  it("fails on any added, removed or changed real LaunchAgents entry or top-level state entry", async () => {
+    const module = await evidence();
+    const before = await snap(LIST);
+    const cases: readonly [Parameters<typeof snap>[2], string][] = [
+      [{ launchAgents: ["com.mono-agent.example-0123abcd.plist\t100\t1", "com.example.added.plist\t10\t2"] }, "real LaunchAgents entries: 1 added/changed, 0 removed/changed"],
+      [{ launchAgents: [] }, "real LaunchAgents entries: 0 added/changed, 1 removed/changed"],
+      [{ launchAgents: ["com.mono-agent.example-0123abcd.plist\t100\t2"] }, "real LaunchAgents entries: 1 added/changed, 1 removed/changed"],
+      [{ stateRoot: ["logs\tdir", "updates\tdir"] }, "real ~/.mono-agent top-level entries: 1 added/changed, 0 removed/changed"],
+      [{ stateRoot: ["logs\tfile"] }, "real ~/.mono-agent top-level entries: 1 added/changed, 1 removed/changed"],
+    ];
+    for (const [files, problem] of cases) {
+      expect(module.compareEvidence(before, await snap(LIST, undefined, files)).problems).toEqual([problem]);
+    }
   });
 
   it("keeps calendar-helper PIDs and the running count out of the strict digest (run 1: 20 → 18 running)", async () => {

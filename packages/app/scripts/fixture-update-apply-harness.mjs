@@ -362,8 +362,10 @@ async function worktreeSource(git) {
   const ref = await runCapture(git, ["-C", repoRoot, "symbolic-ref", "--quiet", "HEAD"], { env });
   const status = await runCapture(git, ["-C", repoRoot, "status", "--porcelain=v1", "--untracked-files=no"], { env });
   if (!/^[0-9a-f]{40}$/u.test(head)) fail("this worktree's HEAD does not resolve");
-  if (ref.code !== 0) fail("this worktree is detached; check out a branch (the fixture upstream fetches it by name)");
-  return { head, ref: ref.stdout.trim(), dirty: status.stdout.trim().length > 0 };
+  // A detached worktree is fetched by `HEAD`; either way the fetched main is
+  // verified to be exactly this commit before anything is built.
+  if (ref.code !== 0 && ref.code !== 1) fail("this worktree's HEAD could not be read");
+  return { head, ref: ref.code === 0 ? ref.stdout.trim() : "HEAD", dirty: status.stdout.trim().length > 0 };
 }
 
 /** The last absolute path printed (pnpm may add notices around it). */
@@ -627,8 +629,10 @@ async function main() {
   const fixtureId = randomBytes(16).toString("hex");
   const fixtureHome = join(tempParent, `mono-agent-fixture-${fixtureId.slice(0, 16)}`);
   if (existsSync(fixtureHome)) fail(`${fixtureHome} already exists`);
-  const consolePort = await ephemeralLoopbackPort([5050]);
-  const agentApiPort = await ephemeralLoopbackPort([5050, consolePort]);
+  // --plan opens no listener: the two runtime ports are chosen only by --execute
+  // (each run chooses its own), and the plan prints placeholders for them.
+  const consolePort = plan ? "<console port, chosen by --execute>" : await ephemeralLoopbackPort([5050]);
+  const agentApiPort = plan ? "<agent API port, chosen by --execute>" : await ephemeralLoopbackPort([5050, consolePort]);
   if (consolePort === 0 || agentApiPort === 0) fail("could not choose loopback ports");
 
   const { resolveGitExecutable } = await import(dist("service/update/git.js"));

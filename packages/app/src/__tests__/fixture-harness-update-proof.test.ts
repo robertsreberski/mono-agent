@@ -72,8 +72,13 @@ describe("fixture loopback provider", () => {
       await provider.waitForHeld(5_000);
       await provider.close();
       expect(provider.held()[1]).toMatchObject({ closedBy: "server" });
-      // Records are secret- and body-free.
+      // Records are secret- and body-free: no body or headers at all, and neither the key nor the submitted model.
+      for (const record of provider.records() as readonly Record<string, unknown>[]) {
+        expect(record).not.toHaveProperty("body");
+        expect(record).not.toHaveProperty("headers");
+      }
       expect(JSON.stringify(provider.records())).not.toContain("fixture-key");
+      expect(JSON.stringify(provider.records())).not.toContain("fixture-model");
     } finally {
       await provider.close().catch(() => undefined);
     }
@@ -158,6 +163,9 @@ describe("phase-5 update proofs", () => {
     expect(evaluateSubsetUpdate({ ...ok, consoleAfter: { pid: 401, servedCommit: second.commit } })).toHaveLength(2);
     const touched = { ...ok, journal: { ...ok.journal, services: [...ok.journal.services, { id: "web", state: "new" }] } };
     expect(evaluateSubsetUpdate(touched)).toEqual([expect.stringMatching(/console was touched/u)]);
+    // An unselected agent that was restarted fails the proof (only the requested agent may be touched).
+    const other = { ...ok, journal: { ...ok.journal, services: [...ok.journal.services, { id: "com.mono-agent.fx0123456789abcdef-5e6f7a8b", kind: "agent", state: "new" }] } };
+    expect(evaluateSubsetUpdate(other)).toEqual([expect.stringMatching(/unselected agent was touched/u)]);
     const everything = { ...ok, journal: { ...ok.journal, plan: { selection: { agents: "all", console: true } } } };
     expect(evaluateSubsetUpdate(everything)).toEqual([expect.stringMatching(/exactly the fixture agent/u)]);
   });

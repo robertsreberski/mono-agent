@@ -56,8 +56,9 @@ export function isPidComparedLabel(label) {
 
 /**
  * Strict: identical mono-agent namespace label set; every PID-compared label
- * (see isPidComparedLabel) that had a PID before has the same PID after (no
- * PID before ⇒ not compared); identical real LaunchAgents name/size/mtime
+ * (see isPidComparedLabel) keeps its PID: the same PID after, and a label
+ * without a PID before still has none after (a stopped agent that became
+ * running is a change too); identical real LaunchAgents name/size/mtime
  * listing; identical real ~/.mono-agent top-level name/type listing. Counts only.
  */
 export function compareEvidence(before, after) {
@@ -67,7 +68,8 @@ export function compareEvidence(before, after) {
     problems.push(`mono-agent namespace labels: ${String(labels.added)} added, ${String(labels.removed)} removed`);
   }
   const afterPid = new Map(after.mono.map((entry) => [entry.label, entry.pid]));
-  const changedPids = before.mono.filter((entry) => isPidComparedLabel(entry.label) && entry.pid !== undefined
+  // Both directions: PID → other PID or none, and none → PID.
+  const changedPids = before.mono.filter((entry) => isPidComparedLabel(entry.label)
     && afterPid.has(entry.label) && afterPid.get(entry.label) !== entry.pid).length;
   if (changedPids > 0) problems.push(`mono-agent namespace labels: ${String(changedPids)} changed PID`);
   for (const [key, name] of [["launchAgents", "real LaunchAgents entries"], ["stateRoot", "real ~/.mono-agent top-level entries"]]) {
@@ -288,6 +290,10 @@ export function evaluateSubsetUpdate(input) {
   const selection = journal?.plan?.selection;
   if (selection?.console !== false || !Array.isArray(selection?.agents) || selection.agents.length !== 1 || selection.agents[0] !== agentLabel) {
     problems.push("the --agent update's plan does not select exactly the fixture agent");
+  }
+  // Only the selected agent may have been touched.
+  for (const other of (journal?.services ?? []).filter((service) => service.kind === "agent" && service.id !== agentLabel)) {
+    if (["restarting", "new", "failed"].includes(other.state)) problems.push(`an unselected agent was touched by the --agent update (${String(other.state)})`);
   }
   const agent = (journal?.services ?? []).find((service) => service.id === agentLabel);
   if (agent?.state !== "new" || agent.previousPid !== input.oldAgentPid || agent.newPid !== input.newAgent?.pid || agent.newPid === input.oldAgentPid) {
