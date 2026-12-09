@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createChannelUserCancelReason,
   isChannelUserCancelReason,
+  type AgentStreamEvent,
 } from "@mono-agent/contracts";
+import { createConversationHarness, createConversationResponder } from "@mono-agent/conversation";
+import { createRouterRuntime } from "@mono-agent/turn";
+import type { RuntimeRunOptions } from "@mono-agent/turn/host/types";
 
 const sessionAuthorizationMock = vi.hoisted(() => ({
   beforeLoad: undefined as (() => Promise<void>) | undefined,
@@ -653,6 +657,88 @@ describe("ACP bridge", () => {
       else reject(error);
     }));
     cleanupServers.splice(cleanupServers.indexOf(server), 1);
+  });
+
+  it("reports the answering attempt's own occupancy for a turn that fell back to another route", async () => {
+    // The real fallback router and conversation responder produce the
+    // usage_update stream; the bridge reads it as an ACP client would. Attempt
+    // 1 works on 100 tokens and fails; attempt 2 answers with 12 tokens of its
+    // own. Every model name and figure is fictional.
+    const root = await mkdtemp(join(tmpdir(), "mono-agent-acp-routed-"));
+    cleanupRoots.push(root);
+    await writeFile(join(root, "IDENTITY.md"), "You are Mono.", "utf8");
+    const primary = { provider: "faux", model: "fictional-primary", reference: "faux:fictional-primary" };
+    const backup = { provider: "faux", model: "fictional-backup", reference: "faux:fictional-backup" };
+    const tokens = { input: 60, output: 10, cacheReadTokens: 25, cacheCreationTokens: 5 };
+    const usage = (cost: number) => ({ input_tokens: 60, output_tokens: 10, cache_read_tokens: 25, cache_write_tokens: 5, cost_usd: cost });
+    const attempts: Array<(options: RuntimeRunOptions) => Record<string, unknown>> = [
+      (options) => {
+        options.onEvent?.({ type: "cost_accumulated", sdk: "pi", model: primary.reference, cumulativeUsd: 0.3, tokens });
+        return { text: null, error: "Connection error.", failureKind: "provider_unavailable", cancelled: false, model: primary.reference, events: [], usage: usage(0.3) };
+      },
+      (options) => {
+        options.onEvent?.({ type: "cost_accumulated", sdk: "pi", model: backup.reference, provisional: true, cumulativeUsd: null, knownCostUsd: 0.2 });
+        options.onEvent?.({ type: "cost_accumulated", sdk: "pi", model: backup.reference, cumulativeUsd: 0.7, contextTokens: 12, tokens });
+        return { text: "done", error: null, failureKind: null, cancelled: false, model: backup.reference, events: [], usage: usage(0.7) };
+      },
+    ];
+    let attempt = 0;
+    const runtime = { configureTools() {}, run: async (_prompt: string, options: RuntimeRunOptions) => attempts[attempt++]!(options) };
+    const harness = createConversationHarness({
+      identityPath: join(root, "IDENTITY.md"),
+      model: primary,
+      runtime: createRouterRuntime({ chain: [primary, backup], retry: { backoffMs: 0 }, resolveAttempt: () => ({ runtime: runtime as never }) }) as never,
+    });
+    const streamed: AgentStreamEvent[] = [];
+    await createConversationResponder({ harness }).respond(
+      { conversationId: "routed:acp", text: "Synthetic task", abortSignal: new AbortController().signal },
+      { append: async () => {}, event: async (event) => { streamed.push(event); } },
+    );
+    const updates = streamed.filter((event) => event.type === "usage_update");
+    expect(attempt).toBe(2);
+
+    const server = createServer(async (request, response) => {
+      if (request.method === "GET" && request.url === "/gui/v1/info") {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ schema: 1, label: "Routed Fixture", capabilities: {} }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/gui/v1/turns") {
+        for await (const _chunk of request) {
+          // Consume the request body before answering.
+        }
+        response.setHeader("content-type", "application/x-ndjson");
+        response.end([
+          ...updates.map((event) => JSON.stringify({ kind: "event", event })),
+          JSON.stringify({ kind: "finish", finalText: "done" }),
+          "",
+        ].join("\n"));
+        return;
+      }
+      response.statusCode = 404;
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanupServers.push(server);
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("fixture server did not bind TCP");
+    const { bridge, promptRequestId } = await startActivePromptBridge(`http://127.0.0.1:${String(address.port)}/gui`);
+    const occupancy: Array<{ used: unknown; cost: unknown }> = [];
+    for (;;) {
+      const frame = await bridge.next();
+      if (frame.id === promptRequestId) break;
+      const update = (frame.params as { update?: Record<string, unknown> } | undefined)?.update;
+      if (update?.sessionUpdate === "usage_update") occupancy.push({ used: update.used, cost: (update.cost as { amount?: unknown } | undefined)?.amount });
+    }
+    await bridge.close();
+    // The cost-only "so far" receipt carries no token sample, so it reports no
+    // occupancy; the fallback's receipts report its own 12 tokens, not the
+    // logical run's 200 billed tokens.
+    expect(occupancy).toEqual([
+      { used: 100, cost: 0.3 },
+      { used: 12, cost: 1 },
+      { used: 12, cost: 1 },
+    ]);
   });
 
   it("delivers session/cancel as explicit user cancellation before stream teardown", async () => {

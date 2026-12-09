@@ -20,7 +20,11 @@
 // An attempt whose result carries no cost of its own (it threw, or a cancelled
 // provider returned without usage) is settled from the latest receipt it
 // streamed, as an explicit unknown that keeps everything it priced as known: a
-// "so far" amount is never certified as an exact total.
+// "so far" amount is never certified as an exact total. A streamed receipt
+// with tokens but no cost field comes from a runtime that does not report
+// cost; its tokens are kept with no cost observation, exactly as that
+// runtime's returned result would settle. (Pi's own unpriced work is already
+// explicit: its receipts carry `cumulativeUsd: null`, see execution/pi/billing.ts.)
 //
 // Synchronous children ride in the attempt that ran them. A child is a tool
 // call, and the router never starts another attempt after one that ran a tool,
@@ -181,7 +185,8 @@ export function withLogicalTotal<T extends Record<string, any>>(event: T, total:
 /**
  * A result `usage` (snake_case) whose cost and token counters are the given
  * logical total. Summary fields are dropped: the compaction fold that follows
- * adds the deduplicated union once.
+ * adds the deduplicated union once. An unknown logical total is marked
+ * `cost_partial`, the folded-usage convention for unknown billing.
  */
 export function usageWithTotal(usage: unknown, total: AttemptReceipt): Record<string, unknown> {
   const { compaction: _summaries, cost_usd: _cost, known_cost_usd: _known, cost_partial: _partial, ...base }: Record<string, any> = isRecord(usage) ? usage : {};
@@ -195,7 +200,10 @@ export function usageWithTotal(usage: unknown, total: AttemptReceipt): Record<st
   setTokens("cache_creation_tokens", total.cacheWrite);
   if (total.cost === undefined) return base;
   base.cost_usd = total.cost;
-  if (total.cost === null && total.knownCostUsd !== undefined) base.known_cost_usd = total.knownCostUsd;
+  if (total.cost === null) {
+    if (total.knownCostUsd !== undefined) base.known_cost_usd = total.knownCostUsd;
+    base.cost_partial = true;
+  }
   return base;
 }
 
@@ -251,9 +259,13 @@ export function createAttemptLedger(compaction: CompactionCollector): {
       open = undefined;
       const fromResult = attemptInferenceReceipt(result);
       // A result without a cost of its own keeps what the attempt streamed, as
-      // an explicit unknown: it was never certified complete.
-      const receipt = !reportsCost(result) && state.evidence !== undefined && state.evidence.cost !== undefined
-        ? incomplete(state.evidence) : fromResult;
+      // an explicit unknown: it was never certified complete. A streamed
+      // receipt without any cost field (a runtime that reports tokens only) is
+      // kept as tokens with no cost observation, the way the same runtime's
+      // returned result settles; a result's own tokens take precedence over it.
+      const evidence = state.evidence;
+      const receipt = evidence !== undefined && !reportsCost(result) && hasAttemptObservation(evidence)
+        && (evidence.cost !== undefined || !hasAttemptObservation(fromResult)) ? incomplete(evidence) : fromResult;
       settled.push({ receipt, ...(state.contextTokens === undefined ? {} : { contextTokens: state.contextTokens }) });
       return settled.length - 1;
     },

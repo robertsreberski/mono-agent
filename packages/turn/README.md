@@ -1574,7 +1574,7 @@ Behaviour:
 - Malformed request/config/billing-type non-retryable failure → returns immediately with `failoverHistory` containing the one attempt.
 - Cancellation → returns immediately.
 - Chain exhausted → `failureKind: "provider_unavailable_exhausted"`, `failoverHistory` lists every attempt.
-- Cost → the result and every cost receipt cover all executed attempts of the logical run, not only the last one; see [Cost completeness](#cost-completeness).
+- Cost → the result and the cost receipts on the router's `onEvent` sink cover all executed attempts of the logical run, not only the last one; runtime observers attached to each attempt still see that attempt's own receipts. See [Cost completeness](#cost-completeness).
 - Every route is Pi-native, so the whole chain shares one monotonic runtime
   contract. There is no per-route safety negotiation and no
   `provider_route_safety` event: with a single contract there is nothing to
@@ -2041,7 +2041,11 @@ whenever its `usage` folds summaries in). An attempt whose result carries no
 cost of its own, because it threw or a cancelled provider returned without
 usage, is settled from the latest receipt it streamed as an explicit unknown
 that keeps everything it priced as known; a "so far" amount is never certified
-as exact. Once an earlier attempt contributed, every `cost_accumulated`
+as exact. A streamed receipt with tokens but no cost field (a runtime that does
+not report cost) keeps its tokens with no cost observation, the way that
+runtime's returned result would settle. An unknown logical total is marked
+`cost_partial` on the result's `usage` and `costPartial` on the final logical
+receipt. Once an earlier attempt contributed, every `cost_accumulated`
 receipt of a later attempt, provisional or final, is published as the earlier
 attempts plus that receipt's inference part plus every summary request seen so
 far, deduplicated by request id. Each Pi receipt records which summaries it

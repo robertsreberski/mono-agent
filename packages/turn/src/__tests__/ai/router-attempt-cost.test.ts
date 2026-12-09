@@ -274,7 +274,8 @@ describe("attempt receipt arithmetic", () => {
 
   it("subtracts a runtime's included summary slice when it reports no separate receipt", () => {
     const folded = { input_tokens: 110, output_tokens: 22, cost_usd: 1.55, compaction: { input_tokens: 100, output_tokens: 20, cost_usd: 1.25 } };
-    expect(attemptInferenceReceipt({ usage: folded })).toMatchObject({ cost: 0.30000000000000004, input: 10, output: 2 });
+    expect(attemptInferenceReceipt({ usage: folded })).toMatchObject({ input: 10, output: 2 });
+    expect(attemptInferenceReceipt({ usage: folded }).cost).toBeCloseTo(0.3, 12);
     expect(attemptInferenceReceipt({ usage: folded, inferenceUsage: {} })).toMatchObject({ cost: undefined, input: 0 });
     expect(receiptFromUsage({ cost_usd: 2, cost_partial: true })).toMatchObject({ cost: null, knownCostUsd: 2 });
   });
@@ -368,16 +369,52 @@ describe("router attempt accounting: evidence, summaries and occupancy", () => {
   });
 
   it("never gives a cost-only receipt a token sample and keeps the answering attempt's own occupancy", async () => {
-    // What an occupancy reader (the ACP bridge) takes from a usage_update.
-    const occupancy = (event: Event) => event.tokens === undefined ? undefined
-      : event.contextTokens ?? event.tokens.input + event.tokens.cacheReadTokens + event.tokens.cacheCreationTokens + event.tokens.output;
+    // The occupancy reader itself (responder usage_update into the ACP bridge's
+    // `used`) is exercised end to end in packages/app acp-bridge.test.ts; here
+    // the router's receipts carry exactly the fields that path reads.
     const costOnly = { type: "cost_accumulated", sdk: "pi", model: BACKUP.reference, provisional: true, cumulativeUsd: null, knownCostUsd: 0.2 };
     const { receipts } = await runRouted([
       { events: [final(PRIMARY, 0.3, { tokens: tokens(90, 10) })], result: retryableFailure(PRIMARY, 0.3, { usage: usage(0.3, { input_tokens: 90, output_tokens: 10 }) }) },
       { events: [costOnly, final(BACKUP, 0.7, { contextTokens: 12 })], result: success(BACKUP, 0.7, { usage: usage(0.7, { input_tokens: 90, output_tokens: 10 }) }) },
     ]);
     expect(receipts[1]).toEqual({ ...costOnly, knownCostUsd: 0.5 });
-    expect(receipts.slice(1).map(occupancy)).toEqual([undefined, 12, 12]);
+    expect(receipts.slice(2).map((event) => event.contextTokens)).toEqual([12, 12]);
     expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: 1, contextTokens: 12, tokens: { input: 180, output: 20 } });
+  });
+
+  it("marks an unknown logical total partial on the result and its final receipt", async () => {
+    const { result, receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [final(BACKUP, null, { knownCostUsd: 0.5 })], result: success(BACKUP, null, { usage: usage(null, { known_cost_usd: 0.5 }) }) },
+    ]);
+    expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.8, cost_partial: true });
+    expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 0.8, costPartial: true });
+    // A numeric logical total stays unmarked.
+    const priced = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [final(BACKUP, 0.7)], result: success(BACKUP, 0.7) },
+    ]);
+    expect(priced.result.usage).not.toHaveProperty("cost_partial");
+    expect(priced.receipts.at(-1)).not.toHaveProperty("costPartial");
+  });
+
+  it("keeps a thrown attempt's streamed tokens when its receipt reported no cost", async () => {
+    // A runtime that reports tokens without a price; no cost is made up for it.
+    const tokensOnly = { type: "cost_accumulated", sdk: "fictional", model: BACKUP.reference, tokens: tokens(40, 8) };
+    const { result, receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [tokensOnly], result: () => { throw new Error("Connection error."); } },
+      { events: [final(THIRD, 0.7)], result: success(THIRD, 0.7) },
+    ], { chain: [PRIMARY, BACKUP, THIRD] });
+    expect(result.usage).toMatchObject({ input_tokens: 60, output_tokens: 12 });
+    expect(result.usage.cost_usd).toBeCloseTo(1, 12);
+    expect(receipts.at(-1)).toMatchObject({ tokens: { input: 60, output: 12 }, contextTokens: 12 });
+    expect(receipts.at(-1)!.cumulativeUsd).toBeCloseTo(1, 12);
+    // A returned result's own tokens still take precedence over its stream.
+    const returned = await runRouted([
+      { events: [tokensOnly], result: { ...retryableFailure(BACKUP, undefined), usage: { input_tokens: 50, output_tokens: 9 } } },
+      { events: [final(THIRD, 0.7)], result: success(THIRD, 0.7) },
+    ], { chain: [BACKUP, THIRD] });
+    expect(returned.result.usage).toMatchObject({ input_tokens: 60, output_tokens: 11, cost_usd: 0.7 });
   });
 });
