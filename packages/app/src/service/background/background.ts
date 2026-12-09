@@ -383,6 +383,13 @@ async function ensureBackgroundReadyUnlocked(
   readinessPoll: PollOptions,
   options: BackgroundReadyInternalOptions = {},
 ): Promise<BackgroundLaunchResult> {
+  if (options.verifyUnchanged !== undefined) {
+    const changed = await options.verifyUnchanged();
+    if (changed !== undefined) {
+      deps.stderr(ui.errorLine(`${target.label} changed since the update planned it; it was left untouched: ${changed}`));
+      return { ok: false, action: "start", reason: "superseded" };
+    }
+  }
   if (options.preserveMaintenanceService !== true) await recoverLifecycleArtifacts(target, deps);
   if (target.expectedSnapshot === undefined) {
     deps.stderr(ui.errorLine("Refusing to launch a managed worker without an approved background snapshot."));

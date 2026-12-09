@@ -176,42 +176,9 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
   await ensurePrivateUpdatesDirectory(paths);
   try {
     return await withUpdateLock(apply.operationLockPath, "The update apply operation", async () => {
-      let current = await readApplyJournal(paths);
-      if (current.kind === "invalid") return { kind: "refused", reason: "journal-unreadable", detail: current.detail };
-      let probe = await probeLaunchdLabelStrict(input.runner, UPDATER_LAUNCHD_LABEL, input.uid);
-      if (current.kind === "valid" && current.journal.state !== "terminal") {
-        // A dead updater (job absent, or listed but provably ended) leaves an
-        // unfinished journal and maybe a hold: record it abandoned and clear
-        // only that operation's hold. A live or unknown job is never touched.
-        const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
-        if (!ended) {
-          return { kind: "refused", reason: "pending-operation", detail: `operation ${current.journal.operationId} is ${current.journal.state}` };
-        }
-        const abandonedAt = input.now().toISOString();
-        const abandoned = withApplyPhase(current.journal, "terminal", abandonedAt, {
-          state: "terminal",
-          outcome: { result: "abandoned", at: abandonedAt, detail: "the updater ended without finishing; reconciled by the next apply" },
-        });
-        await writeApplyJournal(paths, abandoned);
-        current = { kind: "valid", journal: abandoned };
-      }
-      if (current.kind === "valid") {
-        const hold = await readUpdateHoldRecord(paths);
-        if (hold.kind === "unreadable") return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold is unreadable" };
-        if (hold.kind === "valid") {
-          if (hold.hold.operationId !== current.journal.operationId) {
-            return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold names another operation" };
-          }
-          await clearUpdateHold(paths, current.journal.operationId);
-        }
-      }
-      if (probe.state === "loaded" && current.kind === "valid" && isProvenEnded(probe)) {
-        // A previous terminal operation's job that launchd still lists but that
-        // provably ended is removed; anything else is never replaced.
-        const cleaned = await removeEndedUpdaterJobLocked(input.runner, input.uid, apply.updaterPlistPath);
-        if (cleaned.kind === "refused") return { kind: "refused", reason: "job-state-unknown", detail: cleaned.detail };
-        probe = { state: "absent" };
-      }
+      const reconciled = await reconcileEndedUpdaterLocked(input);
+      if (reconciled.kind === "refused") return reconciled;
+      const { probe } = reconciled;
       if (probe.state === "loaded") return { kind: "refused", reason: "live-job", detail: "an updater job is already loaded; it is never replaced" };
       if (probe.state === "unknown") return { kind: "refused", reason: "job-state-unknown", detail: probe.detail };
       const at = input.now().toISOString();
@@ -268,6 +235,88 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
       }
       // Neither proven loaded nor proven absent: keep `submitting`, never resubmit.
       return { kind: "ambiguous", detail: `bootstrap exited ${String(bootstrapCode)} and ${after.detail}` };
+    }, input.lockWaitMs ?? OPERATION_LOCK_WAIT_MS);
+  } catch (error) {
+    if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };
+    throw error;
+  }
+}
+
+type ReconcileRefusal = Extract<AdmissionResult, { kind: "refused" }>;
+
+/**
+ * Under the operation lock: an unfinished journal whose updater launchd
+ * proves ended (absent, or listed with a numeric last exit code and no PID)
+ * is recorded `abandoned`; a terminal operation's leftover hold (same
+ * operation id) is cleared; a terminal operation's provably ended job is
+ * removed. A live or unknown job, an unreadable journal and a hold naming
+ * another operation are refusals; nothing else is touched.
+ */
+async function reconcileEndedUpdaterLocked(input: {
+  readonly paths: UpdatePaths;
+  readonly runner: LaunchctlRunner;
+  readonly uid: number;
+  readonly now: () => Date;
+}): Promise<{ readonly kind: "ok"; readonly probe: StrictLabelProbe } | ReconcileRefusal> {
+  const { paths } = input;
+  const apply = applyPaths(paths);
+  let current = await readApplyJournal(paths);
+  if (current.kind === "invalid") return { kind: "refused", reason: "journal-unreadable", detail: current.detail };
+  let probe = await probeLaunchdLabelStrict(input.runner, UPDATER_LAUNCHD_LABEL, input.uid);
+  if (current.kind === "valid" && current.journal.state !== "terminal") {
+    // A dead updater (job absent, or listed but provably ended) leaves an
+    // unfinished journal and maybe a hold: record it abandoned and clear
+    // only that operation's hold. A live or unknown job is never touched.
+    const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
+    if (!ended) {
+      return { kind: "refused", reason: "pending-operation", detail: `operation ${current.journal.operationId} is ${current.journal.state}` };
+    }
+    const abandonedAt = input.now().toISOString();
+    const abandoned = withApplyPhase(current.journal, "terminal", abandonedAt, {
+      state: "terminal",
+      outcome: { result: "abandoned", at: abandonedAt, detail: "the updater ended without finishing; reconciled by the next update" },
+    });
+    await writeApplyJournal(paths, abandoned);
+    current = { kind: "valid", journal: abandoned };
+  }
+  if (current.kind === "valid") {
+    const hold = await readUpdateHoldRecord(paths);
+    if (hold.kind === "unreadable") return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold is unreadable" };
+    if (hold.kind === "valid") {
+      if (hold.hold.operationId !== current.journal.operationId) {
+        return { kind: "refused", reason: "hold-foreign", detail: "the update apply hold names another operation" };
+      }
+      await clearUpdateHold(paths, current.journal.operationId);
+    }
+  }
+  if (probe.state === "loaded" && current.kind === "valid" && isProvenEnded(probe)) {
+    // A previous terminal operation's job that launchd still lists but that
+    // provably ended is removed; anything else is never replaced.
+    const cleaned = await removeEndedUpdaterJobLocked(input.runner, input.uid, apply.updaterPlistPath);
+    if (cleaned.kind === "refused") return { kind: "refused", reason: "job-state-unknown", detail: cleaned.detail };
+    probe = { state: "absent" };
+  }
+  if (probe.state === "unknown") return { kind: "refused", reason: "job-state-unknown", detail: probe.detail };
+  return { kind: "ok", probe };
+}
+
+/**
+ * Reconcile an updater that ended without finishing, before a new update's
+ * preflight reads the hold and journal (`mono-agent update`). Same rules as
+ * admission; a live or unknown job keeps the operation pending.
+ */
+export async function reconcileEndedUpdater(input: {
+  readonly paths: UpdatePaths;
+  readonly runner: LaunchctlRunner;
+  readonly uid: number;
+  readonly now: () => Date;
+  readonly lockWaitMs?: number;
+}): Promise<{ readonly kind: "ok" } | ReconcileRefusal> {
+  await ensurePrivateUpdatesDirectory(input.paths);
+  try {
+    return await withUpdateLock(applyPaths(input.paths).operationLockPath, "The update apply operation", async () => {
+      const reconciled = await reconcileEndedUpdaterLocked(input);
+      return reconciled.kind === "ok" ? { kind: "ok" } : reconciled;
     }, input.lockWaitMs ?? OPERATION_LOCK_WAIT_MS);
   } catch (error) {
     if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };

@@ -66,6 +66,12 @@ export interface ApplyPlan {
   readonly notRunning: readonly string[];
   /** Which cohort services the cutover restarts (the build always covers the whole checkout). */
   readonly selection: ApplySelection;
+  /**
+   * Owned agents an earlier failed update stopped mid-restart (journal
+   * `wasRunning`, not `new`). The cutover restarts them, when selected, even
+   * though they are not loaded. Absent: none.
+   */
+  readonly retry?: readonly string[];
 }
 
 /**
@@ -113,7 +119,7 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
   if (!isObject(value) || !exactKeys(value, [
     "schema", "operationId", "checkoutPath", "checkoutIdentity", "controllerCli", "channel", "targetCommit", "currentCommit", "currentBranch",
     "alreadyBuilt", "tools", "cohort", "managedElsewhere", "notRunning", "selection",
-  ], ["targetVersion"])) return "the apply plan has unexpected fields";
+  ], ["targetVersion", "retry"])) return "the apply plan has unexpected fields";
   if (value.schema !== "mono-agent.update-apply-plan.v1") return "the apply plan schema is unsupported";
   if (typeof value.operationId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/u.test(value.operationId)) return "the plan operation id is invalid";
   if (!isCanonicalPath(value.checkoutPath)) return "the plan checkout is not canonical";
@@ -142,7 +148,7 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
     && (service.kind === "agent" || service.kind === "web-console")
     && typeof service.label === "string" && LABEL.test(service.label)
     && (service.helperSourceGuard === null || typeof service.helperSourceGuard === "boolean"))) return "the plan cohort is invalid";
-  for (const list of [value.managedElsewhere, value.notRunning]) {
+  for (const list of [value.managedElsewhere, value.notRunning, ...(value.retry === undefined ? [] : [value.retry])]) {
     if (!Array.isArray(list) || list.length > APPLY_MAX_ROSTER
       || !list.every((label: unknown) => typeof label === "string" && LABEL.test(label))) return "the plan exclusions are invalid";
   }

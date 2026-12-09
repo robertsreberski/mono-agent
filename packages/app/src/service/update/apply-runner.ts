@@ -2,6 +2,7 @@ import { WEB_LAUNCHD_LABEL } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import type { WebReplacementApplyPolicy, WebReplacementStep } from "../web/service.js";
 import type { RunWebCommandOptions } from "../web/types.js";
+import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal.js";
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
 import { mutateApplyJournalLocked, probeLaunchdLabelStrict } from "./apply-updater.js";
@@ -11,8 +12,8 @@ import type { UpdatePaths } from "./policy.js";
 export interface ServedConsoleBuild {
   readonly version?: string;
   readonly commit?: string;
-  /** The console's display name; must equal the recorded name when one is recorded. */
-  readonly displayName?: string;
+  /** `clean` or `dirty` when the served build carries source provenance. */
+  readonly sourceState?: string;
 }
 
 export interface WebReplacementDeps {
@@ -21,8 +22,8 @@ export interface WebReplacementDeps {
   readonly runner: LaunchctlRunner;
   readonly uid: number;
   readonly now: () => Date;
-  /** The current web record's bind and presentation (owner-private state). */
-  readonly readWebBinding: () => Promise<{ readonly host: string; readonly port: number; readonly theme?: string; readonly name?: string } | undefined>;
+  /** The current web record's bind address (owner-private state). Appearance is never passed on. */
+  readonly readWebBinding: () => Promise<{ readonly host: string; readonly port: number } | undefined>;
   /** Environment of the loaded web definition (not the updater's own environment). */
   readonly loadedWebEnvironment: () => Promise<Record<string, string> | undefined>;
   /** The existing in-process web lifecycle (`startWebBackground(..., true, policy)`). */
@@ -45,6 +46,8 @@ export interface WebReplacementDeps {
   readonly currentCliPath?: string;
   /** Apply: the updater's memoised runtime stager. */
   readonly ensureManagedRuntime?: WebReplacementApplyPolicy["ensureManagedRuntime"];
+  /** Apply: re-proof under the web lifecycle lock that the console is still the planned one. */
+  readonly verifyUnchanged?: () => Promise<string | undefined>;
 }
 
 /** `step <name> +<ms since previous step>ms (<ms since start>ms)`; path-free by construction. */
@@ -67,6 +70,8 @@ function webEntry(at: string, state: ApplyServiceEntry["state"], extra: Partial<
 export interface WebReplacementOutcome {
   readonly ok: boolean;
   readonly detail: string;
+  /** The console changed owner, state or definition since it was planned; nothing was touched. */
+  readonly skipped?: true;
 }
 
 /**
@@ -130,17 +135,22 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
   ));
 
   let launchBoundary = false;
+  let superseded: string | undefined;
+  // Bind only: theme and name are never passed, so the lifecycle keeps the
+  // recorded values and the console's saved (Settings-made) appearance.
   const code = await deps.restartWeb({
     positionals: [],
     env: environment,
     host: binding.host,
     port: binding.port,
-    ...(binding.theme === undefined ? {} : { theme: binding.theme }),
-    ...(binding.name === undefined ? {} : { name: binding.name }),
   }, {
     suppressRestoreAfterMainLaunch: true,
     ...(deps.currentCliPath === undefined ? {} : { currentCliPath: deps.currentCliPath }),
     ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
+    ...(deps.verifyUnchanged === undefined ? {} : { verifyUnchanged: async () => {
+      superseded = await deps.verifyUnchanged!();
+      return superseded;
+    } }),
     onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();
@@ -149,6 +159,13 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
     },
   });
   mark("web-lifecycle-returned");
+  if (code !== 0 && superseded !== undefined) {
+    const at = deps.now().toISOString();
+    await record((journal) => withApplyService(journal, webEntry(at, "skipped-changed", {
+      previousPid, detail: boundedDetail(`left untouched: ${superseded!}`),
+    })));
+    return { ok: false, skipped: true, detail: superseded };
+  }
   if (code !== 0) {
     return await finish(false, launchBoundary
       ? `the web lifecycle failed after the replacement may have started (exit ${String(code)}); the previous worker was not restored`
@@ -179,10 +196,9 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
   }
   mark("served-build-probed");
   if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", launched);
-  if (binding.name !== undefined && served.displayName !== binding.name) {
-    return await finish(false, "the answering console is not this scope's console", launched);
-  }
-  if (deps.expectedBuild === undefined || served.commit !== deps.expectedBuild.commit || served.version !== deps.expectedBuild.version) {
+  // Identity is the launched incarnation (PID + start id, re-proved below) on the recorded bind address, never the display name.
+  if (deps.expectedBuild === undefined || served.commit !== deps.expectedBuild.commit || served.version !== deps.expectedBuild.version
+    || (deps.expectedBuild.sourceState !== undefined && served.sourceState !== deps.expectedBuild.sourceState)) {
     return await finish(false, "the replacement console serves an unexpected build identity", launched);
   }
   if (!await sameIncarnation()) {
@@ -191,14 +207,24 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
   return await finish(true, "replaced", launched);
 }
 
-/** Extract `env -i` assignments from a loaded launchctl definition's arguments. */
-export function loadedDefinitionEnvironment(printOutput: string): Record<string, string> | undefined {
+/**
+ * Extract the `env -i` assignments of a loaded managed web definition. A
+ * launcher-prefixed definition (the signed macOS launcher before `env -i`) is
+ * accepted only when the launcher-aware decoder recognizes it as this
+ * account's installed console launcher.
+ */
+export function loadedDefinitionEnvironment(printOutput: string, home: string): Record<string, string> | undefined {
   const lines = printOutput.split("\n");
   const starts = lines.flatMap((line, index) => (line === "\targuments = {" ? [index] : []));
   if (starts.length !== 1) return undefined;
   const end = lines.indexOf("\t}", starts[0]! + 1);
   if (end < 0) return undefined;
-  const args = lines.slice(starts[0]! + 1, end).map((line) => (line.startsWith("\t\t") ? line.slice(2) : ""));
+  const loaded = lines.slice(starts[0]! + 1, end).map((line) => (line.startsWith("\t\t") ? line.slice(2) : ""));
+  let args = loaded;
+  if (loaded[0] !== "/usr/bin/env") {
+    if (decodeLaunchdWebWorker(loaded, home)?.launcherPath !== loaded[0]) return undefined;
+    args = loaded.slice(1);
+  }
   if (args[0] !== "/usr/bin/env" || args[1] !== "-i") return undefined;
   const env: Record<string, string> = {};
   for (const arg of args.slice(2)) {
@@ -220,12 +246,12 @@ export async function fetchConsoleServedBuild(host: string, port: number): Promi
       redirect: "error",
     });
     if (!response.ok) return undefined;
-    const body = await response.json() as { console?: { displayName?: unknown; build?: { version?: unknown; commit?: unknown } } };
+    const body = await response.json() as { console?: { build?: { version?: unknown; commit?: unknown; sourceState?: unknown } } };
     const served = body.console?.build;
     return {
       ...(typeof served?.version === "string" ? { version: served.version } : {}),
       ...(typeof served?.commit === "string" ? { commit: served.commit } : {}),
-      ...(typeof body.console?.displayName === "string" ? { displayName: body.console.displayName } : {}),
+      ...(served?.sourceState === "clean" || served?.sourceState === "dirty" ? { sourceState: served.sourceState } : {}),
     };
   } catch {
     return undefined;

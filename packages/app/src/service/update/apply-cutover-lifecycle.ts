@@ -1,19 +1,32 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 import { parseBuildIdentity } from "@mono-agent/contracts";
 
+import { resolveAppTraceRegistryDir } from "../../composition/app-config.js";
 import { ensureBackgroundReady } from "../background/background.js";
 import { captureBackgroundSnapshot, loadDurableBackgroundEnvironment } from "../background/background-snapshot.js";
 import { startedAtMs } from "../background/status.js";
 import { canonicalBackgroundConfigPath, managedBackgroundEnvironment, resolveInstanceTarget } from "../background/target.js";
 import type { BackgroundDeps, InstanceTarget } from "../background/types.js";
-import { deriveLaunchdLabel } from "../launchd/launchd.js";
-import type { LaunchctlRunner } from "../launchd/launchd.js";
+import {
+  deriveLaunchdLabel,
+  deriveLaunchdMaintenanceLabel,
+  launchdPathsFor,
+  parseLaunchdManagedWorkerArguments,
+  readLaunchdPlistArguments,
+} from "../launchd/launchd.js";
+import type { LaunchctlRunner, LaunchdManagedWorkerDefinition } from "../launchd/launchd.js";
 import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
+import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
+import { resolveConfiguredManagedRuntimePackages } from "../managed-runtime/managed-runtime-packages.js";
 import type { ManagedBackgroundRuntime, ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import { ensureStartable } from "../start-preflight.js";
 import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState, PreparedAgentRestart } from "./apply-cutover.js";
 import type { RunningSource } from "./inventory.js";
+import { readTrustedTraceSources } from "./trace-evidence.js";
 
 /**
  * The real lifecycle behind the cutover's agent seams. It reuses, in-process
@@ -22,19 +35,24 @@ import type { RunningSource } from "./inventory.js";
  *
  * - target reconstruction as the helper does it (`loadDurableBackgroundEnvironment`
  *   → `ensureStartable` → `resolveInstanceTarget` → `captureBackgroundSnapshot`),
- *   from the LOADED worker definition (config, cwd, env file and the worker's
- *   own operational environment), with `cliPath` = the attested checkout CLI;
+ *   from the LOADED worker definition (or, for an agent an earlier failed
+ *   update left stopped, its on-disk definition), with `cliPath` = the
+ *   attested checkout CLI;
  * - `ensureBackgroundReady` (stage runtime from that CLI → helper and worker
  *   bootout with PID-death proof → rewrite both plists → bootstrap → wait for
- *   a ready trace source of the new incarnation). Its failure paths are its
- *   own: a failed stop restores the unchanged helper definition, an unready
- *   worker is cleaned up. This is the explicit-restart path (no unattended
- *   activity gate), so a busy agent is interrupted by the ordinary graceful
- *   stop.
+ *   a ready trace source of the new incarnation). This is the explicit-restart
+ *   path (no unattended activity gate), so a busy agent is interrupted by the
+ *   ordinary graceful stop.
  *
- * Parameterised (no lifecycle change): `cliPath` of the target, and
- * `ensureManagedRuntime` wrapped by `memoiseManagedRuntime` so the candidate
- * closure is staged and verified once for the whole cohort.
+ * Apply-only options passed to it (no behaviour change for other callers):
+ * `preserveDefinitionsOnFailure` (a failed restart keeps both definitions and
+ * the recovery helper, so the agent stays in the roster and a re-run finds
+ * it) and `verifyUnchanged` (under the agent's lifecycle lock, before any
+ * staging or stop: still loaded/stopped as planned, same loaded definition,
+ * same plists — i.e. not restarted from another install meanwhile).
+ *
+ * Plugins (`additionalPackages`) resolve beside the CANDIDATE install, and the
+ * same resolver feeds staging and restart, so both see the same roots.
  */
 
 /** One staged closure per distinct (CLI, Node, additional packages): stage and verify once per run. */
@@ -58,121 +76,176 @@ export function memoiseManagedRuntime(
 
 interface PreparedLifecycleAgent extends PreparedAgentRestart {
   readonly target: InstanceTarget;
+  /** Fingerprint of loaded state, loaded definition and both plists at preparation. */
+  readonly identity: string;
 }
 
-export interface AgentCutoverLifecycleInput {
-  readonly homeDir: string;
-  readonly uid: number;
+export interface AgentRunningBuildInput {
   readonly runner: LaunchctlRunner;
+  readonly uid: number;
+  readonly homeDir: string;
+  /** The machine-wide registry (the update inventory's reader). */
+  readonly globalSources: () => Promise<readonly RunningSource[] | undefined>;
+  /** Read a trusted registry directory; default `readTrustedTraceSources`. */
+  readonly readSources?: (registryDir: string) => Promise<readonly RunningSource[] | undefined>;
+  /** The agent's own registry from its durable inputs; default: resolved exactly as its worker does. */
+  readonly privateRegistryDir?: (definition: PlannedDefinition) => Promise<string>;
+}
+
+/**
+ * Launchd state and the verified running build of one agent. The build comes
+ * from the trace manifest bound to launchd's worker PID and the agent's
+ * config: first the machine-wide registry, then the agent's own registry as
+ * its durable inputs resolve it (an agent with `traceability.globalDiscovery:
+ * false` publishes only there).
+ */
+export async function agentRunningState(
+  input: AgentRunningBuildInput,
+  label: string,
+  processStartedAt?: (pid: number) => Promise<string | undefined>,
+): Promise<CutoverAgentState> {
+  let info;
+  try {
+    info = await launchdWorkerInfo(input.runner, label, input.uid, { home: input.homeDir });
+  } catch (error) {
+    return { state: "unknown", detail: errorText(error) };
+  }
+  if (!info.loaded) return { state: "not-running" };
+  const pid = info.workerPid;
+  if (pid === undefined) return { state: "running" };
+  const startId = await processStartedAt?.(pid);
+  const definition = info.definition;
+  const configPath = definition?.configPath;
+  const matching = (sources: readonly RunningSource[] | undefined) => (sources ?? []).filter((source) => source.health === "running"
+    && source.pid === pid && configPath !== undefined && source.configPath === configPath);
+  let matches = matching(await input.globalSources().catch(() => undefined));
+  if (matches.length === 0 && definition !== undefined) {
+    const registryDir = await (input.privateRegistryDir ?? agentRegistryDir)(definition).catch(() => undefined);
+    if (registryDir !== undefined) {
+      matches = matching(await (input.readSources ?? (async (dir) => await readTrustedTraceSources(dir, input.uid)))(registryDir).catch(() => undefined));
+    }
+  }
+  const build = matches.length === 1 ? parseBuildIdentity(matches[0]!.metadata?.build) : undefined;
+  return {
+    state: "running", pid,
+    ...(startId === undefined ? {} : { startId }),
+    ...(build === undefined ? {} : { build: { version: build.version,
+      ...(build.commit === undefined ? {} : { commit: build.commit }),
+      ...(build.sourceState === undefined ? {} : { sourceState: build.sourceState }) } }),
+  };
+}
+
+/** The agent's own trace registry, resolved from its durable inputs exactly as its worker resolves it. */
+async function agentRegistryDir(definition: Pick<LaunchdManagedWorkerDefinition, "cwd" | "configPath" | "envFile" | "environment">): Promise<string> {
+  const env = await loadDurableBackgroundEnvironment({
+    cwd: definition.cwd,
+    ...(definition.envFile === undefined ? {} : { envFile: definition.envFile }),
+    operationalEnvironment: managedBackgroundEnvironment(definition.environment),
+  });
+  return await resolveAppTraceRegistryDir({ env, cwd: definition.cwd, configPath: definition.configPath });
+}
+
+export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   /** The attested checkout CLI (`<checkout>/packages/app/dist/cli.js`). */
   readonly candidateCli: string;
   /** Real lifecycle deps whose `ensureManagedRuntime` is already memoised. */
   readonly backgroundDeps: BackgroundDeps;
-  /** Trusted live trace sources (the update inventory's reader). */
-  readonly traceSources: () => Promise<readonly RunningSource[] | undefined>;
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
   readonly note?: (message: string) => void;
   /** Tests: replace the lifecycle call itself. */
   readonly ensureReady?: typeof ensureBackgroundReady;
+  /** Tests: replace the plugin resolver (it receives the candidate as `appBase`). */
+  readonly resolvePackages?: typeof resolveConfiguredManagedRuntimePackages;
+  /** Tests: replace the folder reconstruction (environment, startability, target, snapshot). */
+  readonly reconstructTarget?: (label: string, definition: PlannedDefinition) => Promise<InstanceTarget | string>;
 }
+
+type PlannedDefinition = Pick<LaunchdManagedWorkerDefinition, "configPath" | "cwd" | "envFile" | "environment">;
 
 export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
   Pick<ApplyCutoverDeps, "inspectAgent" | "prepareAgent" | "stageCandidate" | "restartAgent" | "workerPid"> {
   const worker = async (label: string) => await launchdWorkerInfo(input.runner, label, input.uid, { home: input.homeDir });
+  const appBase = pathToFileURL(input.candidateCli).href;
+  const resolvePackages = input.resolvePackages ?? resolveConfiguredManagedRuntimePackages;
+  const backgroundDeps: BackgroundDeps = {
+    ...input.backgroundDeps,
+    resolveManagedRuntimePackages: async (target) => await resolvePackages({
+      cwd: target.cwd, configPath: target.configPath, env: target.configurationEnvironment, appBase,
+    }),
+  };
+  const plistPaths = (label: string) => {
+    const paths = launchdPathsFor(label, input.homeDir);
+    return { main: paths.plistPath, helper: join(paths.launchAgentsDir, `${deriveLaunchdMaintenanceLabel(label)}.plist`) };
+  };
+  const plistBytes = async (path: string): Promise<string> => {
+    try { return (await readOwnerPrivateLaunchdPlist(path)).contents; } catch (error) {
+      return (error as { code?: unknown }).code === "ENOENT" ? "absent" : `unreadable:${errorText(error)}`;
+    }
+  };
+  /** Loaded state, loaded definition and both plists: what "the service the update planned" means. */
+  const identityOf = async (label: string): Promise<string> => {
+    const info = await worker(label);
+    const files = plistPaths(label);
+    return createHash("sha256").update(JSON.stringify([
+      info.loaded, info.definition ?? null, await plistBytes(files.main), await plistBytes(files.helper),
+    ])).digest("hex");
+  };
   return {
-    inspectAgent: async (label): Promise<CutoverAgentState> => {
-      let info;
-      try { info = await worker(label); } catch (error) { return { state: "unknown", detail: errorText(error) }; }
-      if (!info.loaded) return { state: "not-running" };
-      const pid = info.workerPid;
-      if (pid === undefined) return { state: "running" };
-      const startId = await input.processStartedAt(pid);
-      const configPath = info.definition?.configPath;
-      const sources = await input.traceSources().catch(() => undefined);
-      const matches = (sources ?? []).filter((source) => source.health === "running" && source.pid === pid
-        && configPath !== undefined && source.configPath === configPath);
-      const build = matches.length === 1 ? parseBuildIdentity(matches[0]!.metadata?.build) : undefined;
-      return {
-        state: "running", pid,
-        ...(startId === undefined ? {} : { startId }),
-        ...(build === undefined ? {} : { build: { version: build.version,
-          ...(build.commit === undefined ? {} : { commit: build.commit }),
-          ...(build.sourceState === undefined ? {} : { sourceState: build.sourceState }) } }),
-      };
-    },
-    prepareAgent: async (label): Promise<PreparedLifecycleAgent | string> => {
+    inspectAgent: async (label) => await agentRunningState(input, label, input.processStartedAt),
+    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | string> => {
       const info = await worker(label);
-      if (!info.loaded) return "it stopped after it was inspected";
-      const definition = info.definition;
-      if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
-      const configPath = await canonicalBackgroundConfigPath(definition.cwd, definition.configPath);
-      if (deriveLaunchdLabel(configPath) !== label) return "its loaded config path no longer derives its label";
-      let environment: Record<string, string>;
-      try {
-        environment = await loadDurableBackgroundEnvironment({
-          cwd: definition.cwd,
-          ...(definition.envFile === undefined ? {} : { envFile: definition.envFile }),
-          operationalEnvironment: managedBackgroundEnvironment(definition.environment),
-        });
-      } catch (error) {
-        return `its environment could not be reconstructed: ${errorText(error)}`;
+      let definition: PlannedDefinition | undefined;
+      if (info.loaded) {
+        definition = info.definition;
+        if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
+      } else {
+        if (options.stopped !== true) return "it stopped after it was inspected";
+        // Left stopped by an earlier failed update: its on-disk definition is the planned one.
+        definition = await definitionOnDisk(plistPaths(label).main, label, input.homeDir);
+        if (definition === undefined) return "its stopped definition could not be read; restart it once with `mono-agent restart` from its folder";
       }
-      const preflight = await ensureStartable({ configPath }, environment, { cwd: definition.cwd, configPath });
-      if (!preflight.ok) {
-        return preflight.kind === "missing-config"
-          ? "its config file is missing"
-          : `its folder does not validate (${preflight.report.sections.filter((section) => section.status === "error").map((section) => section.label).join(", ") || "errors"}); run \`mono-agent validate\` in it`;
-      }
-      let target = await resolveInstanceTarget({
-        args: { configPath, ...(definition.envFile === undefined ? {} : { envFile: definition.envFile }) },
-        env: environment,
-        cwd: definition.cwd,
-        cliPath: input.candidateCli,
-      });
-      if (target.label !== label) return "its reconstructed target names another label";
-      try {
-        target = {
-          ...target,
-          expectedSnapshot: await captureBackgroundSnapshot({
-            cwd: target.cwd, configPath: target.configPath,
-            ...(target.envFile === undefined ? {} : { envFile: target.envFile }),
-            env: environment,
-          }),
-        };
-      } catch (error) {
-        return `its startup inputs could not be proven: ${errorText(error)}`;
-      }
-      return { label, target };
+      const target = await (input.reconstructTarget ?? ((planned, from) => reconstructTarget(planned, from, input.candidateCli)))(label, definition);
+      if (typeof target === "string") return target;
+      return { label, target, identity: await identityOf(label) };
     },
     stageCandidate: async (agents) => {
-      const deps = input.backgroundDeps;
       // Exactly the inputs the lifecycle will ask for, so its own staging call is a memo hit:
       // each agent's (Node, config-selected packages), and the console's base closure.
       const inputs: { readonly nodePath: string; readonly additionalPackages: readonly { readonly packageName: string; readonly packageSource: string }[] }[] = [
         { nodePath: process.execPath, additionalPackages: [] },
       ];
       for (const agent of agents as readonly PreparedLifecycleAgent[]) {
-        inputs.push({ nodePath: agent.target.nodePath, additionalPackages: await deps.resolveManagedRuntimePackages?.(agent.target) ?? [] });
+        inputs.push({ nodePath: agent.target.nodePath, additionalPackages: await backgroundDeps.resolveManagedRuntimePackages!(agent.target) });
       }
       const seen = new Set<string>();
       for (const { nodePath, additionalPackages } of inputs) {
         const key = JSON.stringify([nodePath, additionalPackages.map((pkg) => [pkg.packageName, pkg.packageSource]).sort()]);
         if (seen.has(key)) continue;
         seen.add(key);
-        await deps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
+        await backgroundDeps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
       }
       input.note?.(`step candidate-staged (${String(seen.size)} closure${seen.size === 1 ? "" : "s"})`);
       return undefined;
     },
     restartAgent: async (prepared): Promise<AgentRestartResult> => {
+      const agent = prepared as PreparedLifecycleAgent;
       const errors: string[] = [];
       const deps: BackgroundDeps = {
-        ...input.backgroundDeps,
+        ...backgroundDeps,
         stdout: (text) => { input.note?.(`${prepared.label}: ${plain(text)}`); },
         stderr: (text) => { errors.push(plain(text)); input.note?.(`${prepared.label}: ${plain(text)}`); },
       };
-      const result = await (input.ensureReady ?? ensureBackgroundReady)((prepared as PreparedLifecycleAgent).target, deps);
+      let changed: string | undefined;
+      const result = await (input.ensureReady ?? ensureBackgroundReady)(agent.target, deps, undefined, {
+        preserveDefinitionsOnFailure: true,
+        verifyUnchanged: async () => {
+          changed = await identityOf(agent.label) === agent.identity
+            ? undefined : "its loaded state, definition or owner changed since the update planned it";
+          return changed;
+        },
+      });
       if (!result.ok) {
+        if (result.reason === "superseded") return { ok: false, skipped: true, detail: changed ?? "it changed since the update planned it" };
         // The lifecycle's own error line (✗ …), not its trailing recovery hints.
         const lines = errors.flatMap((text) => text.split("\n")).map((line) => line.trim()).filter((line) => line.length > 0);
         const reason = lines.find((line) => line.startsWith("✗")) ?? lines[0];
@@ -196,6 +269,60 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       try { return (await worker(label)).workerPid; } catch { return undefined; }
     },
   };
+}
+
+/** Rebuild the instance target from the planned definition exactly as the recovery helper does. */
+async function reconstructTarget(label: string, definition: PlannedDefinition, candidateCli: string): Promise<InstanceTarget | string> {
+  const configPath = await canonicalBackgroundConfigPath(definition.cwd, definition.configPath);
+  if (deriveLaunchdLabel(configPath) !== label) return "its config path no longer derives its label";
+  let environment: Record<string, string>;
+  try {
+    environment = await loadDurableBackgroundEnvironment({
+      cwd: definition.cwd,
+      ...(definition.envFile === undefined ? {} : { envFile: definition.envFile }),
+      operationalEnvironment: managedBackgroundEnvironment(definition.environment),
+    });
+  } catch (error) {
+    return `its environment could not be reconstructed: ${errorText(error)}`;
+  }
+  const preflight = await ensureStartable({ configPath }, environment, { cwd: definition.cwd, configPath });
+  if (!preflight.ok) {
+    return preflight.kind === "missing-config"
+      ? "its config file is missing"
+      : `its folder does not validate (${preflight.report.sections.filter((section) => section.status === "error").map((section) => section.label).join(", ") || "errors"}); run \`mono-agent validate\` in it`;
+  }
+  let target = await resolveInstanceTarget({
+    args: { configPath, ...(definition.envFile === undefined ? {} : { envFile: definition.envFile }) },
+    env: environment,
+    cwd: definition.cwd,
+    cliPath: candidateCli,
+  });
+  if (target.label !== label) return "its reconstructed target names another label";
+  try {
+    target = {
+      ...target,
+      expectedSnapshot: await captureBackgroundSnapshot({
+        cwd: target.cwd, configPath: target.configPath,
+        ...(target.envFile === undefined ? {} : { envFile: target.envFile }),
+        env: environment,
+      }),
+    };
+  } catch (error) {
+    return `its startup inputs could not be proven: ${errorText(error)}`;
+  }
+  return target;
+}
+
+/** The worker definition from the owner-private plist on disk (a stopped agent has no loaded one). */
+async function definitionOnDisk(plistPath: string, label: string, home: string): Promise<PlannedDefinition | undefined> {
+  let xml: string;
+  try { xml = (await readOwnerPrivateLaunchdPlist(plistPath)).contents; } catch { return undefined; }
+  const args = readLaunchdPlistArguments(xml);
+  const parsed = args === undefined ? undefined : parseLaunchdManagedWorkerArguments(args, { label, home });
+  const cwd = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/u.exec(xml)?.[1]
+    ?.replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&quot;/gu, '"').replace(/&apos;/gu, "'").replace(/&amp;/gu, "&");
+  if (parsed === undefined || cwd === undefined || !cwd.startsWith("/")) return undefined;
+  return { configPath: parsed.configPath, cwd, ...(parsed.envFile === undefined ? {} : { envFile: parsed.envFile }), environment: parsed.environment };
 }
 
 /** Lifecycle output without terminal styling (it goes to the private runner log and the journal detail). */

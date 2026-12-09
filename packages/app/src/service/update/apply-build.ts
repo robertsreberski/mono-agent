@@ -260,6 +260,7 @@ function cutoverSummary(cutover: Extract<CutoverResult, { ok: true }>): string {
   const parts = [`${String(cutover.restarted)} restarted onto the new build`];
   if (cutover.onTarget > 0) parts.push(`${String(cutover.onTarget)} already on it`);
   if (cutover.notRunning > 0) parts.push(`${String(cutover.notRunning)} not running (they use the new build when started)`);
+  if ((cutover.skipped ?? 0) > 0) parts.push(`${String(cutover.skipped)} left untouched because they changed since the update planned them`);
   return parts.join(", ");
 }
 

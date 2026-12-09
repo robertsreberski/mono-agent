@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { UpdateInventory } from "../service/update/types.js";
+import { writeApplyJournal } from "../service/update/apply-journal.js";
+import { updatePaths } from "../service/update/policy.js";
 import { createUpdateFixture } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -10,7 +12,7 @@ vi.mock("../service/update/inventory.js", async (importOriginal) => {
   return { ...actual, collectUpdateInventory: vi.fn(async () => inventory.next!) };
 });
 
-const { applyHasNothingToDo, runApplyPreflight } = await import("../service/update/apply-preflight.js");
+const { applyHasNothingToDo, forecastServices, runApplyPreflight } = await import("../service/update/apply-preflight.js");
 
 let fixture: UpdateFixture | undefined;
 afterEach(() => { fixture?.cleanup(); fixture = undefined; });
@@ -88,7 +90,7 @@ describe("apply preflight cohort", () => {
     ];
     inventory.next = { platform: "launchd", services, details };
 
-    const everything = await runApplyPreflight({ ...preflightInput(fixture), consoleBuild: async () => ({ commit: head }) });
+    const everything = await runApplyPreflight({ ...preflightInput(fixture), consoleBuild: async () => ({ commit: head, sourceState: "clean" }) });
     expect(everything.kind).toBe("plan");
     if (everything.kind !== "refused") {
       expect(everything.plan.selection).toEqual({ agents: "all", console: true });
@@ -123,12 +125,62 @@ describe("apply preflight cohort", () => {
       { id: "w", label: "com.mono-agent-web", plistPath: "/home/example/w.plist" },
     ];
     inventory.next = { platform: "launchd", services, details };
-    const done = await runApplyPreflight({ ...preflightInput(fixture), consoleBuild: async () => ({ commit: head }) });
+    const done = await runApplyPreflight({ ...preflightInput(fixture), consoleBuild: async () => ({ commit: head, sourceState: "clean" }) });
     expect(done.kind).toBe("already-built");
     expect(applyHasNothingToDo(done)).toBe(true);
     // The console's build cannot be read: it is restarted rather than assumed current.
     const unknown = await runApplyPreflight({ ...preflightInput(fixture), consoleBuild: async () => undefined });
     expect(applyHasNothingToDo(unknown)).toBe(false);
     expect(unknown.kind !== "refused" && unknown.restart).toEqual(["com.mono-agent-web"]);
+  });
+
+  it("forecasts per service for the read-only status plan view: on target needs clean provenance; private registries and retries count", async () => {
+    const target = "c".repeat(40);
+    const known = (commit: string, sourceState: string) => ({ state: "known", version: "0.1.0", commit, sourceState, matchesInstall: null, matchesTarget: null });
+    const unknown = { state: "unknown", reason: "no_live_source" };
+    const services = [
+      { label: "com.mono-agent.bravo-0123abcd", kind: "agent", ownership: "owned", loaded: true, runningBuild: known(target, "dirty") },
+      { label: "com.mono-agent.alpha-0123abcd", kind: "agent", ownership: "owned", loaded: true, runningBuild: known(target, "clean") },
+      { label: "com.mono-agent.charlie-0123abcd", kind: "agent", ownership: "owned", loaded: true, runningBuild: unknown },
+      { label: "com.mono-agent.delta-0123abcd", kind: "agent", ownership: "managed-elsewhere", loaded: true, runningBuild: unknown },
+      { label: "com.mono-agent.echo-0123abcd", kind: "agent", ownership: "owned", loaded: false, runningBuild: unknown },
+      { label: "com.mono-agent.foxtrot-0123abcd", kind: "agent", ownership: "owned", loaded: false, runningBuild: unknown },
+      { label: "com.mono-agent-web", kind: "web-console", ownership: "owned", loaded: true, runningBuild: unknown },
+    ] as unknown as Parameters<typeof forecastServices>[0]["services"];
+    const forecast = await forecastServices({
+      targetCommit: target, services, retry: ["com.mono-agent.foxtrot-0123abcd"],
+      agentBuild: async (label) => (label === "com.mono-agent.charlie-0123abcd" ? { commit: target, sourceState: "clean" } : undefined),
+      // A dirty console build at the target commit is not the target.
+      consoleBuild: async () => ({ commit: target, sourceState: "dirty" }),
+    });
+    expect(forecast.map((entry) => [entry.label.replace(/^com\.mono-agent[.-]/u, ""), entry.forecast])).toEqual([
+      ["alpha-0123abcd", "on-target"],
+      ["bravo-0123abcd", "will-restart"],
+      ["charlie-0123abcd", "on-target"],
+      ["delta-0123abcd", "managed-elsewhere"],
+      ["echo-0123abcd", "not-running"],
+      ["foxtrot-0123abcd", "will-restart"],
+      ["web", "will-restart"],
+    ]);
+  });
+
+  it("plans a retry of an agent an earlier failed update left stopped, and restarts it although it is not loaded", async () => {
+    fixture = createUpdateFixture();
+    fixture.writePolicy();
+    const at = "2026-12-01T10:00:00.000Z";
+    await writeApplyJournal(updatePaths(fixture.home), {
+      schema: "mono-agent.update-apply-journal.v1", operationId: "op-earlier-0002", checkoutPath: fixture.checkout, target: null,
+      state: "terminal", createdAt: at, updatedAt: at, phases: [{ name: "submitting", at }, { name: "terminal", at }],
+      services: [{ id: "com.mono-agent.echo-0123abcd", kind: "agent", label: "com.mono-agent.echo-0123abcd", state: "failed", updatedAt: at, previousPid: 4321, wasRunning: true }],
+      updater: { label: "com.mono-agent-update" }, outcome: { result: "failed", at },
+    });
+    const services = [service("e", "agent", "owned", false)] as unknown as UpdateInventory["services"];
+    const details: UpdateInventory["details"] = [
+      { id: "e", label: "com.mono-agent.echo-0123abcd", plistPath: "/home/example/e.plist", helperSourceGuard: null, helperLoaded: false },
+    ];
+    inventory.next = { platform: "launchd", services, details };
+    const result = await runApplyPreflight(preflightInput(fixture));
+    expect(result.kind !== "refused" && result.plan.retry).toEqual(["com.mono-agent.echo-0123abcd"]);
+    expect(result.kind !== "refused" && result.restart).toEqual(["com.mono-agent.echo-0123abcd"]);
   });
 });

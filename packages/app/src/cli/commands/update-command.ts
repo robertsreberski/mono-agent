@@ -10,10 +10,12 @@ import {
   runHostUpdateCheck,
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
-import { buildFailureEffect, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
+import { applyRetryLabels, buildFailureEffect, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
-import { applyHasNothingToDo, runApplyPreflight } from "../../service/update/apply-preflight.js";
-import type { ApplyPreflightInput, ApplyPreflightResult, ApplySelectionRequest } from "../../service/update/apply-preflight.js";
+import { applyHasNothingToDo, forecastServices, runApplyPreflight } from "../../service/update/apply-preflight.js";
+import type {
+  ApplyPreflightInput, ApplyPreflightResult, ApplySelectionRequest, ForecastInput, RunningBuildEvidence, ServiceForecast,
+} from "../../service/update/apply-preflight.js";
 import type { ApplyPlan } from "../../service/update/apply-plan.js";
 import type { AdmissionResult } from "../../service/update/apply-updater.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
@@ -102,6 +104,10 @@ async function withChildGroupForwarding<T>(operation: () => Promise<T>): Promise
 
 /** Test seams for the apply path; production uses the real preflight, submission and journal follow. */
 export interface UpdateApplySeams {
+  /** Reconcile an updater that ended without finishing (default: launchd-proven, under the operation lock). */
+  readonly reconcile?: (env: HostUpdateEnvironment) => Promise<void>;
+  /** Live running-build probes for the forecast (default: console bootstrap, agents' own registries). */
+  readonly probes?: (env: HostUpdateEnvironment) => LiveBuildProbes;
   readonly preflight?: (input: ApplyPreflightInput) => Promise<ApplyPreflightResult>;
   readonly submit?: (env: HostUpdateEnvironment, plan: ApplyPlan) => Promise<AdmissionResult>;
   readonly follow?: (env: HostUpdateEnvironment, operationId: string, write: (text: string) => void) => Promise<ApplyJournal | undefined>;
@@ -127,7 +133,7 @@ export async function runUpdateCommand(
     return 0;
   }
   const env = environment ?? await defaultHostUpdateEnvironment();
-  if (invocation.action === "status") return await withChildGroupForwarding(async () => await executeStatus(invocation, env, write));
+  if (invocation.action === "status") return await withChildGroupForwarding(async () => await executeStatus(invocation, env, write, seams));
   // Preflight fetches (process groups); after submission the updater is independent of this process.
   return await executeApply(invocation, env, write, seams);
 }
@@ -147,10 +153,84 @@ async function selectChannel(env: HostUpdateEnvironment, channel: UpdateChannel,
   }
 }
 
+interface LiveBuildProbes {
+  readonly consoleBuild?: () => Promise<RunningBuildEvidence | undefined>;
+  readonly agentBuild?: (label: string) => Promise<RunningBuildEvidence | undefined>;
+}
+
+/**
+ * Read-only running-build evidence the inventory lacks: the console's served
+ * build (its `/api/v1/bootstrap`, with source provenance) and, for agents
+ * with a private trace registry, the manifest in that registry.
+ */
+function defaultLiveBuildProbes(env: HostUpdateEnvironment): LiveBuildProbes {
+  if (env.platform !== "darwin") return {};
+  return {
+    consoleBuild: async () => {
+      const binding = await readWebRecordBinding(env.homeDir);
+      if (binding?.host === undefined || binding.port === undefined) return undefined;
+      const { fetchConsoleServedBuild } = await import("../../service/update/apply-runner.js");
+      return await fetchConsoleServedBuild(binding.host, binding.port);
+    },
+    agentBuild: async (label) => {
+      const [{ agentRunningState }, { makeLaunchctlRunner }] = await Promise.all([
+        import("../../service/update/apply-cutover-lifecycle.js"),
+        import("../../service/launchd/launchd.js"),
+      ]);
+      const state = await agentRunningState({
+        runner: makeLaunchctlRunner(), uid: env.uid, homeDir: env.homeDir,
+        globalSources: async () => await env.inventory?.traceSources?.(),
+      }, label);
+      return state.state === "running" ? state.build : undefined;
+    },
+  };
+}
+
+async function defaultReconcile(env: HostUpdateEnvironment): Promise<void> {
+  if (env.platform !== "darwin") return;
+  const [{ reconcileEndedUpdater }, { makeLaunchctlRunner }] = await Promise.all([
+    import("../../service/update/apply-updater.js"),
+    import("../../service/launchd/launchd.js"),
+  ]);
+  // A refusal (live or unknown updater, a hold naming another operation) is
+  // left for the preflight to report; nothing else is touched.
+  await reconcileEndedUpdater({ paths: updatePaths(env.homeDir), runner: makeLaunchctlRunner(), uid: env.uid, now: env.now });
+}
+
+const FORECAST_TEXT: Readonly<Record<ServiceForecast["forecast"], string>> = {
+  "will-restart": "will restart",
+  "on-target": "on target",
+  "not-running": "not running (not started; uses the new build when next started)",
+  "managed-elsewhere": "managed elsewhere (not touched)",
+};
+
+/** The read-only plan view: what `mono-agent update` would do to each service for the checked target. */
+async function statusForecast(report: HostUpdateReport, env: HostUpdateEnvironment, probes: LiveBuildProbes): Promise<readonly ServiceForecast[] | undefined> {
+  const targetCommit = report.status.target?.commit;
+  if (targetCommit === undefined || report.status.inventory === "unsupported") return undefined;
+  const services: ForecastInput[] = report.status.services.flatMap((service) => {
+    const label = report.detail.services.find((entry) => entry.id === service.id)?.label;
+    return label === undefined ? [] : [{ label, kind: service.kind, ownership: service.ownership, loaded: service.loaded, runningBuild: service.runningBuild }];
+  });
+  return await forecastServices({
+    targetCommit, services, retry: applyRetryLabels(await readApplyJournal(updatePaths(env.homeDir))),
+    ...(probes.agentBuild === undefined ? {} : { agentBuild: probes.agentBuild }),
+    ...(probes.consoleBuild === undefined ? {} : { consoleBuild: probes.consoleBuild }),
+  });
+}
+
+function renderForecast(forecast: readonly ServiceForecast[] | undefined): string {
+  if (forecast === undefined) return "";
+  if (forecast.length === 0) return "If you run `mono-agent update` now: no managed services.\n";
+  return ["If you run `mono-agent update` now (agents in this order, the console last):",
+    ...forecast.map((entry) => `  ${displayLabel(entry.label)}: ${FORECAST_TEXT[entry.forecast]}`)].join("\n") + "\n";
+}
+
 async function executeStatus(
   invocation: Extract<UpdateInvocation, { action: "status" }>,
   env: HostUpdateEnvironment,
   write: (text: string) => void,
+  seams: UpdateApplySeams,
 ): Promise<number> {
   if (invocation.channel !== undefined && !await selectChannel(env, invocation.channel, write, invocation.json)) return 1;
   // The status performs the (paced) check itself: inside the host-wide minimum interval nothing is fetched.
@@ -166,10 +246,11 @@ async function executeStatus(
   const report = await readHostUpdateStatus(env, { includeUpdateGuard: true });
   // Read only: a missing or unsafe journal is reported, never created or repaired.
   const applyOperation = summarizeApplyJournal(await readApplyJournal(updatePaths(env.homeDir)));
+  const forecast = await statusForecast(report, env, (seams.probes ?? defaultLiveBuildProbes)(env));
   write(invocation.json
-    ? `${JSON.stringify({ ok: true, operation: "status", checkError, ...report, applyOperation })}\n`
+    ? `${JSON.stringify({ ok: true, operation: "status", checkError, ...report, applyOperation, ...(forecast === undefined ? {} : { forecast }) })}\n`
     : (checkError === null ? "" : terminalSafe(`Update check failed: ${checkError.message}${checkError.detail === undefined ? "" : ` (${checkError.detail})`}\n`))
-      + renderUpdateReport(report) + terminalSafe(renderApplyOperation(applyOperation)));
+      + renderUpdateReport(report) + terminalSafe(renderForecast(forecast)) + terminalSafe(renderApplyOperation(applyOperation)));
   return 0;
 }
 
@@ -188,15 +269,15 @@ async function executeApply(
   } else if (env.platform === "darwin" && (await readUpdatePolicy(updatePaths(env.homeDir))).kind === "absent") {
     try { await changeUpdatePolicy(env, {}); } catch { /* the preflight reports the install */ }
   }
+  // An updater that ended without finishing (launchd proves it) is reconciled
+  // first, so its hold and unfinished journal do not refuse this update.
+  await (seams.reconcile ?? defaultReconcile)(env).catch(() => undefined);
   const operationId = `op-${randomBytes(8).toString("hex")}`;
+  const probes = (seams.probes ?? defaultLiveBuildProbes)(env);
   const preflight = await withChildGroupForwarding(async () => await (seams.preflight ?? runApplyPreflight)({
     env, operationId, selection: invocation.selection,
-    consoleBuild: async () => {
-      const binding = await readWebRecordBinding(env.homeDir);
-      if (binding?.host === undefined || binding.port === undefined) return undefined;
-      const { fetchConsoleServedBuild } = await import("../../service/update/apply-runner.js");
-      return await fetchConsoleServedBuild(binding.host, binding.port);
-    },
+    ...(probes.consoleBuild === undefined ? {} : { consoleBuild: probes.consoleBuild }),
+    ...(probes.agentBuild === undefined ? {} : { agentBuild: probes.agentBuild }),
   }));
   if (preflight.kind === "refused") {
     if (invocation.json) write(`${JSON.stringify({ ok: false, operation: "update", refusals: preflight.refusals })}\n`);

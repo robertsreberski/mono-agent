@@ -10,6 +10,12 @@ interface ResolveManagedRuntimePackagesInput {
   readonly cwd: string;
   readonly configPath: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  /**
+   * Module URL of the app install the packages must sit beside. Default: this
+   * module's own install. Update apply passes the attested candidate CLI, so
+   * plugins resolve from the install being staged, not the updater's closure.
+   */
+  readonly appBase?: string;
 }
 
 /** Resolve the exact config-selected plugin roots observed by the current app install. */
@@ -23,7 +29,7 @@ export async function resolveConfiguredManagedRuntimePackages(
   ]);
   const requirements = new Set(channelPackages);
 
-  const appBase = import.meta.url;
+  const appBase = input.appBase ?? import.meta.url;
   const resolved = await Promise.all([...requirements]
     .sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
     .map(async (packageName) => ({

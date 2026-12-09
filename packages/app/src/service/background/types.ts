@@ -181,7 +181,7 @@ export type BackgroundLaunchResult =
   | {
       readonly ok: false;
       readonly action: "start" | "restart";
-      readonly reason: "runtime" | "source-blocked" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout";
+      readonly reason: "runtime" | "source-blocked" | "snapshot" | "preparation" | "ownership" | "deferred-busy" | "shared-contention" | "launchctl" | "readiness" | "timeout" | "superseded";
     };
 
 export interface LaunchdControllerOptions {
@@ -211,6 +211,13 @@ export interface BackgroundReadyInternalOptions {
   readonly preserveDefinitionsOnFailure?: boolean;
   /** Helpers defer immediately; interactive lifecycle commands wait visibly. */
   readonly sharedLockMode?: "automatic" | "interactive";
+  /**
+   * Update apply only: re-proves, under this agent's lifecycle lock and before
+   * anything is staged or stopped, that the service is still the one that was
+   * planned (owner, loaded state, definition). A reason ends the lifecycle
+   * with `superseded` and no change.
+   */
+  readonly verifyUnchanged?: () => Promise<string | undefined>;
 }
 
 export type LaunchOutcome =

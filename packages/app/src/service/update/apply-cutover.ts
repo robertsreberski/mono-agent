@@ -67,7 +67,7 @@ export type AgentRestartResult =
       readonly build?: { readonly version?: string; readonly commit?: string; readonly sourceState?: string };
     };
   }
-  | { readonly ok: false; readonly detail: string };
+  | { readonly ok: false; readonly detail: string; readonly skipped?: true };
 
 export interface ApplyCutoverDeps {
   readonly plan: ApplyPlan;
@@ -78,8 +78,13 @@ export interface ApplyCutoverDeps {
   /** Aborted on SIGTERM/SIGINT/SIGHUP: no new restart starts after it. */
   readonly signal?: AbortSignal;
   readonly inspectAgent: (label: string) => Promise<CutoverAgentState>;
-  /** Reconstruct and validate one agent against the candidate; never stops anything. Returns a reason on refusal. */
-  readonly prepareAgent: (label: string) => Promise<PreparedAgentRestart | string>;
+  /**
+   * Reconstruct and validate one agent against the candidate; never stops
+   * anything. `stopped`: the agent is not loaded because an earlier failed
+   * update left it stopped (its on-disk definition is used). Returns a reason
+   * on refusal.
+   */
+  readonly prepareAgent: (label: string, options: { readonly stopped: boolean }) => Promise<PreparedAgentRestart | string>;
   /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
   readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
   /** The existing `mono-agent restart` lifecycle with the candidate CLI (graceful stop, rewrite, start, wait ready). */
@@ -95,7 +100,7 @@ export interface ApplyCutoverDeps {
 }
 
 export type CutoverResult =
-  | { readonly ok: true; readonly restarted: number; readonly notRunning: number; readonly onTarget: number }
+  | { readonly ok: true; readonly restarted: number; readonly notRunning: number; readonly onTarget: number; readonly skipped?: number }
   | { readonly ok: false; readonly service?: string; readonly detail: string; readonly restarted: number };
 
 const CONSOLE_ID = "web";
@@ -114,17 +119,27 @@ export function isTargetBuild(build: { readonly version?: string; readonly commi
 export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverResult> {
   const note = (message: string): void => deps.note?.(message);
   const at = (): string => deps.now().toISOString();
-  const services = selectedCutoverServices(deps.plan);
+  const selected = (label: string): boolean => deps.plan.selection.agents === "all" || deps.plan.selection.agents.includes(label);
+  // Agents an earlier failed update stopped mid-restart: restarted even though they are not loaded now.
+  const retry = new Set((deps.plan.retry ?? []).filter(selected));
+  const cohortServices = selectedCutoverServices(deps.plan);
+  const retryOnly: ApplyPlanService[] = [...retry].filter((label) => !cohortServices.some((service) => service.label === label))
+    .map((label) => ({ id: label, kind: "agent", label, helperSourceGuard: null }));
+  const services: readonly ApplyPlanService[] = [
+    ...[...cohortServices.filter((service) => service.kind === "agent"), ...retryOnly]
+      .sort((left, right) => (left.label < right.label ? -1 : left.label > right.label ? 1 : 0)),
+    ...cohortServices.filter((service) => service.kind === "web-console"),
+  ];
+  const wasRunning = (label: string): { readonly wasRunning?: true } => (retry.has(label) ? { wasRunning: true } : {});
   const elsewhere = deps.plan.managedElsewhere;
-  const selectedNotRunning = deps.plan.notRunning.filter((label) => deps.plan.selection.agents === "all"
-    || deps.plan.selection.agents.includes(label));
+  const selectedNotRunning = deps.plan.notRunning.filter((label) => selected(label) && !retry.has(label));
 
   // 0. Every selected service is listed `pending` before anything happens.
   {
     const start = at();
     await deps.mutate((journal) => {
       let next = withApplyPhase(journal, "cutover:preflight", start);
-      for (const service of services) next = withApplyService(next, entryFor(service, "pending", start));
+      for (const service of services) next = withApplyService(next, entryFor(service, "pending", start, wasRunning(service.label)));
       for (const label of selectedNotRunning) {
         next = withApplyService(next, { id: label, kind: "agent", label, state: "not-running", updatedAt: start,
           detail: "not loaded; it uses the new build when it is next started" });
@@ -138,9 +153,10 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   }
 
   // 1. Inspect: which selected services actually need a restart.
-  const toRestart: { readonly service: ApplyPlanService; readonly previousPid?: number; readonly previousStartId?: string }[] = [];
+  const toRestart: { readonly service: ApplyPlanService; readonly previousPid?: number; readonly previousStartId?: string; readonly stopped?: true }[] = [];
   let notRunning = selectedNotRunning.length;
   let onTarget = 0;
+  let skipped = 0;
   for (const service of services) {
     if (service.kind === "web-console") {
       const consoleState = await deps.inspectConsole();
@@ -158,7 +174,9 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     }
     const agent = await deps.inspectAgent(service.label);
     if (agent.state === "unknown") return await preflightFailure(deps, service, `its launchd state could not be read: ${agent.detail}`);
-    if (agent.state === "not-running") {
+    if (agent.state === "not-running" && retry.has(service.label)) {
+      toRestart.push({ service, stopped: true });
+    } else if (agent.state === "not-running") {
       notRunning += 1;
       await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
     } else if (isTargetBuild(agent.build, deps.expectedBuild)) {
@@ -171,11 +189,11 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
 
   // 2. Whole-cohort preflight before the first stop, then stage once.
   const prepared = new Map<string, PreparedAgentRestart>();
-  for (const { service } of toRestart) {
+  for (const { service, stopped } of toRestart) {
     if (service.kind !== "agent") continue;
     let result: PreparedAgentRestart | string;
     try {
-      result = await deps.prepareAgent(service.label);
+      result = await deps.prepareAgent(service.label, { stopped: stopped === true });
     } catch (error) {
       result = errorText(error);
     }
@@ -195,18 +213,21 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
 
   // 3. One service at a time; the first failure stops the sequence.
   let restarted = 0;
-  for (const { service, previousPid, previousStartId } of toRestart) {
+  for (const { service, previousPid, previousStartId, stopped } of toRestart) {
     if (deps.signal?.aborted === true) {
       return await sequenceFailure(deps, undefined, "the updater was told to stop; the remaining services were not restarted", restarted);
     }
     if (service.kind === "web-console") {
       note("console: replacing");
       const outcome = await deps.replaceConsole();
+      if (outcome.skipped === true) { skipped += 1; continue; }
       if (!outcome.ok) return await sequenceFailure(deps, service, `the console: ${outcome.detail}`, restarted, false);
       restarted += 1;
       continue;
     }
-    await setState(deps, service, "restarting", previousPid === undefined ? {} : { previousPid });
+    // From here the service was running (or an earlier update left it stopped): a failure says so.
+    const before = { ...(previousPid === undefined ? {} : { previousPid }), wasRunning: true as const };
+    await setState(deps, service, "restarting", before);
     const stopStartedMs = deps.now().getTime();
     note(`${service.label}: restarting`);
     let result: AgentRestartResult;
@@ -215,26 +236,35 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     } catch (error) {
       result = { ok: false, detail: errorText(error) };
     }
+    if (!result.ok && result.skipped === true) {
+      // Re-proved under its lifecycle lock: it changed owner, state or definition. Never touched.
+      skipped += 1;
+      await setState(deps, service, "skipped-changed", { ...(previousPid === undefined ? {} : { previousPid }),
+        ...(stopped === true ? { wasRunning: true as const } : {}), detail: boundedDetail(`left untouched: ${result.detail}`) });
+      note(`${service.label}: skipped (${result.detail})`);
+      continue;
+    }
     const verified = result.ok
       ? await verifyAgent(deps, service.label, result.source, stopStartedMs, previousPid, previousStartId)
       : { ok: false as const, detail: `the restart failed: ${result.detail}` };
     if (!verified.ok) {
       await setState(deps, service, "failed", {
-        ...(previousPid === undefined ? {} : { previousPid }),
+        ...before,
         ...("newPid" in verified && verified.newPid !== undefined ? { newPid: verified.newPid } : {}),
         detail: boundedDetail(verified.detail),
       });
-      return await sequenceFailure(deps, service, `${service.label}: ${verified.detail}`, restarted, false);
+      return await sequenceFailure(deps, service,
+        `${service.label}: ${verified.detail} (it was running; its definitions and recovery helper were kept, and the next update retries it)`, restarted, false);
     }
     restarted += 1;
     await setState(deps, service, "new", {
-      ...(previousPid === undefined ? {} : { previousPid }),
+      ...before,
       newPid: verified.newPid,
       ...(verified.startId === undefined ? {} : { newProcessStartedAt: verified.startId }),
     });
     note(`${service.label}: new (pid ${String(verified.newPid)})`);
   }
-  return { ok: true, restarted, notRunning, onTarget };
+  return { ok: true, restarted, notRunning, onTarget, ...(skipped === 0 ? {} : { skipped }) };
 }
 
 type Verification =

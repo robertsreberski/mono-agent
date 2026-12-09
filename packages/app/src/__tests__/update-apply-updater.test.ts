@@ -23,10 +23,13 @@ import {
   buildUpdaterProgramArguments,
   mutateApplyJournalLocked,
   probeLaunchdLabelStrict,
+  reconcileEndedUpdater,
   UPDATER_LAUNCHD_LABEL,
   updaterPlistInput,
 } from "../service/update/apply-updater.js";
-import { runWebReplacement } from "../service/update/apply-runner.js";
+import { loadedDefinitionEnvironment, replaceWebConsole, runWebReplacement } from "../service/update/apply-runner.js";
+import { buildWebLaunchdProgramArguments } from "../service/launchd/launchd.js";
+import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
 import { updatePaths } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
@@ -199,6 +202,34 @@ describe("admission", () => {
     expect(await admission(paths, fake.runner)).toEqual({ kind: "submitted", reconciled: false });
     const after = await readApplyJournal(paths);
     expect(after.kind === "valid" && after.journal.operationId).toBe("op-0123456789");
+  });
+
+  it("reconciles an ended updater before a new update's preflight, and keeps a live one pending", async () => {
+    const paths = await freshPaths();
+    const running = journal({
+      operationId: "op-dead-000002", state: "running",
+      phases: [{ name: "submitting", at: AT.toISOString() }, { name: "running", at: AT.toISOString() }],
+      updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "example" },
+    });
+    await writeApplyJournal(paths, running);
+    await writeUpdateHold(paths, { checkoutPath: "/home/example/checkout", operationId: "op-dead-000002", createdAt: AT.toISOString() });
+    // Live job: nothing is touched; the preflight keeps refusing the pending operation.
+    const live = fakeLaunchctl({ print: () => ({ code: 0, stdout: "\tstate = running\n\tpid = 4242\n", stderr: "" }) });
+    expect(await reconcileEndedUpdater({ paths, runner: live.runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toMatchObject({ kind: "refused", reason: "pending-operation" });
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("valid");
+    // launchd proves it ended (listed, not running, numeric last exit code): abandoned, hold cleared, job removed.
+    let removed = false;
+    const ended = fakeLaunchctl({ print: () => (removed ? ABSENT : { code: 0, stdout: "\tstate = not running\n\tlast exit code = 1\n", stderr: "" }) });
+    const runner: LaunchctlRunner = async (args) => { if (args[0] === "bootout") removed = true; return await ended.runner(args); };
+    expect(await reconcileEndedUpdater({ paths, runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toEqual({ kind: "ok" });
+    const after = await readApplyJournal(paths);
+    expect(after.kind === "valid" && after.journal).toMatchObject({ operationId: "op-dead-000002", state: "terminal", outcome: { result: "abandoned" } });
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
+    expect(removed).toBe(true);
+    // A terminal operation whose hold clear failed: the leftover hold of the same operation is cleared too.
+    await writeUpdateHold(paths, { checkoutPath: "/home/example/checkout", operationId: "op-dead-000002", createdAt: AT.toISOString() });
+    expect(await reconcileEndedUpdater({ paths, runner: fakeLaunchctl({ print: () => ABSENT }).runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toEqual({ kind: "ok" });
+    expect((await readUpdateHoldRecord(paths)).kind).toBe("absent");
   });
 
   it("never clears a hold that names another operation", async () => {
@@ -463,17 +494,69 @@ describe("phase-1 web replacement", () => {
     }
   });
 
-  it("refuses a console that is not this scope's console", async () => {
+  it("keeps Settings-made appearance (passes only the bind) and never treats the display name as identity", async () => {
+    const paths = await runningOperation();
+    let pid = 777;
+    let passed: Record<string, unknown> | undefined;
+    const result = await runWebReplacement(deps(paths, {
+      webPid: () => pid,
+      restartWeb: async (options) => { passed = { ...options }; pid = 888; return 0; },
+      // The served console may carry any (Settings-made) name; only the launched incarnation is proof.
+      fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40) }),
+    }));
+    expect(result.outcome?.result).toBe("succeeded");
+    expect(passed).toMatchObject({ host: "127.0.0.1", port: 50_123 });
+    expect(passed).not.toHaveProperty("theme");
+    expect(passed).not.toHaveProperty("name");
+  });
+
+  it("requires the served source provenance the plan expects (a dirty build at the target commit is not the target)", async () => {
     const paths = await runningOperation();
     let pid = 777;
     const result = await runWebReplacement(deps(paths, {
       webPid: () => pid,
-      readWebBinding: async () => ({ host: "127.0.0.1", port: 50_123, name: "fixture-example" }),
       restartWeb: async () => { pid = 888; return 0; },
-      fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40), displayName: "someone-else" }),
+      expectedBuild: { version: "0.0.0-example", commit: "a".repeat(40), sourceState: "clean" },
+      fetchServedBuild: async () => ({ version: "0.0.0-example", commit: "a".repeat(40), sourceState: "dirty" }),
     }));
     expect(result.outcome?.result).toBe("failed");
-    expect(result.outcome?.detail).toContain("not this scope's console");
+    expect(result.outcome?.detail).toContain("unexpected build identity");
+  });
+
+  it("leaves a console that changed since planning untouched (re-proved under the web lifecycle lock)", async () => {
+    const paths = await runningOperation();
+    let bootedOut = false;
+    const outcome = await replaceWebConsole(deps(paths, {
+      verifyUnchanged: async () => "its loaded definition or service record changed since the update planned it",
+      // The lifecycle calls the hook under its lock and returns without touching anything.
+      restartWeb: async (_options, policy) => (await policy.verifyUnchanged?.() !== undefined ? 1 : (bootedOut = true, 0)),
+    }));
+    expect(outcome).toMatchObject({ ok: false, skipped: true });
+    expect(bootedOut).toBe(false);
+    const read = await readApplyJournal(paths);
+    expect(read.kind === "valid" && read.journal.services).toMatchObject([{ id: "web", state: "skipped-changed", previousPid: 777 }]);
+  });
+
+  it("reads the environment of a launcher-prefixed console definition (the signed macOS launcher before env -i)", async () => {
+    const launcherHome = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-launcher-")));
+    try {
+      const launcher = installedLauncherFixture(launcherHome, "com.mono-agent-web", "Mono Agent", undefined, "shared");
+      const runtime = join(launcherHome, ".mono-agent/runtimes/agent-app/example/node_modules/@mono-agent/app/dist/cli.js");
+      const args = buildWebLaunchdProgramArguments({
+        label: "com.mono-agent-web", launcherPath: launcher.executable, nodePath: "/opt/example/bin/node", cliPath: runtime,
+        cwd: join(launcherHome, ".mono-agent/web"), host: "127.0.0.1", port: 50_123, theme: "evergreen",
+        stdoutPath: "/dev/null", stderrPath: "/dev/null",
+        environment: { MONO_AGENT_MANAGED_WEB_WORKER: "1", MONO_AGENT_WEB_ALLOWED_HOSTS: "console.example.invalid", PATH: "/usr/bin:/bin" },
+      });
+      expect(args[0]).toBe(launcher.executable);
+      const print = `gui/501/com.mono-agent-web = {\n\tprogram = ${args[0]}\n\targuments = {\n${args.map((arg) => `\t\t${arg}`).join("\n")}\n\t}\n\tpid = 777\n}\n`;
+      expect(loadedDefinitionEnvironment(print, launcherHome)).toEqual({ MONO_AGENT_WEB_ALLOWED_HOSTS: "console.example.invalid", PATH: "/usr/bin:/bin" });
+      // A prefix that is not this account's installed launcher is refused, never skipped over.
+      const foreign = print.replaceAll(launcher.executable, "/opt/example/not-a-launcher");
+      expect(loadedDefinitionEnvironment(foreign, launcherHome)).toBeUndefined();
+    } finally {
+      await rm(launcherHome, { recursive: true, force: true });
+    }
   });
 
   it("changes nothing when the web console is not running", async () => {

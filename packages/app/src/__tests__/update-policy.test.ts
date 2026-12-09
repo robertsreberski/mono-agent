@@ -359,6 +359,7 @@ describe("update CLI — apply", () => {
     const submit = vi.fn();
     const output: string[] = [];
     const code = await runUpdateCommand([], f.env({ platform: "darwin" }), (text) => { output.push(text); }, {
+      reconcile: async () => undefined,
       preflight: async () => ({ kind: "already-built", plan: plan(f), restart: [], onTarget: ["com.mono-agent.alpha-0123abcd"] }),
       submit,
     });
@@ -372,11 +373,14 @@ describe("update CLI — apply", () => {
     const seen: unknown[] = [];
     const output: string[] = [];
     const code = await runUpdateCommand(["--agent", "alpha", "--console"], f.env({ platform: "darwin" }), (text) => { output.push(text); }, {
+      // An ended updater is reconciled before the preflight reads the hold and journal.
+      reconcile: async () => { seen.push("reconciled"); },
+      probes: () => ({}),
       preflight: async (input) => { seen.push(input.selection); return { kind: "plan", plan: { ...plan(f), alreadyBuilt: false }, restart: ["com.mono-agent.alpha-0123abcd", "com.mono-agent-web"], onTarget: [] }; },
       submit: async () => ({ kind: "submitted", reconciled: false }),
       follow: async () => ({ outcome: { result: "succeeded", at: "2026-12-01T10:00:00.000Z" } }) as unknown as ApplyJournal,
     });
-    expect(seen).toEqual([{ agents: ["alpha"], console: true }]);
+    expect(seen).toEqual(["reconciled", { agents: ["alpha"], console: true }]);
     expect(code).toBe(0);
     expect(output.join("")).toContain("Restart, in order (busy agents are interrupted): alpha, web console");
   });
@@ -386,6 +390,7 @@ describe("update CLI — apply", () => {
     const submit = vi.fn();
     const output: string[] = [];
     const code = await runUpdateCommand([], f.env({ platform: "darwin" }), (text) => { output.push(text); }, {
+      reconcile: async () => undefined,
       preflight: async () => ({ kind: "refused", refusals: [{ code: "checkout-dirty", message: "The checkout has uncommitted or untracked changes." }] }),
       submit,
     });

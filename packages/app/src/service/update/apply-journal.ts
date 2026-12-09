@@ -51,7 +51,9 @@ export type ApplyPhaseName = (typeof APPLY_PHASE_NAMES)[number];
  * service that is not loaded is `not-running` (never started by apply; it
  * picks up the new build when next started); `on-target` already runs the
  * target build (re-run) and is not touched; `skipped-managed-elsewhere` is
- * owned by another install and is never touched.
+ * owned by another install and is never touched; `skipped-changed` changed
+ * owner, state or definition between planning and its restart (re-proved
+ * under its lifecycle lock) and was left untouched.
  */
 export const APPLY_SERVICE_STATES = [
   "pending",
@@ -61,6 +63,7 @@ export const APPLY_SERVICE_STATES = [
   "not-running",
   "on-target",
   "skipped-managed-elsewhere",
+  "skipped-changed",
 ] as const;
 export type ApplyServiceState = (typeof APPLY_SERVICE_STATES)[number];
 
@@ -91,6 +94,12 @@ export interface ApplyServiceEntry {
   readonly newPid?: number;
   /** Start identity of `newPid` (process-incarnation start id): the exact incarnation this run launched. */
   readonly newProcessStartedAt?: string;
+  /**
+   * The service was running when an update began restarting it (or an
+   * earlier update left it stopped mid-restart). Until it is `new`, the next
+   * update restarts it even when it is not loaded (`plan.retry`).
+   */
+  readonly wasRunning?: true;
   readonly detail?: string;
 }
 
@@ -227,7 +236,8 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   const ids = new Set<string>();
   for (const service of value.services as unknown[]) {
     if (!isObject(service)
-      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "detail"])
+      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "wasRunning", "detail"])
+      || (service.wasRunning !== undefined && service.wasRunning !== true)
       || (service.newProcessStartedAt !== undefined && (typeof service.newProcessStartedAt !== "string"
         || service.newProcessStartedAt.length === 0 || service.newProcessStartedAt.length > 64 || CONTROL.test(service.newProcessStartedAt)
         || service.newPid === undefined))
@@ -373,4 +383,21 @@ export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSum
       return failed?.detail === undefined ? {} : { lastFailedStep: failed.detail };
     })(),
   };
+}
+
+/**
+ * Agents an earlier update stopped and did not bring back onto a build: the
+ * previous operation's own retry list and every agent it recorded as
+ * `wasRunning` that did not end `new`. The next update restarts them even
+ * when they are not loaded (a failed restart keeps their definitions).
+ */
+export function applyRetryLabels(previous: ApplyJournalRead): readonly string[] {
+  if (previous.kind !== "valid") return [];
+  const journal = previous.journal;
+  const done = new Set(journal.services.filter((service) => service.state === "new" || service.state === "on-target").map((service) => service.label));
+  const labels = new Set([
+    ...(journal.plan?.retry ?? []),
+    ...journal.services.filter((service) => service.kind === "agent" && service.wasRunning === true).map((service) => service.label),
+  ]);
+  return [...labels].filter((label) => !done.has(label)).sort();
 }

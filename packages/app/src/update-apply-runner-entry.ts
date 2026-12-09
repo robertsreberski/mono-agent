@@ -220,6 +220,7 @@ async function consoleReplacementDeps(input: {
   readonly expectedBuild: ServedBuild | undefined;
   readonly currentCliPath?: string;
   readonly ensureManagedRuntime?: import("./service/web/service.js").WebReplacementApplyPolicy["ensureManagedRuntime"];
+  readonly verifyUnchanged?: () => Promise<string | undefined>;
 }): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
   const [
     { readProcessIncarnation }, { WEB_LAUNCHD_LABEL }, { mutateApplyJournalLocked }, { fetchConsoleServedBuild, loadedDefinitionEnvironment },
@@ -241,17 +242,11 @@ async function consoleReplacementDeps(input: {
     now: () => new Date(),
     readWebBinding: async () => {
       const binding = await readWebRecordBinding(input.homeDir);
-      if (binding?.host === undefined || binding.port === undefined) return undefined;
-      return {
-        host: binding.host,
-        port: binding.port,
-        ...(binding.theme === undefined ? {} : { theme: binding.theme }),
-        ...(binding.name === undefined ? {} : { name: binding.name }),
-      };
+      return binding?.host === undefined || binding.port === undefined ? undefined : { host: binding.host, port: binding.port };
     },
     loadedWebEnvironment: async () => {
       const printed = await input.runner(["print", `gui/${String(input.uid)}/${WEB_LAUNCHD_LABEL}`]);
-      return printed.code === 0 ? loadedDefinitionEnvironment(printed.stdout) : undefined;
+      return printed.code === 0 ? loadedDefinitionEnvironment(printed.stdout, input.homeDir) : undefined;
     },
     restartWeb: async (options, policy) => await startWebBackground(options, { stdout: silent, stderr: silent }, true, policy),
     isAlive: processIsAlive,
@@ -267,6 +262,7 @@ async function consoleReplacementDeps(input: {
     },
     ...(input.currentCliPath === undefined ? {} : { currentCliPath: input.currentCliPath }),
     ...(input.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: input.ensureManagedRuntime }),
+    ...(input.verifyUnchanged === undefined ? {} : { verifyUnchanged: input.verifyUnchanged }),
   };
 }
 
@@ -316,12 +312,21 @@ async function cutoverRun(input: {
   const lifecycle = agentCutoverLifecycle({
     homeDir: input.homeDir, uid: input.uid, runner, candidateCli,
     backgroundDeps: { ...background, ensureManagedRuntime: stage },
-    traceSources: async () => await sources.traceSources?.(),
+    globalSources: async () => await sources.traceSources?.(),
     processStartedAt, note,
   });
+  // What "the console the update planned" means: its launchd state, loaded arguments and service record.
+  const consoleIdentity = async (): Promise<string> => {
+    const printed = await runner(["print", `gui/${String(input.uid)}/${WEB_LAUNCHD_LABEL}`]);
+    const args = printed.code === 0 ? /\targuments = \{\n([\s\S]*?)\n\t\}/u.exec(printed.stdout)?.[1] ?? "unparsed" : `exit ${String(printed.code)}`;
+    return JSON.stringify([printed.code === 0, args, await readWebRecordBinding(input.homeDir) ?? null]);
+  };
+  let plannedConsole: string | undefined;
   const consoleDeps = await consoleReplacementDeps({
     paths: input.paths, operationId: plan.operationId, runner, uid: input.uid, homeDir: input.homeDir, note,
-    expectedBuild, currentCliPath: candidateCli, ensureManagedRuntime: stage,
+    expectedBuild: { ...expectedBuild, sourceState: "clean" }, currentCliPath: candidateCli, ensureManagedRuntime: stage,
+    verifyUnchanged: async () => (plannedConsole !== undefined && await consoleIdentity() === plannedConsole
+      ? undefined : "its loaded definition or service record changed since the update planned it"),
   });
   return await runApplyCutover({
     plan, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
@@ -335,7 +340,9 @@ async function cutoverRun(input: {
       const binding = await readWebRecordBinding(input.homeDir);
       const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
         ? undefined : await fetchConsoleServedBuild(binding.host, binding.port);
-      return { state: "running", onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version };
+      plannedConsole = await consoleIdentity();
+      // On target needs clean target provenance, not only the commit.
+      return { state: "running", onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
     },
     replaceConsole: async () => await replaceWebConsole(consoleDeps),
   });

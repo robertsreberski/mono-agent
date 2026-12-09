@@ -3,7 +3,7 @@ import { access, lstat, open, realpath, statfs } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
-import { readApplyJournal } from "./apply-journal.js";
+import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import { APPLY_SELECT_EVERYTHING, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools, ApplySelection } from "./apply-plan.js";
@@ -122,7 +122,12 @@ export interface ApplyPreflightInput {
   /** Services to restart; default: every owned running agent and the console. */
   readonly selection?: ApplySelectionRequest;
   /** Build the managed console serves now (its `/api/v1/bootstrap`), when it can be read. */
-  readonly consoleBuild?: () => Promise<{ readonly version?: string; readonly commit?: string } | undefined>;
+  readonly consoleBuild?: () => Promise<RunningBuildEvidence | undefined>;
+  /**
+   * Running build of a loaded agent the machine-wide registry has no evidence
+   * for (its own registry, resolved from its durable inputs).
+   */
+  readonly agentBuild?: (label: string) => Promise<RunningBuildEvidence | undefined>;
   /** Tests: a fixed approved endpoint (otherwise resolved from the checkout's origin). */
   readonly upstream?: UpstreamResolution;
   /** Resolve the build tools for the pnpm version the TARGET commit pins. */
@@ -191,7 +196,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
 
   // Strict cohort.
   let roster: ApplyRoster | undefined;
-  let inventoryServices: { readonly label: string; readonly loaded: boolean | null; readonly runningBuild: UpdateInventory["services"][number]["runningBuild"] }[] = [];
+  let inventoryServices: ForecastInput[] = [];
   try {
     const inventory = await collectUpdateInventory(install.cliPath, {
       ...env.inventory,
@@ -207,7 +212,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     roster = assessed.roster;
     refusals.push(...assessed.refusals);
     inventoryServices = inventory.services.map((service, index) => ({
-      label: inventory.details[index]!.label, loaded: service.loaded, runningBuild: service.runningBuild,
+      label: inventory.details[index]!.label, kind: service.kind, ownership: service.ownership, loaded: service.loaded, runningBuild: service.runningBuild,
     }));
   } catch (error) {
     if (error instanceof StrictInventoryRefusal) {
@@ -288,6 +293,9 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     return { kind: "refused", refusals };
   }
 
+  // Agents an earlier failed update left stopped mid-restart, still owned by this install.
+  const owned = new Set([...roster.cohort.filter((service) => service.kind === "agent").map((service) => service.label), ...roster.notRunning]);
+  const retry = applyRetryLabels(journal).filter((label) => owned.has(label));
   const alreadyBuilt = state.head === target.commit && attestation.state === "attested"
     && attestation.commit === target.commit && attestation.sourceState === "clean";
   const plan: ApplyPlan = {
@@ -307,8 +315,9 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     managedElsewhere: roster.managedElsewhere,
     notRunning: roster.notRunning,
     selection,
+    ...(retry.length === 0 ? {} : { retry }),
   };
-  const forecast = await restartForecast(plan, inventoryServices, input.consoleBuild);
+  const forecast = await restartForecast(plan, inventoryServices, input);
   return alreadyBuilt ? { kind: "already-built", plan, ...forecast } : { kind: "plan", plan, ...forecast };
 }
 
@@ -345,26 +354,81 @@ export function resolveApplySelection(request: ApplySelectionRequest, roster: Ap
   return { agents: labels.sort(), console: request.console };
 }
 
-async function restartForecast(
-  plan: ApplyPlan,
-  services: readonly { readonly label: string; readonly loaded: boolean | null; readonly runningBuild: UpdateInventory["services"][number]["runningBuild"] }[],
-  consoleBuild: ApplyPreflightInput["consoleBuild"],
-): Promise<ApplyRestartForecast> {
-  const restart: string[] = [];
-  const onTarget: string[] = [];
-  for (const service of selectedCutoverServices(plan)) {
-    const known = services.find((entry) => entry.label === service.label);
-    if (known?.loaded !== true) continue;
-    let build: { readonly commit?: string; readonly sourceState?: string } | undefined = known.runningBuild.state === "known" ? known.runningBuild : undefined;
-    if (service.kind === "web-console" && build === undefined && consoleBuild !== undefined) {
-      const served = await consoleBuild().catch(() => undefined);
-      build = served === undefined ? undefined : { ...(served.commit === undefined ? {} : { commit: served.commit }) };
+/** A served or manifest build: commit and source provenance are what "on target" compares. */
+export interface RunningBuildEvidence {
+  readonly version?: string;
+  readonly commit?: string;
+  readonly sourceState?: string;
+}
+
+/** One service as the inventory reports it (label from the CLI-only detail). */
+export interface ForecastInput {
+  readonly label: string;
+  readonly kind: "agent" | "web-console";
+  readonly ownership: UpdateInventory["services"][number]["ownership"];
+  readonly loaded: boolean | null;
+  readonly runningBuild: UpdateInventory["services"][number]["runningBuild"];
+}
+
+export type ServiceForecastState = "will-restart" | "on-target" | "not-running" | "managed-elsewhere";
+
+export interface ServiceForecast {
+  readonly label: string;
+  readonly kind: "agent" | "web-console";
+  readonly forecast: ServiceForecastState;
+}
+
+/**
+ * What `mono-agent update` would do to each service for a target commit:
+ * agents (sorted by label) then the console. On target needs the target
+ * commit AND clean source provenance, from the agent's manifest (the
+ * machine-wide registry, else its own registry via `agentBuild`) or the
+ * console's served build. `retry` agents (left stopped by an earlier failed
+ * update) restart even when not loaded. The same function feeds the apply
+ * forecast and the read-only `update status` plan view.
+ */
+export async function forecastServices(input: {
+  readonly targetCommit: string;
+  readonly services: readonly ForecastInput[];
+  readonly include?: (service: ForecastInput) => boolean;
+  readonly retry?: readonly string[];
+  readonly agentBuild?: (label: string) => Promise<RunningBuildEvidence | undefined>;
+  readonly consoleBuild?: () => Promise<RunningBuildEvidence | undefined>;
+}): Promise<readonly ServiceForecast[]> {
+  const ordered = [
+    ...input.services.filter((service) => service.kind === "agent").sort((left, right) => (left.label < right.label ? -1 : left.label > right.label ? 1 : 0)),
+    ...input.services.filter((service) => service.kind === "web-console"),
+  ];
+  const out: ServiceForecast[] = [];
+  for (const service of ordered) {
+    if (service.ownership === "unknown" || (input.include !== undefined && !input.include(service))) continue;
+    const entry = (forecast: ServiceForecastState): void => { out.push({ label: service.label, kind: service.kind, forecast }); };
+    if (service.ownership === "managed-elsewhere") { entry("managed-elsewhere"); continue; }
+    if (service.loaded !== true) { entry(input.retry?.includes(service.label) === true ? "will-restart" : "not-running"); continue; }
+    let build: RunningBuildEvidence | undefined = service.runningBuild.state === "known" ? service.runningBuild : undefined;
+    if (build === undefined) {
+      build = await (service.kind === "web-console" ? input.consoleBuild?.() : input.agentBuild?.(service.label))?.catch(() => undefined);
     }
-    // Agents prove a clean source through their manifest; the console's served build names only the commit.
-    const isTarget = build?.commit === plan.targetCommit && (service.kind === "web-console" || build.sourceState === "clean");
-    (isTarget ? onTarget : restart).push(service.label);
+    entry(build?.commit === input.targetCommit && build.sourceState === "clean" ? "on-target" : "will-restart");
   }
-  return { restart, onTarget };
+  return out;
+}
+
+async function restartForecast(plan: ApplyPlan, services: readonly ForecastInput[], input: ApplyPreflightInput): Promise<ApplyRestartForecast> {
+  const selected = new Set(selectedCutoverServices(plan).map((service) => service.label));
+  const retry = (plan.retry ?? []).filter((label) => plan.selection.agents === "all" || plan.selection.agents.includes(label));
+  const forecast = await forecastServices({
+    targetCommit: plan.targetCommit,
+    services,
+    include: (service) => service.ownership === "owned" && (selected.has(service.label) || retry.includes(service.label)),
+    retry,
+    ...(input.agentBuild === undefined ? {} : { agentBuild: input.agentBuild }),
+    ...(input.consoleBuild === undefined ? {} : { consoleBuild: input.consoleBuild }),
+  });
+  return {
+    restart: forecast.filter((entry) => entry.forecast === "will-restart").map((entry) => entry.label),
+    onTarget: forecast.filter((entry) => entry.forecast === "on-target").map((entry) => entry.label),
+  };
 }
 
 /** The roster lists a plan pins; the runner re-derives and compares them at the hold. */

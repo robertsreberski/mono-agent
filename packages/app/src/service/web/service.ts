@@ -211,6 +211,12 @@ export interface WebReplacementApplyPolicy {
   readonly currentCliPath?: string;
   /** Stage the runtime through the updater's memoised stager (one closure for the whole cohort). */
   readonly ensureManagedRuntime?: NonNullable<RunWebCommandDeps["ensureManagedRuntime"]>;
+  /**
+   * Called under the web lifecycle lock before anything is touched; a reason
+   * means the console changed owner, state or definition since it was
+   * planned, and the lifecycle returns without any change.
+   */
+  readonly verifyUnchanged?: () => Promise<string | undefined>;
 }
 
 export type WebReplacementStep =
@@ -330,6 +336,15 @@ export async function startWebBackground(
     return 1;
   };
   try {
+    if (apply?.verifyUnchanged !== undefined) {
+      // Apply only: under this lifecycle lock, before anything is touched, the
+      // console must still be the one the updater inspected and planned for.
+      const changed = await apply.verifyUnchanged();
+      if (changed !== undefined) {
+        stderr.write(ui.errorLine(`The console changed since the update planned it; it was left untouched: ${changed}`));
+        return 1;
+      }
+    }
     await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
       .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const uid = getuid();
