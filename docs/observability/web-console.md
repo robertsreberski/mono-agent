@@ -798,7 +798,7 @@ proven. Static credential presence is **Not verified**. Unusable material and a
 later credential rejection are
 **Needs action**; keyless providers are **Not applicable**. Availability,
 network, quota, and model-entitlement failures do not become false auth claims.
-Usage reads in the agent settings workspace, or a `ProviderUsage` tool call, feed
+Usage reads in Settings, or a `ProviderUsage` tool call, feed
 this passive evidence without extra vendor requests or spending inference quota.
 A mapped success using the agent’s Pi credential records credential acceptance; a final authentication rejection
 records **Needs action**. Entitlement, rate-limit, timeout, network, malformed
