@@ -348,39 +348,6 @@ export const retainedExports = [
     "taggedNames": [
       "attestManagedBackgroundRuntime"
     ]
-  },
-  {
-    "file": "packages/app/src/service/update/apply-updater.ts",
-    "names": [
-      "admitUpdaterJob"
-    ],
-    "reason": "indirect: built-module update-apply fixture harness submitter (no command routes to admission yet)",
-    "citation": "packages/app/scripts/fixture-update-apply-harness.mjs",
-    "taggedNames": [
-      "admitUpdaterJob"
-    ]
-  },
-  {
-    "file": "packages/app/src/service/update/apply-runner-launch.ts",
-    "names": [
-      "materializeRunnerLaunch"
-    ],
-    "reason": "indirect: built-module update-apply fixture harness submitter (no command routes to admission yet)",
-    "citation": "packages/app/scripts/fixture-update-apply-harness.mjs",
-    "taggedNames": [
-      "materializeRunnerLaunch"
-    ]
-  },
-  {
-    "file": "packages/app/src/service/update/apply-preflight.ts",
-    "names": [
-      "runApplyPreflight"
-    ],
-    "reason": "deferred: the update apply CLI (phase 4 of PR 3b) routes admission through this read-only preflight",
-    "citation": "packages/app/src/__tests__/update-apply-preflight.test.ts",
-    "taggedNames": [
-      "runApplyPreflight"
-    ]
   }
 ] as const;
 

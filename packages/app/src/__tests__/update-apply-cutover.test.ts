@@ -14,7 +14,7 @@ import { APPLY_JOURNAL_SCHEMA, parseApplyJournal } from "../service/update/apply
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan, ApplySelection } from "../service/update/apply-plan.js";
 
-// Fictional fleet: three agents and the console, all under /home/example.
+// Fictional fleet: three agents and the console; every path is under the example home.
 const TARGET = "c".repeat(40);
 const OLD = "b".repeat(40);
 const EXPECTED = { version: "0.30.0", commit: TARGET };

@@ -32,7 +32,7 @@ import { APP_PACKAGE_NAME, DEFAULT_NPM_REGISTRY, DEFAULT_TRUSTED_UPSTREAMS } fro
  * Read-only `update apply` admission preflight: either an exact plan or every
  * refusal that applies, each with an owner-readable reason. Its only writes
  * are the private apply refs the target fetch needs (the same kind of write
- * `update check` makes); HEAD, branches, tags, the index and the worktree are
+ * the update check makes); HEAD, branches, tags, the index and the worktree are
  * never touched.
  */
 
@@ -138,7 +138,6 @@ const refusal = (code: ApplyRefusalCode, message: string, services?: readonly st
 
 /**
  * Collect every refusal (never stop at the first) or return the exact plan.
- * @coreScanRetained
  */
 export async function runApplyPreflight(input: ApplyPreflightInput): Promise<ApplyPreflightResult> {
   const { env } = input;
@@ -164,11 +163,11 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
   if (policy === undefined) {
     refusals.push(refusal("policy-not-enrolled", policyRead.kind === "invalid"
-      ? `The update policy is invalid (${policyRead.detail}); fix it with \`mono-agent update channel <stable|nightly>\`.`
-      : "This install is not enrolled; choose a channel with `mono-agent update channel <stable|nightly>` first."));
+      ? `The update policy is invalid (${policyRead.detail}); fix it with \`mono-agent update status --channel <stable|nightly>\`.`
+      : "This install is not enrolled; choose a channel with `mono-agent update status --channel <stable|nightly>` first."));
   } else if (policy.sourceKind !== "existing-checkout" || policy.checkoutPath !== checkout
     || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)) {
-    refusals.push(refusal("policy-mismatch", "The update policy names a different install; re-enroll with `mono-agent update channel <stable|nightly>`."));
+    refusals.push(refusal("policy-mismatch", "The update policy names a different install; re-enroll with `mono-agent update status --channel <stable|nightly>`."));
   }
   const channel = policy?.channel ?? "stable";
 
@@ -246,7 +245,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   }
 
   // Target: fetch and resolve under the update-check lock, so two preflights
-  // (or a preflight and `update check`) never interleave on the private refs.
+  // (or a preflight and the update check) never interleave on the private refs.
   // After resolution only peeled SHAs are used.
   let target: TargetResult;
   try {
@@ -262,7 +261,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   // Layout at the target, then tools pinned by the TARGET (that is what gets installed).
   let tools: ApplyPlanTools | undefined;
   if (!("refusals" in target)) {
-    // Same rule as `update check`: only shallow boundaries reachable from the
+    // Same rule as the update check: only shallow boundaries reachable from the
     // checkout, the target or the attested build make the history incomplete.
     if (await hasIncompleteHistory(git, checkout, attestation, [target.commit, state.head])) {
       refusals.push(refusal("checkout-shallow", "The checkout's history is incomplete (shallow) between it and the target; fetch its full history (`git fetch --unshallow`) first."));

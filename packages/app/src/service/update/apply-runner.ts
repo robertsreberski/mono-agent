@@ -211,3 +211,23 @@ export function loadedDefinitionEnvironment(printOutput: string): Record<string,
   delete env.MONO_AGENT_MANAGED_WEB_WORKER;
   return env;
 }
+
+/** GET `/api/v1/bootstrap` of the console on its recorded bind address; bounded, never follows redirects. */
+export async function fetchConsoleServedBuild(host: string, port: number): Promise<ServedConsoleBuild | undefined> {
+  try {
+    const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
+      signal: AbortSignal.timeout(3_000),
+      redirect: "error",
+    });
+    if (!response.ok) return undefined;
+    const body = await response.json() as { console?: { displayName?: unknown; build?: { version?: unknown; commit?: unknown } } };
+    const served = body.console?.build;
+    return {
+      ...(typeof served?.version === "string" ? { version: served.version } : {}),
+      ...(typeof served?.commit === "string" ? { commit: served.commit } : {}),
+      ...(typeof body.console?.displayName === "string" ? { displayName: body.console.displayName } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}

@@ -1600,7 +1600,7 @@ export interface WebHostUpdateStatus {
   readonly staleReason: "never_checked" | "check_failed" | "install_changed" | "inputs_changed" | "policy_unusable" | null;
   readonly error: WebHostUpdateError | null;
   readonly autoCheck: boolean;
-  /** Recorded host choice for the later console apply; changed only with `mono-agent update console-apply`. */
+  /** Whether the host lets the console start an update: on by default; the opt-out is `"allowConsoleApply": false` in the host's update policy file. */
   readonly allowConsoleApply: boolean;
   /** Always unavailable in this version; reasons explain why. */
   readonly apply: { readonly available: false; readonly reasons: readonly { readonly code: string; readonly message: string }[] };

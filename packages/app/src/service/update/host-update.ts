@@ -173,7 +173,7 @@ function enrollmentFor(read: UpdatePolicyRead, install: DetectedInstall): Enroll
       channelSource: "default",
       state: "mismatch",
       detail: `The update policy enrolls a different install (${read.policy.sourceKind}, ${bound}); run`
-        + " `mono-agent update channel <stable|nightly>` from this install to re-enroll it.",
+        + " `mono-agent update status --channel <stable|nightly>` from this install to re-enroll it.",
     };
   }
   return { channel: read.policy.channel, channelSource: "policy", state: "enrolled", policy: read.policy };
@@ -221,10 +221,10 @@ function applyAvailability(allowConsoleApply: boolean): UpdateApplyAvailability 
   return {
     available: false,
     reasons: [
-      { code: "apply_unavailable", message: "Applying updates is not available in this version; this view is read-only." },
+      { code: "apply_unavailable", message: "Applying updates from the console is not available in this version; run `mono-agent update` on the host." },
       ...(allowConsoleApply ? [] : [{
         code: "console_apply_disabled",
-        message: "Console-triggered apply is disabled; enable it with `mono-agent update console-apply enable`.",
+        message: "Console-triggered updates are turned off in the host's update policy (`\"allowConsoleApply\": false`).",
       }]),
     ],
   };
@@ -265,7 +265,8 @@ export async function readHostUpdateStatus(
   // The cached comparison is only current for the same build and trust inputs.
   const comparable = result !== null && staleReason !== "policy_unusable" && staleReason !== "install_changed"
     && staleReason !== "inputs_changed";
-  const allowConsoleApply = enrollment.state === "enrolled" && enrollment.policy!.allowConsoleApply;
+  // Enabled by default (also before enrollment); only an explicit opt-out in a usable policy disables it.
+  const allowConsoleApply = enrollment.state === "enrolled" ? enrollment.policy!.allowConsoleApply : enrollment.state === "default";
   // A target computed for other inputs is withheld with the comparison; the
   // private cache keeps it for when the inputs match again.
   const target = comparable ? projectTarget(result.target) : null;
@@ -607,7 +608,7 @@ export interface UpdatePolicyChange {
   readonly enrolled: boolean;
 }
 
-/** `update channel` / `update console-apply`: policy only; never fetches, network or services. */
+/** `--channel` (and enrollment): policy only; never fetches, network or services. */
 export async function changeUpdatePolicy(
   env: HostUpdateEnvironment,
   change: { readonly channel?: UpdateChannel; readonly allowConsoleApply?: boolean; readonly autoCheck?: boolean },
@@ -634,8 +635,8 @@ export async function changeUpdatePolicy(
       packageRoot: install.packageRoot,
       ...(install.checkoutRoot === undefined ? {} : { checkoutPath: install.checkoutRoot }),
       channel: change.channel ?? same?.channel ?? defaultChannelFor(install),
-      // Re-enrolling another (or an unbound) install never inherits its console-apply grant.
-      allowConsoleApply: change.allowConsoleApply ?? same?.allowConsoleApply ?? false,
+      // Enabled by default; only an explicit opt-out of this same install is kept.
+      allowConsoleApply: change.allowConsoleApply ?? same?.allowConsoleApply ?? true,
       ...((change.autoCheck ?? same?.autoCheck) === undefined ? {} : { autoCheck: (change.autoCheck ?? same?.autoCheck)! }),
       ...(prior?.trustedUpstreams === undefined ? {} : { trustedUpstreams: prior.trustedUpstreams }),
       ...(prior?.registry === undefined ? {} : { registry: prior.registry }),

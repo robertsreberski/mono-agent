@@ -4,6 +4,21 @@
 
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
+- Add `mono-agent update`: on a macOS source checkout it builds the channel
+  target in place, then restarts every owned running agent (busy agents are
+  interrupted) and finally the web console onto that build, in a one-shot
+  background job with a per-service journal. `--agent <name>` (repeatable) and
+  `--console` restart only those services. Agents that are not running are
+  not started; the first failed restart stops the sequence, and running it
+  again restarts only what is not on the target yet. `update status` shows
+  the last operation and each service's state.
+- **Breaking:** `mono-agent update` with no arguments now updates instead of
+  showing status. `mono-agent update status` now runs the paced update check
+  itself; `update check`, `update channel`, `update console-apply` and
+  `update auto-check` are removed (use `--channel <stable|nightly>` on either
+  command). Console-started updates are now allowed by default; opt out with
+  `"allowConsoleApply": false` (or `"autoCheck": false` for background checks)
+  in `~/.mono-agent/updates/policy.json`.
 
 - Stop repeating a subagent's route inside its expanded Activity row. The
   route badge already shows it; the row now adds a route note only when the
@@ -238,8 +253,6 @@
   JSON).
 - Bound console update reads in older browsers and show neutral labels for
   unfamiliar update status values.
-- Show the last or pending update apply operation in `mono-agent update status`
-  (`applyOperation` in JSON); it reads "none" until applying updates ships.
 
 - Show the running agent and console builds in Agent settings, with a hint
   when package versions, known commits, or known source states differ.

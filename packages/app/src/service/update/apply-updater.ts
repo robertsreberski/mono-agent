@@ -166,7 +166,6 @@ export type AdmissionResult =
  * is cleaned up first), write the journal (`submitting`) and the private plist
  * BEFORE bootstrap, and after a failed bootstrap reconcile from the label
  * instead of submitting again.
- * @coreScanRetained
  */
 export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionResult> {
   const { paths } = input;

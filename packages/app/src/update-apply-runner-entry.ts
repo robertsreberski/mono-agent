@@ -209,26 +209,6 @@ function processIsAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-/** GET `/api/v1/bootstrap` of the console on its recorded loopback/bind address; never follows redirects. */
-async function fetchServedBuild(host: string, port: number): Promise<ServedBuild | undefined> {
-  try {
-    const response = await fetch(`http://${host.includes(":") ? `[${host}]` : host}:${String(port)}/api/v1/bootstrap`, {
-      signal: AbortSignal.timeout(3_000),
-      redirect: "error",
-    });
-    if (!response.ok) return undefined;
-    const body = await response.json() as { console?: { displayName?: unknown; build?: { version?: unknown; commit?: unknown } } };
-    const served = body.console?.build;
-    return {
-      ...(typeof served?.version === "string" ? { version: served.version } : {}),
-      ...(typeof served?.commit === "string" ? { commit: served.commit } : {}),
-      ...(typeof body.console?.displayName === "string" ? { displayName: body.console.displayName } : {}),
-    };
-  } catch {
-    return undefined;
-  }
-}
-
 /** The in-process console replacement, shared by the harness path and the Apply cutover. */
 async function consoleReplacementDeps(input: {
   readonly paths: import("./service/update/policy.js").UpdatePaths;
@@ -242,7 +222,7 @@ async function consoleReplacementDeps(input: {
   readonly ensureManagedRuntime?: import("./service/web/service.js").WebReplacementApplyPolicy["ensureManagedRuntime"];
 }): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
   const [
-    { readProcessIncarnation }, { WEB_LAUNCHD_LABEL }, { mutateApplyJournalLocked }, { loadedDefinitionEnvironment },
+    { readProcessIncarnation }, { WEB_LAUNCHD_LABEL }, { mutateApplyJournalLocked }, { fetchConsoleServedBuild, loadedDefinitionEnvironment },
     { readWebRecordBinding }, { startWebBackground },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
@@ -276,7 +256,7 @@ async function consoleReplacementDeps(input: {
     restartWeb: async (options, policy) => await startWebBackground(options, { stdout: silent, stderr: silent }, true, policy),
     isAlive: processIsAlive,
     processStartedAt: async (pid) => (await readProcessIncarnation(pid))?.processStartId,
-    fetchServedBuild,
+    fetchServedBuild: fetchConsoleServedBuild,
     expectedBuild: input.expectedBuild,
     sleep: async (ms) => await new Promise((resolve) => { setTimeout(resolve, ms); }),
     note: input.note,
@@ -305,7 +285,7 @@ async function cutoverRun(input: {
   readonly mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>;
 }): Promise<import("./service/update/apply-cutover.js").CutoverResult> {
   const [
-    { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { replaceWebConsole },
+    { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { fetchConsoleServedBuild, replaceWebConsole },
     { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover }, { agentCutoverLifecycle, memoiseManagedRuntime },
     { defaultBackgroundDeps },
   ] = await Promise.all([
@@ -354,7 +334,7 @@ async function cutoverRun(input: {
       if (probe.state === "absent") return { state: "not-running" };
       const binding = await readWebRecordBinding(input.homeDir);
       const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
-        ? undefined : await fetchServedBuild(binding.host, binding.port);
+        ? undefined : await fetchConsoleServedBuild(binding.host, binding.port);
       return { state: "running", onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version };
     },
     replaceConsole: async () => await replaceWebConsole(consoleDeps),

@@ -108,7 +108,6 @@ export interface MaterializedRuntime {
  * Materialize (or reuse) the immutable managed runtime closure from the
  * install's currently attested build and derive the runner launch from it.
  * Nothing in an already running service needs to carry the runner.
- * @coreScanRetained
  */
 export async function materializeRunnerLaunch(input: {
   readonly ensureRuntime: () => Promise<MaterializedRuntime>;

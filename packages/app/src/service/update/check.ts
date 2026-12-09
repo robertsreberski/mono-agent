@@ -26,7 +26,7 @@ import { APP_PACKAGE_NAME, describeRemote, githubRepositoryOf, matchTrustedRemot
 import type { ApprovedEndpoint } from "./upstream.js";
 
 /**
- * The read-only target resolution behind `mono-agent update check`.
+ * The read-only target resolution behind the update check (`mono-agent update status`).
  *
  * Git writes are confined to private refs under `refs/mono-agent-update/` and
  * the objects they need. Fetches target the approved trusted-set endpoint

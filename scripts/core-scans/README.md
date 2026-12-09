@@ -132,8 +132,8 @@ The exact `retainedExports` and `retainedEntries` registers in
 
 - curated extension documentation (including the source-documented pricing
   resolver contract and ENGINE.md's curated engine surface);
-- three real built-module loaders: config-reference generation, runtime
-  attestation and the update-apply fixture harness submitter;
+- two real built-module loaders: config-reference generation and runtime
+  attestation;
 - process-global cache/probe isolation controls and the runtime registry test
   factory, not unused product features.
 

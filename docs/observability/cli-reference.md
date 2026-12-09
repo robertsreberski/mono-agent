@@ -41,18 +41,40 @@ to print the package version.
 
 ## `update`
 
-`mono-agent update` reports which build the install that runs the CLI offers
-and what its update channel targets. It is read-only: nothing is installed,
-built, or restarted, and no service definition changes.
+`mono-agent update` updates the install that runs the CLI to its channel
+target and restarts its managed services onto it. `mono-agent update status`
+shows which build the install offers and what its channel targets.
 
 ```bash
-mono-agent update status          # local state only: no network, no git fetch
-mono-agent update check           # explicit refresh against the trusted upstream
-mono-agent update channel nightly # or: stable
-mono-agent update console-apply disable
-mono-agent update auto-check enable
+mono-agent update status                    # check the channel (paced) and show the status
+mono-agent update status --channel stable   # select and remember the channel, then show it
+mono-agent update                           # build the target, restart every running agent, then the console
+mono-agent update --agent personal --console  # build the target, restart only these services
 ```
 
+- **Update.** On a macOS source checkout, `mono-agent update` checks out the
+  channel target in place (nightly fast-forwards local `main`; stable checks
+  out the release commit detached), installs exactly the lockfile, runs the
+  root build and attests it. It then restarts every owned running agent
+  (sorted by name) and finally the web console onto that build. A busy agent
+  is interrupted by the ordinary graceful stop, as `mono-agent restart` would.
+  An agent that is not running is not started; it uses the new build when it
+  is next started. `--agent <name>` (repeatable; folder name or full label)
+  and `--console` restart only those services; the target is still built. The
+  work runs in a one-shot background job that survives the console being
+  replaced and the command being interrupted; the command follows it and
+  prints each step. Before the first restart, every selected agent is
+  validated and the new runtime is staged once; any problem stops the update
+  with nothing restarted. The first failed restart stops the sequence: later
+  services keep their old build and the console is not touched; nothing
+  already restarted is rolled back. Running `mono-agent update` again builds
+  nothing new and restarts only the services that are not on the target yet;
+  when everything already runs it, it says so and starts no job. Refusals
+  (dirty or diverged checkout, another build running, low disk space, an
+  agent whose recovery helper predates the build guard, and others) are all
+  listed before anything changes. The last operation and each service's state
+  appear in `update status`; the updater's private log is
+  `~/.mono-agent/updates/apply-runner.log`.
 - **Install.** Detected from the CLI's own package location: a source checkout
   (whose `.mono-agent-build.json` provenance marker names the built commit and
   clean/dirty state) or an npm installation. The managed runtime closure is not
@@ -87,14 +109,19 @@ mono-agent update auto-check enable
   cannot be proven.
 - **Update hold.** `update status` reports the checkout's update hold, including
   whether the file is unreadable or unsafe. In JSON this is `detail.updateHold`.
-  This version does not create or remove holds.
-- **Policy.** `channel`, `console-apply` (recorded for a later console apply,
-  off by default), and `auto-check` write one owner-private policy file under
-  `~/.mono-agent/updates/`. The policy is bound to one install; another install
-  reports a mismatch until it is re-enrolled with `update channel`.
-- **Background checks.** With `auto-check` enabled (the default), the managed
+  An update holds the checkout while it builds and restarts, so scheduled
+  recovery stays on its private runtime; the hold is cleared when the update
+  ends.
+- **Policy.** `--channel` writes one owner-private policy file under
+  `~/.mono-agent/updates/` (the first `mono-agent update` enrolls the install
+  with its default channel). The policy is bound to one install; another
+  install reports a mismatch until it is re-enrolled with `--channel`.
+  Console-started updates and background checks are on by default; opt out by
+  adding `"allowConsoleApply": false` or `"autoCheck": false` to the policy
+  file.
+- **Background checks.** With `autoCheck` on (the default), the managed
   web console checks shortly after it starts and then about every 6 hours; a
-  scheduled check re-reads `auto-check` under the check lock, so disabling it
+  scheduled check re-reads `autoCheck` under the check lock, so disabling it
   stops a queued check too. What a check contacts depends on the install and
   channel: nightly on a checkout fetches from the trusted git upstream; stable
   on a checkout reads the npm registry and fetches the release tag from the git
@@ -115,10 +142,11 @@ mono-agent update auto-check enable
   deadline, output overflow, cancellation, or Ctrl-C kills the group. A
   helper process that outlives its leader is not signalled.
 
-`status` exits `0`; `check` exits `1` when the refresh failed (the last known
-result stays visible, marked stale) and `0` for `recently_checked`; usage
-errors exit `2`. `--json` prints
-the same snapshot the console shows plus a CLI-only `detail` with local paths.
+`status` exits `0`; a failed check is printed (and returned as `checkError` in
+JSON) while the last known result stays visible, marked stale. `update` exits
+`0` when the update succeeded or there was nothing to do and `1` when it was
+refused or failed; usage errors exit `2`. `status --json` prints the same
+snapshot the console shows plus a CLI-only `detail` with local paths.
 
 ## Console-initiated supervised agent restart
 
@@ -183,7 +211,7 @@ command.
 | `install-skill` | Copy the authoring composer to coding harnesses and pair its documentation MCP companion, or check/update managed project-local skills. | `--target claude\|codex\|both`, `--force`, `--no-docs-mcp`, `--project`, `--check`, `--update`, `--json` (with `--project --check`) |
 | `backfill` (removed) | Fails with migration guidance. Use `runs`, `runs audit`, or `runs report` for retained local artifacts; perform any final legacy export before upgrading with the complete version set you already operate. | — |
 | `runs` | Read-only, offline reporting over local run summaries. `report` (default) aggregates status/failure-kind rates, duration percentiles, and cost totals; `audit` reports parse/status/failure-kind/stale-running totals without rewriting anything. | `report`, `audit`; `--artifacts <path>`, `--consumer <path>`, `--since <iso>`, `--until <iso>`, `--by model\|channel\|failureKind`, `--stale-after-ms <n>`, `--include-memory`, `--json`, `--config <path>`, `--env-file <path>` |
-| `update` | Read-only update check for the install that runs this CLI: channel, built commit or version, the channel target, what changed, and each managed service's ownership and running build. Never installs, builds, or restarts anything. | `status`, `check`, `channel <stable\|nightly>`, `console-apply <enable\|disable>`, `auto-check <enable\|disable>`, `--json` |
+| `update` | Build this install's channel target in place and restart its owned running agents, then the web console, onto it; `status` checks the channel and shows the built commit or version, the target, what changed, and each managed service's ownership and running build. | `status`, `--agent <name>`, `--console`, `--channel <stable\|nightly>`, `--json` |
 | `help` | Print the grouped command summary, a single command's detail (`help <command>`), or the notes block (`help notes`). | `<command>`, `notes` |
 
 Every command is `cli` coverage. `start`, `restart`, `stop`, `status`, and `logs` are the background service commands; `start --foreground` is the cross-platform fallback. `stop`, `logs`, and `start --foreground` are real commands (they were absent from older feature listings).

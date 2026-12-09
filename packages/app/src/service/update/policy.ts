@@ -10,7 +10,13 @@ import { isSupportedRemote } from "./upstream.js";
 import { UPDATE_CHANNELS, UPDATE_SOURCE_KINDS } from "./types.js";
 import type { UpdateChannel, UpdateSourceKind } from "./types.js";
 
-export const UPDATE_POLICY_SCHEMA = "mono-agent.update-policy.v1";
+export const UPDATE_POLICY_SCHEMA = "mono-agent.update-policy.v2";
+/**
+ * Read-only legacy schema. Under v1 `allowConsoleApply: false` was the
+ * written default, not an owner's choice, so a v1 policy reads as console
+ * apply enabled; the next policy write stores v2.
+ */
+const LEGACY_UPDATE_POLICY_SCHEMA = "mono-agent.update-policy.v1";
 const MAX_POLICY_BYTES = 16 * 1024;
 const MAX_TRUSTED_UPSTREAMS = 8;
 const POLICY_LOCK_WAIT_MS = 10_000;
@@ -28,7 +34,11 @@ export interface UpdatePolicy {
   /** Canonical checkout root; present exactly for checkout source kinds. */
   readonly checkoutPath?: string;
   readonly channel: UpdateChannel;
-  /** Gate for a future console-triggered apply; only the CLI toggles it. */
+  /**
+   * Whether the managed console may start `update`. Enabled by default; the
+   * documented opt-out is `"allowConsoleApply": false` in the policy file
+   * (no command changes it). Stored only when false.
+   */
   readonly allowConsoleApply: boolean;
   /** Scheduled background checks by the managed console; absent means enabled. */
   readonly autoCheck?: boolean;
@@ -54,7 +64,7 @@ export interface UpdatePaths {
   readonly holdPath: string;
   /** Shared with the future apply command: every policy mutation holds it. */
   readonly policyLockPath: string;
-  /** Cross-process single-flight for `update check`. */
+  /** Cross-process single-flight for the update check. */
   readonly checkLockPath: string;
   /** Last outbound check attempt (written under the check lock before any upstream work). */
   readonly attemptPath: string;
@@ -86,10 +96,12 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
   const record = value as Record<string, unknown>;
   const unknownKey = Object.keys(record).find((key) => !POLICY_KEYS.has(key));
   if (unknownKey !== undefined) return "the policy has an unsupported field";
-  if (record.schema !== UPDATE_POLICY_SCHEMA) return "the policy has an unsupported schema";
+  const legacy = record.schema === LEGACY_UPDATE_POLICY_SCHEMA;
+  if (record.schema !== UPDATE_POLICY_SCHEMA && !legacy) return "the policy has an unsupported schema";
   if (!(UPDATE_SOURCE_KINDS as readonly unknown[]).includes(record.sourceKind)) return "the policy source kind is invalid";
   if (!(UPDATE_CHANNELS as readonly unknown[]).includes(record.channel)) return "the policy channel is invalid";
-  if (typeof record.allowConsoleApply !== "boolean") return "allowConsoleApply must be a boolean";
+  if (legacy ? typeof record.allowConsoleApply !== "boolean"
+    : record.allowConsoleApply !== undefined && typeof record.allowConsoleApply !== "boolean") return "allowConsoleApply must be a boolean";
   if (record.autoCheck !== undefined && typeof record.autoCheck !== "boolean") return "autoCheck must be a boolean";
   if (typeof record.updatedAt !== "string" || !Number.isFinite(Date.parse(record.updatedAt))) {
     return "updatedAt must be an ISO timestamp";
@@ -127,7 +139,7 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
     ...(record.packageRoot === undefined ? {} : { packageRoot: record.packageRoot as string }),
     ...(record.checkoutPath === undefined ? {} : { checkoutPath: record.checkoutPath as string }),
     channel: record.channel as UpdateChannel,
-    allowConsoleApply: record.allowConsoleApply,
+    allowConsoleApply: legacy || record.allowConsoleApply !== false,
     ...(record.autoCheck === undefined ? {} : { autoCheck: record.autoCheck }),
     ...(record.trustedUpstreams === undefined ? {} : { trustedUpstreams: [...(record.trustedUpstreams as string[])] }),
     ...(record.registry === undefined ? {} : { registry: record.registry as string }),
@@ -241,7 +253,9 @@ export async function mutateUpdatePolicy(
     const next = change(current);
     const validated = parseUpdatePolicy(next);
     if (typeof validated === "string") throw new Error(`Refusing to write an invalid update policy: ${validated}.`);
-    await writeJsonAtomic(paths.policyPath, validated, true, MAX_POLICY_BYTES);
+    // The default (enabled) is not stored, so only an explicit opt-out appears in the file.
+    const { allowConsoleApply, ...stored } = validated;
+    await writeJsonAtomic(paths.policyPath, allowConsoleApply ? stored : validated, true, MAX_POLICY_BYTES);
     return validated;
   });
 }
