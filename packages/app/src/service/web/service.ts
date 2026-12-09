@@ -217,6 +217,8 @@ export interface WebReplacementApplyPolicy {
    * planned, and the lifecycle returns without any change.
    */
   readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /** Wait up to this long for the web lifecycle lock (the console's helper holds it during a pass) instead of refusing. */
+  readonly lifecycleLockWaitMs?: number;
 }
 
 export type WebReplacementStep =
@@ -257,7 +259,7 @@ export async function startWebBackground(
     stderr.write(ui.errorLine(`Could not prepare the owner-private web state: ${errorMessage(error)}`));
     return 1;
   }
-  const release = await (deps.acquireLifecycleLock ?? acquireWebLifecycleLock)(paths);
+  const release = await (deps.acquireLifecycleLock ?? (async (current: ManagedWebPaths) => await acquireWebLifecycleLock(current, apply?.lifecycleLockWaitMs)))(paths);
   if (release === undefined) {
     stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
     return 1;
@@ -1236,10 +1238,18 @@ async function maintainStoppedWebLogsBeforePublication(
   return intent;
 }
 
-async function acquireWebLifecycleLock(paths: ManagedWebPaths): Promise<(() => Promise<void>) | undefined> {
+async function acquireWebLifecycleLock(paths: ManagedWebPaths, waitTimeoutMs?: number): Promise<(() => Promise<void>) | undefined> {
   await ensureOwnerPrivateLaunchdDirectory(dirname(paths.stateDir));
   await ensureOwnerPrivateLaunchdDirectory(paths.stateDir);
-  return await acquireFilesystemLifecycleLock({ label: WEB_LAUNCHD_LABEL, paths: paths.launchd });
+  return await acquireFilesystemLifecycleLock({ label: WEB_LAUNCHD_LABEL, paths: paths.launchd },
+    waitTimeoutMs === undefined ? {} : { purpose: "lifecycle", waitTimeoutMs });
+}
+
+/** Update apply: the console's launchd state read under its lifecycle lock (its helper's bootout → bootstrap never shows). */
+export async function withWebLifecycleLock<T>(paths: ManagedWebPaths, waitTimeoutMs: number, operation: () => Promise<T>): Promise<T | undefined> {
+  const release = await acquireWebLifecycleLock(paths, waitTimeoutMs);
+  if (release === undefined) return undefined;
+  try { return await operation(); } finally { await release().catch(() => undefined); }
 }
 
 async function stopLaunchdOnly(

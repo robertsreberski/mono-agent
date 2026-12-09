@@ -215,6 +215,7 @@ async function consoleReplacementDeps(input: {
   readonly currentCliPath?: string;
   readonly ensureManagedRuntime?: import("./service/web/service.js").WebReplacementApplyPolicy["ensureManagedRuntime"];
   readonly verifyUnchanged?: () => Promise<string | undefined>;
+  readonly lifecycleLockWaitMs?: number;
 }): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
   const [
     { readProcessIncarnation }, { WEB_LAUNCHD_LABEL }, { mutateApplyJournalLocked }, { fetchConsoleServedBuild, loadedDefinitionEnvironment },
@@ -257,6 +258,7 @@ async function consoleReplacementDeps(input: {
     ...(input.currentCliPath === undefined ? {} : { currentCliPath: input.currentCliPath }),
     ...(input.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: input.ensureManagedRuntime }),
     ...(input.verifyUnchanged === undefined ? {} : { verifyUnchanged: input.verifyUnchanged }),
+    ...(input.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: input.lifecycleLockWaitMs }),
   };
 }
 
@@ -276,7 +278,7 @@ async function cutoverRun(input: {
 }): Promise<import("./service/update/apply-cutover.js").CutoverResult> {
   const [
     { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { fetchConsoleServedBuild, replaceWebConsole },
-    { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover }, { agentCutoverLifecycle, memoiseManagedRuntime },
+    { readWebRecordBinding, defaultInventorySources }, { packageVersionAt }, { runApplyCutover }, { agentCutoverLifecycle, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime },
     { defaultBackgroundDeps },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
@@ -288,6 +290,10 @@ async function cutoverRun(input: {
     import("./service/update/apply-cutover.js"),
     import("./service/update/apply-cutover-lifecycle.js"),
     import("./service/background/deps.js"),
+  ]);
+  const [{ withWebLifecycleLock }, { managedWebPaths }] = await Promise.all([
+    import("./service/web/service.js"),
+    import("./service/web/web-maintenance-paths.js"),
   ]);
   const { plan, note } = input;
   const version = plan.targetVersion ?? await packageVersionAt(input.git, plan.checkoutPath, plan.targetCommit);
@@ -321,23 +327,30 @@ async function cutoverRun(input: {
     expectedBuild: { ...expectedBuild, sourceState: "clean" }, currentCliPath: candidateCli, ensureManagedRuntime: stage,
     verifyUnchanged: async () => (plannedConsole !== undefined && await consoleIdentity() === plannedConsole
       ? undefined : "its loaded definition or service record changed since the update planned it"),
+    lifecycleLockWaitMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS,
   });
   return await runApplyCutover({
     plan, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
     ...lifecycle,
     processStartedAt,
     isAlive: processIsAlive,
-    inspectConsole: async () => {
-      const probe = await probeLaunchdLabelStrict(runner, WEB_LAUNCHD_LABEL, input.uid);
-      if (probe.state === "unknown") return { state: "unknown", detail: probe.detail };
-      if (probe.state === "absent") return { state: "not-running" };
+    // Read under the web lifecycle lock (the console's helper holds it across
+    // its bootout → bootstrap); a console that still looks absent is re-read once.
+    inspectConsole: async () => await withWebLifecycleLock(managedWebPaths(input.homeDir), CUTOVER_LIFECYCLE_LOCK_WAIT_MS, async () => {
+      let probe = await probeLaunchdLabelStrict(runner, WEB_LAUNCHD_LABEL, input.uid);
+      if (probe.state === "absent") {
+        await new Promise((resolve) => { setTimeout(resolve, 1_000); });
+        probe = await probeLaunchdLabelStrict(runner, WEB_LAUNCHD_LABEL, input.uid);
+      }
+      if (probe.state === "unknown") return { state: "unknown" as const, detail: probe.detail };
+      if (probe.state === "absent") return { state: "not-running" as const };
       const binding = await readWebRecordBinding(input.homeDir);
       const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
         ? undefined : await fetchConsoleServedBuild(binding.host, binding.port);
       plannedConsole = await consoleIdentity();
       // On target needs clean target provenance, not only the commit.
-      return { state: "running", onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
-    },
+      return { state: "running" as const, onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
+    }) ?? { state: "unknown", detail: "its lifecycle lock stayed held (a recovery pass or another web lifecycle command is running)" },
     replaceConsole: async () => await replaceWebConsole(consoleDeps),
   });
 }

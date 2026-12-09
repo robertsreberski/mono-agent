@@ -11,7 +11,7 @@ import { buildLaunchdProgramArguments } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner } from "../service/launchd/launchd.js";
 import { runApplyCutover } from "../service/update/apply-cutover.js";
 import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState } from "../service/update/apply-cutover.js";
-import { agentCutoverLifecycle, agentRunningState, memoiseManagedRuntime } from "../service/update/apply-cutover-lifecycle.js";
+import { agentCutoverLifecycle, agentRunningState, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime } from "../service/update/apply-cutover-lifecycle.js";
 import { APPLY_JOURNAL_SCHEMA, applyRetryLabels, parseApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan, ApplySelection } from "../service/update/apply-plan.js";
@@ -361,6 +361,7 @@ function realLifecycleCutover(host: ReturnType<typeof fakeAgentHost>, p: ApplyPl
     reconstructTarget: async () => host.target,
     // No config-selected plugins unless a test says so (the real resolver reads the config).
     resolvePackages: async () => [],
+    sleep: async () => undefined,
     ...extra,
   });
   const deps: ApplyCutoverDeps = {
@@ -437,6 +438,69 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(alpha).toMatchObject({ state: "failed", previousPid: 4321, wasRunning: true, detail: expect.stringMatching(/restart failed: timeout/u) });
     // The next update's plan picks it up although it is no longer loaded.
     expect(applyRetryLabels({ kind: "valid", journal: cutover.journal() })).toEqual([ALPHA]);
+  });
+
+  it("waits out a recovery helper's bootout → bootstrap under the lifecycle lock, then restarts the agent onto the candidate", async () => {
+    const host = fakeAgentHost(ALPHA);
+    // Harness run 2: the agent's own helper is mid-pass (it holds the lock), the agent is booted out.
+    host.main.loaded = false;
+    delete host.main.pid;
+    host.alive.delete(4321);
+    const requests: unknown[] = [];
+    const acquireLifecycleLock: BackgroundDeps["acquireLifecycleLock"] = async (_target, options) => {
+      requests.push(options);
+      if (requests.length === 1) {
+        // The lock is granted only after the helper bootstrapped the agent again (old build, new PID).
+        host.main.loaded = true;
+        host.main.pid = 5555;
+        host.alive.add(5555);
+        host.sources.push(traceSource(host.target, 5555, new Date(host.clock()).toISOString(), { version: "0.29.0", commit: OLD, sourceState: "clean" }));
+      }
+      return async () => undefined;
+    };
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), { backgroundDeps: { ...host.deps, acquireLifecycleLock } });
+    expect(await runApplyCutover(cutover.deps)).toEqual({ ok: true, restarted: 1, notRunning: 0, onTarget: 0 });
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", wasRunning: true, previousPid: 5555, newPid: 7000 });
+    // Inspection and the restart both wait for the lock (bounded) instead of misreading or refusing.
+    // (The restart's stopped-window log pass also takes the shared log lock, as before.)
+    expect(requests.filter((options) => (options as { purpose?: string } | undefined)?.purpose !== "shared-launchd-logs")).toEqual([
+      { purpose: "lifecycle", waitTimeoutMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS },
+      { purpose: "lifecycle", waitTimeoutMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS },
+    ]);
+  });
+
+  it("re-reads an agent that looks not loaded once before journaling it not-running", async () => {
+    const host = fakeAgentHost(ALPHA);
+    host.main.loaded = false;
+    delete host.main.pid;
+    host.alive.delete(4321);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+      // launchd brings it back while the cutover pauses before its one re-read.
+      sleep: async () => {
+        host.main.loaded = true;
+        host.main.pid = 5555;
+        host.alive.add(5555);
+        host.sources.push(traceSource(host.target, 5555, new Date(host.clock()).toISOString(), { version: "0.29.0", commit: OLD, sourceState: "clean" }));
+      },
+    });
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: true, restarted: 1, notRunning: 0 });
+    // Truly stopped: still journaled not-running after the re-read, and never started.
+    const stopped = fakeAgentHost(ALPHA);
+    stopped.main.loaded = false;
+    delete stopped.main.pid;
+    const second = realLifecycleCutover(stopped, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(second.deps)).toMatchObject({ ok: true, restarted: 0, notRunning: 1 });
+    expect(stopped.calls.filter((call) => call[0] === "bootstrap")).toEqual([]);
+  });
+
+  it("stops nothing when the agent's lifecycle lock stays held past the bounded wait", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+      backgroundDeps: { ...host.deps, acquireLifecycleLock: async () => undefined },
+    });
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.calls.filter((call) => call[0] === "bootout" || call[0] === "bootstrap")).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "failed", detail: expect.stringMatching(/lifecycle lock stayed held/u) });
   });
 
   it("leaves an agent untouched when it changed between planning and its restart (re-proved under its lifecycle lock)", async () => {

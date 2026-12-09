@@ -351,7 +351,9 @@ export async function ensureBackgroundReady(
   poll?: PollOptions,
   options: BackgroundReadyInternalOptions = {},
 ): Promise<BackgroundLaunchResult> {
-  const release = await deps.acquireLifecycleLock(target);
+  const release = options.lifecycleLockWaitMs === undefined
+    ? await deps.acquireLifecycleLock(target)
+    : await deps.acquireLifecycleLock(target, { purpose: "lifecycle", waitTimeoutMs: options.lifecycleLockWaitMs });
   if (release === undefined) {
     deps.stderr(ui.errorLine(`Another lifecycle command is already active for ${target.label}.`));
     deps.stderr(ui.hint("No LaunchAgent changes were made. Wait for that command to finish, then retry."));

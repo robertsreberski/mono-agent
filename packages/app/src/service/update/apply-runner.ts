@@ -48,6 +48,8 @@ export interface WebReplacementDeps {
   readonly ensureManagedRuntime?: WebReplacementApplyPolicy["ensureManagedRuntime"];
   /** Apply: re-proof under the web lifecycle lock that the console is still the planned one. */
   readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /** Wait for the web lifecycle lock (a helper pass) instead of refusing at once. */
+  readonly lifecycleLockWaitMs?: number;
 }
 
 /** `step <name> +<ms since previous step>ms (<ms since start>ms)`; path-free by construction. */
@@ -133,6 +135,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
     suppressRestoreAfterMainLaunch: true,
     ...(deps.currentCliPath === undefined ? {} : { currentCliPath: deps.currentCliPath }),
     ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
+    ...(deps.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: deps.lifecycleLockWaitMs }),
     ...(deps.verifyUnchanged === undefined ? {} : { verifyUnchanged: async () => {
       superseded = await deps.verifyUnchanged!();
       return superseded;

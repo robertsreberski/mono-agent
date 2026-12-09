@@ -218,6 +218,11 @@ export interface BackgroundReadyInternalOptions {
    * with `superseded` and no change.
    */
   readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /**
+   * Update apply only: wait up to this long for the lifecycle lock (a
+   * recovery helper's pass holds it briefly) instead of refusing at once.
+   */
+  readonly lifecycleLockWaitMs?: number;
 }
 
 export type LaunchOutcome =

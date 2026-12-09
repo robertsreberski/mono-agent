@@ -158,7 +158,15 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   readonly resolvePackages?: typeof resolveConfiguredManagedRuntimePackages;
   /** Tests: replace the folder reconstruction (environment, startability, target, snapshot). */
   readonly reconstructTarget?: (label: string, definition: PlannedDefinition) => Promise<InstanceTarget | string>;
+  /** How long inspection and restart wait for the agent's lifecycle lock (default 2 minutes). */
+  readonly lifecycleLockWaitMs?: number;
+  /** Pause before the one re-read of an agent that looks not loaded (default 1 s). */
+  readonly settleMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
 }
+
+/** A recovery helper's pass holds the lifecycle lock for seconds; Apply waits for it instead of misreading its window. */
+export const CUTOVER_LIFECYCLE_LOCK_WAIT_MS = 2 * 60_000;
 
 type PlannedDefinition = Pick<LaunchdManagedWorkerDefinition, "configPath" | "cwd" | "envFile" | "environment">;
 
@@ -190,8 +198,27 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       info.loaded, info.definition ?? null, await plistBytes(files.main), await plistBytes(files.helper),
     ])).digest("hex");
   };
+  const lockWaitMs = input.lifecycleLockWaitMs ?? CUTOVER_LIFECYCLE_LOCK_WAIT_MS;
+  const sleep = input.sleep ?? (async (ms: number) => { await new Promise((resolve) => { setTimeout(resolve, ms); }); });
   return {
-    inspectAgent: async (label) => await agentRunningState(input, label, input.processStartedAt),
+    // Loaded or not is decided UNDER the agent's lifecycle lock: a recovery
+    // helper holds it across its bootout → bootstrap, so its window is never
+    // read as "not running". A label that still looks absent is re-read once.
+    inspectAgent: async (label): Promise<CutoverAgentState> => {
+      const release = await backgroundDeps.acquireLifecycleLock({ label, paths: launchdPathsFor(label, input.homeDir) },
+        { purpose: "lifecycle", waitTimeoutMs: lockWaitMs });
+      if (release === undefined) {
+        return { state: "unknown", detail: "its lifecycle lock stayed held (a recovery pass or another lifecycle command is running)" };
+      }
+      try {
+        const first = await agentRunningState(input, label, input.processStartedAt);
+        if (first.state !== "not-running") return first;
+        await sleep(input.settleMs ?? 1_000);
+        return await agentRunningState(input, label, input.processStartedAt);
+      } finally {
+        await release().catch(() => undefined);
+      }
+    },
     prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | string> => {
       const info = await worker(label);
       let definition: PlannedDefinition | undefined;
@@ -238,6 +265,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       let changed: string | undefined;
       const result = await (input.ensureReady ?? ensureBackgroundReady)(agent.target, deps, undefined, {
         preserveDefinitionsOnFailure: true,
+        lifecycleLockWaitMs: lockWaitMs,
         verifyUnchanged: async () => {
           changed = await identityOf(agent.label) === agent.identity
             ? undefined : "its loaded state, definition or owner changed since the update planned it";
