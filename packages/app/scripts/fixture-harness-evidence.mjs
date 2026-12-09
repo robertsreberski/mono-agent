@@ -78,16 +78,27 @@ export function compareEvidence(before, after) {
   return { problems, informational: { otherLabelsAdded: other.added, otherLabelsRemoved: other.removed } };
 }
 
-/** Counts and digests only: the owner's label and file names never enter the output. */
+/**
+ * Counts and digests only: the owner's label and file names never enter the
+ * output. The strict digest covers what compareEvidence compares: every
+ * namespace label, plus the PID of PID-compared labels (main agents and the
+ * console). Helper and updater PIDs, and the running count, are informational.
+ */
 export function summarizeEvidence(snap) {
-  const monoLines = snap.mono.map((entry) => `${entry.label}\t${entry.pid === undefined ? "-" : String(entry.pid)}`);
+  const strictLines = snap.mono.map((entry) => (isPidComparedLabel(entry.label)
+    ? `${entry.label}\t${entry.pid === undefined ? "-" : String(entry.pid)}`
+    : entry.label));
+  const compared = snap.mono.filter((entry) => isPidComparedLabel(entry.label));
   return {
     strict: {
-      monoAgentNamespaceLabels: { count: snap.mono.length, running: snap.mono.filter((entry) => entry.pid !== undefined).length, digest: digest(monoLines) },
+      monoAgentNamespaceLabels: { count: snap.mono.length, pidCompared: compared.length, pidComparedRunning: compared.filter((entry) => entry.pid !== undefined).length, digest: digest(strictLines) },
       realLaunchAgentsNamesSizesMtimes: { count: snap.launchAgents.length, digest: digest(snap.launchAgents) },
       realMonoAgentTopLevelNamesTypes: { count: snap.stateRoot.length, digest: digest(snap.stateRoot) },
     },
-    informational: { otherLoadedGuiLabels: { count: snap.other.length, digest: digest(snap.other) } },
+    informational: {
+      otherLoadedGuiLabels: { count: snap.other.length, digest: digest(snap.other) },
+      monoAgentNamespaceRunningInclHelpers: snap.mono.filter((entry) => entry.pid !== undefined).length,
+    },
   };
 }
 

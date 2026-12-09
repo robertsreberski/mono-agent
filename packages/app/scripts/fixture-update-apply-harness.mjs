@@ -158,12 +158,17 @@ function buildAllowlist({ fixtureId, fixtureHome, ports }) {
   const suffix = `fx${fixtureId.slice(0, 16)}-${createHash("sha256").update(agentConfig).digest("hex").slice(0, 8)}`;
   const agentLabel = `com.mono-agent.${suffix}`;
   const helperLabel = `com.mono-agent-maintenance.${suffix}`;
+  // The bundle directory and executable keep "Mono Agent" (the signed launcher
+  // anchors its runtime to ".../launchers/Mono Agent.app/Contents/MacOS/Mono
+  // Agent", here inside the fixture home); identifier, TCC ids and the name
+  // macOS shows are fixture-scoped.
   const launcher = {
     id: `dev.mono-agent.launcher${scope.labelSuffix}`,
-    name: `Mono Agent Fixture ${fixtureId.slice(0, 16)}`,
+    bundle: "Mono Agent.app",
+    displayName: `Mono Agent Fixture ${fixtureId.slice(0, 16)}`,
     tccPrefix: `dev.mono-agent.tcc${scope.labelSuffix}`,
   };
-  if (launcher.id === "dev.mono-agent.launcher" || launcher.name === "Mono Agent" || launcher.tccPrefix === "dev.mono-agent.tcc") {
+  if (launcher.id === "dev.mono-agent.launcher" || launcher.displayName === "Mono Agent" || launcher.tccPrefix === "dev.mono-agent.tcc") {
     fail("the fixture launcher identity would be a production identity");
   }
   const checkout = join(fixtureHome, "checkout");
@@ -180,16 +185,19 @@ function buildAllowlist({ fixtureId, fixtureHome, ports }) {
   };
 }
 
-/** Fail unless the fixture's shared launcher carries exactly the fixture-scoped identity and no production bundle exists. */
+/** Fail unless the fixture's only launcher bundle carries exactly the fixture-scoped identifier and display name. */
 function assertFixtureLauncherIdentity(allow) {
   const launchers = join(allow.root, ".mono-agent", "launchers");
   const names = existsSync(launchers) ? readdirSync(launchers).filter((name) => name.endsWith(".app")) : [];
-  if (names.includes("Mono Agent.app")) throw new Error("a production-named launcher bundle was created in the fixture");
-  if (!names.includes(`${allow.launcher.name}.app`)) throw new Error("the fixture-scoped launcher bundle was not created");
-  const info = readFileSync(join(launchers, `${allow.launcher.name}.app`, "Contents", "Info.plist"), "utf8");
-  const ids = [...info.matchAll(/<key>CFBundleIdentifier<\/key><string>([^<]*)<\/string>/gu)].map((match) => match[1]);
+  if (names.length !== 1 || names[0] !== allow.launcher.bundle) throw new Error(`the fixture launchers are ${names.join(", ") || "none"}, not exactly ${allow.launcher.bundle}`);
+  const info = readFileSync(join(launchers, allow.launcher.bundle, "Contents", "Info.plist"), "utf8");
+  const values = (key) => [...info.matchAll(new RegExp(`<key>${key}</key><string>([^<]*)</string>`, "gu"))].map((match) => match[1]);
+  const ids = values("CFBundleIdentifier");
   if (ids.length !== 1 || ids[0] !== allow.launcher.id) throw new Error(`the fixture launcher identifier is ${String(ids.join(","))}, not ${allow.launcher.id}`);
-  return { id: ids[0], bundle: `${allow.launcher.name}.app` };
+  for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
+    if (values(key).join(",") !== allow.launcher.displayName) throw new Error(`the fixture launcher ${key} is not ${allow.launcher.displayName}`);
+  }
+  return { id: ids[0], bundle: allow.launcher.bundle, displayName: allow.launcher.displayName };
 }
 
 /** Assert BEFORE every harness-owned mutation (and every child it spawns). */
@@ -299,10 +307,10 @@ function describeSnapshot(name, snap) {
   const { strict, informational } = summarizeEvidence(snap);
   log(`  ${name} (limited evidence — label names, PIDs of main agent jobs and the console, shallow entry metadata only):`);
   log(`    strict: ${String(strict.monoAgentNamespaceLabels.count)} mono-agent namespace labels outside the allowlist, `
-    + `${String(strict.monoAgentNamespaceLabels.running)} with a PID (digest ${strict.monoAgentNamespaceLabels.digest}); `
+    + `PIDs compared for ${String(strict.monoAgentNamespaceLabels.pidCompared)} main agent/console labels (${String(strict.monoAgentNamespaceLabels.pidComparedRunning)} running; digest ${strict.monoAgentNamespaceLabels.digest}); `
     + `${String(strict.realLaunchAgentsNamesSizesMtimes.count)} real LaunchAgents entries by name/size/mtime (digest ${strict.realLaunchAgentsNamesSizesMtimes.digest}); `
     + `${String(strict.realMonoAgentTopLevelNamesTypes.count)} real ~/.mono-agent top-level entries by name/type (digest ${strict.realMonoAgentTopLevelNamesTypes.digest})`);
-  log(`    informational (never fails the run): ${String(informational.otherLoadedGuiLabels.count)} other loaded gui labels (digest ${informational.otherLoadedGuiLabels.digest})`);
+  log(`    informational (never fails the run): ${String(informational.monoAgentNamespaceRunningInclHelpers)} namespace labels running incl. calendar helpers; ${String(informational.otherLoadedGuiLabels.count)} other loaded gui labels (digest ${informational.otherLoadedGuiLabels.digest})`);
 }
 
 function ephemeralLoopbackPort(exclude = []) {
@@ -461,7 +469,8 @@ function stepsFor(allow, uid, inputs) {
       detail: "start the fixture managed web console from the FIXTURE checkout's build",
       childEffects: [
         `write ${join(home, ".mono-agent", "web")}/ (state, service.json, logs, SQLite, push identity, notify-ingress.json); materialize runtime under ${join(home, ".mono-agent", "runtimes")}`,
-        `create and ad-hoc sign (codesign) the FIXTURE-SCOPED shared macOS launcher ${join(home, ".mono-agent", "launchers", `${allow.launcher.name}.app`)} (CFBundleIdentifier ${allow.launcher.id}; TCC ids ${allow.launcher.tccPrefix}.*; never the production identity)`,
+        `create and ad-hoc sign (codesign) the FIXTURE-SCOPED shared macOS launcher ${join(home, ".mono-agent", "launchers", allow.launcher.bundle)} (path fixed by the launcher ABI, inside the fixture; CFBundleIdentifier ${allow.launcher.id}; display name "${allow.launcher.displayName}"; TCC ids ${allow.launcher.tccPrefix}.*; never the production identifier)`,
+        "worker definitions carry HOME=<fixture> and no fixture-only variable (the signed launcher admits none); the launchd-started worker and helpers derive the scope from HOME + the marker",
         `write ${plist(allow.webLabel)} and ${plist(allow.webMaintenanceLabel)}`,
         `launchctl bootstrap gui/${String(uid)} ${plist(allow.webMaintenanceLabel)}; launchctl bootstrap gui/${String(uid)} ${plist(allow.webLabel)}`,
         `console listens on 127.0.0.1:${String(allow.ports.console)} plus its notification ingress on 127.0.0.1:<ephemeral>`,
@@ -644,7 +653,7 @@ async function main() {
   log(`  ports: console 127.0.0.1:${String(consolePort)}; agent OpenAI-compatible channel 127.0.0.1:${String(agentApiPort)}; loopback provider 127.0.0.1:<ephemeral, bound by the harness itself>; plus the console's notification ingress 127.0.0.1:<ephemeral, port 0>`);
   log(`  console name: ${allow.consoleName} (the bootstrap probe accepts only this console)`);
   log(`  fixture id: ${fixtureId}`);
-  log(`  macOS launcher identity: ${allow.launcher.id} ("${allow.launcher.name}.app"; TCC ${allow.launcher.tccPrefix}.*) — asserted after web start; never dev.mono-agent.launcher`);
+  log(`  macOS launcher identity: ${allow.launcher.id} (bundle ${allow.root}/.mono-agent/launchers/${allow.launcher.bundle}; display name "${allow.launcher.displayName}"; TCC ${allow.launcher.tccPrefix}.*) — asserted after web start; never dev.mono-agent.launcher`);
   log(`  read-only sources: ${repoRoot} (git fetch of ${source.ref}), the owner's pnpm store ${ownerStore} (APFS clone)`);
   log(`  tools: node ${process.execPath}; git ${git}; pnpm ${tools.pnpm.join(" ")} (${tools.pnpmVersion})`);
   log(`  expected build after each update: @mono-agent/app ${String(version)} at the candidate commit, sourceState clean`);

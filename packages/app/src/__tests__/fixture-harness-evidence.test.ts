@@ -79,6 +79,18 @@ describe("harness evidence", () => {
     expect(module.compareEvidence(before, unloaded).problems).toEqual(["mono-agent namespace labels: 0 added, 1 removed"]);
   });
 
+  it("keeps calendar-helper PIDs and the running count out of the strict digest (run 1: 20 → 18 running)", async () => {
+    const module = await evidence();
+    type Summary = { strict: { monoAgentNamespaceLabels: { digest: string; pidCompared: number } }; informational: { monoAgentNamespaceRunningInclHelpers: number } };
+    const before = module.summarizeEvidence(await snap(LIST)) as Summary;
+    const helperRan = module.summarizeEvidence(await snap(LIST.replace("-\t0\tcom.mono-agent-maintenance.example-0123abcd", "4200\t0\tcom.mono-agent-maintenance.example-0123abcd"))) as Summary;
+    expect(helperRan.strict).toEqual(before.strict);
+    expect(helperRan.informational.monoAgentNamespaceRunningInclHelpers).toBe(before.informational.monoAgentNamespaceRunningInclHelpers + 1);
+    const restarted = module.summarizeEvidence(await snap(LIST.replace("4101\t0\tcom.mono-agent.example", "4300\t0\tcom.mono-agent.example"))) as Summary;
+    expect(restarted.strict.monoAgentNamespaceLabels.digest).not.toBe(before.strict.monoAgentNamespaceLabels.digest);
+    expect(before.strict.monoAgentNamespaceLabels.pidCompared).toBeGreaterThan(0);
+  });
+
   it("prints counts and digests only", async () => {
     const module = await evidence();
     const text = JSON.stringify(module.summarizeEvidence(await snap(LIST)));
