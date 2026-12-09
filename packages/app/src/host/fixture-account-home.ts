@@ -1,7 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 /**
  * Internal fixture account home: the ONE isolation seam that lets an opt-in
@@ -147,35 +148,88 @@ export const MANAGED_LAUNCHD_CHILD_MARKERS = [
  * environment instead of a dedicated variable: the signed macOS launcher (and
  * the definition readers that mirror it) admit only a fixed set of names, and
  * the agent plists persist only operational names. The derivation applies only
- * to a process carrying one of the managed lifecycle markers set to "1", whose
- * HOME is not the real account home and holds the fixture marker file; that
- * HOME then goes through exactly the same validation as the variable (temp
- * root, ownership, 0700, marker schema). Production children (HOME is the real
- * home, or no marker file) are unaffected.
+ * to a process carrying one of the managed lifecycle markers set to "1" whose
+ * OWN RUNTIME (this module's canonical location) lies inside that same fixture
+ * directory: its HOME, not the real account home, holding the fixture marker
+ * file. That HOME then goes through exactly the same validation as the variable
+ * (temp root, ownership, 0700, marker schema).
+ *
+ * HOME alone never opts in. A production controller preserves its caller's
+ * HOME in the plists it writes; if that HOME happened to be a fixture
+ * directory, its child still runs the production runtime (outside any fixture)
+ * and stays production-scoped, consistent with the controller that wrote it.
+ * The inverse mismatch is refused: a managed child running a fixture's runtime
+ * whose HOME is not exactly that fixture.
  */
 export function derivedManagedChildFixtureHome(
   env: Readonly<Record<string, string | undefined>>,
-  probe: Pick<FixtureAccountHomeProbe, "lstat" | "realAccountHome"> = defaultFixtureAccountHomeProbe(),
+  probe: Pick<FixtureAccountHomeProbe, "lstat" | "realAccountHome"> & Partial<Pick<FixtureAccountHomeProbe, "realpath" | "tmpdir">> & {
+    /** Canonical path of the running code (default: this module). */
+    readonly modulePath?: () => string;
+  } = defaultFixtureAccountHomeProbe(),
 ): string | undefined {
   if (env[FIXTURE_ACCOUNT_HOME_ENV] !== undefined) return undefined;
   if (!MANAGED_LAUNCHD_CHILD_MARKERS.some((name) => env[name] === "1")) return undefined;
+  const runtimeFixture = fixtureContainingRuntime(probe);
   const home = env.HOME;
-  if (home === undefined || !isAbsolute(home)) return undefined;
-  let realHome: string | undefined;
-  try { realHome = probe.realAccountHome(); } catch { realHome = undefined; }
-  if (realHome !== undefined && resolve(realHome) === resolve(home)) return undefined;
-  try {
-    probe.lstat(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE));
-  } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT" || (error as { code?: unknown }).code === "ENOTDIR") return undefined;
-    // Anything else (unreadable, permission) is not proof of absence: validate and refuse.
+  const homeIsFixture = (): boolean => {
+    if (home === undefined || !isAbsolute(home)) return false;
+    let realHome: string | undefined;
+    try { realHome = probe.realAccountHome(); } catch { realHome = undefined; }
+    if (realHome !== undefined && resolve(realHome) === resolve(home)) return false;
+    try {
+      probe.lstat(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE));
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT" || (error as { code?: unknown }).code === "ENOTDIR") return false;
+      // Anything else (unreadable, permission) is not proof of absence: validate and refuse.
+    }
+    return true;
+  };
+  if (runtimeFixture === undefined) return undefined;
+  if (home === undefined || !homeIsFixture() || resolve(home) !== runtimeFixture) {
+    refuse(`a managed child runs the fixture runtime under ${runtimeFixture} with a HOME that is not that fixture`);
   }
   return home;
 }
 
+/**
+ * The fixture directory (inside the canonical system temporary directory,
+ * holding the marker file) that contains the running code, if any. Production
+ * runtimes live under the real account home, so this costs one realpath.
+ */
+function fixtureContainingRuntime(
+  probe: Pick<FixtureAccountHomeProbe, "lstat"> & Partial<Pick<FixtureAccountHomeProbe, "realpath" | "tmpdir">> & { readonly modulePath?: () => string },
+): string | undefined {
+  const realpath = probe.realpath ?? ((path: string) => realpathSync.native(path));
+  let modulePath: string;
+  let tempRoot: string;
+  try {
+    modulePath = probe.modulePath?.() ?? realpath(fileURLToPath(import.meta.url));
+    tempRoot = realpath((probe.tmpdir ?? tmpdir)());
+  } catch {
+    return undefined;
+  }
+  if (!isStrictlyInside(modulePath, tempRoot)) return undefined;
+  for (let directory = dirname(modulePath), depth = 0; isStrictlyInside(directory, tempRoot) && depth < 64; directory = dirname(directory), depth += 1) {
+    try {
+      if (probe.lstat(join(directory, FIXTURE_ACCOUNT_HOME_MARKER_FILE)).isFile()) return directory;
+    } catch {
+      // Not this level.
+    }
+  }
+  return undefined;
+}
+
 // Captured once at module evaluation, before any CLI entrypoint sanitises
 // process.env: a later scrub cannot silently turn the seam off mid-process.
-const derivedHome = derivedManagedChildFixtureHome(process.env);
+let derivedHome: string | undefined;
+let derivationError: unknown;
+try {
+  derivedHome = derivedManagedChildFixtureHome(process.env);
+} catch (error) {
+  // Refused when the scope is first asked for (every account-home, label and path read), never silently production.
+  derivationError = error;
+}
 const capturedValue = process.env[FIXTURE_ACCOUNT_HOME_ENV] ?? derivedHome;
 const capturedHome = process.env.HOME;
 // Descendants of a derived fixture child inherit the scope explicitly.
@@ -184,6 +238,7 @@ let memo: { readonly scope?: FixtureAccountScope; readonly error?: unknown } | u
 
 /** The active fixture scope of this process, `undefined` in production. Throws when misconfigured. */
 export function activeFixtureAccountScope(): FixtureAccountScope | undefined {
+  if (derivationError !== undefined) throw derivationError;
   const current = process.env[FIXTURE_ACCOUNT_HOME_ENV];
   if (current !== undefined && current !== capturedValue) {
     refuse("its value changed after process start");

@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
+import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import { APPLY_SELECT_EVERYTHING, selectedCutoverServices } from "./apply-plan.js";
@@ -164,6 +165,12 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     return { kind: "refused", refusals };
   }
   const checkout = install.checkoutRoot;
+  // Under the fixture seam, nothing outside the fixture is fetched, built or enrolled.
+  const outsideFixture = await fixtureCheckoutRefusal(git, checkout);
+  if (outsideFixture !== undefined) {
+    refusals.push(refusal("not-a-source-checkout", outsideFixture));
+    return { kind: "refused", refusals };
+  }
   const paths = updatePaths(env.homeDir);
   const policyRead = await readUpdatePolicy(paths);
   const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
@@ -509,6 +516,9 @@ interface CheckoutState {
  */
 export async function inspectCheckout(git: GitRunner, checkout: string): Promise<CheckoutState> {
   const refusals: ApplyRefusal[] = [];
+  // The runner's re-proofs too: under the fixture seam the checkout must stay inside the fixture.
+  const outsideFixture = await fixtureCheckoutRefusal(git, checkout);
+  if (outsideFixture !== undefined) refusals.push(refusal("not-a-source-checkout", outsideFixture));
   const gitDir = await git(["rev-parse", "--absolute-git-dir"], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 4_096 });
   const dir = gitDir.code === 0 ? gitDir.stdout.trim() : "";
   if (!isAbsolute(dir)) {

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -583,18 +583,101 @@ describe.skipIf(process.platform === "win32")("fixture console label in maintena
   });
 });
 
-describe.skipIf(process.platform === "win32")("fixture scope derived by launchd-started managed children", () => {
+describe.runIf(process.platform === "darwin")("fixture seam: update enrolment and apply act only on a checkout inside the fixture", () => {
   const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
+  /** A minimal mono-agent workspace checkout (git repository) at `dir`. */
+  const checkoutAt = async (dir: string): Promise<string> => {
+    await mkdir(join(dir, "packages", "app", "dist"), { recursive: true });
+    await writeFile(join(dir, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n");
+    await writeFile(join(dir, "package.json"), `${JSON.stringify({ name: "mono-agent", private: true, packageManager: "pnpm@11.18.0" })}\n`);
+    await writeFile(join(dir, "packages", "app", "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: "0.27.1" })}\n`);
+    await writeFile(join(dir, "packages", "app", "dist", "cli.js"), "#!/usr/bin/env node\n");
+    const git = (...args: string[]) => spawnSync("/usr/bin/git", ["-c", "init.defaultBranch=main", ...args], { cwd: dir, encoding: "utf8" });
+    git("init", "-q");
+    return dir;
+  };
   const script = `
+    const [{ fixtureCheckoutRefusal }, { inspectCheckout, runApplyPreflight }, { changeUpdatePolicy }, { createGitRunner, gitChildEnvironment }] = await Promise.all([
+      import(${JSON.stringify(distUrl("service/update/fixture-checkout.js"))}),
+      import(${JSON.stringify(distUrl("service/update/apply-preflight.js"))}),
+      import(${JSON.stringify(distUrl("service/update/host-update.js"))}),
+      import(${JSON.stringify(distUrl("service/update/git.js"))}),
+    ]);
+    const home = process.env.HOME;
+    const checkout = process.argv[1];
+    const calls = [];
+    const real = createGitRunner("/usr/bin/git", gitChildEnvironment({}, home));
+    const git = async (args, options) => { calls.push(args.join(" ")); return await real(args, options); };
+    const out = { direct: await fixtureCheckoutRefusal(git, checkout) ?? null };
+    out.inspect = (await inspectCheckout(git, checkout)).refusals.filter((r) => r.message.includes("fixture")).map((r) => r.code);
+    const before = calls.length;
+    const preflight = await runApplyPreflight({ env: { platform: "darwin", git, packageRoot: checkout + "/packages/app", homeDir: home }, operationId: "op-0123456789", guiDomain: async () => true });
+    out.preflight = preflight.kind === "refused" ? preflight.refusals.map((r) => r.code + ": " + r.message) : preflight.kind;
+    out.fetched = calls.slice(before).some((call) => call.includes("fetch"));
+    try { await changeUpdatePolicy({ git, packageRoot: checkout + "/packages/app", homeDir: home, now: () => new Date(0) }, { channel: "nightly" }); out.enrolled = true; }
+    catch (error) { out.enrolled = String(error.message); }
+    process.stdout.write(JSON.stringify(out));`;
+  const run = (home: string, checkout: string) => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, checkout], {
+      env: { PATH: "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout) as { direct: string | null; inspect: string[]; preflight: string[] | string; fetched: boolean; enrolled: true | string };
+  };
+
+  it("refuses a real checkout outside the fixture before any fetch, in the runner's re-proof, and at enrolment", async () => {
+    const home = await validFixture();
+    const outside = await checkoutAt(join(scratch!, "elsewhere-checkout"));
+    const result = run(home, outside);
+    expect(result.direct).toMatch(/the checkout must be inside the fixture directory/u);
+    expect(result.inspect).toEqual(["not-a-source-checkout"]);
+    expect(result.preflight).toEqual([expect.stringMatching(/^not-a-source-checkout: Under the internal fixture account home, the checkout must be inside/u)]);
+    expect(result.fetched).toBe(false);
+    expect(result.enrolled).toMatch(/must be inside the fixture directory/u);
+  });
+
+  it("refuses a checkout inside the fixture whose git metadata lives outside it (a linked worktree or gitdir file)", async () => {
+    const home = await validFixture();
+    const outside = await checkoutAt(join(scratch!, "elsewhere-repo"));
+    const linked = join(home, "checkout");
+    spawnSync("/usr/bin/git", ["add", "-A", "-f"], { cwd: outside });
+    spawnSync("/usr/bin/git", ["-c", "user.name=Morgan", "-c", "user.email=morgan@example.invalid", "commit", "-q", "-m", "init"], { cwd: outside });
+    spawnSync("/usr/bin/git", ["worktree", "add", "-q", "--detach", linked], { cwd: outside });
+    await mkdir(join(linked, "packages", "app", "dist"), { recursive: true });
+    await writeFile(join(linked, "packages", "app", "dist", "cli.js"), "#!/usr/bin/env node\n");
+    const result = run(home, linked);
+    expect(result.direct).toMatch(/git directory must be inside the fixture directory/u);
+    expect(result.fetched).toBe(false);
+    expect(result.enrolled).toMatch(/must be inside the fixture directory/u);
+  });
+
+  it("admits a checkout and git metadata inside the fixture", async () => {
+    const home = await validFixture();
+    const inside = await checkoutAt(join(home, "checkout"));
+    expect(run(home, inside).direct).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("fixture scope derived by launchd-started managed children", () => {
+  const distPath = (path: string): string => join(import.meta.dirname, "..", "..", "dist", path);
+  /** The seam modules as a staged runtime has them: copied under `<root>/runtime/host/`. */
+  const runtimeIn = async (root: string): Promise<string> => {
+    const host = join(root, "runtime", "host");
+    await mkdir(host, { recursive: true });
+    for (const name of ["account-home.js", "fixture-account-home.js"]) await copyFile(distPath(`host/${name}`), join(host, name));
+    return host;
+  };
+  const scriptFor = (host: string): string => `
     const [{ accountHomeDirectory }, fixture] = await Promise.all([
-      import(${JSON.stringify(distUrl("host/account-home.js"))}),
-      import(${JSON.stringify(distUrl("host/fixture-account-home.js"))}),
+      import(${JSON.stringify(pathToFileURL(join(host, "account-home.js")).href)}),
+      import(${JSON.stringify(pathToFileURL(join(host, "fixture-account-home.js")).href)}),
     ]);
     let scope;
     try { scope = fixture.activeFixtureAccountScope()?.labelSuffix ?? "off"; } catch (error) { scope = "refused"; }
     process.stdout.write(JSON.stringify({ scope, home: scope === "refused" ? undefined : accountHomeDirectory(), inherited: process.env[${JSON.stringify(FIXTURE_ACCOUNT_HOME_ENV)}] ?? null }));`;
-  const run = (env: Record<string, string>) => {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+  const run = (env: Record<string, string>, host = join(import.meta.dirname, "..", "..", "dist", "host")) => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", scriptFor(host)], {
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), ...env },
       encoding: "utf8",
     });
@@ -614,27 +697,46 @@ describe.skipIf(process.platform === "win32")("fixture scope derived by launchd-
   });
 
   it.each(["MONO_AGENT_MANAGED_WORKER", "MONO_AGENT_MANAGED_LOG_MAINTENANCE", "MONO_AGENT_MANAGED_WEB_WORKER", "MONO_AGENT_MANAGED_WEB_LOG_MAINTENANCE"])(
-    "scopes a %s child whose HOME is a valid fixture, and passes the scope on", async (marker) => {
+    "scopes a %s child whose runtime and HOME are the same valid fixture, and passes the scope on", async (marker) => {
       const home = await validFixture();
-      expect(run({ HOME: home, [marker]: "1" })).toEqual({ scope: ".fixture-0123456789abcdef", home, inherited: home });
+      expect(run({ HOME: home, [marker]: "1" }, await runtimeIn(home))).toEqual({ scope: ".fixture-0123456789abcdef", home, inherited: home });
     });
 
   it("never derives without a managed marker, without a marker file, or for a marker other than \"1\"", async () => {
     const home = await validFixture();
-    expect(run({ HOME: home }).scope).toBe("off");
-    expect(run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "0" }).scope).toBe("off");
+    const host = await runtimeIn(home);
+    expect(run({ HOME: home }, host).scope).toBe("off");
+    expect(run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "0" }, host).scope).toBe("off");
     const plain = join(scratch!, "plain");
     await mkdir(plain, { mode: 0o700 });
-    expect(run({ HOME: plain, MONO_AGENT_MANAGED_WORKER: "1" })).toMatchObject({ scope: "off", inherited: null });
+    expect(run({ HOME: plain, MONO_AGENT_MANAGED_WORKER: "1" }, await runtimeIn(plain))).toMatchObject({ scope: "off", inherited: null });
+  });
+
+  it("keeps a production runtime production-scoped even when the HOME it was given is a valid fixture (HOME alone never opts in)", async () => {
+    // A normal controller preserves its caller's HOME in the plists it writes: its child runs the
+    // production runtime (outside any fixture) and must stay with the controller's production paths.
+    const home = await validFixture();
+    const child = run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "1" });
+    expect(child).toEqual({ scope: "off", home: userInfo().homedir, inherited: null });
+  });
+
+  it("refuses a fixture runtime whose HOME is not exactly that fixture", async () => {
+    const home = await validFixture();
+    const host = await runtimeIn(home);
+    const other = join(scratch!, "other");
+    await mkdir(other, { mode: 0o700 });
+    expect(run({ HOME: other, MONO_AGENT_MANAGED_WEB_WORKER: "1" }, host).scope).toBe("refused");
+    expect(run({ HOME: userInfo().homedir, MONO_AGENT_MANAGED_WORKER: "1" }, host).scope).toBe("refused");
   });
 
   it("refuses (never falls back to the real home) when HOME holds a marker the seam's checks reject", async () => {
     const home = await validFixture();
+    const host = await runtimeIn(home);
     await chmod(home, 0o755);
-    expect(run({ HOME: home, MONO_AGENT_MANAGED_WEB_WORKER: "1" }).scope).toBe("refused");
+    expect(run({ HOME: home, MONO_AGENT_MANAGED_WEB_WORKER: "1" }, host).scope).toBe("refused");
     await chmod(home, 0o700);
     await chmod(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE), 0o644);
-    expect(run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "1" }).scope).toBe("refused");
+    expect(run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "1" }, host).scope).toBe("refused");
   });
 
   it("leaves a child whose HOME is the real account home alone without touching the filesystem", async () => {

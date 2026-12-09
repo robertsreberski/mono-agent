@@ -9,6 +9,7 @@ import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { readUpdateHold } from "./apply-hold.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
+import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
 import { defaultPackageRoot, detectInstall, installSummary } from "./install.js";
@@ -618,6 +619,10 @@ export async function changeUpdatePolicy(
     throw new Error(`This install cannot be enrolled for updates: ${install.unsupportedReason ?? "unsupported layout"}.`);
   }
   const sourceKind = install.kind;
+  if (install.checkoutRoot !== undefined) {
+    const outsideFixture = await fixtureCheckoutRefusal(env.git, install.checkoutRoot);
+    if (outsideFixture !== undefined) throw new Error(outsideFixture);
+  }
   const paths = updatePaths(env.homeDir);
   let previousChannel: UpdateChannel | null = null;
   let enrolled = false;
