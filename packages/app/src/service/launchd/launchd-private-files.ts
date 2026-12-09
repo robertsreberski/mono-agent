@@ -43,6 +43,33 @@ export async function ensureOwnerPrivateLaunchdDirectory(path: string): Promise<
   }
 }
 
+/**
+ * Create a missing launchd StandardOutPath/StandardErrorPath file owner-only
+ * (0600) before the job is bootstrapped. Otherwise launchd creates it with its
+ * default 0644, the next recovery-helper pass classifies it as needing a
+ * permission repair, and that repair stops and restarts the service (even a
+ * busy one) once shortly after its first start (#1523). An existing file is
+ * left untouched (scheduled maintenance owns repairing it); a symlink or other
+ * non-file is refused.
+ */
+export async function ensureOwnerPrivateLaunchdLogFile(path: string): Promise<void> {
+  let handle;
+  try {
+    handle = await open(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+  } catch (error) {
+    if (!isErrno(error, "EEXIST")) throw error;
+    const existing = await lstat(path);
+    if (!existing.isFile() || existing.isSymbolicLink()) throw new Error(`LaunchAgent log ${path} must be a regular file.`);
+    return;
+  }
+  try {
+    // Independent of the process umask.
+    await handle.chmod(0o600);
+  } finally {
+    await handle.close();
+  }
+}
+
 function assertOwnerDirectory(details: Stats, path: string, description: string): void {
   if (!details.isDirectory() || details.isSymbolicLink()) {
     throw new Error(`${description} ${path} must be a real directory.`);

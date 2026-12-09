@@ -942,6 +942,9 @@ async function prepareLaunchdDirectories(target: InstanceTarget, deps: Backgroun
   await deps.mkdir(dirname(target.paths.logDir));
   await deps.mkdir(target.paths.logDir);
   await deps.mkdir(target.paths.launchAgentsDir);
+  // Owner-only log files before bootstrap, so launchd never creates them 0644
+  // and the first helper pass has no permission repair (restart) to do.
+  for (const path of [target.paths.stdoutPath, target.paths.stderrPath]) await deps.prepareLaunchdLogFile?.(path);
 }
 
 function mainPlistForTarget(target: InstanceTarget): string {

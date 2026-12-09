@@ -400,6 +400,21 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", previousPid: 4321, newPid: 7000, newProcessStartedAt: "start-7000" });
   });
 
+  it("creates the agent's log files owner-only before its restart bootstraps it (#1523: no helper repair restart afterwards)", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const order: string[] = [];
+    const runner: LaunchctlRunner = async (args) => {
+      if (args[0] === "bootstrap") order.push(`bootstrap ${args[2]?.split("/").at(-1) ?? ""}`);
+      return await host.runner(args);
+    };
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+      backgroundDeps: { ...host.deps, runner, prepareLaunchdLogFile: async (path) => { order.push(`log ${path.split("/").at(-1) ?? ""}`); } },
+    });
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: true, restarted: 1 });
+    const firstMain = order.indexOf(`bootstrap ${ALPHA}.plist`);
+    expect(order.slice(0, firstMain)).toEqual(expect.arrayContaining([`log ${ALPHA}.out.log`, `log ${ALPHA}.err.log`]));
+  });
+
   it("fails an agent whose new incarnation reports another build", async () => {
     const host = fakeAgentHost(ALPHA, { newBuild: { version: "0.29.0", commit: OLD } });
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));

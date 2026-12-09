@@ -97,6 +97,8 @@ export interface BackgroundDeps {
   readonly listTraceSources: typeof listTraceSources;
   readonly writeFile: (path: string, data: string) => Promise<void>;
   readonly mkdir: (path: string) => Promise<void>;
+  /** Create a missing launchd log file owner-only before bootstrap (default: real filesystem; absent in unit fakes). */
+  readonly prepareLaunchdLogFile?: (path: string) => Promise<void>;
   readonly rm: (path: string) => Promise<void>;
   readonly inspectLaunchdLogs: (
     paths: Pick<LaunchdPaths, "logDir" | "stdoutPath" | "stderrPath">,

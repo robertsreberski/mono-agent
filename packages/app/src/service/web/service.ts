@@ -34,7 +34,7 @@ import {
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
-import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
+import { ensureOwnerPrivateLaunchdDirectory, ensureOwnerPrivateLaunchdLogFile } from "../launchd/launchd-private-files.js";
 import { inspectOwnerPrivateLaunchdPlist, readOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
 import { selectBackgroundOperationalEnvironment } from "../background/background-environment.js";
 import { ensureManagedBackgroundRuntime } from "../managed-runtime/background-runtime.js";
@@ -1112,6 +1112,8 @@ async function ensureWebDirectories(paths: ManagedWebPaths): Promise<void> {
   ]) {
     await ensureOwnerPrivateLaunchdDirectory(path);
   }
+  // Owner-only console log files before bootstrap (launchd would create them 0644; #1523).
+  for (const path of [paths.launchd.stdoutPath, paths.launchd.stderrPath]) await ensureOwnerPrivateLaunchdLogFile(path);
 }
 
 function maintenanceInputsForRuntime(

@@ -4,6 +4,11 @@
 
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
+- A newly started console or agent no longer stops and restarts itself once,
+  a minute or two after its first start: its log files are now created
+  owner-only before launchd starts it, so its maintenance helper has no
+  permission repair to do (#1523).
+
 - Add `mono-agent update`: on a macOS source checkout it builds the channel
   target in place, then restarts every owned running agent and finally the
   web console onto that build, in a one-shot background job with a
