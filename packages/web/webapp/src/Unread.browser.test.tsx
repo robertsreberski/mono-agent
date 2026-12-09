@@ -228,7 +228,11 @@ describe("real route writers under mounted App settings", () => {
     pin.click();
     await waitFor(() => expect(api.patchAgent).toHaveBeenCalledExactlyOnceWith("alpha", true));
     await waitFor(() => expect(pin).toHaveAttribute("aria-pressed", "false"));
-    await waitFor(() => expect(document.querySelector(".toast")).toHaveTextContent("Could not pin Console demo."));
+    await waitFor(() => {
+      const toasts = document.querySelectorAll(".toast");
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).toHaveTextContent("Could not pin Console demo.");
+    });
     expect(currentStore?.actionError).toBeNull();
     expect(currentStore?.selectedAgent?.pinned).toBe(false);
   });

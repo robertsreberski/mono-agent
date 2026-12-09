@@ -468,6 +468,34 @@ describe("settings screen navigation", () => {
     expect(document.querySelectorAll(".toast")).toHaveLength(1);
     expect(pin).toHaveAttribute("aria-pressed", "false");
   });
+  it("reports a late pin refusal after switching the Settings agent", async () => {
+    await page.viewport(1000, 900);
+    const atlas = agent("atlas", { label: "Atlas" });
+    const grove = agent("grove", { label: "Grove", status: "offline" });
+    storeMock.agents = [atlas, grove] as never;
+    storeMock.selectedAgent = atlas as never;
+    let rejectPin!: (error: Error) => void;
+    storeMock.setAgentPinned.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPin = reject; }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pin Atlas first" }));
+    await waitFor(() => expect(storeMock.setAgentPinned).toHaveBeenCalledExactlyOnceWith("atlas", true, { localFeedback: true }));
+    await chooseSettingsAgent("Grove, offline");
+    const grovePicker = screen.getByRole("button", { name: "Settings agent: Grove, offline" });
+    expect(grovePicker).toHaveAttribute("title", "Grove is offline");
+    expect(grovePicker.querySelector(".chat-status i")).toBeVisible();
+    expect(grovePicker.querySelector(".chat-status span")).not.toBeVisible();
+    const grovePin = screen.getByRole("button", { name: "Pin Grove first" });
+    rejectPin(new Error("Example pin unavailable"));
+    await waitFor(() => {
+      const toasts = document.querySelectorAll(".toast");
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).toHaveTextContent("Could not pin Atlas.");
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Could not pin Atlas.");
+    expect(grovePin).toHaveAttribute("aria-pressed", "false");
+    expect(storeMock.selectedAgent).toBe(atlas);
+  });
   it("restores focus to the Dashboard when a palette invoker unmounts (A18)", async () => {
     await page.viewport(1200, 800);
     render(<App />);
@@ -824,7 +852,8 @@ it("uses the same qualified agent for analytics identity, refresh and confirmed 
     await waitFor(() => expect(clear).toHaveBeenCalledWith("atlas", expect.any(AbortSignal)));
     storeMock.agents = [grove] as never;
     view.rerender(<App />);
-    expect(screen.getAllByText("The requested agent atlas is unavailable.").some(node => node.closest(".settings-page"))).toBe(true);
+    const settingsPage = screen.getByRole("heading", { level: 1, name: "Usage analytics" }).closest<HTMLElement>(".settings-page")!;
+    expect(within(settingsPage).getByText("The requested agent atlas is unavailable.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Clear quota history" })).toBeNull();
     expect(local.mock.calls.map(([id]) => id)).not.toContain("grove");
     expect(history.mock.calls.map(([id]) => id)).not.toContain("grove");
@@ -846,10 +875,11 @@ it("keeps qualified phone Capabilities on a vanished source until the user picks
     storeMock.selectedAgent = grove as never;
     storeMock.agents = [grove] as never;
     view.rerender(<App />);
-    expect(screen.getAllByText("The requested agent atlas is unavailable.").some(node => node.closest(".settings-page"))).toBe(true);
+    const settingsPage = screen.getByRole("heading", { level: 1, name: "Capabilities" }).closest<HTMLElement>(".settings-page")!;
+    expect(within(settingsPage).getByText("The requested agent atlas is unavailable.")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "MCP / tools" })).toBeNull();
     expect(setup.mock.calls.map(([id]) => id)).not.toContain("grove");
-    const unavailablePicker = screen.getByRole("button", { name: "Settings agent: unavailable" });
+    const unavailablePicker = screen.getByRole("button", { name: "Choose an agent" });
     expect(unavailablePicker.closest(".settings-header")).not.toBeNull();
     const leaf = position();
     unavailablePicker.focus();
@@ -1085,7 +1115,7 @@ it("uses only the Settings agent's catalog and retains its draft during the fetc
   } finally { discardSettingsDraft("grove"); }
 });
 
-it("refreshes the remounted source's credential card when its pending write settles", async () => {
+it.each(["source switch", "generation change"] as const)("refreshes the credential card after a pending write settles across a %s", async (transition) => {
   await page.viewport(1440, 900);
   const options = { supportsCapabilitySetup: true, supportsCapabilityActions: true, supportsCredentialSetup: true } as const;
   const atlas = agent("atlas", { ...options, label: "Atlas", generation: "first" });
@@ -1105,22 +1135,32 @@ it("refreshes the remounted source's credential card when its pending write sett
   }));
   const telegram = () => within(screen.getByRole("article", { name: "Telegram" }));
   try {
-    render(<App />);
+    const view = render(<App />);
     window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "capabilities" } }));
     const submit = await screen.findByRole("form", { name: "Save telegram credentials" });
     fireEvent.change(within(submit).getByLabelText("Bot credential"), { target: { value: "fictional-atlas-credential" } });
     fireEvent.click(within(submit).getByRole("button", { name: "Confirm Save credentials" }));
     expect(save).toHaveBeenCalledTimes(1);
-    await chooseSettingsAgent("Grove, online");
-    expect(await screen.findByRole("form", { name: "Save telegram credentials" })).toBeVisible();
-    expect(telegram().getByText("Bot credential: not set")).toBeVisible();
-    await chooseSettingsAgent("Atlas, online");
+    if (transition === "source switch") {
+      await chooseSettingsAgent("Grove, online");
+      expect(await screen.findByRole("form", { name: "Save telegram credentials" })).toBeVisible();
+      expect(telegram().getByText("Bot credential: not set")).toBeVisible();
+      await chooseSettingsAgent("Atlas, online");
+    } else {
+      const next = { ...atlas, generation: "second" };
+      storeMock.selectedAgent = next as never;
+      storeMock.agents = [next, grove] as never;
+      view.rerender(<App />);
+    }
     expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
     expect(telegram().getByText("Bot credential: not set")).toBeVisible();
     const readsBeforeCompletion = credentials.mock.calls.length;
     finish();
     expect(await telegram().findByText("Bot credential: set")).toBeVisible();
-    expect(telegram().getByText("Saved; applies on next start.")).toBeVisible();
+    if (transition === "generation change") {
+      expect(telegram().getByText(/Save outcome uncertain/)).toBeVisible();
+      expect(telegram().queryByText("Saved; applies on next start.")).toBeNull();
+    } else expect(telegram().getByText("Saved; applies on next start.")).toBeVisible();
     expect(credentials.mock.calls.slice(readsBeforeCompletion).map(([id]) => id)).toEqual(["atlas"]);
   } finally { setup.mockRestore(); actions.mockRestore(); credentials.mockRestore(); save.mockRestore(); }
 });

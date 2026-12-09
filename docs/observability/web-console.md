@@ -527,7 +527,9 @@ proxies and browsers off the console listener.
 
 Use the agent picker in **Settings → Agent** to inspect another discovered agent
 without changing the Dashboard or the open conversation. The selected settings
-agent stays in view until you choose another or close Settings.
+agent stays in view until you choose another or close Settings. If the agent
+leaves discovery, its page stays open and shows an explicit unavailable state
+instead of switching to another agent.
 
 Open **Settings → Agent → Providers** to manage provider access. On desktop
 the directory stays beside the selected page; on mobile, Back returns to the

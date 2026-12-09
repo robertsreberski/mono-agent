@@ -49,6 +49,8 @@ export const PhoneAppearanceDraft: Story = { args: { variant: "base", section: "
     if (!input) throw new Error("Appearance form is not available");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Fern Console");
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    canvasElement.querySelector<HTMLButtonElement>(".settings-page .settings-back")?.click();
+    const back = canvasElement.querySelector<HTMLButtonElement>(".settings-page .settings-back");
+    if (!back) throw new Error("Appearance Back control is not available");
+    back.click();
   },
 };

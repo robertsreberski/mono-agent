@@ -45,6 +45,8 @@ it("merges unedited and reverted draft fields with incoming appearance and sends
   const name = screen.getByLabelText(/^Console name/u);
   fireEvent.change(name, { target: { value: "Kiln" } });
   fireEvent.change(name, { target: { value: "Garden " } });
+  expect(name).toHaveValue("Garden ");
+  expect(screen.getByRole("button", { name: "Save appearance" })).toBeDisabled();
   fireEvent.click(screen.getByRole("radio", { name: "Terracotta" }));
   identity.mockReturnValue(consoleIdentity("evergreen", "Orchard", "O3"));
   rerender(<ConsoleAppearanceScreen layout="stacked" onClose={() => undefined} />);

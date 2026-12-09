@@ -267,7 +267,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {(agent || selectableAgents.length > 0) && <div className="settings-agent-switch">
             <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />
             {agent && <AgentPinRow key={agent.sourceId} agent={agent} onError={message => {
-              if (announcementSource.current === agent.sourceId) { setAnnouncement(message); onNotice(message); }
+              setAnnouncement(message);
+              onNotice(message);
             }} />}
           </div>}
           {agent ? <>{renderLeaves(agentItems)}<div className="thread-search-group settings-leaf-group">Advanced</div>{renderLeaves(advancedItems)}</>

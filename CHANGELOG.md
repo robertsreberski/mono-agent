@@ -5,7 +5,8 @@
 - Switch the agent you are configuring without changing your Dashboard or
   conversation. Switch directly from an Agent settings page on phones, and see
   that agent’s models in New conversations. Keep unsaved Appearance edits when
-  moving between settings pages.
+  moving between settings pages without losing edits when saved values change
+  elsewhere. Pin failures still name the affected agent after you switch.
 
 - Organize web settings into Agent and Console groups with direct pages,
   a desktop directory, and mobile drill-down. Existing settings links still work.

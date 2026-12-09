@@ -12,15 +12,17 @@ const SWATCHES: Record<WebTheme, { label: string; accent: string }> = {
 };
 
 type AppearanceFields = { name: string; theme: WebTheme; monogram: string };
-type DraftField<T> = { readonly basedOn: T; readonly value: T };
+type DraftField<T> =
+  | { readonly value: T; readonly kind: "edit" }
+  | { readonly value: T; readonly kind: "reverted"; readonly savedAtEdit: T };
 type Draft = { [K in keyof AppearanceFields]?: DraftField<AppearanceFields[K]> };
 const normalizeName = (value: string) => value.trim();
 const normalizeMonogram = (value: string) => value.replace(/[a-z]/g, (letter) => letter.toUpperCase());
 
-function draftValue<T>(field: DraftField<T> | undefined, latest: T, normalize: (value: T) => T = (value) => value): T {
-  // Preserve actual local edits, but let a field reverted to its baseline
-  // follow the newest value again. Keep raw text while nothing has changed.
-  return field !== undefined && (latest === field.basedOn || normalize(field.value) !== field.basedOn) ? field.value : latest;
+function draftValue<T>(field: DraftField<T> | undefined, latest: T): T {
+  // Local edits survive live changes. A normalized revert follows the saved
+  // value again, but keeps raw text (such as a trailing space) until it changes.
+  return field && (field.kind === "edit" || field.savedAtEdit === latest) ? field.value : latest;
 }
 
 export function useConsoleAppearanceDraft() {
@@ -33,9 +35,9 @@ export function useConsoleAppearanceDraft() {
   const [status, setStatus] = useState("");
 
   const latest: AppearanceFields = { name: saved?.name ?? "", theme: saved?.theme ?? "evergreen", monogram: saved?.monogram ?? "" };
-  const nameInput = draftValue(draft?.name, latest.name, normalizeName);
+  const nameInput = draftValue(draft?.name, latest.name);
   const theme = draftValue(draft?.theme, latest.theme);
-  const monogram = normalizeMonogram(draftValue(draft?.monogram, latest.monogram, normalizeMonogram));
+  const monogram = normalizeMonogram(draftValue(draft?.monogram, latest.monogram));
   const name = normalizeName(nameInput);
   const validMonogram = /^[A-Z0-9]{0,2}$/u.test(monogram);
   const validName = [...name].length <= WEB_CONSOLE_NAME_MAX_CHARACTERS && !/[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/u.test(nameInput);
@@ -47,8 +49,14 @@ export function useConsoleAppearanceDraft() {
     ...(monogram !== latest.monogram ? { monogram: monogram || null } : {}),
   };
   const dirty = saved !== undefined && Object.keys(changes).length !== 0;
-  const update = <K extends keyof AppearanceFields>(key: K, value: AppearanceFields[K]) => {
-    setDraft(current => ({ ...current, [key]: { basedOn: latest[key], value } }));
+  const update = <K extends keyof AppearanceFields>(key: K, value: AppearanceFields[K], normalize: (value: AppearanceFields[K]) => AppearanceFields[K] = value => value) => {
+    // Compare an explicit edit to the current saved value, not to the value
+    // when the draft started. After SSE, the old name may be an intentional edit.
+    const savedAtEdit = latest[key];
+    const field: DraftField<AppearanceFields[K]> = normalize(value) === savedAtEdit
+      ? { kind: "reverted", value, savedAtEdit }
+      : { kind: "edit", value };
+    setDraft(current => ({ ...current, [key]: field }));
     setStatus("");
     setError("");
   };
@@ -98,7 +106,7 @@ export function ConsoleAppearanceFields({ draft }: { readonly draft: AppearanceD
             <fieldset className="appearance-fields" disabled={busy}>
               <div className="settings-group appearance-group">
                 <label className="appearance-field" htmlFor="console-name">Console name
-                  <input id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value)}
+                  <input id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value, normalizeName)}
                     placeholder={identity?.hostName} aria-describedby="console-name-help" aria-invalid={!validName} />
                   <span id="console-name-help">{validName ? "Shown in the browser and on the home screen. Leave blank to use the hostname." : "Use at most 80 characters without line breaks or control characters."}</span>
                 </label>
@@ -119,7 +127,7 @@ export function ConsoleAppearanceFields({ draft }: { readonly draft: AppearanceD
                 </div>
                 <label className="appearance-field" htmlFor="console-monogram">Icon monogram <span>(optional)</span>
                   <input id="console-monogram" value={monogram} autoCapitalize="characters" autoComplete="off" spellCheck={false}
-                    onChange={(event) => update("monogram", event.target.value)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
+                    onChange={(event) => update("monogram", event.target.value, normalizeMonogram)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
                   <span id="console-monogram-help">Use up to two letters A–Z or digits 0–9.</span>
                 </label>
                 <p className="appearance-reinstall">Remove and reinstall the app to refresh its home-screen icon.</p>

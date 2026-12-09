@@ -19,16 +19,18 @@ export function SettingsAgentPicker({ agent, sourceId, agents, onSelect }: {
   const display = useRef<HTMLDivElement>(null);
   const restoreToDisplay = useRef(false);
   const canChoose = onSelect !== undefined && agents.some(item => item.sourceId !== sourceId);
-  const label = agent ? `Settings agent: ${agent.label}, ${agent.status}` : "Settings agent: unavailable";
+  const placeholder = canChoose ? "Choose an agent" : "Agent unavailable";
+  const label = agent ? `Settings agent: ${agent.label}, ${agent.status}` : placeholder;
+  const statusTitle = agent && agent.status !== "online" ? `${agent.label} is ${agent.status}` : undefined;
   useLayoutEffect(() => {
     // Selecting the only remaining agent removes the menu and its trigger.
     if (!canChoose && restoreToDisplay.current) display.current?.focus({ preventScroll: true });
     restoreToDisplay.current = false;
   }, [sourceId, canChoose]);
-  const field = <>{agent && <Tile agent={agent} />}<span className="settings-agent-switch-name">{agent?.label ?? (canChoose ? "Choose an agent" : "Agent unavailable")}</span>
+  const field = <>{agent && <Tile agent={agent} />}<span className="settings-agent-switch-name">{agent?.label ?? placeholder}</span>
     {agent && agent.status !== "online" && <span className={`chat-status is-${agent.status}`}><i aria-hidden="true" /><span>{agent.status}</span></span>}</>;
   if (!canChoose) {
-    return <div ref={display} tabIndex={-1} className="settings-agent-switch-trigger" role="group" aria-label={label}>{field}</div>;
+    return <div ref={display} tabIndex={-1} className="settings-agent-switch-trigger" role="group" aria-label={label} title={statusTitle}>{field}</div>;
   }
   const pinned = agents.filter(item => item.pinned);
   const connected = agents.filter(item => !item.pinned && item.status !== "offline");
@@ -40,7 +42,7 @@ export function SettingsAgentPicker({ agent, sourceId, agents, onSelect }: {
     <Menu.RadioItemIndicator render={<Icon name="check" size={13} />} />
   </Menu.RadioItem>;
   return <Menu.Root>
-    <Menu.Trigger ref={trigger} className="settings-agent-switch-trigger" aria-label={label}>{field}<Icon name="chevron-down" size={12} className="settings-agent-switch-caret" /></Menu.Trigger>
+    <Menu.Trigger ref={trigger} className="settings-agent-switch-trigger" aria-label={label} title={statusTitle}>{field}<Icon name="chevron-down" size={12} className="settings-agent-switch-caret" /></Menu.Trigger>
     <Menu.Portal className="settings-agent-switch-portal">
       <Menu.Positioner anchor={() => trigger.current?.parentElement ?? null} className="conversation-menu-positioner" side="bottom" align="start" sideOffset={4} collisionPadding={8}>
         <Menu.Popup className="conversation-menu-popup settings-agent-switch-menu" aria-label="Choose settings agent" finalFocus={trigger}>

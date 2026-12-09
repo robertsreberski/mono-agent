@@ -45,7 +45,6 @@ const tapAboutAgentRow: BrowserCommand<[]> = async (context) => {
   await context.iframe.locator('[data-settings-leaf="agent-about"]').tap({ force: true });
 };
 
-
 const emulateReducedMotion: BrowserCommand<["reduce" | "no-preference" | null]> = async (context, reducedMotion) => {
   if (context.provider.name !== "playwright") throw new Error("emulateReducedMotion requires Playwright");
   await context.page.emulateMedia({ reducedMotion });

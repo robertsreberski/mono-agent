@@ -128,14 +128,17 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     // Preserve ambiguity, not a previous generation’s presence observation.
     return stored?.notice?.outcome === "unknown" ? { outcome: "unknown" as const, ...(stored.notice.inFlight ? { inFlight: true as const } : {}) } : null;
   };
-  const retainCredentialNotice = (card: string, value: CredentialNotice | null, settled = false) => session.setCredentialsBySource(prior => {
-    const source = prior.get(agent.sourceId);
-    // The card that started a write may be gone. A replacement for this same
-    // source/card must invalidate its possibly pre-write status on settlement.
-    const saveRevision = (source?.[card]?.saveRevision ?? 0) + (settled ? 1 : 0);
-    return new Map(prior).set(agent.sourceId, { ...source, [card]: { identity, saveRevision,
-      notice: value && currentIdentity.current !== identity && !["refused", "too-long"].includes(value.outcome) ? { outcome: "unknown" } : value } });
-  });
+  const retainCredentialNotice = (card: string, value: CredentialNotice | null, settled = false) => {
+    const stale = currentIdentity.current !== identity;
+    const notice: CredentialNotice | null = value && stale && !["refused", "too-long"].includes(value.outcome) ? { outcome: "unknown" } : value;
+    session.setCredentialsBySource(prior => {
+      const source = prior.get(agent.sourceId);
+      // The card that started a write may be gone. A replacement for this same
+      // source/card must invalidate its possibly pre-write status on settlement.
+      const saveRevision = (source?.[card]?.saveRevision ?? 0) + (settled ? 1 : 0);
+      return new Map(prior).set(agent.sourceId, { ...source, [card]: { identity, saveRevision, notice } });
+    });
+  };
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
