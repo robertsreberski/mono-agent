@@ -87,8 +87,11 @@ export function requestBilling(message: any, pricing: BillingPricing): RunBillin
   const measured = validPrice(usage.cost?.total);
   let cost: number | null;
   if (measured !== null && measured > 0) cost = measured;
-  else if (tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0) cost = 0;
-  else {
+  else if (tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0) {
+    // A token total without billable categories is measured work that no
+    // tariff can price: unknown, not a measured $0.
+    cost = count(usage.totalTokens) > 0 ? null : 0;
+  } else {
     // A zero or absent provider price on real tokens is what subscription
     // auth reports. The tariff for this request's own tokens is the
     // API-equivalent price; a free model's tariff is a true zero.

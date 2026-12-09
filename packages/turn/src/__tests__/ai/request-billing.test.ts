@@ -34,8 +34,10 @@ describe("per-request own cost", () => {
   });
 
   it("estimates the requests the provider did not price instead of taking one price for the run", () => {
-    const billing = billingFromMessages([request({ input: 150_000, cost: 1.2 }), request({ input: 150_000 })], tiered);
-    expect(billingCost(billing).cost).toBeCloseTo(2.4, 10);
+    // The reported $0.50 differs from the $1.20 tariff for those tokens, so the
+    // total proves the provider price wins for its own request only.
+    const billing = billingFromMessages([request({ input: 150_000, cost: 0.5 }), request({ input: 150_000 })], tiered);
+    expect(billingCost(billing).cost).toBeCloseTo(1.7, 10);
     expect(billing).toMatchObject({ input: 300_000, requests: 2, unpriced: 0 });
   });
 
@@ -58,6 +60,19 @@ describe("per-request own cost", () => {
     // A stub beside a measured request contributes nothing.
     expect(billingCost(billingFromMessages([request({ input: 1_000, cost: 0.5 }), request({}, "error")], tiered)))
       .toEqual({ cost: 0.5 });
+  });
+
+  it("keeps a request that reported only a token total unknown instead of a measured $0", () => {
+    for (const stopReason of ["error", "stop"]) {
+      const message = request({}, stopReason);
+      message.usage.totalTokens = 1_200;
+      expect(requestBilling(message, tiered)).toMatchObject({ requests: 1, unpriced: 1, knownCostUsd: 0 });
+      expect(billingCost(billingFromMessages([request({ input: 1_000, cost: 0.5 }), message], tiered)))
+        .toEqual({ cost: null, knownCostUsd: 0.5 });
+      // A positive provider price on it is still that request's price.
+      message.usage.cost.total = 0.25;
+      expect(billingCost(billingFromMessages([message], tiered))).toEqual({ cost: 0.25 });
+    }
   });
 
   it("keeps a successful zero-token response and a free model as true zeros", () => {

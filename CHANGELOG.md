@@ -29,15 +29,6 @@
   Reorder or remove fallback models with visible controls on desktop and phone.
   The floating changes bar keeps its border and shadow while you scroll.
 
-- Keep spend that a run already reported when it is cancelled, interrupted or
-  fails before its final cost. Pi now streams a "so far" cost receipt as each
-  provider request ends and when a synchronous subagent settles. A run that
-  stops early is recorded as cost unknown with the spend it reported kept as
-  known, instead of losing its cost or showing a partial amount as complete.
-  Running cards label that amount as "so far". `mono-agent runs report` also
-  lists how many runs had an unknown cost or reported none, and which runs an
-  average covers; its `--json` output is unchanged.
-
 - Keep spend that a run already reported when it is cancelled or fails before
   its final cost. Pi now streams a "so far" cost receipt as each provider
   request ends, when a synchronous subagent settles and when a context summary
@@ -56,8 +47,9 @@
   = `$3.50`) instead of only the wrap-up or the main run. An explicit unknown
   in either part keeps the total unknown with the priced part known, and a
   subagent's measured `$0` is kept as data instead of being dropped. A child
-  that reported tokens but no price now makes the parent total unknown instead
-  of reading as free, and a persistent child that outlives the tool deadline
+  run that reported tokens without any cost (a Pi child's tariff estimate
+  counts as its cost) now makes the parent total unknown instead of reading as
+  free, and a persistent child that outlives the tool deadline
   adds its spend to its instance once it settles.
 
 - Fix Pi run cost estimates for requests the provider did not price. Each

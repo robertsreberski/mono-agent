@@ -60,3 +60,25 @@ it("resolves both cache-write aliases from the result when it reports either", (
   expect(withRecordedReceipt({ cache_creation_tokens: 40 }, events)).toMatchObject({ cache_write_tokens: 40, cache_creation_tokens: 40 });
   expect(withRecordedReceipt({ input_tokens: 2 }, events)).toMatchObject({ cache_write_tokens: 10, cache_creation_tokens: 10, input_tokens: 2 });
 });
+
+it("applies the selected cache-write counter once when the result's two aliases disagree", () => {
+  const events = [{ type: "cost_accumulated", cumulativeUsd: 0.5, tokens: { input: 1, cacheCreationTokens: 10 } }];
+  expect(withRecordedReceipt({ cache_write_tokens: 40, cache_creation_tokens: 30 }, events))
+    .toMatchObject({ cache_write_tokens: 40, cache_creation_tokens: 40 });
+  // A malformed alias is no counter: the other one (or the receipt's) stands.
+  expect(withRecordedReceipt({ cache_write_tokens: "40", cache_creation_tokens: 30 }, events))
+    .toMatchObject({ cache_write_tokens: 30, cache_creation_tokens: 30 });
+  expect(withRecordedReceipt({ cache_write_tokens: -1 }, events))
+    .toMatchObject({ cache_write_tokens: 10, cache_creation_tokens: 10 });
+});
+
+it.each([
+  { cost_usd: "0.9" },
+  { cost_usd: -1 },
+  { cost_usd: Number.NaN },
+  { cost_usd: { total: 0.9 } },
+])("keeps the recovered cost when the result's own cost is malformed: $cost_usd", (usage) => {
+  const events = [{ type: "cost_accumulated", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5, tokens: { input: 1 } }];
+  expect(withRecordedReceipt({ ...usage, known_cost_usd: "x", input_tokens: 2 }, events))
+    .toEqual({ cost_usd: null, known_cost_usd: 0.5, input_tokens: 2 });
+});

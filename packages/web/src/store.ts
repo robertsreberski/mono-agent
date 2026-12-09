@@ -8810,8 +8810,9 @@ function applyEvent(
  * keeps a single part: the new receipt replaces the last one in place when
  * nothing a reader could still use is lost by that. It must be the same
  * route's receipt, no aggregate usage part may follow it, and it must carry
- * every signal the kept one did (a recognized price or explicit unknown, valid
- * token counters); otherwise it is appended as before.
+ * every signal the kept one did (a recognized price or explicit unknown, at
+ * least the spend it certified, valid token counters); otherwise it is
+ * appended as before.
  */
 function supersedeUsageUpdate(parts: WebMessagePart[], event: Extract<AgentStreamEvent, { type: "usage_update" }>): boolean {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
@@ -8826,11 +8827,20 @@ function supersedeUsageUpdate(parts: WebMessagePart[], event: Extract<AgentStrea
     const previous = kept as Record<string, unknown>;
     if (previous.type !== "usage_update" || previous.model !== event.model) return false;
     if (recognizedUsageCost(previous.cumulativeUsd) && !recognizedUsageCost(event.cumulativeUsd)) return false;
+    const keptKnown = knownUsageSpend(previous);
+    const nextKnown = knownUsageSpend(event);
+    if (keptKnown !== undefined && (nextKnown === undefined || nextKnown < keptKnown)) return false;
     if (event.tokens !== undefined ? !validUsageTokens(event.tokens) : previous.tokens !== undefined) return false;
     parts[index] = { type: "telemetry", event: event.type, data: event };
     return true;
   }
   return false;
+}
+
+/** The spend a receipt certifies at least: its price, else its known part. */
+function knownUsageSpend(receipt: { readonly cumulativeUsd?: unknown; readonly knownCostUsd?: unknown }): number | undefined {
+  const value = receipt.cumulativeUsd === null ? receipt.knownCostUsd : receipt.cumulativeUsd;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function recognizedUsageCost(value: unknown): boolean {

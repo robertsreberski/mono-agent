@@ -1873,9 +1873,16 @@ describe("respond() end-to-end event forwarding", () => {
       { type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.2 },
       { type: "usage_update", model: "faux:fictional", cumulativeUsd: 0.6, tokens: { input: 40, output: 2, cacheRead: 0, cacheCreation: 3 } },
     ]);
-    // An authoritative unknown keeps its known part; summary billing tokens are not occupancy.
-    expect((await run({ cost_usd: null, known_cost_usd: 0.5, input_tokens: 40, compaction: { version: 1, requests: [] } })).at(-1))
-      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.5 });
+    // An authoritative unknown keeps its known part; summary billing tokens are
+    // not occupancy, so the run's own counters cross without them.
+    expect((await run({ cost_usd: null, known_cost_usd: 0.5, input_tokens: 40, output_tokens: 6, cache_read_tokens: 0, cache_write_tokens: 3,
+      compaction: { version: 1, requests: [{ requestId: "s1", providerInvoked: true }], input_tokens: 30, output_tokens: 4, cache_read_tokens: null, cache_write_tokens: null } })).at(-1))
+      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.5,
+        tokens: { input: 10, output: 2, cacheRead: 0, cacheCreation: 3 } });
+    // Compaction accounting without any summary counters leaves the run's own counters whole.
+    expect((await run({ cost_usd: 0.4, input_tokens: 40, output_tokens: 6,
+      compaction: { version: 1, requests: [{ requestId: "s1", providerInvoked: false }], input_tokens: null, output_tokens: null } })).at(-1))
+      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: 0.4, tokens: { input: 40, output: 6, cacheRead: 0, cacheCreation: 0 } });
     // Nothing to reconcile: no authoritative cost, or the run's final receipt already came.
     expect(await run({ input_tokens: 40 })).toHaveLength(1);
     expect(await run(undefined)).toHaveLength(1);

@@ -6269,6 +6269,33 @@ describe("WebStore message sequence and part deltas", () => {
     store.close();
   });
 
+  it("appends a cumulative receipt that would lose the kept receipt's known spend", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent()]);
+    const receipt = (cumulativeUsd: number | null, knownCostUsd?: number) => ({ kind: "event" as const,
+      event: { type: "usage_update" as const, model: "atlas/standard", cumulativeUsd, ...(knownCostUsd === undefined ? {} : { knownCostUsd }),
+        tokens: { input: 10, output: 1, cacheRead: 0, cacheCreation: 0 } } });
+    const known = (sequence: Array<ReturnType<typeof receipt>>) => {
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "run", attachmentIds: [] });
+      for (const frame of sequence) store.applyStreamFrames(turn.turnId, [frame]);
+      return store.getThreadDetail(thread.id)!.messages.at(-1)!.parts
+        .filter((part) => part.type === "telemetry" && part.event === "usage_update")
+        .map((part) => { const data = (part as { data: { cumulativeUsd: number | null; knownCostUsd?: number } }).data; return data.cumulativeUsd ?? data.knownCostUsd ?? "unknown"; });
+    };
+    // An unknown without a known part, or with a smaller one, does not erase the kept floor.
+    expect(known([receipt(null, 0.5), receipt(null)])).toEqual([0.5, "unknown"]);
+    expect(known([receipt(null, 0.5), receipt(null, 0.3)])).toEqual([0.5, 0.3]);
+    expect(known([receipt(0.6), receipt(null)])).toEqual([0.6, "unknown"]);
+    // The reverse order loses nothing, so the new receipt still supersedes.
+    expect(known([receipt(null), receipt(null, 0.5)])).toEqual([0.5]);
+    expect(known([receipt(null, 0.3), receipt(null, 0.5)])).toEqual([0.5]);
+    expect(known([receipt(null, 0.5), receipt(null), receipt(null, 0.6)])).toEqual([0.5, 0.6]);
+    store.close();
+  });
+
   it("completes a turn on the result's reconciled receipt instead of its last provisional one", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

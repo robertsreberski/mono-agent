@@ -79,14 +79,18 @@ export function hasRecordedCost(result: { readonly cost?: unknown; readonly usag
 
 /**
  * Merge a recovered receipt under a result's own usage: reported counters win,
- * nulls never erase evidence. The two cache-write names are one counter: a
- * result reporting either sets both.
+ * nulls never erase evidence, and a cost field overrides only with a
+ * recognized price. The two cache-write names are one counter: a result
+ * reporting either sets both, once.
  */
 export function withRecordedReceipt(usage: unknown, events: readonly unknown[]): unknown {
   const receipt = usageFromRecordedEvents(events);
   if (receipt === undefined) return usage;
   if (!isRecord(usage)) return receipt;
   const cacheWrite = tokenCount(usage.cache_write_tokens) ?? tokenCount(usage.cache_creation_tokens);
-  return { ...receipt, ...(cacheWrite === undefined ? {} : { cache_write_tokens: cacheWrite, cache_creation_tokens: cacheWrite }),
-    ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== null && value !== undefined)) };
+  const reported = Object.entries(usage).filter(([key, value]) => value !== null && value !== undefined
+    && key !== "cache_write_tokens" && key !== "cache_creation_tokens"
+    && ((key !== "cost_usd" && key !== "known_cost_usd") || price(value) !== undefined));
+  return { ...receipt, ...Object.fromEntries(reported),
+    ...(cacheWrite === undefined ? {} : { cache_write_tokens: cacheWrite, cache_creation_tokens: cacheWrite }) };
 }

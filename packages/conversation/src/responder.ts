@@ -362,8 +362,8 @@ export function createConversationResponder(options: {
 /**
  * The run summary's own cost receipt as a `usage_update`, or undefined without
  * a recognized price (zero included) or explicit unknown. Token counters ride
- * along unless the usage includes summary requests, whose billing counters
- * are not context occupancy.
+ * along without the summary requests' own counters, which the usage includes
+ * for billing but which are not context occupancy.
  */
 function usageUpdateFromSummary(usage: unknown, model: string | undefined): AgentStreamEvent | undefined {
   if (!isRecord(usage)) return undefined;
@@ -372,9 +372,12 @@ function usageUpdateFromSummary(usage: unknown, model: string | undefined): Agen
   if (total === undefined) return undefined;
   const known = total === null ? price(usage.known_cost_usd) : undefined;
   const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  const counters = [count(usage.input_tokens), count(usage.output_tokens), count(usage.cache_read_tokens),
-    count(usage.cache_write_tokens) ?? count(usage.cache_creation_tokens)];
-  const tokens = usage.compaction === undefined && counters.some((value) => value !== undefined)
+  const summaries = isRecord(usage.compaction) ? usage.compaction : {};
+  const own = (key: string, value: number | undefined) => value === undefined ? undefined : Math.max(0, value - (count(summaries[key]) ?? 0));
+  const counters = [own("input_tokens", count(usage.input_tokens)), own("output_tokens", count(usage.output_tokens)),
+    own("cache_read_tokens", count(usage.cache_read_tokens)),
+    own("cache_write_tokens", count(usage.cache_write_tokens) ?? count(usage.cache_creation_tokens))];
+  const tokens = counters.some((value) => value !== undefined)
     ? { input: counters[0] ?? 0, output: counters[1] ?? 0, cacheRead: counters[2] ?? 0, cacheCreation: counters[3] ?? 0 }
     : undefined;
   return {
