@@ -33,7 +33,6 @@ const timezone = (value: unknown) => {
 };
 const bool = (value: unknown) => typeof value === "boolean" ? value : bad;
 const choices = (values: readonly string[]) => (value: unknown) => typeof value === "string" && values.includes(value) ? value : bad;
-export const parseRouteEffort = choices(AGENT_SETTINGS_EFFORTS);
 export const parseRouteAttempts = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 10 ? n : bad;
 const integer = (defaultLabel: string, unit: NonNullable<AgentSettingsHint["unit"]>, min: number, max: number, loaded: ScalarEntry["loaded"], options: { when?: ScalarEntry["when"]; zeroLabel?: string; nonzeroMin?: number } = {}): ScalarEntry => ({
   hint: { control: unit === "ms" ? "duration" : "integer", defaultLabel, unit, min, max, ...(options.nonzeroMin === undefined ? {} : { nonzeroMin: options.nonzeroMin }), ...(options.zeroLabel === undefined ? {} : { zeroLabel: options.zeroLabel }) },
