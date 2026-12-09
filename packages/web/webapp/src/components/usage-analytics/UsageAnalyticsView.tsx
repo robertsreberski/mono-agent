@@ -209,7 +209,7 @@ function TopRankings(props: Pick<
         <h2>Top projects</h2>
         <p className="usage-muted">
           All retained member spend. Active-conversation basis excludes archived members and
-          detached jobs, matching existing project summaries for the same UTC-month range.
+          includes their background jobs, matching project month figures for the same UTC-month range.
           Membership is current, not historical.
         </p>
         {data.topProjects.length ? (

@@ -501,8 +501,13 @@ export type WebTagChangedPayload =
  * agent, never deleted or stopped.
  *
  * `monthUsd` is the current UTC calendar month's recognised priced usage over
- * the project's current non-archived members. Absent when no priced
- * observation exists; a measured zero is kept as zero.
+ * the project's current non-archived members, on the same ledger as each
+ * member's conversation usage: messages created in the month, synchronous
+ * children inside their parent, each detached background job once, upkeep
+ * deduplicated per conversation. Absent when no priced observation exists; a
+ * measured zero is kept as zero. `null` (browser wire: `monthCostUnknown`)
+ * when any contributing cost is unknown or only a lower bound is known;
+ * `monthKnownUsd` then carries the priced part.
  */
 
 export type WebProjectColor = "default" | "blue" | "purple" | "amber" | "rose";

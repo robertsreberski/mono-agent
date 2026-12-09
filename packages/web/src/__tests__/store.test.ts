@@ -39,6 +39,7 @@ import { finalReplyText } from "../../../turn/src/execution/pi/reply-text.js";
 import { WebConsoleError } from "../errors.js";
 import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
 import { fakeProcessJob, temporaryRoot, pendingParentInterruptions } from "./helpers.js";
+import { browserCostWire, normalizeBrowserCosts } from "../cost-wire.js";
 // The console replays these same vectors, so they live where both suites can
 // take them verbatim rather than each inventing its own reading of an op.
 import { MESSAGE_DELTA_VECTORS } from "../../webapp/src/test/message-delta-vectors.js";
@@ -6656,7 +6657,7 @@ describe("WebStore conversation projects", () => {
     }
   });
 
-  it("keeps failed-before-dispatch and historical zero omissions numeric, with detached spend outside the month", async () => {
+  it("keeps failed-before-dispatch and historical zero omissions numeric, with detached spend counted once in the month", async () => {
     const { store, clock } = await openStore();
     const raw = new DatabaseSync(store.paths.database);
     try {
@@ -6678,9 +6679,94 @@ describe("WebStore conversation projects", () => {
       const priced: ProcessJobProjection = { ...job, subagentProgress: { revision: 2, profile: "Synthetic helper", toolCalls: 0, failedCalls: 0, recent: [], costUsd: 2 } };
       store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, processJob: priced, deliveryKey: job.wake.deliveryKey });
       expect((await store.threadUsage(thread.id)).total.costUsd).toBe(5);
-      expect(store.getProject(project.id)?.monthUsd).toBe(3);
+      expect(store.getProject(project.id)?.monthUsd).toBe(5);
       expect(raw.prepare("SELECT parts_json FROM messages WHERE id = 'synthetic-legacy-zero'").get()).toEqual({ parts_json: parts });
     } finally { raw.close(); store.close(); }
+  });
+
+  it("folds a project month on each member conversation's own ledger, reload-stable", async () => {
+    const { store, clock } = await openStore();
+    let raw = new DatabaseSync(store.paths.database);
+    let reopened: WebStore | undefined;
+    const at = (iso: string) => { clock.now = Date.parse(iso); };
+    const insert = (threadId: string, id: string, parts: unknown[], createdAt: string, role = "assistant") =>
+      raw.prepare("INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?, 'complete')")
+        .run(id, threadId, role, JSON.stringify(parts), createdAt, createdAt);
+    const agentJob = (threadId: string, jobId: string, state: "running" | "succeeded" | "failed", revision: number,
+      cost: { readonly costUsd?: number | null; readonly knownCostUsd?: number } = {}): ProcessJobProjection => ({
+      ...fakeProcessJob({ conversationId: `web:${threadId}`, state, jobId, ...(state === "running" ? {} : { wakeState: "delivered" as const }) }),
+      tool: "Agent", kind: "internal", instanceId: `atlas-helper-${jobId.slice(0, 8)}`, childStillBusy: false,
+      subagentProgress: { revision, profile: "Atlas helper", toolCalls: 0, failedCalls: 0, recent: [], ...cost } });
+    const card = (job: ProcessJobProjection) => store.upsertProcessJobCard({ sourceId: "agent-one", threadId: job.origin.conversationId.slice(4), processJob: job, deliveryKey: job.wake.deliveryKey });
+    try {
+      const atlas = store.createProject({ sourceId: "agent-one", name: "Atlas", context: "" });
+      const morgan = store.createThread("agent-one", { projectId: atlas.id });
+      const riley = store.createThread("agent-one", { projectId: atlas.id });
+      const archived = store.createThread("agent-one", { projectId: atlas.id });
+      const moved = store.createThread("agent-one", { projectId: atlas.id });
+      pricedTurn(store, morgan.id, 1.5);
+      pricedTurn(store, morgan.id, 0);
+      pricedTurn(store, riley.id, 1);
+      pricedTurn(store, archived.id, 9);
+      pricedTurn(store, moved.id, 4);
+      store.patchThread(archived.id, { archived: true });
+      store.patchThread(moved.id, { projectId: null });
+      // One succeeded job seen through repeated progress and a terminal refresh, one failed job, one no-usage command.
+      const succeeded = "22222222-2222-4222-8222-222222222222";
+      card(agentJob(morgan.id, succeeded, "running", 1));
+      card(agentJob(morgan.id, succeeded, "running", 2, { costUsd: 1 }));
+      card(agentJob(morgan.id, succeeded, "succeeded", 3, { costUsd: 2 }));
+      card(agentJob(morgan.id, succeeded, "succeeded", 3, { costUsd: 2 }));
+      card(agentJob(morgan.id, "33333333-3333-4333-8333-333333333333", "failed", 1, { costUsd: 0.5 }));
+      card(fakeProcessJob({ conversationId: `web:${riley.id}`, state: "succeeded", jobId: "44444444-4444-4444-8444-444444444444" }));
+      const members = async () => [(await store.threadUsage(morgan.id)).total, (await store.threadUsage(riley.id)).total];
+      expect((await members()).map((total) => total.costUsd)).toEqual([4, 1]);
+      expect(store.getProject(atlas.id)?.monthUsd).toBeCloseTo(5, 10);
+      expect(store.listProjects("agent-one")[0]?.monthUsd).toBeCloseTo(5, 10);
+
+      // Months are half-open UTC ranges over message creation.
+      insert(morgan.id, "atlas-previous-month", [{ type: "telemetry", event: "usage_update", data: { cumulativeUsd: 70 } }], "2026-08-31T23:59:59.999Z");
+      insert(riley.id, "atlas-next-month", [{ type: "telemetry", event: "usage_update", data: { cumulativeUsd: 100 } }], "2026-10-01T00:00:00.000Z");
+      at("2026-09-20T10:00:00.000Z");
+      expect(store.getProject(atlas.id)?.monthUsd).toBeCloseTo(5, 10);
+      // A job carded before midnight belongs to that month even when it settles after it.
+      at("2026-09-30T23:59:59.000Z");
+      const midnight = "55555555-5555-4555-8555-555555555555";
+      card(agentJob(riley.id, midnight, "running", 1));
+      at("2026-10-01T00:00:01.000Z");
+      card(agentJob(riley.id, midnight, "succeeded", 2, { costUsd: 0.25 }));
+      expect(store.getProject(atlas.id)?.monthUsd).toBe(100);
+      at("2026-09-30T23:59:59.500Z");
+      expect(store.getProject(atlas.id)?.monthUsd).toBeCloseTo(5.25, 10);
+
+      // A priced child without a parent aggregate is a floor, and an explicitly unknown job stays unknown.
+      insert(riley.id, "atlas-floor", [{ type: "subagent", name: "Atlas helper", toolCallId: "atlas-floor", status: "complete", calls: [],
+        costUsd: 0.25, usage: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0 } }], "2026-09-25T10:00:00.000Z");
+      // Conversation totals are whole-history (70 last month, 100 next month), the project only September.
+      expect((await store.threadUsage(riley.id)).total).toMatchObject({ costUsd: 101.5, costPartial: true });
+      expect(store.getProject(atlas.id)).toMatchObject({ monthUsd: null, monthKnownUsd: 5.5 });
+      card(agentJob(morgan.id, "66666666-6666-4666-8666-666666666666", "succeeded", 1, { costUsd: null, knownCostUsd: 3 }));
+      const expected = { monthUsd: null, monthKnownUsd: 8.5 };
+      expect(store.getProject(atlas.id)).toMatchObject(expected);
+      expect((await store.threadUsage(morgan.id)).total).toMatchObject({ costUsd: null, knownCostUsd: 77 });
+
+      // Old bundles see the marker and the known amount, never a null amount; new ones restore null.
+      const wire = JSON.parse(JSON.stringify(browserCostWire(store.getProject(atlas.id)))) as Record<string, unknown>;
+      expect(wire).toMatchObject({ monthCostUnknown: true, monthKnownUsd: 8.5 });
+      expect(wire).not.toHaveProperty("monthUsd");
+      normalizeBrowserCosts(wire);
+      expect(wire).toMatchObject(expected);
+
+      // A legacy priced non-assistant row keeps its historical project contribution.
+      insert(morgan.id, "atlas-legacy-system", [{ type: "telemetry", event: "usage_update", data: { cumulativeUsd: 0.75 } }], "2026-09-26T10:00:00.000Z", "system");
+      expect(store.getProject(atlas.id)).toMatchObject({ monthUsd: null, monthKnownUsd: 9.25 });
+
+      raw.close();
+      store.close();
+      reopened = await WebStore.open({ stateDir: store.paths.root, clock: () => new Date(clock.now) });
+      raw = new DatabaseSync(reopened.paths.database);
+      expect(reopened.getProject(atlas.id)).toMatchObject({ monthUsd: null, monthKnownUsd: 9.25 });
+    } finally { raw.close(); reopened?.close(); store.close(); }
   });
 
   it("keeps a project month's total unknown separately from its known spend", async () => {

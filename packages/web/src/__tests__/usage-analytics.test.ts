@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { aggregateUsageAnalytics, type UsageAnalyticsMessage } from "../usage-analytics.js";
-import { messageUsageRollup, projectMessageUsage, type CostTelemetryPart, type MessageUsageRollup } from "../message-cost.js";
+import { messageUsageRollup, type CostTelemetryPart, type MessageUsageRollup } from "../message-cost.js";
 import { sumThreadUsage, sumUsageSlices } from "../thread-usage.js";
 
 const query = { from: "2026-10-24T00:00:00.000Z", to: "2026-10-27T00:00:00.000Z", bucket: "day" as const, timeZone: "Europe/Berlin" };
@@ -12,7 +12,7 @@ const observed = (cost: number | null = 1, model = "fictional:answer"): CostTele
 function row(parts: readonly CostTelemetryPart[], overrides: Partial<UsageAnalyticsMessage> = {}): UsageAnalyticsMessage {
   const rollup = messageUsageRollup({ parts });
   return { threadId: "garden", title: "Fictional garden notes", projectId: "seeds", projectName: "Seed catalog", archived: false,
-    at: "2026-10-24T23:30:00.000Z", role: "assistant", running: false, rollup, projectUsage: projectMessageUsage(parts, rollup), ...overrides };
+    at: "2026-10-24T23:30:00.000Z", role: "assistant", running: false, rollup, ...overrides };
 }
 const known = (s: { costUsd?: number | null; knownCostUsd?: number }) => s.costUsd ?? s.knownCostUsd ?? 0;
 
@@ -39,8 +39,28 @@ describe("retained usage analytics", () => {
     expect(fall.models.find(m => m.model === "fictional:extractor")?.costUsd).toBe(0.25); // result retained at first evidence's bucket
     expect(day.buckets.find(b => b.start === "2026-10-25T23:00:00.000Z")?.models.some(m => m.model === "fictional:extractor")).toBe(false);
     expect(day.topProjects[0]?.usage.costUsd).toBeCloseTo(3.15);
-    expect(day.topProjects[0]?.projectSummaryUsage.costUsd).toBeNull(); // dispatch remains unknown in historical per-message project basis
+    // The active-member basis folds per conversation: the dispatch and its result are one operation.
+    expect(day.topProjects[0]?.projectSummaryUsage.costUsd).toBeCloseTo(2.25);
     expect(JSON.stringify(day)).not.toMatch(/fictional-operation|fictional-run|accounting|parts_json/);
+  });
+  it("folds the project-summary basis like the project page: active members, jobs once, floors unknown", () => {
+    const job = (costUsd: number | null, knownCostUsd?: number) => ({ type: "process-job", job: { subagentProgress: { costUsd,
+      ...(knownCostUsd === undefined ? {} : { knownCostUsd }) } } }) as unknown as CostTelemetryPart;
+    const atlas = { projectId: "atlas", projectName: "Atlas" };
+    const rows = [row([observed(1)], { ...atlas, threadId: "morgan" }), row([job(2)], { ...atlas, threadId: "morgan" }),
+      row([observed(0.5)], { ...atlas, threadId: "riley", archived: true }),
+      row([observed(0.75)], { ...atlas, threadId: "morgan", role: "system" })];
+    const exact = aggregateUsageAnalytics("fictional-agent", query, rows, query.to).topProjects[0]!;
+    // `usage` stays archived-inclusive and assistant-only; the basis is active members plus priced legacy rows.
+    expect(exact.usage.costUsd).toBeCloseTo(3.5);
+    expect(exact.projectSummaryUsage).toMatchObject({ costUsd: 3.75 });
+    const partial = aggregateUsageAnalytics("fictional-agent", query, [...rows,
+      row([job(null, 5)], { ...atlas, threadId: "morgan" }),
+      row([{ type: "subagent", costUsd: 0.25, usage: tokens(1) } as unknown as CostTelemetryPart], { ...atlas, threadId: "quinn" })], query.to).topProjects[0]!;
+    expect(partial.projectSummaryUsage).toMatchObject({ costUsd: null, knownCostUsd: 9 });
+    const floor = aggregateUsageAnalytics("fictional-agent", query, [row([{ type: "subagent", costUsd: 0.25, usage: tokens(1) } as unknown as CostTelemetryPart], atlas)], query.to).topProjects[0]!;
+    expect(floor.usage).toMatchObject({ costUsd: 0.25, costPartial: true });
+    expect(floor.projectSummaryUsage).toMatchObject({ costUsd: null, knownCostUsd: 0.25 });
   });
   it("keeps isolated upkeep pending and clamps partial edge buckets without changing totals", () => {
     const pending = row([upkeep(dispatch)]);

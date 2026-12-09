@@ -1,7 +1,7 @@
 import { parseUsageHistoryRange, usageHistoryBucket, type UsageHistoryRange } from "@mono-agent/contracts/provider-usage";
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery, WebUsageSlice } from "./contracts.js";
 import { upkeepUsageRollup, type MessageUsageRollup, type MessageUsageSlice } from "./message-cost.js";
-import { sumThreadUsage, sumUsageSlices, usageModelContributions } from "./thread-usage.js";
+import { projectSummaryCost, sumScopedThreadUsage, sumThreadUsage, sumUsageSlices, usageModelContributions } from "./thread-usage.js";
 
 export interface UsageAnalyticsMessage {
   readonly threadId: string;
@@ -13,7 +13,6 @@ export interface UsageAnalyticsMessage {
   readonly role: string;
   readonly running: boolean;
   readonly rollup: MessageUsageRollup;
-  readonly projectUsage: MessageUsageSlice;
 }
 const priced = (slice: WebUsageSlice) => slice.costUsd ?? slice.knownCostUsd ?? 0;
 const hasUsage = (slice: WebUsageSlice) => slice.tokens !== undefined || slice.costUsd !== undefined || slice.pending;
@@ -95,7 +94,7 @@ export function aggregateUsageAnalytics(sourceId: string, input: WebUsageAnalyti
   const rankedModels = [...modelTotals].map(([model, slices]) => ({ model, usage: sumUsageSlices(slices) }))
     .sort((a, b) => priced(b.usage) - priced(a.usage) || (a.model ?? "").localeCompare(b.model ?? ""));
   const selected = new Set(rankedModels.slice(0, 20).map(row => row.model));
-  const projects = new Map<string, { name: string; usage: MessageUsageSlice[]; comparable: MessageUsageSlice[] }>();
+  const projects = new Map<string, { name: string; usage: MessageUsageSlice[]; comparable: UsageAnalyticsMessage[] }>();
   const unassigned: MessageUsageSlice[] = [];
   const conversations = [...byThread].flatMap(([threadId, messages]) => {
     const usage = threadUsage.get(threadId)!;
@@ -106,12 +105,14 @@ export function aggregateUsageAnalytics(sourceId: string, input: WebUsageAnalyti
     } else unassigned.push(usage);
     return hasUsage(usage) ? [{ threadId, title: row.title, usage }] : [];
   }).sort((a, b) => priced(b.usage) - priced(a.usage) || a.threadId.localeCompare(b.threadId));
+  // The project-summary basis: current active members folded with the same
+  // per-conversation ledger as the project page (jobs once, upkeep per thread).
   for (const row of rows) if (row.projectId && !row.archived) {
     const project = projects.get(row.projectId);
-    if (project) project.comparable.push(row.projectUsage);
+    if (project) project.comparable.push(row);
   }
   const projectRows = [...projects].map(([projectId, project]) => ({ projectId, name: project.name,
-    usage: sumUsageSlices(project.usage), projectSummaryUsage: sumUsageSlices(project.comparable) }))
+    usage: sumUsageSlices(project.usage), projectSummaryUsage: projectSummaryCost(sumScopedThreadUsage(project.comparable)) }))
     .filter(row => hasUsage(row.usage)).sort((a, b) => priced(b.usage) - priced(a.usage) || a.projectId.localeCompare(b.projectId));
   return {
     schema: "mono-agent.usage-analytics.v1", sourceId, ...range, computedAt, attribution: "message-created-at", scope: "retained-conversations", total,

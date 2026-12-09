@@ -89,3 +89,17 @@ it("retains measured-zero known spend under an explicitly unknown total", () => 
   const parts = [{ type: "telemetry", event: "usage_update", data: { cumulativeUsd: null } }, { type: "subagent", costUsd: 0 }];
   expect(sumThreadUsage([messageUsageRollup({ parts })]).total).toMatchObject({ costUsd: null, knownCostUsd: 0 });
 });
+
+it("keeps project month wire forms: explicit zero, legacy exact, known-zero floor and stale-browser null marker", async () => {
+  const { projectSummaryCost } = await import("../thread-usage.js");
+  const month = (slice: { costUsd?: number | null; knownCostUsd?: number }) => ({ name: "Atlas",
+    ...(slice.costUsd === undefined ? {} : { monthUsd: slice.costUsd }), ...(slice.knownCostUsd === undefined ? {} : { monthKnownUsd: slice.knownCostUsd }) });
+  expect(browserCostWire(month(projectSummaryCost({ costUsd: 0 })))).toEqual({ name: "Atlas", monthUsd: 0 });
+  expect(browserCostWire(month(projectSummaryCost({ costUsd: 3.12 })))).toEqual({ name: "Atlas", monthUsd: 3.12 });
+  expect(browserCostWire(month(projectSummaryCost({})))).toEqual({ name: "Atlas" });
+  // A zero lower bound is still a valid known amount beside an unknown total.
+  const floor = browserCostWire(month(projectSummaryCost({ costUsd: 0, costPartial: true }))) as Record<string, unknown>;
+  expect(floor).toEqual({ name: "Atlas", monthCostUnknown: true, monthKnownUsd: 0 });
+  normalizeBrowserCosts(floor);
+  expect(floor).toEqual({ name: "Atlas", monthCostUnknown: true, monthUsd: null, monthKnownUsd: 0 });
+});

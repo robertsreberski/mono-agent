@@ -101,8 +101,8 @@ import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { WebConsoleError } from "./errors.js";
 import { redactWebError } from "./log-redaction.js";
-import { hasUpkeepTelemetry, upkeepSummaryParts, upkeepTelemetryData, latestMessageCostUsd, messageUsageRollup, projectMessageUsage, type MessageUsageSlice, type MessageUsageRollup } from "./message-cost.js";
-import { sumThreadUsage } from "./thread-usage.js";
+import { hasUpkeepTelemetry, upkeepSummaryParts, upkeepTelemetryData, messageUsageRollup, type MessageUsageRollup } from "./message-cost.js";
+import { projectSummaryCost, sumScopedThreadUsage, sumThreadUsage } from "./thread-usage.js";
 import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-analytics.js";
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
 import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-activity.js";
@@ -1078,7 +1078,7 @@ export class WebStore {
       return row.id;
     });
   }
-  private readonly usageMemo = new Map<string, { rollup: MessageUsageRollup; project: MessageUsageSlice }>();
+  private readonly usageMemo = new Map<string, MessageUsageRollup>();
   private readonly streamSnapshots = new Map<string, WebMessage>();
   readonly paths: WebStatePaths;
   private readonly database: DatabaseSync;
@@ -3274,7 +3274,7 @@ export class WebStore {
       WHERE m.thread_id = ? AND m.role = 'assistant'`)
       .all(threadId) as unknown as Array<{ rowid: number; id: string; seq: number; status: string; turn_id: string | null; executed_model: string | null }>;
     const usage = await this.readUsageRollups(rows);
-    return sumThreadUsage([...usage.values()].map(value => value.rollup), this.now(), rows.filter(row => row.turn_id !== null && row.status !== "running").length);
+    return sumThreadUsage([...usage.values()], this.now(), rows.filter(row => row.turn_id !== null && row.status !== "running").length);
   }
 
   /** One bounded, source/date-indexed query; authoritative messages remain the only ledger. */
@@ -3285,7 +3285,8 @@ export class WebStore {
     const computedAt = this.now(), deadline = performance.now() + 15_000;
     signal?.throwIfAborted();
     // Redirects migrate every message and delete the source thread; aliases are not another ledger.
-    // Include non-assistant rows only for the exact historical project-summary basis.
+    // Non-assistant rows stay in the scan only for the project-summary basis's
+    // legacy compatibility (a demonstrably priced row is still counted there).
     const rows = sqliteTextQuery(this.database, `WITH candidate AS MATERIALIZED (
       SELECT m.id FROM threads t JOIN messages m ON m.thread_id=t.id
       WHERE t.source_id=? AND m.created_at>=? AND m.created_at<?
@@ -3306,70 +3307,87 @@ export class WebStore {
       const value = usage.get(row.id);
       return value === undefined ? [] : [{ threadId: row.thread_id,title: row.title,projectId: row.project_id,
         projectName: row.project_name,archived: row.archived_at !== null,at: row.created_at,role: row.role,
-        running: row.status === "running",rollup: value.rollup,projectUsage: value.project }];
+        running: row.status === "running",rollup: value }];
     }), computedAt);
   }
 
-  private async readUsageRollups(rows: readonly { rowid: number; id: string; seq: number; status: string; turn_id: string | null; executed_model: string | null }[],
+  private async readUsageRollups(rows: readonly UsageRollupRow[],
     budget?: { readonly deadline: number; readonly signal: AbortSignal | undefined }) {
+    const read = this.usageRollupReader(budget !== undefined);
+    for (let index = 0; index < rows.length; index += 100) {
+      budget?.signal?.throwIfAborted();
+      if (budget && performance.now() > budget.deadline) throw usageRangeTooLarge();
+      read.batch(rows.slice(index, index + 100));
+      if (index + 100 < rows.length) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return read.finish();
+  }
+
+  /** The same memoized reader, synchronously, for summaries mapped inline (project months). */
+  private readUsageRollupsSync(rows: readonly UsageRollupRow[]) {
+    const read = this.usageRollupReader(false);
+    for (let index = 0; index < rows.length; index += 100) read.batch(rows.slice(index, index + 100));
+    return read.finish();
+  }
+
+  private usageRollupReader(budgeted: boolean) {
     const start = performance.now();
-    const rollups = new Map<string, { rollup: MessageUsageRollup; project: MessageUsageSlice }>();
+    const rollups = new Map<string, MessageUsageRollup>();
     const fetch = this.database.prepare("SELECT id, parts_json FROM messages WHERE id IN (SELECT value FROM json_each(?))");
     // A same-run cron re-insert can reuse both the deterministic id and created_at.
     // The SQLite row identity distinguishes it even when seq restarts at zero.
     // SQLite can reuse the highest deleted rowid, but cron retention deletes a
     // same-run card before a usage read could memoize its discarded row.
-    const memoKey = (row: (typeof rows)[number]) => `${row.id}:${row.rowid}:${row.seq}`;
+    const memoKey = (row: UsageRollupRow) => `${row.id}:${row.rowid}:${row.seq}`;
     let misses = 0;
     let parsedBytes = 0;
-    for (let index = 0; index < rows.length; index += 100) {
-      budget?.signal?.throwIfAborted();
-      if (budget && performance.now() > budget.deadline) throw usageRangeTooLarge();
-      const batch = rows.slice(index, index + 100);
+    let messages = 0;
+    const batch = (rows: readonly UsageRollupRow[]): void => {
+      messages += rows.length;
       // Pin all hits before any insert: a miss at the front of a full LRU must
       // never evict a later hit that we didn't fetch from SQLite.
-      const cached = new Map(batch.flatMap((row) => {
+      const cached = new Map(rows.flatMap((row) => {
         const hit = this.usageMemo.get(memoKey(row));
         return hit === undefined ? [] : [[memoKey(row), hit] as const];
       }));
-      const missing = batch.filter((row) => !cached.has(memoKey(row)));
+      const missing = rows.filter((row) => !cached.has(memoKey(row)));
       const fetched: Array<{ id: string; parts_json: string }> = missing.length === 0
         ? [] : fetch.all(JSON.stringify(missing.map((row) => row.id))) as unknown as Array<{ id: string; parts_json: string }>;
       const blobs = new Map(fetched.map((blob) => [blob.id, blob.parts_json]));
-      for (const row of batch) {
+      for (const row of rows) {
         const key = memoKey(row);
         let rollup = cached.get(key);
         if (rollup === undefined) {
           // A row deleted after the key scan is absent from the batch read.
           const partsJson = blobs.get(row.id);
-          if (partsJson === undefined) continue;
+          if (typeof partsJson !== "string") continue;
           misses += 1;
           parsedBytes += Buffer.byteLength(partsJson);
-          if (budget && parsedBytes > 64 * 1024 * 1024) throw usageRangeTooLarge();
-          const parts = parseParts(partsJson);
-          const parsed = messageUsageRollup({ parts,
+          if (budgeted && parsedBytes > 64 * 1024 * 1024) throw usageRangeTooLarge();
+          const parsed = messageUsageRollup({ parts: parseParts(partsJson),
             ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
             ...(row.executed_model === null ? {} : { attribution: { executed: { model: row.executed_model } } }),
           });
-          const frozen = Object.freeze({ ...parsed, main: Object.freeze(parsed.main),
+          rollup = Object.freeze({ ...parsed, main: Object.freeze(parsed.main),
             ...(parsed.compaction ? { compaction: Object.freeze(parsed.compaction) } : {}),
             ...(parsed.compactionByModel ? { compactionByModel: Object.freeze(parsed.compactionByModel.map((slice) => Object.freeze(slice))) } : {}),
             subagents: Object.freeze(parsed.subagents.map((child) => Object.freeze(child))),
           });
-          rollup = { rollup: frozen, project: projectMessageUsage(parts, parsed) };
         }
         this.usageMemo.delete(key);
         this.usageMemo.set(key, rollup);
         rollups.set(row.id, rollup);
       }
       while (this.usageMemo.size > 20_000) this.usageMemo.delete(this.usageMemo.keys().next().value!);
-      if (index + 100 < rows.length) await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    while (this.usageMemo.size > 20_000) this.usageMemo.delete(this.usageMemo.keys().next().value!);
-    if (/(?:^|[,\s])web(?:$|[,\s])/u.test(process.env.DEBUG ?? "")) {
-      console.debug("web thread usage", { messages: rows.length, misses, parsedBytes, elapsedMs: Math.round(performance.now() - start) });
-    }
-    return rollups;
+    };
+    const finish = () => {
+      while (this.usageMemo.size > 20_000) this.usageMemo.delete(this.usageMemo.keys().next().value!);
+      if (/(?:^|[,\s])web(?:$|[,\s])/u.test(process.env.DEBUG ?? "")) {
+        console.debug("web thread usage", { messages, misses, parsedBytes, elapsedMs: Math.round(performance.now() - start) });
+      }
+      return rollups;
+    };
+    return { batch, finish };
   }
 
   getMessage(id: string): WebMessage | undefined {
@@ -4401,7 +4419,7 @@ export class WebStore {
           SELECT COUNT(DISTINCT thread_id) AS count FROM turns
           WHERE thread_id IN (SELECT value FROM json_each(?)) AND status = 'running'
         `).get(JSON.stringify(memberIds)) as unknown as { count: number }).count;
-    const monthUsd = this.projectMonthUsd(memberIds, this.now());
+    const monthUsd = projectSummaryCost(this.projectMonthUsage(memberIds, this.now()));
     const external = this.database.prepare("SELECT * FROM external_conversations WHERE project_id = ?")
       .get(row.id) as unknown as ExternalConversationRow | undefined;
     return {
@@ -4423,31 +4441,35 @@ export class WebStore {
   }
 
   /**
-   * This UTC calendar month's recognised priced usage over a project's current
-   * non-archived members.
+   * This UTC calendar month's usage over a project's current non-archived
+   * members, on the same ledger as each conversation's own usage.
    *
-   * One bounded indexed query (member threads by month range); the per-message
-   * latest-observation rule is the shared {@link messageUsageRollup}, so a
-   * project month preserves its historical scope (no detached job spend).
-   * Recomputed when summaries are read, never per token.
+   * One bounded indexed query (member threads by month range, anchored on each
+   * message's creation time even when a job settles later), then the shared
+   * memoized rollups folded per conversation by {@link sumScopedThreadUsage}:
+   * a process-job card is its one authoritative message, so each detached job
+   * counts once; synchronous children stay inside their parent; upkeep
+   * operations are deduplicated within each thread. No job registry, wake or
+   * run-summary read. Recomputed when summaries are read, never per token.
    */
-  private projectMonthUsd(memberIds: readonly string[], now: string): WebThreadUsage["total"] {
+  private projectMonthUsage(memberIds: readonly string[], now: string): WebThreadUsage["total"] {
     if (memberIds.length === 0) return {};
     const started = new Date(now);
     if (Number.isNaN(started.getTime())) return {};
     const monthStart = new Date(Date.UTC(started.getUTCFullYear(), started.getUTCMonth(), 1)).toISOString();
     const monthEnd = new Date(Date.UTC(started.getUTCFullYear(), started.getUTCMonth() + 1, 1)).toISOString();
     const rows = this.database.prepare(`
-      SELECT m.parts_json
-        FROM messages m
+      SELECT m.rowid AS rowid, m.id, m.seq, m.status, m.turn_id, m.role, m.thread_id, t.model AS executed_model
+        FROM messages m LEFT JOIN turns t ON t.id = m.turn_id
        WHERE m.thread_id IN (SELECT value FROM json_each(?))
          AND m.created_at >= ? AND m.created_at < ?
-    `).all(JSON.stringify(memberIds), monthStart, monthEnd);
-    return sumThreadUsage(rows.flatMap((member) => {
-      if (typeof member.parts_json !== "string") return [];
-      const parts = parseParts(member.parts_json);
-      return [{ main: projectMessageUsage(parts), subagents: [] }];
-    }), now).total;
+       ORDER BY m.thread_id, m.created_at, m.rowid
+    `).all(JSON.stringify(memberIds), monthStart, monthEnd) as unknown as Array<UsageRollupRow & { role: string; thread_id: string }>;
+    const usage = this.readUsageRollupsSync(rows);
+    return sumScopedThreadUsage(rows.flatMap((row) => {
+      const rollup = usage.get(row.id);
+      return rollup === undefined ? [] : [{ threadId: row.thread_id, role: row.role, rollup }];
+    }));
   }
 
   /** Whether the current interactive thread still accepts agent-proposed titles. */
@@ -10548,6 +10570,16 @@ function ignoreMissing(error: unknown): void {
 }
 
 function nullableBooleanSql(value: boolean | null | undefined): number | null { return value == null ? null : value ? 1 : 0; }
+
+/** The row identity a memoized usage rollup is keyed on. */
+interface UsageRollupRow {
+  readonly rowid: number;
+  readonly id: string;
+  readonly seq: number;
+  readonly status: string;
+  readonly turn_id: string | null;
+  readonly executed_model: string | null;
+}
 
 function usageRangeTooLarge(): WebConsoleError {
   return new WebConsoleError("usage_range_too_large", "This usage range is too large. Choose a shorter range.", 413);

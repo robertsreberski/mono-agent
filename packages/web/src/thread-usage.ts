@@ -49,6 +49,54 @@ export function sumUsageSlices(slices: readonly WebUsageSlice[]): MessageUsageSl
   return total;
 }
 
+/** One retained message inside a scoped range, with its canonical per-message rollup. */
+export interface ScopedUsageMessage {
+  readonly threadId: string;
+  readonly role: string;
+  readonly rollup: MessageUsageRollup;
+}
+
+/**
+ * Legacy compatibility: older project months summed every row of a member,
+ * whatever its role. Current writers price only assistant rows (turn replies,
+ * process-job cards, imports), so a non-assistant row contributes only when it
+ * demonstrably carries a cost observation; it is never silently dropped.
+ */
+const hasCostObservation = (rollup: MessageUsageRollup): boolean =>
+  rollup.main.costUsd !== undefined || rollup.main.knownCostUsd !== undefined
+  || rollup.subagents.some((child) => child.costUsd !== undefined || child.knownCostUsd !== undefined);
+
+/**
+ * A multi-conversation range (a project month, a project's analytics row) as
+ * the sum of its conversations' own ledgers.
+ *
+ * Each thread folds its rows with {@link sumThreadUsage} -- synchronous
+ * children inclusive, detached process jobs added once, upkeep operations
+ * deduplicated within that thread -- and threads combine with
+ * {@link sumUsageSlices}. Operation ids are never deduplicated across
+ * different conversations.
+ */
+export function sumScopedThreadUsage(messages: readonly ScopedUsageMessage[]): MessageUsageSlice {
+  const byThread = new Map<string, MessageUsageRollup[]>();
+  for (const message of messages) {
+    if (message.role !== "assistant" && !hasCostObservation(message.rollup)) continue;
+    const rollups = byThread.get(message.threadId) ?? [];
+    rollups.push(message.rollup);
+    byThread.set(message.threadId, rollups);
+  }
+  return sumUsageSlices([...byThread.values()].map((rollups) => sumThreadUsage(rollups, "").total));
+}
+
+/**
+ * Project summaries have no partial flag: a known lower bound (a numeric total
+ * with missing priced work) is an unknown total whose priced part is retained
+ * as `knownCostUsd`. Absence and explicit zero are unchanged.
+ */
+export function projectSummaryCost(slice: MessageUsageSlice): MessageUsageSlice {
+  if (typeof slice.costUsd !== "number" || !slice.costPartial) return slice;
+  return { ...slice, costUsd: null, knownCostUsd: slice.costUsd };
+}
+
 function deriveThreadUsage(rollups: readonly MessageUsageRollup[], computedAt: string, settledAssistantTurns: number | undefined, includeUnpriced: boolean): WebThreadUsage {
   const total: MutableSlice = {};
   const compaction: MutableSlice & { requests: number; requestsWithUsage: number } = { requests: 0, requestsWithUsage: 0 };
