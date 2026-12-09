@@ -79,7 +79,10 @@ export function shouldShowMessageRunAttribution(
   if (attribution === undefined) return false;
   if (attribution.disposition === "fallback") return true;
   if (attribution.transitions.length > 0 || attribution.retries.length > 0) return true;
-  const run = attribution.executed ?? attribution.attempted;
+  // Skip route objects that carry no evidence, exactly as the summary does, so
+  // an empty `executed` never masks a real attempt on another model.
+  const run = (hasRouteEvidence(attribution.executed) ? attribution.executed : undefined)
+    ?? (hasRouteEvidence(attribution.attempted) ? attribution.attempted : undefined);
   const requestedEffort = attribution.requested.effort;
   if (
     run?.effectiveEffort !== undefined

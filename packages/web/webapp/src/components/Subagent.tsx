@@ -20,7 +20,7 @@ import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
 import { toolHistoryFailure } from "./tool-history";
 import { useToolCallRepair } from "./tool-call-repair";
-import { RunAttribution } from "./RunAttribution";
+import { RunAttribution, shouldShowMessageRunAttribution } from "./RunAttribution";
 
 type ToolCallStatus = "running" | "complete" | "failed";
 
@@ -399,8 +399,11 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   ].join(" · ");
   // The delegation's OWN reported route, collapsed-visible: executed, then
   // attempted, then requested. Old attribution-free records get no badge --
-  // inventing one would rewrite history -- and the expanded RunAttribution
-  // below keeps the full warnings and retry detail.
+  // inventing one would rewrite history. The badge already names the route
+  // (and marks a requested-only one), so the expanded RunAttribution note
+  // appears only when the run deviated from its request -- the same rule as an
+  // assistant message: fallback, transition or retry, an effort the provider
+  // did not honour, or an unsettled attempt on another model.
   const route = resolveSubagentRoute(view.attribution, view.status, capabilities.agent, capabilities.catalogModels);
   const badge = (
     <>
@@ -429,7 +432,9 @@ export function SubagentPart({ data }: DataMessagePartProps) {
       badge={badge}
     >
       <div className="activity-steps">
-        <RunAttribution attribution={view.attribution} status={view.status} />
+        {shouldShowMessageRunAttribution(view.attribution, view.status) && (
+          <RunAttribution attribution={view.attribution} status={view.status} />
+        )}
         {/* One repair fetches the whole delegation, so one control asks for it:
             when both the task and the report are previews the Task note -- the
             first one an operator meets -- owns the button, exactly as

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop repeating a subagent's route inside its expanded Activity row. The
+  route badge already shows it; the row now adds a route note only when the
+  child fell back, retried or ran differently from its request.
+
 - Raise the default background job limits to 8 running jobs overall and 4 per
   conversation (previously 4 and 2), so parallel subagents queue less often.
   Configs that set `processJobs.maxConcurrent` or

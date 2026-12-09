@@ -59,9 +59,49 @@ describe("SubagentPart", () => {
       },
     }));
     fireEvent.click(view.container.querySelector("details.activity-row.is-subagent > summary")!);
-    expect(screen.getByText("Requested provider:primary · High — not a confirmed run")).toBeVisible();
+    // The requested-only badge already says so; no duplicate note inside.
+    expect(screen.queryByText(/not a confirmed run/u)).toBeNull();
+    expect(view.container.querySelector("[data-run-attribution]")).toBeNull();
     expect(screen.queryByText(/Ran with provider:primary/u)).toBeNull();
     expect(screen.getByRole("img", { name: /requested, not a confirmed run/u })).toHaveClass("is-requested");
+  });
+
+  it("leaves a routine executed route to the badge alone", () => {
+    const view = render(part({
+      ...delegation,
+      attribution: {
+        requested: { model: "provider:primary", effort: "high" },
+        executed: { model: "provider:primary", effort: "high", effectiveEffort: "high" },
+        disposition: "requested",
+        transitions: [],
+        retries: [],
+      },
+    }));
+    fireEvent.click(view.container.querySelector("details.activity-row.is-subagent > summary")!);
+    expect(view.container.querySelector("[data-run-attribution]")).toBeNull();
+    expect(screen.queryByText(/Ran with provider:primary/u)).toBeNull();
+    // The route stays on the collapsed badge, as a confirmed run.
+    const badge = screen.getByRole("img", { name: /Subagent route: Ran with/u });
+    expect(badge).not.toHaveClass("is-requested");
+  });
+
+  it("keeps the note for an unsettled attempt on another model behind an empty executed record", () => {
+    const view = render(part({
+      ...delegation,
+      status: "running",
+      result: undefined,
+      attribution: {
+        requested: { model: "provider:primary", effort: "high" },
+        executed: {},
+        attempted: { model: "provider:other", effort: "high" },
+        disposition: "requested",
+        transitions: [],
+        retries: [],
+      },
+    }));
+    fireEvent.click(view.container.querySelector("details.activity-row.is-subagent > summary")!);
+    expect(view.container.querySelector("[data-run-attribution]")).not.toBeNull();
+    expect(screen.getByText("Attempting provider:other · High")).toBeInTheDocument();
   });
 
   it("renders one foldable section that owns the subagent's tool calls", () => {
