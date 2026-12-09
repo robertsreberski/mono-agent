@@ -67,12 +67,12 @@ function SummaryCards({ data }: { readonly data: WebUsageAnalytics }) {
     <div className="usage-summary">
       <article>
         <h2>{partialSpend(data.total) && knownSpend(data.total) !== null ? "Known spend" : "Recorded spend"}</h2>
-        <strong>{spend(data.total)}</strong>
+        <strong className="settings-fact-value">{spend(data.total)}</strong>
         {data.coverage.costPartial && <p>Total cost is incomplete.</p>}
       </article>
       <article>
         <h2>Reported tokens</h2>
-        <strong>
+        <strong className="settings-fact-value">
           {data.total.tokens ? formatTokenCount(tokenTotal(data.total)) : "Not reported"}
         </strong>
         <p>
@@ -185,6 +185,7 @@ function TopRankings(props: Pick<
             {data.topConversations.map(row => (
               <li key={row.threadId}>
                 <a
+                  className="usage-ranking-target"
                   href={`?thread=${encodeURIComponent(row.threadId)}`}
                   onClick={event => {
                     if (props.onOpenConversation && !event.metaKey && !event.ctrlKey
@@ -196,7 +197,7 @@ function TopRankings(props: Pick<
                 >
                   {row.title}
                 </a>
-                <strong>{spend(row.usage)}</strong>
+                <strong className="settings-fact-value">{spend(row.usage)}</strong>
               </li>
             ))}
           </ol>
@@ -217,12 +218,12 @@ function TopRankings(props: Pick<
               <li key={row.projectId}>
                 <button
                   type="button"
-                  className="usage-link"
+                  className="usage-link usage-ranking-target"
                   onClick={() => props.onOpenProject?.(row.projectId)}
                 >
                   {row.name}
                 </button>
-                <strong>{spend(row.usage)}</strong>
+                <strong className="settings-fact-value">{spend(row.usage)}</strong>
                 <small>Active-conversation basis: {spend(row.projectSummaryUsage)}</small>
               </li>
             ))}

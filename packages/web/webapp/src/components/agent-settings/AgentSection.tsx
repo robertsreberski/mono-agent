@@ -92,6 +92,6 @@ export function AgentAbout({ agent, consoleBuild, includeConsoleBuild = true }: 
     <BuildRow label="Agent build" build={agentBuild} differs={buildsDiffer(agentBuild, consoleBuild)} />
     {includeConsoleBuild && <BuildRow label="Console build" build={consoleBuild} />}
     <div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Source</b></span><code className="settings-row-value">{agent.sourceId}</code></div>
-    <div className="settings-row"><span className="settings-row-copy"><b className="settings-row-title">Supports</b></span><span className="settings-chips">{capabilities.filter(([available]) => available === true).map(([, label]) => <span className="settings-chip" key={label}>{label}</span>)}</span></div>
+    <div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Supports</b></span><span className="settings-chips settings-row-value">{capabilities.filter(([available]) => available === true).map(([, label]) => <span className="settings-chip" key={label}>{label}</span>)}</span></div>
   </div>;
 }

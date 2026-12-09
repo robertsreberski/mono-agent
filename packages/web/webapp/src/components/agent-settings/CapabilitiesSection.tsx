@@ -69,7 +69,7 @@ function instructionSteps(steps: readonly string[]): InstructionStep[] {
 export function CapabilityCard({ card, children, actionNext }: { readonly card: Card; readonly children?: ReactNode; readonly actionNext?: string | undefined }) {
   const [variant, setVariant] = useState(card.selectedVariant ?? card.variants?.[0]?.id);
   const choice = card.variants?.find((item) => item.id === variant) ?? card;
-  return <article className="settings-group capability-card" aria-labelledby={`capability-${card.id}`}>
+  return <article className="capability-card" aria-labelledby={`capability-${card.id}`}>
     <div className="capability-heading"><h3 id={`capability-${card.id}`}>{card.title}</h3><Status status={card.status} /></div>
     <p className="capability-purpose" title={card.purpose}>{card.purpose}</p>
     <p className="capability-next"><strong>Next:</strong> {actionNext ?? nextStep(card)}</p>
@@ -231,7 +231,7 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
     {actionSnapshot && (() => {
       const undo = actionSnapshot.actions.find((item) => item.id === "config-undo");
       if (undo === undefined || (undo.reason === "undo-unavailable" && saved[undo.id] == null)) return null;
-      return <article className="settings-group capability-card" aria-labelledby="capability-recovery">
+      return <article className="capability-card" aria-labelledby="capability-recovery">
         <div className="capability-heading"><h3 id="capability-recovery">Configuration recovery</h3></div>
         <p className="capability-purpose">One-level Undo of the last console save.{undo.available ? " A console save is on record and Undo is available." : ""}</p>
         <CapabilityActionControls agent={agent} action={undo} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[undo.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [undo.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />
@@ -241,7 +241,7 @@ function CapabilityContent({ agent, restart = null, active = true, session }: { 
       const subagents = subagentsAction(actionSnapshot);
       if (subagents === undefined) return null;
       const status = subagentsStatus(subagents);
-      return <article className="settings-group capability-card" aria-labelledby="capability-subagents">
+      return <article className="capability-card" aria-labelledby="capability-subagents">
         <div className="capability-heading"><h3 id="capability-subagents">Subagents</h3><span className={`capability-status is-${status}`}><span aria-hidden="true">{statusIcon[status]}</span> {status === "ok" ? "Enabled" : statusLabel[status]}</span></div>
         <p className="capability-purpose">Let the agent delegate to its configured subagents. Enable turns on delegation and, only for a restrictive explicit allowlist, adds the Agent tool. Omitted or allow-all policy, deny rules and profiles are never changed.</p>
         <CapabilityActionControls agent={agent} action={subagents} process={actionSnapshot.process} restart={restart} refresh={() => setRevision((value) => value + 1)} saved={saved[subagents.id] ?? null} isCurrent={() => currentIdentity.current === identity} setSaved={(value) => setSaved((prior) => ({ ...prior, [subagents.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />

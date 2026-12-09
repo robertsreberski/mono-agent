@@ -357,7 +357,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
           {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} />}
           {section === "agent-about" && agent && <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />}
-          {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} /></div>}
+          {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} embedded /></div>}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
           {section === "console-about" && <><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => navigate("updates")}>View updates</button></>}
           {section === "browser-data" && <BrowserDataSection />}

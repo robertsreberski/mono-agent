@@ -84,7 +84,9 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     const first = cards[0]!.getBoundingClientRect(); const second = cards[1]!.getBoundingClientRect();
     expect(second.left).toBe(first.left);
     expect(second.width).toBe(first.width);
-    expect(second.top).toBeGreaterThan(first.bottom);
+    expect(second.top).toBe(first.bottom);
+    expect(getComputedStyle(cards[1]!).borderTopWidth).toBe("1px");
+    expect(getComputedStyle(cards[1]!).boxShadow).toBe("none");
     expect(first.width).toBeLessThanOrEqual(680);
     expect(cards.every((card) => !card.querySelector("details")!.open)).toBe(true);
     expect(getComputedStyle(cards[0]!.querySelector(".capability-purpose")!).webkitLineClamp).toBe("2");

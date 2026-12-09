@@ -167,7 +167,7 @@ function ReadyView({ status, checking, feedback }: {
 }
 
 function Fact({ label, value }: { readonly label: string; readonly value: string }) {
-  return <div className="host-update-fact"><dt>{label}</dt><dd>{value}</dd></div>;
+  return <div className="host-update-fact"><dt>{label}</dt><dd className="settings-fact-value">{value}</dd></div>;
 }
 
 function Changes({ status }: { readonly status: DisplayUpdateStatus }) {
@@ -210,11 +210,11 @@ function Services({ services, inventory }: { readonly services: readonly HostUpd
             <ul className="host-update-services">
               {members.map((service) => <li key={service.id} className="host-update-service">
                 <div className="host-update-service-head">
-                  <b>{service.displayName}</b>
-                  <span className="host-update-service-state">{service.loaded === null ? "state unknown" : service.loaded ? "running" : "not running"}</span>
+                  <b className="settings-fact-value">{service.displayName}</b>
+                  <span className="host-update-service-state settings-fact-value">{service.loaded === null ? "state unknown" : service.loaded ? "running" : "not running"}</span>
                   {service.needsRestart && <span className="host-update-badge">Needs restart</span>}
                 </div>
-                <span className="host-update-service-build">{runningLabel(service)}</span>
+                <span className="host-update-service-build settings-fact-value">{runningLabel(service)}</span>
                 <span className="host-update-service-reason">{service.ownershipReason}</span>
               </li>)}
             </ul>

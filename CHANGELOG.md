@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Make web console Settings pages match the Dashboard’s density with compact
+  fields, divider rows, and consistent values. Touch targets stay at least 44px.
+
 - Add **This browser** to Settings for local data mode, confirmed cache
   clearing, and device notification permission and testing. The Dashboard
   footer and bell still work as shortcuts. The palette’s data-mode and cache
