@@ -64,6 +64,7 @@ async function readVerifiedMaintenanceEntrypoint(input: MaintenanceEntrypointPro
     installedAt: proof.installedAt,
     currentEntrypointPath: input.currentEntrypointPath,
     ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
+    ...(controllerCliPath === undefined ? {} : { controllerCliPath }),
     label: "launchd maintenance entry",
   }, signal)).entry;
 }
@@ -77,6 +78,12 @@ export interface ClosureEntrypointProof {
   readonly installedAt: string;
   readonly currentEntrypointPath: string;
   readonly homeDir?: string;
+  /**
+   * The CLI a loaded maintenance helper runs as its controller. When it is not
+   * the closure's own CLI it must be the app-owned package source pinned by the
+   * runtime's finalized reuse proof.
+   */
+  readonly controllerCliPath?: string;
   /** Human label for refusal messages. */
   readonly label: string;
 }
@@ -93,6 +100,7 @@ export async function readVerifiedClosureEntrypoint(
 ): Promise<{ readonly entry: Buffer; readonly manifest: Buffer; readonly installRoot: string }> {
   signal?.throwIfAborted();
   const input = proof;
+  const controllerCliPath = proof.controllerCliPath;
   if (!/^[a-z0-9][a-z0-9-]*\.js$/u.test(proof.entryFile) || !/^[0-9a-f]{64}$/u.test(proof.entrySha256)) {
     throw new Error(`The ${proof.label} proof names an invalid entrypoint.`);
   }
