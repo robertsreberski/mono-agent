@@ -16,6 +16,7 @@ import {
 } from "../service/update/apply-journal.js";
 import { readUpdateHoldRecord, writeUpdateHold } from "../service/update/apply-hold.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
+import { applyRetryLabels } from "../service/update/apply-journal.js";
 import {
   admitUpdaterJob,
   authenticateUpdaterRunner,
@@ -28,7 +29,7 @@ import {
   updaterPlistInput,
 } from "../service/update/apply-updater.js";
 import { loadedDefinitionEnvironment, replaceWebConsole } from "../service/update/apply-runner.js";
-import { buildWebLaunchdProgramArguments } from "../service/launchd/launchd.js";
+import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
 import { updatePaths } from "../service/update/policy.js";
@@ -390,8 +391,8 @@ describe("runner authentication", () => {
 
 describe("web console replacement", () => {
   /** The console replacement the cutover runs last, plus the journal it recorded. */
-  async function replaced(input: WebReplacementDeps): Promise<{ outcome: Awaited<ReturnType<typeof replaceWebConsole>>; journal: ApplyJournal }> {
-    const outcome = await replaceWebConsole(input);
+  async function replaced(input: WebReplacementDeps, options: { readonly stopped?: boolean } = {}): Promise<{ outcome: Awaited<ReturnType<typeof replaceWebConsole>>; journal: ApplyJournal }> {
+    const outcome = await replaceWebConsole(input, options);
     const read = await readApplyJournal(input.paths);
     if (read.kind !== "valid") throw new Error("the journal is unreadable");
     return { outcome, journal: read.journal };
@@ -475,8 +476,49 @@ describe("web console replacement", () => {
     await rm(home!, { recursive: true, force: true });
     const after = await runningOperation();
     const late = await replaced(deps(after, { restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 1; } }));
-    expect(late.outcome.detail).toContain("previous worker was not restored");
+    expect(late.outcome.detail).toContain("previous console was deliberately not restored");
     expect(late.journal.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
+  });
+
+  it("a main bootstrap refused after the launch boundary is a failure the next update retries, never a success", async () => {
+    const paths = await runningOperation();
+    // The previous console is gone and launchd refused the replacement: nothing is loaded.
+    let loaded = true;
+    const late = await replaced(deps(paths, {
+      runner: async () => (loaded ? { code: 0, stdout: "\tpid = 777\n", stderr: "" } : ABSENT),
+      restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); loaded = false; return 1; },
+    }));
+    expect(late.outcome.ok).toBe(false);
+    expect(late.outcome.detail).toContain("`mono-agent web restart`");
+    expect(late.outcome.detail).toContain("`mono-agent update` again");
+    expect(late.journal.services).toMatchObject([{ id: "web", state: "failed", previousPid: 777, wasRunning: true }]);
+    const terminal: ApplyJournal = { ...late.journal, state: "terminal", outcome: { result: "failed", at: AT.toISOString() },
+      phases: [...late.journal.phases, { name: "terminal", at: AT.toISOString() }] };
+    expect(applyRetryLabels({ kind: "valid", journal: terminal })).toEqual([WEB_LAUNCHD_LABEL]);
+  });
+
+  it("starts a console an earlier update left down from its recorded replacement definition (no rollback, no previous worker)", async () => {
+    const paths = await runningOperation();
+    let pid: number | undefined;
+    let passed: Record<string, unknown> | undefined;
+    const result = await replaced(deps(paths, {
+      runner: async () => (pid === undefined ? ABSENT : { code: 0, stdout: `\tpid = ${String(pid)}\n`, stderr: "" }),
+      loadedWebEnvironment: async () => { throw new Error("a stopped console has no loaded definition"); },
+      onDiskWebEnvironment: async () => ({ PATH: "/usr/bin:/bin", MONO_AGENT_WEB_ALLOWED_HOSTS: "console.example.invalid" }),
+      restartWeb: async (options, policy) => { passed = { ...options }; await policy.onMainLaunchBoundary?.(); pid = 888; return 0; },
+    }), { stopped: true });
+    expect(result.outcome.ok).toBe(true);
+    expect(passed).toMatchObject({ host: "127.0.0.1", port: 50_123, env: { MONO_AGENT_WEB_ALLOWED_HOSTS: "console.example.invalid" } });
+    expect(result.journal.services).toEqual([expect.objectContaining({ id: "web", state: "new", newPid: 888, wasRunning: true })]);
+    expect(result.journal.services[0]).not.toHaveProperty("previousPid");
+    // No longer down (someone started it): nothing is changed, and it stays marked for retry.
+    await rm(home!, { recursive: true, force: true });
+    const again = await runningOperation();
+    let restarted = false;
+    const loaded = await replaced(deps(again, { restartWeb: async () => { restarted = true; return 0; } }), { stopped: true });
+    expect(restarted).toBe(false);
+    expect(loaded.outcome.ok).toBe(false);
+    expect(loaded.journal.services).toMatchObject([{ id: "web", state: "failed", wasRunning: true }]);
   });
 
   it("verifies the exact incarnation it launched, not just a different PID", async () => {

@@ -112,8 +112,8 @@ function fakeFleet(p: ApplyPlan, options: {
     processStartedAt: async (pid) => (alive.has(pid) ? `start-${String(pid)}` : undefined),
     isAlive: (pid) => alive.has(pid),
     inspectConsole: async () => options.console ?? { state: "running", onTarget: false },
-    replaceConsole: async () => {
-      events.push("replace console");
+    replaceConsole: async (replace) => {
+      events.push(replace.stopped ? "start stopped console" : "replace console");
       const ok = options.consoleOk ?? true;
       await deps.mutate((current) => ({ ...current, services: current.services.map((service) => service.id === "web"
         ? { ...service, state: ok ? "new" : "failed", updatedAt: current.updatedAt } : service) }));
@@ -617,6 +617,20 @@ describe("apply cutover — console taken over during the build", () => {
 });
 
 describe("apply cutover — retry after a failed update", () => {
+  it("starts a console an earlier update's replacement left down (retry), and leaves an ordinary stopped console alone", async () => {
+    const fleet = fakeFleet(plan({ agents: [], console: true }, { retry: [WEB] }), { console: { state: "not-running" } });
+    expect(await runApplyCutover(fleet.deps)).toMatchObject({ ok: true, restarted: 1, notRunning: 0 });
+    expect(fleet.events).toContain("start stopped console");
+    expect(fleet.journal().services.find((service) => service.id === "web")).toMatchObject({ wasRunning: true });
+    const plain = fakeFleet(plan({ agents: [], console: true }), { console: { state: "not-running" } });
+    expect(await runApplyCutover(plain.deps)).toMatchObject({ ok: true, restarted: 0, notRunning: 1 });
+    expect(plain.events.filter((event) => event.includes("console"))).toEqual([]);
+    // Not selected: not started.
+    const unselected = fakeFleet(plan({ agents: [ALPHA], console: false }, { retry: [WEB] }), { console: { state: "not-running" } });
+    await runApplyCutover(unselected.deps);
+    expect(unselected.events.filter((event) => event.includes("console"))).toEqual([]);
+  });
+
   it("restarts an agent an earlier failed update left stopped, preparing it from its on-disk definition", async () => {
     const stoppedCalls: boolean[] = [];
     const fleet = fakeFleet(plan({ agents: [ALPHA], console: false }, { retry: [ALPHA] }), {

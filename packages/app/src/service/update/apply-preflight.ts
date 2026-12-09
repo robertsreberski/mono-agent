@@ -293,8 +293,9 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     return { kind: "refused", refusals };
   }
 
-  // Agents an earlier failed update left stopped mid-restart, still owned by this install.
-  const owned = new Set([...roster.cohort.filter((service) => service.kind === "agent").map((service) => service.label), ...roster.notRunning]);
+  // Services an earlier failed update left stopped mid-restart, still owned by this install
+  // (an owned console is in the cohort whether or not it is loaded).
+  const owned = new Set([...roster.cohort.map((service) => service.label), ...roster.notRunning]);
   const retry = applyRetryLabels(journal).filter((label) => owned.has(label));
   const alreadyBuilt = state.head === target.commit && attestation.state === "attested"
     && attestation.commit === target.commit && attestation.sourceState === "clean";
@@ -416,7 +417,10 @@ export async function forecastServices(input: {
 
 async function restartForecast(plan: ApplyPlan, services: readonly ForecastInput[], input: ApplyPreflightInput): Promise<ApplyRestartForecast> {
   const selected = new Set(selectedCutoverServices(plan).map((service) => service.label));
-  const retry = (plan.retry ?? []).filter((label) => plan.selection.agents === "all" || plan.selection.agents.includes(label));
+  const consoleLabels = new Set(plan.cohort.filter((service) => service.kind === "web-console").map((service) => service.label));
+  const retry = (plan.retry ?? []).filter((label) => (consoleLabels.has(label)
+    ? plan.selection.console
+    : plan.selection.agents === "all" || plan.selection.agents.includes(label)));
   const forecast = await forecastServices({
     targetCommit: plan.targetCommit,
     services,

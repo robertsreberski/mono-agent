@@ -67,9 +67,10 @@ export interface ApplyPlan {
   /** Which cohort services the cutover restarts (the build always covers the whole checkout). */
   readonly selection: ApplySelection;
   /**
-   * Owned agents an earlier failed update stopped mid-restart (journal
-   * `wasRunning`, not `new`). The cutover restarts them, when selected, even
-   * though they are not loaded. Absent: none.
+   * Owned services an earlier failed update stopped mid-restart (journal
+   * `wasRunning`, not `new`): agents, and the console when its replacement
+   * failed after the launch boundary. The cutover restarts them, when
+   * selected, even though they are not loaded. Absent: none.
    */
   readonly retry?: readonly string[];
 }

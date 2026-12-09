@@ -218,8 +218,8 @@ async function consoleReplacementDeps(input: {
   readonly lifecycleLockWaitMs?: number;
 }): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
   const [
-    { readProcessIncarnation }, { WEB_LAUNCHD_LABEL }, { mutateApplyJournalLocked }, { fetchConsoleServedBuild, loadedDefinitionEnvironment },
-    { readWebRecordBinding }, { startWebBackground },
+    { readProcessIncarnation }, { WEB_LAUNCHD_LABEL, readLaunchdPlistArguments }, { mutateApplyJournalLocked }, { fetchConsoleServedBuild, loadedDefinitionEnvironment, definitionEnvironment },
+    { readWebRecordBinding }, { startWebBackground }, { managedWebPaths }, { readOwnerPrivateLaunchdPlist },
   ] = await Promise.all([
     import("@mono-agent/conversation/process-incarnation"),
     import("./service/launchd/launchd.js"),
@@ -227,6 +227,8 @@ async function consoleReplacementDeps(input: {
     import("./service/update/apply-runner.js"),
     import("./service/update/host-update.js"),
     import("./service/web/service.js"),
+    import("./service/web/web-maintenance-paths.js"),
+    import("./service/launchd/plist-files.js"),
   ]);
   const silent = { write: (): void => undefined };
   return {
@@ -242,6 +244,14 @@ async function consoleReplacementDeps(input: {
     loadedWebEnvironment: async () => {
       const printed = await input.runner(["print", `gui/${String(input.uid)}/${WEB_LAUNCHD_LABEL}`]);
       return printed.code === 0 ? loadedDefinitionEnvironment(printed.stdout, input.homeDir) : undefined;
+    },
+    onDiskWebEnvironment: async () => {
+      try {
+        const args = readLaunchdPlistArguments((await readOwnerPrivateLaunchdPlist(managedWebPaths(input.homeDir).launchd.plistPath)).contents);
+        return args === undefined ? undefined : definitionEnvironment(args, input.homeDir);
+      } catch {
+        return undefined;
+      }
     },
     restartWeb: async (options, policy) => await startWebBackground(options, { stdout: silent, stderr: silent }, true, policy),
     isAlive: processIsAlive,
@@ -358,7 +368,12 @@ async function cutoverRun(input: {
         probe = await probeLaunchdLabelStrict(runner, WEB_LAUNCHD_LABEL, input.uid);
       }
       if (probe.state === "unknown") return { state: "unknown" as const, detail: probe.detail };
-      if (probe.state === "absent") return { state: "not-running" as const };
+      if (probe.state === "absent") {
+        // A console an earlier update left down is started again only if it is
+        // still exactly this (re-proved owned at the start, under the lock).
+        plannedConsole = await consoleIdentity();
+        return { state: "not-running" as const };
+      }
       // After the build, under the lock: still this install's console (re-proved
       // against the plan's controller CLI), then the evidence the replacement compares.
       const notOwned = await verifyOwned(WEB_LAUNCHD_LABEL);
@@ -370,6 +385,6 @@ async function cutoverRun(input: {
       // On target needs clean target provenance, not only the commit.
       return { state: "running" as const, onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
     }) ?? { state: "unknown", detail: "its lifecycle lock stayed held (a recovery pass or another web lifecycle command is running)" },
-    replaceConsole: async () => await replaceWebConsole(consoleDeps),
+    replaceConsole: async (options) => await replaceWebConsole(consoleDeps, options),
   });
 }

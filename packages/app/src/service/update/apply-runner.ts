@@ -26,6 +26,12 @@ export interface WebReplacementDeps {
   readonly readWebBinding: () => Promise<{ readonly host: string; readonly port: number } | undefined>;
   /** Environment of the loaded web definition (not the updater's own environment). */
   readonly loadedWebEnvironment: () => Promise<Record<string, string> | undefined>;
+  /**
+   * Environment of the web definition on disk: a console an earlier update's
+   * replacement left down (main bootstrap refused after the launch boundary)
+   * is started again from exactly that recorded replacement definition.
+   */
+  readonly onDiskWebEnvironment?: () => Promise<Record<string, string> | undefined>;
   /** The existing in-process web lifecycle (`startWebBackground(..., true, policy)`). */
   readonly restartWeb: (options: RunWebCommandOptions, policy: WebReplacementApplyPolicy) => Promise<number>;
   readonly isAlive: (pid: number) => boolean;
@@ -85,7 +91,7 @@ export interface WebReplacementOutcome {
  * expected build, and the answering process is the incarnation this run
  * launched.
  */
-export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebReplacementOutcome> {
+export async function replaceWebConsole(deps: WebReplacementDeps, options: { readonly stopped?: boolean } = {}): Promise<WebReplacementOutcome> {
   const mutate = deps.mutate ?? mutateApplyJournalLocked;
   const record = async (change: (journal: ApplyJournal) => ApplyJournal): Promise<ApplyJournal> =>
     await mutate(deps.paths, deps.operationId, change);
@@ -104,20 +110,30 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
   };
 
   const mark = stepTimer(deps.note, deps.clock);
+  const stopped = options.stopped === true;
   const before = await probeLaunchdLabelStrict(deps.runner, WEB_LAUNCHD_LABEL, deps.uid);
   const binding = await deps.readWebBinding();
-  if (before.state !== "loaded" || before.pid === undefined || binding === undefined) {
+  // A recovery start keeps the earlier operation's mark: it was running before that update.
+  const carried = stopped ? { wasRunning: true as const } : {};
+  if (stopped) {
+    if (before.state !== "absent" || binding === undefined) {
+      return await finish(false, "the console an earlier update left down is no longer down, or its record is unreadable; nothing was changed", carried);
+    }
+  } else if (before.state !== "loaded" || before.pid === undefined || binding === undefined) {
     return await finish(false, "the managed web console is not running with a readable record; nothing was changed");
   }
-  const previousPid = before.pid;
-  const environment = await deps.loadedWebEnvironment();
+  const previousPid = stopped ? undefined : (before as { readonly pid: number }).pid;
+  const environment = stopped ? await deps.onDiskWebEnvironment?.() : await deps.loadedWebEnvironment();
   if (environment === undefined) {
-    return await finish(false, "the loaded web definition environment could not be read; nothing was changed");
+    return await finish(false, `the ${stopped ? "recorded" : "loaded"} web definition environment could not be read; nothing was changed`, carried);
   }
   mark("web-inspected");
   const startedAt = deps.now().toISOString();
+  // From here the console was running (or an earlier update left it down mid-replacement):
+  // until it ends `new`, the next update retries it even when it is not loaded.
+  const ran = { ...(previousPid === undefined ? {} : { previousPid }), wasRunning: true as const };
   await record((journal) => withApplyPhase(
-    withApplyService(journal, webEntry(startedAt, "restarting", { previousPid })),
+    withApplyService(journal, webEntry(startedAt, "restarting", ran)),
     "web:restarting",
     startedAt,
   ));
@@ -151,21 +167,24 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
   if (code !== 0 && superseded !== undefined) {
     const at = deps.now().toISOString();
     await record((journal) => withApplyService(journal, webEntry(at, "skipped-changed", {
-      previousPid, detail: boundedDetail(`left untouched: ${superseded!}`),
+      ...(previousPid === undefined ? {} : { previousPid }), ...carried, detail: boundedDetail(`left untouched: ${superseded!}`),
     })));
     return { ok: false, skipped: true, detail: superseded };
   }
   if (code !== 0) {
+    // After the launch boundary the replacement may have migrated owner state:
+    // the previous console is never restored. The console may be down; the
+    // next update starts its recorded replacement again (`wasRunning`).
     return await finish(false, launchBoundary
-      ? `the web lifecycle failed after the replacement may have started (exit ${String(code)}); the previous worker was not restored`
-      : `the web lifecycle failed before the replacement launch (exit ${String(code)}); its own rollback applied`);
+      ? `the web lifecycle failed after the replacement may have started (exit ${String(code)}); the previous console was deliberately not restored and the console may be down. Run \`mono-agent update\` again to start it on the new build, or \`mono-agent web restart\``
+      : `the web lifecycle failed before the replacement launch (exit ${String(code)}); its own rollback applied`, ran);
   }
-  if (deps.isAlive(previousPid)) {
-    return await finish(false, "the previous web worker PID is still alive after the replacement");
+  if (previousPid !== undefined && deps.isAlive(previousPid)) {
+    return await finish(false, "the previous web worker PID is still alive after the replacement", ran);
   }
   const after = await probeLaunchdLabelStrict(deps.runner, WEB_LAUNCHD_LABEL, deps.uid);
   if (after.state !== "loaded" || after.pid === undefined || after.pid === previousPid) {
-    return await finish(false, "launchd does not own a new web worker PID");
+    return await finish(false, "launchd does not own a new web worker PID; run `mono-agent update` again, or `mono-agent web restart`", ran);
   }
   // The exact incarnation this run launched: PID plus its start identity.
   // Everything below verifies THAT process, not "some different PID answers".
@@ -184,16 +203,16 @@ export async function replaceWebConsole(deps: WebReplacementDeps): Promise<WebRe
     if (served === undefined) await deps.sleep(250);
   }
   mark("served-build-probed");
-  if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", launched);
+  if (served === undefined) return await finish(false, "the replacement console did not serve /api/v1/bootstrap", { ...ran, ...launched });
   // Identity is the launched incarnation (PID + start id, re-proved below) on the recorded bind address, never the display name.
   if (deps.expectedBuild === undefined || served.commit !== deps.expectedBuild.commit || served.version !== deps.expectedBuild.version
     || (deps.expectedBuild.sourceState !== undefined && served.sourceState !== deps.expectedBuild.sourceState)) {
-    return await finish(false, "the replacement console serves an unexpected build identity", launched);
+    return await finish(false, "the replacement console serves an unexpected build identity", { ...ran, ...launched });
   }
   if (!await sameIncarnation()) {
-    return await finish(false, "the console that answered is not the incarnation this run launched (it was restarted during verification)", launched);
+    return await finish(false, "the console that answered is not the incarnation this run launched (it was restarted during verification)", { ...ran, ...launched });
   }
-  return await finish(true, "replaced", launched);
+  return await finish(true, "replaced", { ...ran, ...launched });
 }
 
 /**
@@ -208,7 +227,11 @@ export function loadedDefinitionEnvironment(printOutput: string, home: string): 
   if (starts.length !== 1) return undefined;
   const end = lines.indexOf("\t}", starts[0]! + 1);
   if (end < 0) return undefined;
-  const loaded = lines.slice(starts[0]! + 1, end).map((line) => (line.startsWith("\t\t") ? line.slice(2) : ""));
+  return definitionEnvironment(lines.slice(starts[0]! + 1, end).map((line) => (line.startsWith("\t\t") ? line.slice(2) : "")), home);
+}
+
+/** The same, from a definition's program arguments (e.g. the owner-private plist on disk). */
+export function definitionEnvironment(loaded: readonly string[], home: string): Record<string, string> | undefined {
   let args = loaded;
   if (loaded[0] !== "/usr/bin/env") {
     if (decodeLaunchdWebWorker(loaded, home)?.launcherPath !== loaded[0]) return undefined;

@@ -114,8 +114,13 @@ export interface ApplyCutoverDeps {
     | { readonly state: "running"; readonly onTarget: boolean }
     | { readonly state: "changed"; readonly detail: string }
     | { readonly state: "unknown"; readonly detail: string }>;
-  /** The Apply console replacement (records its own `web:*` phases and service entry). */
-  readonly replaceConsole: () => Promise<WebReplacementOutcome>;
+  /**
+   * The Apply console replacement (records its own `web:*` phases and service
+   * entry). `stopped`: an earlier update's replacement failed after its launch
+   * boundary and left the console down; it is started from its recorded,
+   * still-owned replacement definition (no previous worker to stop).
+   */
+  readonly replaceConsole: (options: { readonly stopped: boolean }) => Promise<WebReplacementOutcome>;
 }
 
 export type CutoverResult =
@@ -139,10 +144,14 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const note = (message: string): void => deps.note?.(message);
   const at = (): string => deps.now().toISOString();
   const selected = (label: string): boolean => deps.plan.selection.agents === "all" || deps.plan.selection.agents.includes(label);
-  // Agents an earlier failed update stopped mid-restart: restarted even though they are not loaded now.
-  const retry = new Set((deps.plan.retry ?? []).filter(selected));
   const cohortServices = selectedCutoverServices(deps.plan);
-  const retryOnly: ApplyPlanService[] = [...retry].filter((label) => !cohortServices.some((service) => service.label === label))
+  const consoleLabels = new Set(deps.plan.cohort.filter((service) => service.kind === "web-console").map((service) => service.label));
+  // Services an earlier failed update stopped mid-restart: restarted even though they are not loaded now
+  // (agents when selected; the console when selected and still in this install's roster).
+  const retry = new Set((deps.plan.retry ?? []).filter((label) => (consoleLabels.has(label)
+    ? deps.plan.selection.console
+    : selected(label))));
+  const retryOnly: ApplyPlanService[] = [...retry].filter((label) => !consoleLabels.has(label) && !cohortServices.some((service) => service.label === label))
     .map((label) => ({ id: label, kind: "agent", label, helperSourceGuard: null }));
   const services: readonly ApplyPlanService[] = [
     ...[...cohortServices.filter((service) => service.kind === "agent"), ...retryOnly]
@@ -184,6 +193,8 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
         skipped += 1;
         await setState(deps, service, "skipped-changed", { detail: boundedDetail(`left untouched: ${consoleState.detail}`) });
         note(`console: skipped (${consoleState.detail})`);
+      } else if (consoleState.state === "not-running" && retry.has(service.label)) {
+        toRestart.push({ service, stopped: true });
       } else if (consoleState.state === "not-running") {
         notRunning += 1;
         await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
@@ -253,8 +264,8 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       return await sequenceFailure(deps, undefined, "the updater was told to stop; the remaining services were not restarted", restarted);
     }
     if (service.kind === "web-console") {
-      note("console: replacing");
-      const outcome = await deps.replaceConsole();
+      note(stopped === true ? "console: starting the replacement an earlier update left down" : "console: replacing");
+      const outcome = await deps.replaceConsole({ stopped: stopped === true });
       if (outcome.skipped === true) { skipped += 1; continue; }
       if (!outcome.ok) return await sequenceFailure(deps, service, `the console: ${outcome.detail}`, restarted, false);
       restarted += 1;

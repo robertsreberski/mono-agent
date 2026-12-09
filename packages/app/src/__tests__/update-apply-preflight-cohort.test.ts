@@ -183,4 +183,25 @@ describe("apply preflight cohort", () => {
     expect(result.kind !== "refused" && result.plan.retry).toEqual(["com.mono-agent.echo-0123abcd"]);
     expect(result.kind !== "refused" && result.restart).toEqual(["com.mono-agent.echo-0123abcd"]);
   });
+
+  it("plans a retry of a console an earlier update's replacement left down after its launch boundary (not \"nothing to do\")", async () => {
+    fixture = createUpdateFixture();
+    fixture.writePolicy();
+    const at = "2026-12-01T10:00:00.000Z";
+    await writeApplyJournal(updatePaths(fixture.home), {
+      schema: "mono-agent.update-apply-journal.v1", operationId: "op-earlier-0003", checkoutPath: fixture.checkout, target: null,
+      state: "terminal", createdAt: at, updatedAt: at, phases: [{ name: "submitting", at }, { name: "terminal", at }],
+      services: [{ id: "web", kind: "web", label: "com.mono-agent-web", state: "failed", updatedAt: at, previousPid: 4321, wasRunning: true }],
+      updater: { label: "com.mono-agent-update" }, outcome: { result: "failed", at },
+    });
+    const services = [service("w", "web-console", "owned", false)] as unknown as UpdateInventory["services"];
+    const details: UpdateInventory["details"] = [{ id: "w", label: "com.mono-agent-web", plistPath: "/home/example/w.plist" }];
+    inventory.next = { platform: "launchd", services, details };
+    const result = await runApplyPreflight(preflightInput(fixture));
+    expect(result.kind !== "refused" && result.plan.retry).toEqual(["com.mono-agent-web"]);
+    expect(result.kind !== "refused" && result.restart).toEqual(["com.mono-agent-web"]);
+    // Not selected: the console is not restarted.
+    const agentsOnly = await runApplyPreflight({ ...preflightInput(fixture), selection: { agents: "all", console: false } });
+    expect(agentsOnly.kind !== "refused" && agentsOnly.restart).toEqual([]);
+  });
 });

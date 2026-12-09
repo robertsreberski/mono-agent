@@ -400,10 +400,12 @@ export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSum
 }
 
 /**
- * Agents an earlier update stopped and did not bring back onto a build: the
- * previous operation's own retry list and every agent it recorded as
- * `wasRunning` that did not end `new`. The next update restarts them even
- * when they are not loaded (a failed restart keeps their definitions).
+ * Services an earlier update stopped and did not bring back onto a build:
+ * the previous operation's own retry list and every agent or console it
+ * recorded as `wasRunning` that did not end `new`. The next update restarts
+ * them even when they are not loaded (a failed agent restart keeps its
+ * definitions; a console replacement that failed after its launch boundary
+ * keeps its recorded replacement definition).
  */
 export function applyRetryLabels(previous: ApplyJournalRead): readonly string[] {
   if (previous.kind !== "valid") return [];
@@ -411,7 +413,7 @@ export function applyRetryLabels(previous: ApplyJournalRead): readonly string[] 
   const done = new Set(journal.services.filter((service) => service.state === "new" || service.state === "on-target").map((service) => service.label));
   const labels = new Set([
     ...(journal.plan?.retry ?? []),
-    ...journal.services.filter((service) => service.kind === "agent" && service.wasRunning === true).map((service) => service.label),
+    ...journal.services.filter((service) => service.wasRunning === true).map((service) => service.label),
   ]);
   return [...labels].filter((label) => !done.has(label)).sort();
 }
