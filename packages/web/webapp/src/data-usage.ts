@@ -333,6 +333,16 @@ export const formatDataBytes = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 };
 
+/** Shared visual and spoken meter for the Dashboard and Data & cache. */
+export const dataUsageSummary = ({ bytes, measured }: DataUsage, rate: number): { text: string; spoken: string } => {
+  const total = formatDataBytes(bytes);
+  const recent = rate > 0 ? formatDataBytes(rate) : null;
+  return {
+    text: `${measured ? "" : "~"}${total}${recent ? ` · ${recent}/min` : ""}`,
+    spoken: `${measured ? total : `an estimated ${total}`} this session${recent ? `, ${measured ? "" : "about "}${recent} in the last minute` : ""}`,
+  };
+};
+
 /**
  * What the last minute cost, not what the session averaged.
  *

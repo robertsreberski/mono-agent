@@ -91,3 +91,44 @@ export const SettingsPalette: Story = {
 };
 
 export const SettingsPaletteUnfiltered: Story = { render: SettingsPalette.render };
+
+
+export const BrowserData: Story = { args: { variant: "base", section: "browser-data", layout: "split" } };
+export const BrowserNotifications: Story = { args: { variant: "base", section: "browser-notifications", layout: "split", notificationExample: "enabled" } };
+export const BrowserScopesCollapsed: Story = {
+  ...Desktop,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Agent", expanded: true }));
+  },
+};
+export const PhoneBrowserDirectory: Story = {
+  ...Phone,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "This browser This device only", expanded: false }));
+  },
+};
+export const PhoneBrowserData: Story = { args: { ...BrowserData.args, layout: "stacked" }, globals: { viewport: { value: "phone" } } };
+export const PhoneBrowserNotifications: Story = { args: { ...BrowserNotifications.args, layout: "stacked" }, globals: { viewport: { value: "phone" } } };
+export const PhoneBrowserClearCache: Story = {
+  ...PhoneBrowserData,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Clear cache…" }));
+  },
+};
+export const DarkBrowserData: Story = { ...BrowserData, globals: { scheme: "dark" } };
+export const BrowserNotificationsDenied: Story = { args: { ...BrowserNotifications.args, notificationExample: "denied" } };
+export const BrowserNotificationsRevoked: Story = { args: { ...BrowserNotifications.args, notificationExample: "revoked" } };
+export const BrowserNotificationsUnsupported: Story = { args: { ...PhoneBrowserNotifications.args, variant: "no-agent", notificationExample: "unsupported" }, globals: PhoneBrowserNotifications.globals };
+export const BrowserDataWithoutAgent: Story = { args: { ...BrowserData.args, variant: "no-agent" } };
+
+export const PhoneBrowserCacheFailure: Story = {
+  ...PhoneBrowserData,
+  args: { ...PhoneBrowserData.args, cacheFailure: true },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Clear cache…" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Clear cache" }));
+    await within(dialog).findByRole("alert");
+  },
+};
+export const BrowserNotificationsDegraded: Story = { args: { ...BrowserNotifications.args, notificationExample: "degraded" } };

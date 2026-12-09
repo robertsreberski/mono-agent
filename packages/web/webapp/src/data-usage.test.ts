@@ -6,6 +6,7 @@ import {
   RATE_WINDOW_MS,
   dataUsage,
   dataUsageRatePerMinute,
+  dataUsageSummary,
   formatDataBytes,
   observeTransferredResources,
   recordDataUsage,
@@ -339,4 +340,11 @@ describe("what the meter is willing to call a measurement", () => {
     // the life of the document.
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+
+it("uses the same measured and estimated session readings for both data controls", () => {
+  const sample = { bytes: 2_048, since: 0, measured: false };
+  expect(dataUsageSummary(sample, 1_024)).toEqual({ text: "~2 KiB · 1 KiB/min", spoken: "an estimated 2 KiB this session, about 1 KiB in the last minute" });
+  expect(dataUsageSummary({ ...sample, measured: true }, 0)).toEqual({ text: "2 KiB", spoken: "2 KiB this session" });
 });

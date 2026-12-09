@@ -1,7 +1,8 @@
 import { webcrypto } from "node:crypto";
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrowserNotificationsSection } from "./components/settings/BrowserSettingsSections";
 import { agent, bootstrap, thread } from "./test/fixtures";
 
 const storeMock = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -29,6 +30,7 @@ import {
   NOTIFICATIONS_STORAGE_KEY,
   NOTIFICATION_OPEN_CONVERSATION_EVENT,
   PUSH_PENDING_DELETE_STORAGE_KEY,
+  PUSH_WORKER_READY_TIMEOUT_MS,
   PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY,
   PUSH_SUBSCRIPTION_ID_STORAGE_KEY,
   NotificationBell,
@@ -83,12 +85,9 @@ const browserSubscription = {
 };
 const getSubscription = vi.fn().mockResolvedValue(null);
 const subscribe = vi.fn().mockResolvedValue(browserSubscription);
+const readyRegistration = { getNotifications, showNotification, pushManager: { getSubscription, subscribe } };
 const serviceWorker = {
-  ready: Promise.resolve({
-    getNotifications,
-    showNotification,
-    pushManager: { getSubscription, subscribe },
-  }),
+  ready: Promise.resolve(readyRegistration),
   controller: null as null | { postMessage: (message: unknown, ports: readonly unknown[]) => void },
   addEventListener: vi.fn(),
   removeEventListener: vi.fn(),
@@ -135,6 +134,7 @@ describe("response notifications", () => {
     subscribe.mockResolvedValue(browserSubscription);
     unsubscribe.mockResolvedValue(true);
     serviceWorker.controller = null;
+    serviceWorker.ready = Promise.resolve(readyRegistration);
     vi.mocked(api.pushSubscription).mockResolvedValue(activeServerSubscription);
     vi.mocked(api.registerPushSubscription).mockResolvedValue(activeServerSubscription);
     vi.mocked(api.deletePushSubscription).mockResolvedValue(undefined);
@@ -507,6 +507,141 @@ describe("response notifications", () => {
       .toHaveAttribute("aria-pressed", "true");
   });
 
+  it.each(["bell", "Settings"] as const)("allows opt-out from %s after browser permission is denied", async surface => {
+    enablePushSupport();
+    FakeNotification.permission = "denied";
+    storeMock.current = createStore();
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+    localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, "subscription-1");
+    getSubscription.mockResolvedValue(browserSubscription);
+    render(<NotificationsProvider><NotificationBell /><BrowserNotificationsSection /></NotificationsProvider>);
+    const setting = screen.getByRole("switch");
+    const bell = screen.getByRole("button", { name: "Disable push notifications" });
+    expect(setting).toBeChecked();
+    expect(bell).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/You can still turn notifications off here/)).toBeVisible();
+    fireEvent.click(surface === "bell" ? bell : setting);
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+    expect(api.deletePushSubscription).toHaveBeenCalledExactlyOnceWith("subscription-1");
+    expect(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)).toBeNull();
+    expect(setting).not.toBeChecked();
+    expect(setting).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Push notifications blocked" })).toBeDisabled();
+    expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+  });
+
+  it.each(["bell", "Settings"] as const)("requests permission from the off-looking %s with a stored opt-in", async surface => {
+    FakeNotification.permission = "default";
+    storeMock.current = createStore();
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+    localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, "subscription-1");
+    FakeNotification.requestPermission.mockImplementationOnce(async () => {
+      FakeNotification.permission = "granted";
+      return "granted";
+    });
+    render(<NotificationsProvider><NotificationBell /><BrowserNotificationsSection /></NotificationsProvider>);
+    const setting = screen.getByRole("switch");
+    expect(setting).not.toBeChecked();
+    expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+    fireEvent.click(surface === "bell" ? screen.getByRole("button", { name: "Enable push notifications" }) : setting);
+    await waitFor(() => expect(setting).toBeChecked());
+    expect(FakeNotification.requestPermission).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)).toBe("1");
+    expect(api.deletePushSubscription).not.toHaveBeenCalled();
+  });
+
+  it.each(["bell", "Settings"] as const)("releases the %s action after a worker timeout and permits retry", async (surface) => {
+    enablePushSupport();
+    serviceWorker.ready = new Promise(() => undefined);
+    storeMock.current = createStore();
+    const notice = vi.fn();
+    const view = render(<NotificationsProvider><NotificationBell /><BrowserNotificationsSection /></NotificationsProvider>);
+    const setting = () => screen.getByRole("switch", { name: "Push notifications on this device" });
+    try {
+      window.addEventListener("mono-agent:notice", notice);
+      vi.useFakeTimers();
+      fireEvent.click(surface === "bell" ? screen.getByRole("button", { name: "Enable push notifications" }) : setting());
+      expect(setting()).toBeDisabled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(PUSH_WORKER_READY_TIMEOUT_MS + 20); });
+      expect(setting()).toBeEnabled();
+      expect(setting()).not.toBeChecked();
+      expect(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)).toBeNull();
+      if (surface === "bell") expect(notice).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ message: expect.stringContaining("service worker isn’t ready") }) }));
+      else expect(screen.getByText(/service worker isn’t ready/)).toBeVisible();
+      serviceWorker.ready = Promise.resolve(readyRegistration);
+      fireEvent.click(surface === "bell" ? screen.getByRole("button", { name: "Enable push notifications" }) : setting());
+      vi.useRealTimers();
+      await waitFor(() => expect(setting()).toBeChecked());
+      await waitFor(() => expect(setting()).toBeEnabled());
+      expect(api.registerPushSubscription).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      window.removeEventListener("mono-agent:notice", notice);
+      view.unmount();
+    }
+  });
+
+  it("does not run page fallback after a failed first enable rolled back the opt-in", async () => {
+    enablePushSupport();
+    storeMock.current = createStore();
+    subscribe.mockRejectedValueOnce(new Error("Example subscribe failure"));
+    const contents = <NotificationsProvider><BrowserNotificationsSection /></NotificationsProvider>;
+    const view = render(contents);
+    const setting = screen.getByRole("switch");
+    fireEvent.click(setting);
+    await screen.findByText(/Push could not be connected\./);
+    expect(setting).not.toBeChecked();
+    expect(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)).toBeNull();
+    storeMock.current = createStore(complete);
+    view.rerender(<NotificationsProvider><BrowserNotificationsSection /></NotificationsProvider>);
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(api.thread).not.toHaveBeenCalled();
+  });
+
+  it("turns opted-in degraded notifications off, bounds cleanup, and offers a separate retry", async () => {
+    enablePushSupport();
+    storeMock.current = createStore();
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+    localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, "subscription-1");
+    getSubscription.mockResolvedValue(browserSubscription);
+    vi.mocked(api.pushSubscription).mockRejectedValueOnce(new ApiError("Example status unavailable", 503));
+    const app = () => <NotificationsProvider><NotificationBell /><BrowserNotificationsSection /></NotificationsProvider>;
+    const view = render(app());
+    const setting = screen.getByRole("switch");
+    await screen.findByRole("button", { name: "Reconnect" });
+    expect(setting).toBeChecked();
+    vi.useFakeTimers();
+    try {
+      serviceWorker.ready = new Promise(() => undefined);
+      fireEvent.click(setting);
+      await act(async () => { await vi.advanceTimersByTimeAsync(PUSH_WORKER_READY_TIMEOUT_MS + 20); });
+      expect(setting).toBeEnabled();
+      expect(setting).not.toBeChecked();
+      expect(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)).toBeNull();
+      expect(api.deletePushSubscription).toHaveBeenCalledExactlyOnceWith("subscription-1");
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+      expect(screen.getByText(/browser could not finish disconnecting/)).toBeVisible();
+      // A completion arriving after opt-out cannot use the page fallback.
+      storeMock.current = createStore(complete);
+      view.rerender(<NotificationsProvider><NotificationBell /><BrowserNotificationsSection /></NotificationsProvider>);
+      expect(api.thread).not.toHaveBeenCalled();
+      expect(showNotification).not.toHaveBeenCalled();
+      expect(localStorage.getItem(PUSH_PENDING_DELETE_STORAGE_KEY)).not.toBeNull();
+      view.unmount();
+      render(app()); // Only local cleanup remains; the server delete already succeeded.
+      const retry = screen.getByRole("button", { name: "Retry cleanup" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(PUSH_WORKER_READY_TIMEOUT_MS + 20); });
+      serviceWorker.ready = Promise.resolve(readyRegistration);
+      fireEvent.click(retry);
+      vi.useRealTimers();
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      expect(localStorage.getItem(PUSH_PENDING_DELETE_STORAGE_KEY)).toBeNull();
+      expect(api.deletePushSubscription).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    } finally { view.unmount(); vi.useRealTimers(); }
+  });
+
   it("keeps a browser subscription intact when the status request fails transiently", async () => {
     enablePushSupport();
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
@@ -611,6 +746,24 @@ describe("response notifications", () => {
     ));
   });
 
+  it("restores Retry cleanup after reload when passive server retirement still fails", async () => {
+    enablePushSupport();
+    storeMock.current = createStore();
+    vi.mocked(api.deletePushSubscription).mockRejectedValue(new ApiError("Example cleanup failure", 503));
+    localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, "subscription-1");
+    localStorage.setItem(PUSH_PENDING_DELETE_STORAGE_KEY, "subscription-1");
+    getSubscription.mockResolvedValueOnce(browserSubscription);
+    render(<NotificationsProvider><BrowserNotificationsSection /></NotificationsProvider>);
+    const retry = screen.getByRole("button", { name: "Retry cleanup" });
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+    expect(localStorage.getItem(PUSH_PENDING_DELETE_STORAGE_KEY)).toBe("subscription-1");
+    vi.mocked(api.deletePushSubscription).mockResolvedValue(undefined);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(localStorage.getItem(PUSH_PENDING_DELETE_STORAGE_KEY)).toBeNull();
+    expect(api.deletePushSubscription).toHaveBeenCalledTimes(2);
+  });
+
   it("retries pending server deletion while notifications remain disabled", async () => {
     enablePushSupport();
     localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, "subscription-1");
@@ -619,12 +772,14 @@ describe("response notifications", () => {
 
     render(
       <NotificationsProvider>
-        <NotificationBell />
+        <BrowserNotificationsSection />
       </NotificationsProvider>,
     );
 
-    await waitFor(() => expect(api.deletePushSubscription).toHaveBeenCalledWith("subscription-1"));
+    const retry = screen.getByRole("button", { name: "Retry cleanup" });
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
     expect(localStorage.getItem(PUSH_PENDING_DELETE_STORAGE_KEY)).toBeNull();
+    expect(api.deletePushSubscription).toHaveBeenCalledExactlyOnceWith("subscription-1");
     expect(localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY)).toBeNull();
     expect(api.pushSubscription).not.toHaveBeenCalled();
   });

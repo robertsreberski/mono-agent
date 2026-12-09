@@ -1,3 +1,5 @@
+import { readDataModeSetting, resetDataModeSession, writeDataModeSetting, DATA_MODE_STORAGE_KEY } from "./data-mode";
+import { NOTIFICATIONS_STORAGE_KEY, NotificationsProvider, PUSH_PENDING_DELETE_STORAGE_KEY, PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY, PUSH_SUBSCRIPTION_ID_STORAGE_KEY } from "./notifications";
 import { loadHostUpdate, resetHostUpdateState } from "./host-update";
 import { type ProviderCatalogState } from "./console-store";
 import { api, ApiError } from "./api";
@@ -11,7 +13,7 @@ import { routeWriteState } from "./mobile-history";
 import "./styles.css";
 const storeMock = vi.hoisted(() => ({
   loading: false,
-  bootstrap: { console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const, appearance: { name: "Garden Console", theme: "ocean" as const, monogram: "GC" }, build: { version: "1.2.3", commit: "a".repeat(40) } } },
+  bootstrap: { threads: [], console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const, appearance: { name: "Garden Console", theme: "ocean" as const, monogram: "GC" }, build: { version: "1.2.3", commit: "a".repeat(40) } } },
   error: null,
   actionError: null as string | null,
   clearActionError: vi.fn(),
@@ -40,7 +42,7 @@ const storeMock = vi.hoisted(() => ({
   setShowArchived: vi.fn(),
   setShowOfflineAgents: vi.fn(),
   selectAgent: vi.fn(),
-  clearCachedData: vi.fn(async () => undefined),
+  clearCachedData: vi.fn(async (): Promise<import("./thread-persistence").CacheClearResult> => ({ status: "cleared" })),
   clearError: vi.fn(),
   retry: vi.fn(),
   retrySelection: vi.fn(),
@@ -65,27 +67,31 @@ vi.mock("./components/Chat", () => ({
   ),
 }));
 
-vi.mock("./components/dashboard/Dashboard", () => ({
-  Dashboard: ({
-    onNavigate,
-    onCloseProject,
-  }: {
-    readonly onNavigate?: () => void;
-    readonly onCloseProject?: () => void;
-  }) => (
-    <div data-testid="dashboard">
-      <input aria-label="Search conversations" />
-      <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings"))}>Agent settings gear</button>
-      <button type="button" onClick={onNavigate}>Open a conversation</button>
-      <button type="button" onClick={onNavigate}>Open a running card</button>
-      <button type="button" onClick={onNavigate}>Open an automation</button>
-      <button type="button" onClick={onNavigate}>New conversation</button>
-      {storeMock.openProjectId !== null && (
-        <button type="button" onClick={onCloseProject}>Back to project conversations</button>
-      )}
-    </div>
-  ),
-}));
+vi.mock("./components/dashboard/Dashboard", async () => {
+  const { DataModeIndicator } = await import("./components/DataModeIndicator");
+  return {
+    Dashboard: ({
+      onNavigate,
+      onCloseProject,
+    }: {
+      readonly onNavigate?: () => void;
+      readonly onCloseProject?: () => void;
+    }) => (
+      <div data-testid="dashboard">
+        <input aria-label="Search conversations" />
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("mono-agent:agent-settings"))}>Agent settings gear</button>
+        <button type="button" onClick={onNavigate}>Open a conversation</button>
+        <button type="button" onClick={onNavigate}>Open a running card</button>
+        <button type="button" onClick={onNavigate}>Open an automation</button>
+        <button type="button" onClick={onNavigate}>New conversation</button>
+        <DataModeIndicator />
+        {storeMock.openProjectId !== null && (
+          <button type="button" onClick={onCloseProject}>Back to project conversations</button>
+        )}
+      </div>
+    ),
+  };
+});
 
 const latestRestart = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 vi.mock("./api", async (original) => {
@@ -1568,4 +1574,211 @@ it.each(["sign-in", "check"] as const)("keeps the settled %s status read when it
     expect(screen.getByRole("button", { name: "Providers Sign-in required", current: "page" })).toBeVisible();
     expect(read).toHaveBeenCalledTimes(2);
   } finally { read.mockRestore(); signIn.mockRestore(); check.mockRestore(); }
+});
+
+it("opens This browser after the existing scopes and restores the phone directory row on Back", async () => {
+  await page.viewport(390, 844);
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+  const directory = screen.getByRole("navigation", { name: "Settings" });
+  expect(within(directory).getByRole("button", { name: "Agent", expanded: true })).toBeVisible();
+  expect(within(directory).getByRole("button", { name: /Console Shared by all agents/, expanded: false })).toBeVisible();
+  const scope = within(directory).getByRole("button", { name: "This browser This device only", expanded: false });
+  for (const control of within(directory).getAllByRole("button").filter(button => button.classList.contains("settings-scope-toggle"))) {
+    const id = control.getAttribute("aria-controls");
+    expect(id).toMatch(/^\S+$/);
+    expect(document.getElementById(id!)).toHaveClass("settings-scope-body");
+  }
+  expect(directory.querySelectorAll(".settings-scope-toggle")).toHaveLength(3);
+  const directoryIndex = position();
+  expect(screen.queryByRole("button", { name: "Data & cache" })).toBeNull();
+  fireEvent.click(scope);
+  expect(scope).toHaveAttribute("aria-expanded", "true");
+  const leaf = within(directory).getByRole("button", { name: "Data & cache" });
+  fireEvent.click(leaf);
+  expect(screen.getByRole("heading", { name: "Data & cache", level: 1 })).toHaveFocus();
+  expect(screen.getByText("Not synced", { exact: true })).toBeVisible();
+  expect(position()).toBe(directoryIndex + 1);
+  fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+  await waitFor(() => expect(leaf).toHaveFocus());
+  expect(position()).toBe(directoryIndex);
+  expect(scope).toHaveAttribute("aria-expanded", "true");
+});
+
+it("opens the browser data deep link with no agent at split width", async () => {
+  await page.viewport(901, 880);
+  storeMock.selectedAgent = null;
+  window.history.replaceState(null, "", "/?settings=browser-data");
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "Data & cache", level: 1 })).toBeVisible();
+  expect(screen.getByRole("button", { name: "This browser This device only", expanded: true })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Data & cache", current: "page" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Console Shared by all agents/, expanded: true })).toBeVisible();
+  expect(window.location.search).toBe("");
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(901);
+  expect(storeMock.selectAgent).not.toHaveBeenCalled();
+});
+
+it("changes data mode immediately and keeps the Settings choice and Dashboard footer in sync", async () => {
+  await page.viewport(1440, 900);
+  localStorage.removeItem(DATA_MODE_STORAGE_KEY);
+  resetDataModeSession();
+  try {
+    render(<App />);
+    window.dispatchEvent(new Event("mono-agent:command"));
+    const search = await screen.findByRole("textbox", { name: "Search commands" });
+    fireEvent.change(search, { target: { value: "lean" } });
+    expect(screen.getByRole("option", { name: "Settings: Data & cache", selected: true })).toBeVisible();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(await screen.findByRole("heading", { name: "Data & cache", level: 1 })).toHaveFocus();
+    expect(screen.getByRole("radio", { name: "Auto" })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Lean" }));
+    expect(readDataModeSetting()).toBe("lean");
+    expect(localStorage.getItem(DATA_MODE_STORAGE_KEY)).toBe("lean");
+    expect(screen.getByRole("radio", { name: "Lean" })).toBeChecked();
+    expect(screen.getByRole("button", { name: /^Data Lean,/ })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^Data Lean,/ }));
+    expect(screen.getByRole("radio", { name: "Full" })).toBeChecked();
+    expect(screen.getByRole("button", { name: /^Data Full,/ })).toBeVisible();
+  } finally { writeDataModeSetting("auto"); localStorage.removeItem(DATA_MODE_STORAGE_KEY); resetDataModeSession(); }
+});
+
+it("requires confirmation to clear cached conversations and restores focus on cancel and success", async () => {
+  await page.viewport(390, 844);
+  storeMock.clearCachedData.mockClear();
+  window.history.replaceState(null, "", "/?settings=browser-data");
+  render(<App />);
+  const trigger = screen.getByRole("button", { name: "Clear cache…" });
+  fireEvent.click(trigger);
+  const dialog = await screen.findByRole("alertdialog", { name: "Clear cached conversations?" });
+  expect(dialog).toHaveAccessibleDescription(/Close other console tabs first/);
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus());
+  const dialogIndex = position();
+  fireEvent.touchStart(dialog, { touches: [new Touch({ identifier: 1, target: dialog, clientX: 20, clientY: 400 })] });
+  fireEvent.touchEnd(dialog, { touches: [], changedTouches: [new Touch({ identifier: 1, target: dialog, clientX: 210, clientY: 401 })] });
+  expect(dialog).toBeVisible();
+  expect(position()).toBe(dialogIndex);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(storeMock.clearCachedData).not.toHaveBeenCalled();
+  expect(screen.getByRole("heading", { name: "Data & cache", level: 1 })).toBeVisible();
+  storeMock.clearCachedData.mockResolvedValueOnce({ status: "failed", retryable: true });
+  fireEvent.click(trigger);
+  const confirm = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Clear cache" });
+  fireEvent.click(confirm);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not clear this browser’s cache.");
+  expect(screen.queryByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeNull();
+  fireEvent.click(confirm);
+  expect(await screen.findByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeVisible();
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(storeMock.clearCachedData).toHaveBeenCalledTimes(2);
+});
+
+it.each(["unsupported", "denied"] as const)("shows %s notification permission without attempting registration or testing", async state => {
+  await page.viewport(390, 844);
+  storeMock.selectedAgent = null;
+  const ask = vi.fn();
+  vi.stubGlobal("Notification", state === "unsupported" ? undefined : { permission: "denied", requestPermission: ask });
+  const register = vi.spyOn(api, "registerPushSubscription");
+  const send = vi.spyOn(api, "testPushSubscription");
+  window.history.replaceState(null, "", "/?settings=browser-notifications");
+  const view = render(<NotificationsProvider><App /></NotificationsProvider>);
+  try {
+    expect(screen.getByRole("heading", { name: "Notifications", level: 1 })).toBeVisible();
+    expect(screen.getByText(state === "denied" ? "Denied" : "Unsupported", { exact: true })).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Push notifications on this device" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send test" })).toBeDisabled();
+    expect(register).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    const direct = position();
+    fireEvent.click(screen.getByRole("button", { name: "Back from settings" }));
+    await waitFor(() => expect(position()).toBe(direct - 1));
+    expect(await screen.findByRole("button", { name: "Agent settings gear" })).toBeVisible();
+  } finally { view.unmount(); register.mockRestore(); send.mockRestore(); vi.unstubAllGlobals(); }
+});
+
+it.each(["failure", "test"] as const)("uses the real notification owner for enable %s and performs no calls merely on opening the page", async scenario => {
+  await page.viewport(1440, 900);
+  const fixtureKeys = [NOTIFICATIONS_STORAGE_KEY, PUSH_PENDING_DELETE_STORAGE_KEY, PUSH_SUBSCRIPTION_ENDPOINT_DIGEST_STORAGE_KEY, PUSH_SUBSCRIPTION_ID_STORAGE_KEY];
+  fixtureKeys.forEach(key => localStorage.removeItem(key));
+  const original = storeMock.bootstrap;
+  storeMock.bootstrap = { ...original, push: { applicationServerKey: "AQ", keyFingerprint: "example-fingerprint", serviceWorkerVersion: 2 } } as typeof original;
+  let permission: NotificationPermission = "default";
+  const ask = vi.fn(async () => permission = "granted");
+  vi.stubGlobal("Notification", { get permission() { return permission; }, requestPermission: ask });
+  const subscription = { endpoint: "https://example.invalid/synthetic-push", unsubscribe: vi.fn().mockResolvedValue(true) };
+  let registered: typeof subscription | null = null;
+  const subscribe = vi.fn(async () => {
+    if (scenario === "failure") throw new Error("Example cannot subscribe");
+    registered = subscription;
+    return subscription;
+  });
+  const worker = vi.spyOn(navigator, "serviceWorker", "get").mockReturnValue({
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    ready: Promise.resolve({ pushManager: { getSubscription: vi.fn(async () => registered), subscribe } }),
+    controller: { postMessage: (_message: unknown, ports: MessagePort[]) => ports[0]?.postMessage({ version: 2 }) },
+  } as unknown as ServiceWorkerContainer);
+  const active = { id: "fictional-subscription", state: "active", keyFingerprint: "example-fingerprint", createdAt: "2030-01-02T00:00:00Z", updatedAt: "2030-01-02T00:00:00Z" } as const;
+  const register = vi.spyOn(api, "registerPushSubscription").mockResolvedValue(active);
+  const send = vi.spyOn(api, "testPushSubscription").mockResolvedValue(active);
+  const remove = vi.spyOn(api, "deletePushSubscription").mockResolvedValue(undefined);
+  const view = render(<NotificationsProvider><App /></NotificationsProvider>);
+  try {
+    window.dispatchEvent(new Event("mono-agent:command"));
+    const search = await screen.findByRole("textbox", { name: "Search commands" });
+    fireEvent.change(search, { target: { value: "push" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(await screen.findByRole("heading", { name: "Notifications", level: 1 })).toHaveFocus();
+    expect(screen.getByText("Not decided")).toBeVisible();
+    const toggle = screen.getByRole("switch", { name: "Push notifications on this device" });
+    const test = screen.getByRole("button", { name: "Send test" });
+    expect(test).toBeDisabled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+    if (scenario === "failure") {
+      expect(await screen.findByText(/Push could not be connected/)).toBeVisible();
+      expect(toggle).not.toBeChecked();
+      expect(test).toBeDisabled();
+      expect(register).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(test).toBeEnabled());
+      expect(toggle).toBeChecked();
+      expect(await screen.findByText("Granted", { exact: true })).toBeVisible();
+      expect(register).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledExactlyOnceWith("fictional-subscription"); // Existing automatic test on enable.
+      send.mockRejectedValueOnce(new ApiError("Test cooldown", 429, "push_test_rate_limited"));
+      fireEvent.click(test);
+      expect(await screen.findByText("Wait 10 seconds before sending another test notification.")).toBeVisible();
+      expect(send).toHaveBeenCalledTimes(2);
+      send.mockRejectedValueOnce(new Error("Example test could not queue"));
+      fireEvent.click(test);
+      expect(await screen.findByText("The test notification could not be queued. Try again.")).toBeVisible();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(subscription.unsubscribe).toHaveBeenCalledTimes(1));
+      expect(remove).toHaveBeenCalledExactlyOnceWith("fictional-subscription");
+      expect(toggle).not.toBeChecked();
+      expect(test).toBeDisabled();
+    }
+  } finally { view.unmount(); storeMock.bootstrap = original; fixtureKeys.forEach(key => localStorage.removeItem(key)); worker.mockRestore(); register.mockRestore(); send.mockRestore(); remove.mockRestore(); vi.unstubAllGlobals(); }
+});
+
+
+it("does not report success when the cache is inaccessible and points to site data settings", async () => {
+  await page.viewport(390, 844);
+  window.history.replaceState(null, "", "/?settings=browser-data");
+  storeMock.clearCachedData.mockResolvedValueOnce({ status: "failed", retryable: false });
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "Clear cache…" }));
+  const dialog = within(await screen.findByRole("alertdialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "Clear cache" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Copies may remain. Reload and retry, or clear this site’s data");
+  expect(dialog.getByRole("button", { name: "Clear cache" })).toBeDisabled();
+  expect(screen.queryByText("Cleared the saved cache. Other open console tabs can save their copies again.")).toBeNull();
 });

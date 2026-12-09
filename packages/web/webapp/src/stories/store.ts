@@ -32,6 +32,7 @@ export const storyStore = {
   setShowArchived: noop, setNavigationDestination: noop, openProjectById: noop,
   retryThreadList: noop, loadMoreThreads: asyncNoop, refreshCron: asyncNoop,
   setAgentPinned: asyncNoop, setAgentRunDefaults: asyncNoop, clearAgentRunDefaults: asyncNoop,
+  clearCachedData: async (): Promise<import("../thread-persistence").CacheClearResult> => ({ status: "cleared" }),
   ensureProviderCatalog: asyncNoop, createThread: asyncNoop, updateProject: asyncNoop,
   createProject: asyncNoop, createTag: asyncNoop, updateTag: asyncNoop,
   loadTags: asyncNoop, setThreadTags: asyncNoop, loadProjects: asyncNoop,

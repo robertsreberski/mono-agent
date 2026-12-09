@@ -4,6 +4,16 @@ import { consoleHandoffTarget, closeSettingsHistory, parseSettingsParam, pushSet
 
 describe("settings history ownership", () => {
   afterEach(() => { window.history.replaceState(null, "", "/"); });
+  it.each(["browser-data", "browser-notifications"] as const)("admits and preserves the %s deep link as an owned leaf", section => {
+    const href = new URL(`/?settings=${section}`, window.location.href).href;
+    expect(parseSettingsParam(href)).toBe(section);
+    pushSettingsEntries(section);
+    expect(ownedSettingsEntry()).toMatchObject({ surface: "settings", section, depth: 1 });
+    const nextUrl = "/?thread=fictional";
+    const next = routeWriteState(window.history.state, nextUrl, "replace");
+    window.history.replaceState(next, "", nextUrl);
+    expect(ownedSettingsEntry()).toMatchObject({ surface: "settings", section, depth: 1 });
+  });
   it("recognizes only a settings entry at its own absolute URL", () => {
     window.history.replaceState({ anotherOwner: 1 }, "", "/");
     pushSettingsEntries("providers");

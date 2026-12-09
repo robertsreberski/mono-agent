@@ -937,7 +937,8 @@ while the inline marker is loaded; other channels still show the completed
 `↪️ Steered: “<safe preview>”` tool row with result `Consumed by current run`,
 which carries only a one-line, redacted, 40-code-point preview.
 
-The Dashboard header's bell explicitly enables standards-based Web Push. Permission and
+**Settings → This browser → Notifications** and the Dashboard bell explicitly
+enable standards-based Web Push on this device. Permission and
 subscription creation happen only after that click; the server keeps one
 owner-private VAPID identity, subscription secrets, and a durable SQLite
 outbox. Completed responses, cron/webhook `web:new` results, blocking `AskUser`
@@ -1178,11 +1179,13 @@ preview carrying its full byte count and a digest of the body it was cut from;
 expanding fetches the whole part from the message-bound tool-call route, and a
 device-restored repair is accepted only when that digest still matches.
 
-The console runs in a browser-local data mode — Auto, Lean, or Full — cycled
-from the dashboard-footer indicator or the command palette, alongside a session
-byte total and per-minute rate marked estimated whenever any component is not a
-browser measurement. `Auto` reads the Network Information API and resolves to
-Full where there is none (Safari, and so iOS), which is why an installed PWA is
+Use **Settings → This browser → Data & cache** to choose Auto, Lean, or Full,
+or cycle the same mode with the Dashboard footer shortcut. The Settings page
+shows this session’s data usage and offers confirmed cache clearing without
+deleting server conversations. The footer indicates the current mode, session
+data and recent rate, with `~` for estimated rather than measured data. `Auto`
+reads the Network Information API and resolves to Full where there is none
+(Safari, and so iOS), which is why an installed PWA is
 offered Lean once. Lean loads pictures and MCP App documents on request, batches
 delta paint to one second, halves page sizes and poll rates, and retains fewer
 image blobs; polling pauses while the document is hidden. The preference keys

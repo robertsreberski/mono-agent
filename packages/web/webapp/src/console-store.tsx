@@ -76,6 +76,7 @@ import {
   type HydratedConsole,
   type PersistableState,
   type ThreadPersistence,
+  type CacheClearResult,
 } from "./thread-persistence";
 import { threadPresentation } from "./thread-presentation";
 import { notifyThreadUsageChanged } from "./thread-usage-events";
@@ -420,10 +421,11 @@ interface ConsoleStoreValue {
    */
   readonly transcriptMovedAt: (threadId: string) => number;
   /**
-   * Forget everything this browser is keeping on the device, and everything it
-   * is keeping in memory except the conversation on screen.
+   * Clear this tab’s in-memory cache except the conversation on screen, even
+   * if the persistent clear fails. Resolves to the device store's
+   * {@link CacheClearResult}; other tabs can still save their in-memory copies.
    */
-  readonly clearCachedData: () => Promise<void>;
+  readonly clearCachedData: () => Promise<CacheClearResult>;
   /**
    * Whether the listing on screen came from the SERVER, or is what this device
    * kept from the last visit.
@@ -5622,15 +5624,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [publishDetail]);
 
   /**
-   * "Clear cached data": forget what this browser is keeping, everywhere.
-   *
-   * The device store is emptied, and so is the cache -- except the conversation
-   * on screen, because the operator asked for what is KEPT to go, not for the
-   * transcript in front of them to be replaced by a spinner and bought again.
-   * `clear` is deliberately not a content change, so nothing is written back
-   * the moment this returns; ordinary use fills the device again from here.
+   * Drop this tab's cache and attempt to empty the shared device store. Keep
+   * the transcript on screen rather than making the operator fetch it again.
+   * This tab cancels its pending writes; ordinary use and other tabs can save
+   * to the device store again.
    */
-  const clearCachedData = useCallback(async () => {
+  const clearCachedData = useCallback(async (): Promise<CacheClearResult> => {
     // Pictures the retention window is holding for nobody are cached data like
     // any other. Only those: a blob an on-screen <img> is pointing at would
     // blank the picture in front of the operator, which is not what they asked
@@ -5651,8 +5650,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     seenDirtyRef.current = false;
     setUnreadThreadIds(NO_UNREAD_THREADS);
     setUnreadCountByAgent(NO_UNREAD_COUNTS);
-    await persistenceRef.current?.clearAll();
-    cancelPersist();
+    try { return await persistenceRef.current?.clearAll() ?? { status: "failed", retryable: true }; }
+    finally { cancelPersist(); }
   }, [cancelPersist]);
 
   useEffect(() => {

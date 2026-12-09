@@ -7,6 +7,7 @@ import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
 import { clearSettingsDraftIfEqual, hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
 import type { SettingsLeaf } from "../../mobile-history";
+import { BrowserDataSection, BrowserNotificationsSection } from "../settings/BrowserSettingsSections";
 import { SettingsAgentPicker } from "../settings/SettingsAgentPicker";
 import { Icon } from "../Icon";
 import { runningCountFor } from "../running-count";
@@ -44,7 +45,9 @@ import { UsageAnalyticsScreen } from "../usage-analytics/UsageAnalyticsScreen";
 import { aggregateSettingsBadges, providerSettingsBadge, settingsWarning, updateSettingsBadge, type SettingsBadge } from "../settings/settings-badges";
 
 
-type Scope = "Agent" | "Console";
+const scopes = ["Agent", "Console", "This browser"] as const;
+type Scope = (typeof scopes)[number];
+const scopeKeys = { Agent: "agent", Console: "console", "This browser": "this-browser" } as const;
 const leaves = {
   "new-conversations": { scope: "Agent", title: "New conversations", summary: "The model and effort new conversations start with. Existing conversations keep theirs." },
   providers: { scope: "Agent", title: "Providers", summary: "Sign-in and subscription usage for this agent." },
@@ -55,10 +58,15 @@ const leaves = {
   console: { scope: "Console", title: "Appearance", summary: null },
   updates: { scope: "Console", title: "Updates", summary: "Host update status and the builds running on this host." },
   "console-about": { scope: "Console", title: "About this console", summary: "The build serving this console across all agents." },
+  "browser-data": { scope: "This browser", title: "Data & cache", summary: "Choose how much this browser loads and keeps. Applies to this device only." },
+  "browser-notifications": { scope: "This browser", title: "Notifications", summary: "Choose whether this browser receives notifications. Applies to this device only." },
 } as const satisfies Record<SettingsLeaf, { scope: Scope; title: string; summary: string | null }>;
 const agentItems = ["new-conversations", "providers", "usage"] as const;
 const advancedItems = ["capabilities", "agent", "agent-about"] as const;
 const consoleItems = ["console", "updates", "console-about"] as const;
+const browserItems = ["browser-data", "browser-notifications"] as const;
+const firstLeaf = { Agent: "new-conversations", Console: "console", "This browser": "browser-data" } as const;
+const nonAgentNotes = { Console: "Shared by all agents", "This browser": "This device only" } as const;
 const ignoreNavigation = () => {};
 
 function Status({ agent, dot = false }: { agent: AgentSummary; dot?: boolean }) {
@@ -152,7 +160,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     observer.observe(pane);
     return () => observer.disconnect();
   }, []);
-  const [expanded, setExpanded] = useState(() => ({ Agent: true, Console: !agent || registered?.scope === "Console" }));
+  const [expanded, setExpanded] = useState(() => ({ Agent: true, Console: !agent || registered?.scope === "Console", "This browser": registered?.scope === "This browser" }));
   const [returning, setReturning] = useState(false);
   const [pushed, setPushed] = useState(false);
   const mobile = layout === "stacked";
@@ -202,7 +210,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   }, [provider, section]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]')) || document.querySelector('[data-slot="model-selector-content"], [role="dialog"][aria-modal="true"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]')) || document.querySelector('[data-slot="model-selector-content"], :is([role="dialog"], [role="alertdialog"])[aria-modal="true"]')) return;
       event.preventDefault(); event.stopPropagation();
       if (mobile) onBack(); else onClose();
     };
@@ -260,17 +268,17 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     ? `The requested agent ${target} is unavailable.` : noAgent;
   const renderScope = (scope: Scope) => {
     const isAgent = scope === "Agent";
-    const badge = expanded[scope] ? undefined : aggregateSettingsBadges((isAgent ? [...agentItems, ...advancedItems] : consoleItems).map(item => badges[item]));
-    return <li className="settings-scope">
+    const badge = expanded[scope] ? undefined : aggregateSettingsBadges((isAgent ? [...agentItems, ...advancedItems] : scope === "Console" ? consoleItems : browserItems).map(item => badges[item]));
+    return <li key={scope} className="settings-scope">
       <div className="dashboard-section-label settings-scope-head">
-        <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scope}`}
-          aria-describedby={badge ? `${id}-badge-${scope}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
+        <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scopeKeys[scope]}`}
+          aria-describedby={badge ? `${id}-badge-${scopeKeys[scope]}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
           <span className="dashboard-section-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>{scope}
-          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : "Shared by all agents"}</span>}
+          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span>}
         </button>
-        {badge && <span id={`${id}-badge-${scope}`}><NavBadge badge={badge} /></span>}
+        {badge && <span id={`${id}-badge-${scopeKeys[scope]}`}><NavBadge badge={badge} /></span>}
       </div>
-      <div className="settings-scope-body" id={`${id}-${scope}`} hidden={!expanded[scope]}>
+      <div className="settings-scope-body" id={`${id}-${scopeKeys[scope]}`} hidden={!expanded[scope]}>
         {isAgent ? <>
           {(agent || selectableAgents.length > 0) && <div className="settings-agent-switch">
             <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />
@@ -281,7 +289,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           </div>}
           {agent ? <>{renderLeaves(agentItems)}<div className="thread-search-group settings-leaf-group">Advanced</div>{renderLeaves(advancedItems)}</>
             : <p className="agent-strip-empty settings-scope-empty">{unavailable}</p>}
-        </> : renderLeaves(consoleItems)}
+        </> : renderLeaves(scope === "Console" ? consoleItems : browserItems)}
       </div>
     </li>;
   };
@@ -308,7 +316,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
         {mobile ? <h1 className="settings-directory-title" tabIndex={-1} ref={directoryTitle}>Settings</h1>
           : <button type="button" className="settings-directory-title" onClick={() => navigate(null)}>Settings</button>}
       </header>
-      <div className="settings-directory-scroll" ref={directoryScroller}><ul className="settings-scopes">{renderScope("Agent")}{renderScope("Console")}</ul></div>
+      <div className="settings-directory-scroll" ref={directoryScroller}><ul className="settings-scopes">{scopes.map(renderScope)}</ul></div>
     </nav>
     <section className="settings-screen settings-page" data-leaf={section ?? "overview"} data-section={section ?? "index"} aria-labelledby={`${id}-title`}>
       <header className="settings-header">
@@ -318,6 +326,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           <h1 ref={headerTitle} id={`${id}-title`} tabIndex={-1} className="settings-agent-name">{registered?.title ?? "Overview"}</h1>
         </div>
         {registered?.scope === "Agent" && !hasLeafPicker && agent && <Status agent={agent} dot />}
+        {registered?.scope === "This browser" && <span className="chat-status settings-scope-flag">Not synced</span>}
         {hasLeafPicker &&
           <div className="settings-agent-switch settings-leaf-switch">
             <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />
@@ -333,9 +342,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {registered?.scope === "Agent" && !agent && <p className="settings-notice">{unavailable}</p>}
           {registered?.scope === "Agent" && agent?.status === "offline" && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
           {section === null && <div className="settings-group">
-            {(["Agent", "Console"] as const).map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
-              onClick={() => navigate(scope === "Agent" ? "new-conversations" : "console")}>
-              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : "Shared by all agents"}</span></span>
+            {scopes.map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
+              onClick={() => navigate(firstLeaf[scope])}>
+              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span></span>
               <Icon name="chevron" size={14} />
             </button>)}
           </div>}
@@ -351,6 +360,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} /></div>}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
           {section === "console-about" && <><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => navigate("updates")}>View updates</button></>}
+          {section === "browser-data" && <BrowserDataSection />}
+          {section === "browser-notifications" && <BrowserNotificationsSection />}
           {section === "usage" && <UsageAnalyticsScreen embedded agent={agent} onClose={onClose} onOpenConversation={onOpenConversation} onOpenProject={onOpenProject} />}
         </div>
       </main>

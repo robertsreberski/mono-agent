@@ -239,6 +239,11 @@ Changed your mind? While nothing else has edited the file since, the **Configura
 
 The published release covers every step above. Use a source build only to evaluate changes that are newer than the published release. A source build needs your own Node.js `>=24.15.0` and pnpm `>=10.16.0`. The private installer's Node is not used for this.
 
+**Coming in the next release:** A source build already includes **Settings →
+This browser**. Open **Data & cache** to change data mode or clear the saved
+cache, and **Notifications** to check permission or send a test. Neither page
+changes other devices’ settings. The Dashboard footer and bell remain shortcuts.
+
 ```bash
 git clone https://github.com/robertsreberski/mono-agent.git
 cd mono-agent
