@@ -52,6 +52,9 @@ describe("settings provider density", () => {
     await screen.findByRole("progressbar", { name: /Codex Weekly used/ });
     expect(screen.getByText(/Last known ·/)).toBeVisible();
     expect(screen.getByText("Check access may use quota")).toBeVisible();
+    const providerTitle = getComputedStyle(screen.getByText("Claude", { selector: ".settings-provider-name" }));
+    expect(providerTitle.fontSize).toBe(touch ? "13px" : "12px");
+    expect(providerTitle.fontWeight).toBe("650");
     const buttons = [screen.getByRole("button", { name: "Refresh usage" }), screen.getByRole("button", { name: "Check access" }), screen.getByRole("button", { name: "Authenticate Claude" })];
     for (const button of buttons) {
       expect(button.getBoundingClientRect().height).toBe(touch ? 26 : 28);
@@ -80,6 +83,9 @@ describe("settings provider density", () => {
     setSettingsDraft("atlas", { model: "grove/fast", effort: "low" });
     try {
       render(<AgentSettingsScreen section="new-conversations" layout="stacked" onClose={() => undefined} onNotice={() => undefined} />);
+      const identifier = document.querySelector(".settings-kv-value code")!;
+      expect(getComputedStyle(identifier).fontSize).toBe("10px");
+      expect(getComputedStyle(identifier.parentElement!).fontSize).toBe("12px");
       for (const button of [screen.getByRole("button", { name: "Discard" }), screen.getByRole("button", { name: "Save for new conversations" }), screen.getByRole("button", { name: "Back to settings" })]) {
         expectTouchTarget(button);
       }

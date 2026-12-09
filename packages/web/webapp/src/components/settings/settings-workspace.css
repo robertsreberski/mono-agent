@@ -112,13 +112,15 @@
 }
 /* The New conversations fact value, also used for status, build, and totals.
    Keep muted/supporting text and semantic badge colors where they convey state. */
-.settings-page :is(.settings-fact-value, .settings-kv-value, .settings-agent-fact-row .settings-row-value, .settings-provider-name, .model-selector__model-name, .context-display-plan-percent, .provider-usage-label > :last-child, .capability-heading .capability-status, .provider-device-code, .usage-content td) {
+.settings-page :is(.settings-fact-value, .settings-kv-value, .settings-agent-fact-row .settings-row-value, .model-selector__model-name, .context-display-plan-percent, .provider-usage-label > :last-child, .capability-heading .capability-status, .provider-device-code) {
   font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); font-variant-numeric: tabular-nums;
 }
 .settings-page .settings-fact-value { min-width: 0; overflow-wrap: anywhere; }
 .settings-page .settings-kv-value.is-muted { font-weight: 500; }
-.settings-page .settings-kv-value code { font-size: inherit; overflow-wrap: anywhere; }
-.settings-page :is(.settings-provider-name, .settings-fact-value) { line-height: 1.35; }
+.settings-page .settings-kv-value code { overflow-wrap: anywhere; }
+.settings-page .settings-agent-fact-row code.settings-row-value { font-size: 11px; }
+.settings-page .settings-provider-name { font-size: var(--settings-item-title); font-weight: 650; }
+.settings-page .settings-fact-value { line-height: 1.35; }
 .settings-page .settings-field > .dashboard-section-label { justify-content: flex-start; gap: 8px; }
 .settings-page .settings-row-actions { flex-wrap: wrap; }
 .settings-page :is(.settings-button, .usage-content .usage-actions button, .usage-toolbar > button) {

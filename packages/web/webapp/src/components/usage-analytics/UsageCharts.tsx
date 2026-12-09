@@ -36,7 +36,7 @@ function QuotaWindowChart({ provider, history, window, fetchedAt, showTimeAxis }
         <span className="usage-quota-pace" data-severity={pace?.severity}>
           {pace ? `${pace.pace.toFixed(2)}× pace${pace.confidence === "low" ? " (early)" : ""}` : "Pace unavailable"}
         </span>
-        <span className="usage-quota-reset-time settings-fact-value">
+        <span className="usage-quota-reset-time">
           {window.resetsAt ? (
             <>Resets <time dateTime={window.resetsAt}>{localTime(window.resetsAt, zone)}</time></>
           ) : "Reset not reported"}

@@ -113,8 +113,10 @@
 .settings-page .usage-content .usage-summary p { margin: 2px 0 0; color: var(--text-muted); font-size: var(--settings-detail-help); }
 .settings-page .usage-rankings a { color: var(--accent); }
 .settings-page .usage-rankings :is(a, .usage-link) { text-decoration-thickness: 1px; text-underline-offset: 2px; }
-.settings-page .usage-quota-reset-time { color: var(--text-muted); }
-.settings-page .usage-content th, .settings-page .usage-content td { padding: 7px 8px; }
+.settings-page .usage-quota-reset-time { color: var(--text-muted); font-size: var(--settings-detail-help); }
+.settings-page .usage-content :is(th, td) { padding: 7px 8px; }
+.settings-page .usage-content td { font-size: 12px; font-weight: 400; }
+.settings-page .usage-content tbody td:first-child { font-weight: 600; }
 .settings-page .usage-content summary { font-size: 11px; font-weight: 650; }
 .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button) { color: var(--text-soft); background: var(--surface); border: 1px solid var(--line-strong); line-height: 1; }
 .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button):hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }

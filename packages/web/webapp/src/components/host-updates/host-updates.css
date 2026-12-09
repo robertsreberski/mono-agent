@@ -46,6 +46,8 @@
 .settings-page .host-update-fact dt { font-weight: 500; letter-spacing: 0; text-transform: none; }
 .settings-page .host-update-group-title { margin-top: 2px; color: var(--text-soft); font-weight: 650; letter-spacing: 0; text-transform: none; }
 .settings-page .host-update-services { gap: 0; }
+.settings-page .host-update-service-head b { font-size: var(--settings-item-title); font-weight: 650; }
+.settings-page .host-update-service-build { font-size: 11px; }
 .settings-page .host-update-service { padding: 7px 0; border: 0; border-radius: 0; }
 .settings-page .host-update-service + .host-update-service { border-top: 1px solid var(--line); }
 
