@@ -2,6 +2,7 @@ import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, openSync, w
 import process from "node:process";
 
 import { applyPaths } from "./apply-journal.js";
+import { scrubCredentials } from "./diagnostic-scrub.js";
 import { verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
@@ -22,11 +23,7 @@ export interface ApplyRunnerLog {
 
 /** Path- and secret-free single line. */
 export function scrubRunnerLogMessage(message: string): string {
-  return message
-    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
-    // An authorization value may carry a scheme word before the credential.
-    .replace(/\b(authorization)\s*[=:]\s*(?:(?:Bearer|Basic|Token)\s+)?\S+/giu, "$1=<redacted>")
-    .replace(/\b(token|secret|password|api[-_]?key)\s*[=:]\s*\S+/giu, "$1=<redacted>")
+  return scrubCredentials(message.replace(/[\u0000-\u001f\u007f]+/gu, " "))
     .replace(/\b(Bearer|Basic)\s+(?!<redacted>)\S+/giu, "$1 <redacted>")
     .replace(/(?:\/[A-Za-z0-9._~!$&'()+,;=:@%<>-]+){2,}/gu, "<path>")
     .replace(/\s+/gu, " ")

@@ -1,6 +1,7 @@
 import { isAbsolute, join, resolve } from "node:path";
 
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
+import { scrubCredentials } from "./diagnostic-scrub.js";
 import { ensurePrivateUpdatesDirectory, isErrno, verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 import { APPLY_MAX_ROSTER, parseApplyPlan } from "./apply-plan.js";
@@ -315,15 +316,18 @@ export function withApplyPhase(
   change: Partial<Pick<ApplyJournal, "state" | "services" | "updater" | "outcome">> = {},
   detail?: string,
 ): ApplyJournal {
+  const outcome = change.outcome?.detail === undefined ? change.outcome : { ...change.outcome, detail: boundedDetail(change.outcome.detail) };
   return {
     ...journal,
     ...change,
+    ...(outcome === undefined ? {} : { outcome }),
     updatedAt: at,
     phases: [...journal.phases, { name, at, ...(detail === undefined ? {} : { detail: boundedDetail(detail) }) }],
   };
 }
 
-export function withApplyService(journal: ApplyJournal, entry: ApplyServiceEntry): ApplyJournal {
+export function withApplyService(journal: ApplyJournal, input: ApplyServiceEntry): ApplyJournal {
+  const entry = input.detail === undefined ? input : { ...input, detail: boundedDetail(input.detail) };
   const services = journal.services.some((service) => service.id === entry.id)
     ? journal.services.map((service) => (service.id === entry.id ? entry : service))
     : [...journal.services, entry];
@@ -331,7 +335,8 @@ export function withApplyService(journal: ApplyJournal, entry: ApplyServiceEntry
 }
 
 export function boundedDetail(detail: string): string {
-  const clean = detail.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
+  // Journal details reach `update status` and its JSON: never a URL or credential.
+  const clean = scrubCredentials(detail.replace(/[\u0000-\u001f\u007f]+/gu, " ")).trim();
   const text = clean.length === 0 ? "unspecified" : clean;
   return text.length <= MAX_DETAIL ? text : `${text.slice(0, MAX_DETAIL - 1)}…`;
 }
@@ -391,10 +396,11 @@ export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSum
     lastPhase: journal.phases[journal.phases.length - 1]!.name,
     updatedAt: journal.updatedAt,
     services: journal.services.map((service) => ({ id: service.id, state: service.state })),
-    ...(journal.outcome?.detail === undefined ? {} : { detail: journal.outcome.detail }),
+    // Scrubbed again on output: a journal written by an older build may hold raw child output.
+    ...(journal.outcome?.detail === undefined ? {} : { detail: scrubCredentials(journal.outcome.detail) }),
     ...((): { lastFailedStep?: string } => {
       const failed = [...journal.phases].reverse().find((phase) => phase.name === "build:failed");
-      return failed?.detail === undefined ? {} : { lastFailedStep: failed.detail };
+      return failed?.detail === undefined ? {} : { lastFailedStep: scrubCredentials(failed.detail) };
     })(),
   };
 }

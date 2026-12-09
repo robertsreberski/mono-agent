@@ -691,6 +691,50 @@ describe("runner log", () => {
     expect(text.trimEnd().endsWith("log capped")).toBe(true);
   });
 
+  // Fictional credentials as a registry, git remote or npm config could print them.
+  const LEAKY = [
+    "GET https://registry.example.invalid/@example/pkg/-/pkg-1.0.0.tgz?X-Amz-Signature=sigSECRET1&X-Amz-Credential=credSECRET2 403",
+    "fatal: unable to access 'https://morgan:patSECRET3@git.example.invalid/example/repo.git/': error",
+    "//registry.example.invalid/:_authToken=npmSECRET4",
+    "\"_password\": \"pwSECRET5\", authorization: Bearer bearerSECRET6, cookie=sessSECRET7",
+    "fetching git@git.example.invalid:example/repo.git?token=tokSECRET8",
+  ].join(" | ");
+  const SECRETS = ["sigSECRET1", "credSECRET2", "patSECRET3", "npmSECRET4", "pwSECRET5", "bearerSECRET6", "sessSECRET7", "tokSECRET8", "/example/repo.git", "pkg-1.0.0.tgz"];
+
+  it("never writes a URL, query string or credential field to the runner log", async () => {
+    const { openApplyRunnerLog } = await import("../service/update/apply-runner-log.js");
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, journal());
+    const log = await openApplyRunnerLog(paths, "op-0123456789", () => AT);
+    log!.write(`install: ${LEAKY}`);
+    log!.close();
+    const text = await readFile(applyPaths(paths).runnerLogPath, "utf8");
+    for (const secret of SECRETS) expect(text).not.toContain(secret);
+    expect(text).toContain("https://registry.example.invalid/…");
+  });
+
+  it("never persists a URL or credential in journal details, and scrubs them again in status and JSON output", async () => {
+    const { withApplyPhase, withApplyService, summarizeApplyJournal } = await import("../service/update/apply-journal.js");
+    const at = AT.toISOString();
+    let next = withApplyPhase(journal({ state: "running" }), "build:failed", at, {}, `checkout: git exited 128: ${LEAKY}`);
+    next = withApplyService(next, { id: "web", kind: "web", label: "com.mono-agent-web", state: "failed", updatedAt: at, detail: LEAKY });
+    next = withApplyPhase(next, "terminal", at, { state: "terminal", outcome: { result: "failed", at, detail: LEAKY } });
+    const paths = await freshPaths();
+    await writeApplyJournal(paths, next);
+    const stored = await readFile(applyPaths(paths).journalPath, "utf8");
+    for (const secret of SECRETS) expect(stored).not.toContain(secret);
+    // A journal an older build wrote with raw output: the status projection (text and JSON) scrubs it.
+    const legacy: ApplyJournal = { ...next, outcome: { result: "failed", at, detail: LEAKY },
+      phases: [...next.phases.slice(0, -2), { name: "build:failed", at, detail: LEAKY }, ...next.phases.slice(-1)] };
+    const summary = summarizeApplyJournal({ kind: "valid", journal: legacy });
+    const json = JSON.stringify(summary);
+    const text = renderApplyOperation(summary);
+    for (const secret of SECRETS) {
+      expect(json).not.toContain(secret);
+      expect(text).not.toContain(secret);
+    }
+  });
+
   it("refuses a hard-linked log file instead of truncating it", async () => {
     const { openApplyRunnerLog } = await import("../service/update/apply-runner-log.js");
     const { link } = await import("node:fs/promises");

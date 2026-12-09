@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSy
 import { dirname, join } from "node:path";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
+import { scrubCredentials } from "./diagnostic-scrub.js";
 import { applyPaths, boundedDetail, buildFailureEffect, buildFailureRecovery, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import { writeUpdateHold } from "./apply-hold.js";
@@ -187,7 +188,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
       ? await deps.git([...MUTATION_CONFIG, "merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", "--quiet", "--end-of-options", plan.targetCommit], gitOptions)
       : await deps.git([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", plan.targetCommit], gitOptions);
     if (moved.timedOut) throw new StepFailure("checkout", "git timed out moving the checkout");
-    if (moved.code !== 0) throw new StepFailure("checkout", `git exited ${String(moved.code)}: ${moved.stderr.slice(-300)}`);
+    if (moved.code !== 0) throw new StepFailure("checkout", `git exited ${String(moved.code)}${lastLine(moved.stderr)}`);
     const landed = await checkoutAt(deps.git, checkout, plan.targetCommit, plan.channel === "nightly" ? MAIN_REF : "detached");
     if (landed !== undefined) throw new StepFailure("checkout", landed);
     await phase("build:checkout");
@@ -357,10 +358,20 @@ async function abandonedBuildLockNote(checkout: string, startedMs: number, note:
   return `; a stale build lock remains (${reclaimed.detail}): once no build is running, remove .mono-agent-build.lock from the checkout`;
 }
 
+/** The last non-empty stderr line, credential-scrubbed and bounded (owner-facing context for a git refusal). */
+function lastLine(stderr: string): string {
+  const line = stderr.split("\n").map((text) => text.trim()).filter((text) => text.length > 0).at(-1);
+  return line === undefined ? "" : `: ${scrubCredentials(line).slice(0, 200)}`;
+}
+
+/**
+ * Structured step/exit record, then a short, scrubbed output tail for the
+ * private runner log only (the log scrubs again, paths included).
+ */
 function noteTail(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
-  note(`${step} exited ${String(result.code)}${result.timedOut ? " (timed out)" : ""}${result.truncated ? " (output tail)" : ""}`);
+  note(`step=${step} exit=${String(result.code)} timedOut=${String(result.timedOut)} truncated=${String(result.truncated)}`);
   const tail = `${result.stdout}\n${result.stderr}`.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).slice(-12);
-  for (const line of tail) note(`${step}: ${line}`);
+  for (const line of tail) note(`${step}: ${scrubCredentials(line)}`);
 }
 
 function errorText(error: unknown): string {

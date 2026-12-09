@@ -11,6 +11,7 @@ import {
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
 import { applyRetryLabels, buildFailureEffect, buildFailureRecovery, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
+import { scrubCredentials } from "../../service/update/diagnostic-scrub.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
 import { applyHasNothingToDo, forecastServices, runApplyPreflight } from "../../service/update/apply-preflight.js";
 import type {
@@ -373,15 +374,15 @@ async function followUpdate(env: HostUpdateEnvironment, operationId: string, say
       const read = await readApplyJournal(paths);
       if (read.kind === "valid" && read.journal.operationId === operationId) {
         last = read.journal;
-        for (const phase of last.phases.slice(phases)) say(`  ${phase.name}${phase.detail === undefined ? "" : ` — ${phase.detail}`}\n`);
+        for (const phase of last.phases.slice(phases)) say(`  ${phase.name}${phase.detail === undefined ? "" : ` — ${scrubCredentials(phase.detail)}`}\n`);
         phases = last.phases.length;
         for (const service of last.services) {
           if (seen.get(service.id) === service.state) continue;
           seen.set(service.id, service.state);
-          say(`  ${displayLabel(service.label)}: ${service.state}${service.detail === undefined ? "" : ` — ${service.detail}`}\n`);
+          say(`  ${displayLabel(service.label)}: ${service.state}${service.detail === undefined ? "" : ` — ${scrubCredentials(service.detail)}`}\n`);
         }
         if (last.state === "terminal") {
-          say(`Update ${last.outcome?.result ?? "finished"}${last.outcome?.detail === undefined ? "" : `: ${last.outcome.detail}`}\n`);
+          say(`Update ${last.outcome?.result ?? "finished"}${last.outcome?.detail === undefined ? "" : `: ${scrubCredentials(last.outcome.detail)}`}\n`);
           return last;
         }
       }

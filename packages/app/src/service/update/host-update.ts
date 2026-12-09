@@ -9,6 +9,7 @@ import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { readUpdateHold } from "./apply-hold.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
+import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
@@ -599,7 +600,7 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
 }
 
 function diagnostic(text: string): string {
-  return sanitizeUntrustedText(text, { maxBytes: 1024, multiline: false }).text;
+  return sanitizeUntrustedText(scrubCredentials(text), { maxBytes: 1024, multiline: false }).text;
 }
 
 export interface UpdatePolicyChange {

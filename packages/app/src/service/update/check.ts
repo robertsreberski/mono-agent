@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { extractChangelogSection } from "./changelog-section.js";
+import { scrubCredentials } from "./diagnostic-scrub.js";
 import type { GitRunner, GitRunResult } from "./git.js";
 import type { DetectedInstall } from "./install.js";
 import { installSummary } from "./install.js";
@@ -509,6 +510,7 @@ function errorDetail(error: unknown): string {
 }
 
 function boundedDetail(text: string): string {
-  const detail = sanitizeUntrustedText(text, { maxBytes: MAX_ERROR_DETAIL_BYTES, multiline: false }).text.replace(/\.$/u, "");
+  // Git and registry errors can name a credential-bearing URL: never cached or shown.
+  const detail = sanitizeUntrustedText(scrubCredentials(text), { maxBytes: MAX_ERROR_DETAIL_BYTES, multiline: false }).text.replace(/\.$/u, "");
   return detail.length === 0 ? "unknown error" : detail;
 }
