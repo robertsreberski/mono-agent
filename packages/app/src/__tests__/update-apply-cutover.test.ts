@@ -255,7 +255,13 @@ function snapshotFor(target: InstanceTarget): BackgroundSnapshot {
 }
 
 /** One agent and its helper under a stateful fake launchctl; the trace registry follows the processes. */
-function fakeAgentHost(label: string, options: { readonly stubbornMain?: boolean; readonly neverReady?: boolean; readonly newBuild?: { readonly version: string; readonly commit: string } } = {}) {
+function fakeAgentHost(label: string, options: {
+  readonly stubbornMain?: boolean; readonly neverReady?: boolean; readonly newBuild?: { readonly version: string; readonly commit: string };
+  /** launchd refuses the main job's bootstrap (it stays unloaded). */
+  readonly refuseMainBootstrap?: boolean;
+  /** A plist write that fails in the stopped window. */
+  readonly failWrite?: (path: string) => boolean;
+} = {}) {
   const target = agentTarget(label, "/home/example/checkout/packages/app/dist/cli.js");
   const helperLabel = label.replace("com.mono-agent.", "com.mono-agent-maintenance.");
   const main: { loaded: boolean; pid?: number } = { loaded: true, pid: 4321 };
@@ -265,6 +271,11 @@ function fakeAgentHost(label: string, options: { readonly stubbornMain?: boolean
   let nextPid = 7000;
   const calls: string[][] = [];
   const removed: string[] = [];
+  // Owner-private plists on disk (in memory): the agent's current pair.
+  const helperPlist = `${target.paths.launchAgentsDir}/${helperLabel}.plist`;
+  const OLD_MAIN = `<plist><dict><key>Label</key><string>${label}</string><key>Generation</key><string>old</string></dict></plist>\n`;
+  const OLD_HELPER = `<plist><dict><key>Label</key><string>${helperLabel}</string><key>Generation</key><string>old</string></dict></plist>\n`;
+  const files = new Map<string, string>([[target.paths.plistPath, OLD_MAIN], [helperPlist, OLD_HELPER]]);
   // The runtime the loaded definition points at; another install's restart would change it.
   let loadedCli = `${HOME}/.mono-agent/runtimes/agent-app/old/dist/cli.js`;
   const sources: TraceSourceListItem[] = [traceSource(target, 4321, new Date(clock - 3_600_000).toISOString(), { version: "0.29.0", commit: OLD, sourceState: "clean" })];
@@ -295,6 +306,7 @@ function fakeAgentHost(label: string, options: { readonly stubbornMain?: boolean
       return { code: 0, stdout: "", stderr: "" };
     }
     if (args[0] === "bootstrap") {
+      if (!isHelper && options.refuseMainBootstrap === true) return { code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" };
       state.loaded = true;
       if (!isHelper) {
         const pid = nextPid++;
@@ -313,7 +325,12 @@ function fakeAgentHost(label: string, options: { readonly stubbornMain?: boolean
     now: () => clock, sleep: async (ms) => { clock += ms; },
     listRecordedRuns: async () => ({ totalRuns: 0, runs: [], warnings: [] }),
     listTraceSources: (async (input: { registryDir: string }) => ({ registryDir: input.registryDir, sources: [...sources], warnings: [] })) as unknown as BackgroundDeps["listTraceSources"],
-    writeFile: async () => undefined, mkdir: async () => undefined, rm: async (path) => { removed.push(path); },
+    writeFile: async (path, data) => {
+      if (options.failWrite?.(path) === true) throw new Error("No space left on device");
+      files.set(path, data);
+    },
+    mkdir: async () => undefined, rm: async (path) => { removed.push(path); files.delete(path); },
+    readLaunchdPlist: async (path) => files.get(path),
     inspectLaunchdLogs: async () => { throw new Error("an explicit restart never inspects logs for an activity gate"); },
     rotateStoppedLaunchdLogs: async () => undefined,
     readLaunchdLogMaintenanceIntent: async () => undefined,
@@ -339,7 +356,8 @@ function fakeAgentHost(label: string, options: { readonly stubbornMain?: boolean
     stdout: () => undefined, stderr: () => undefined, spawnTail: async () => 0,
   };
   return { target, deps: { ...deps, ensureManagedRuntime: memoiseManagedRuntime(deps.ensureManagedRuntime) }, runner, calls, alive, staged,
-    allowUnattendedStop, sources, helperLabel, helper, main, removed, clock: () => clock, setLoadedCli: (cli: string) => { loadedCli = cli; } };
+    allowUnattendedStop, sources, helperLabel, helper, main, removed, clock: () => clock, setLoadedCli: (cli: string) => { loadedCli = cli; },
+    files, helperPlist, OLD_MAIN, OLD_HELPER };
 }
 
 function traceSource(target: InstanceTarget, pid: number, startedAt: string, build: { readonly version: string; readonly commit: string; readonly sourceState: string }): TraceSourceListItem {
@@ -453,6 +471,39 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     const alpha = cutover.journal().services.find((service) => service.id === ALPHA);
     expect(alpha).toMatchObject({ state: "failed", previousPid: 4321, wasRunning: true, detail: expect.stringMatching(/restart failed: timeout/u) });
     // The next update's plan picks it up although it is no longer loaded.
+    expect(applyRetryLabels({ kind: "valid", journal: cutover.journal() })).toEqual([ALPHA]);
+  });
+
+  it("a plist write failure after the stop restores the previous pair byte for byte and reloads both, proven loaded", async () => {
+    const host = fakeAgentHost(ALPHA, { failWrite: (path) => path.endsWith(`${host.helperLabel}.plist`) && host.files.get(path) === host.OLD_HELPER && host.files.get(host.target.paths.plistPath) !== host.OLD_MAIN });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    // The main plist had already been replaced when the helper write failed: both are the previous bytes again.
+    expect(host.files.get(host.target.paths.plistPath)).toBe(host.OLD_MAIN);
+    expect(host.files.get(host.helperPlist)).toBe(host.OLD_HELPER);
+    // Never both unloaded: the previous helper and agent were bootstrapped again and are loaded.
+    expect(host.helper.loaded).toBe(true);
+    expect(host.main.loaded).toBe(true);
+    const verbs = host.calls.filter((call) => call[0] !== "print").map((call) => `${call[0]} ${(call[1] === "gui/501" ? call[2] : call[1])?.split("/").at(-1) ?? ""}`);
+    expect(verbs).toEqual([`bootout ${host.helperLabel}`, `bootout ${ALPHA}`, `bootstrap ${host.helperLabel}.plist`, `bootstrap ${ALPHA}.plist`]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "failed", wasRunning: true, previousPid: 4321 });
+  });
+
+  it("a refused main bootstrap keeps the proven-loaded replacement helper and the coherent new definitions (never both unloaded)", async () => {
+    const host = fakeAgentHost(ALPHA, { refuseMainBootstrap: true });
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.helper.loaded).toBe(true);
+    expect(host.main.loaded).toBe(false);
+    // Both definitions are the replacement pair (the helper records this install and the new runtime).
+    expect(host.files.get(host.target.paths.plistPath)).not.toBe(host.OLD_MAIN);
+    expect(host.files.get(host.helperPlist)).not.toBe(host.OLD_HELPER);
+    expect(host.files.get(host.helperPlist)).toContain("target-proof");
+    expect(host.files.get(host.target.paths.plistPath)).toContain("target-proof");
+    // The helper was not booted out after the refusal.
+    expect(host.calls.filter((call) => call[0] === "bootout").length).toBe(2);
+    const alpha = cutover.journal().services.find((service) => service.id === ALPHA);
+    expect(alpha).toMatchObject({ state: "failed", wasRunning: true, detail: expect.stringMatching(/restart failed: launchctl/u) });
     expect(applyRetryLabels({ kind: "valid", journal: cutover.journal() })).toEqual([ALPHA]);
   });
 

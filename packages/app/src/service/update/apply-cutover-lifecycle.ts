@@ -47,7 +47,10 @@ import { readTrustedTraceSources } from "./trace-evidence.js";
  * Apply-only options passed to it (no behaviour change for other callers):
  * `preserveDefinitionsOnFailure` (a failed restart keeps both definitions and
  * the recovery helper, so the agent stays in the roster and a re-run finds
- * it) and `verifyUnchanged` (under the agent's
+ * it), `restorePriorPairOnFailure` (a failure after the stop restores and
+ * verifies the previous pair, or, for a refused main bootstrap, keeps the
+ * proven-loaded replacement helper with the coherent new definitions: never
+ * both jobs unloaded) and `verifyUnchanged` (under the agent's
  * lifecycle lock, before any staging or stop: still owned by this install,
  * still loaded/stopped as planned, same loaded definition, same plists).
  *
@@ -288,6 +291,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       let changed: string | undefined;
       const result = await (input.ensureReady ?? ensureBackgroundReady)(agent.target, deps, undefined, {
         preserveDefinitionsOnFailure: true,
+        restorePriorPairOnFailure: true,
         lifecycleLockWaitMs: lockWaitMs,
         // Immediately before the stop, under the same lock: the same owner and the same evidence.
         verifyUnchanged: async () => {
