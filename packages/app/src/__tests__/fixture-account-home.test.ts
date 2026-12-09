@@ -339,26 +339,32 @@ describe.skipIf(process.platform === "win32")("fixture seam in a real child proc
     const launcherScript = `
       const launcher = await import(${JSON.stringify(distUrl("service/launchd/launcher-paths.js"))});
       process.stdout.write(JSON.stringify({
-        shared: launcher.sharedLauncherId(), name: launcher.sharedLauncherName(),
+        shared: launcher.sharedLauncherId(), name: launcher.sharedLauncherName(), display: launcher.sharedLauncherDisplayName(),
+        executable: launcher.sharedLauncherPaths(${JSON.stringify(home)}).executable,
         bundle: launcher.sharedLauncherPaths(${JSON.stringify(home)}).bundle,
         console: launcher.launcherIdentifier(), agent: launcher.launcherIdentifier("/home/example/agent/mono-agent.config.json"),
-        info: launcher.launcherInfoPlist(launcher.sharedLauncherId(), launcher.sharedLauncherName(), "shared"),
+        info: launcher.launcherInfoPlist(launcher.sharedLauncherId(), launcher.sharedLauncherDisplayName(), "shared"),
       }));`;
     const scoped = run({ HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home }, launcherScript);
     expect(scoped.status, scoped.stderr).toBe(0);
     const out = JSON.parse(scoped.stdout) as Record<string, string>;
     expect(out.shared).toBe("dev.mono-agent.launcher.fixture-0123456789abcdef");
-    expect(out.name).toBe("Mono Agent Fixture 0123456789abcdef");
-    expect(out.bundle).toBe(join(home, ".mono-agent", "launchers", "Mono Agent Fixture 0123456789abcdef.app"));
+    expect(out.display).toBe("Mono Agent Fixture 0123456789abcdef");
+    // The bundle path and executable keep the production name: the signed
+    // launcher (ABI 2) anchors its runtime to exactly this suffix, inside the fixture home.
+    expect(out.name).toBe("Mono Agent");
+    expect(out.bundle).toBe(join(home, ".mono-agent", "launchers", "Mono Agent.app"));
+    expect(out.executable).toBe(join(home, ".mono-agent", "launchers", "Mono Agent.app", "Contents", "MacOS", "Mono Agent"));
     expect(out.console).toBe("dev.mono-agent.tcc.fixture-0123456789abcdef.console");
     expect(out.agent).toMatch(/^dev\.mono-agent\.tcc\.fixture-0123456789abcdef\.agent\.[0-9a-f]{64}$/u);
     // No production identity anywhere in what the fixture would sign.
     for (const id of ["dev.mono-agent.launcher", "dev.mono-agent.tcc.console"]) expect(out.info).not.toContain(`<string>${id}</string>`);
-    expect(out.info).not.toContain("<string>Mono Agent</string>");
+    expect(out.info).toContain("<key>CFBundleName</key><string>Mono Agent Fixture 0123456789abcdef</string>");
+    expect(out.info).toContain("<key>CFBundleDisplayName</key><string>Mono Agent Fixture 0123456789abcdef</string>");
     // Production (seam off) is unchanged.
     const production = run({ HOME: "/home/example" }, launcherScript);
     expect(production.status, production.stderr).toBe(0);
-    expect(JSON.parse(production.stdout)).toMatchObject({ shared: "dev.mono-agent.launcher", name: "Mono Agent", console: "dev.mono-agent.tcc.console" });
+    expect(JSON.parse(production.stdout)).toMatchObject({ shared: "dev.mono-agent.launcher", name: "Mono Agent", display: "Mono Agent", console: "dev.mono-agent.tcc.console" });
   });
 
   it("derives fixture-scoped agent labels and addresses only fixture agent folders", async () => {
@@ -431,9 +437,13 @@ describe.skipIf(process.platform === "win32")("fixture seam in a real child proc
     const out = JSON.parse(result.stdout) as { webPlist: string; maintenanceArgs: string[]; updaterPlist: string; scopedIntent: string; productionIntent: string };
     for (const text of [out.webPlist, out.updaterPlist, out.maintenanceArgs.join("\n")]) {
       expect(text).not.toMatch(/\b(?:TMPDIR|TMP|TEMP)=/u);
-      expect(text).toContain(`${FIXTURE_ACCOUNT_HOME_ENV}=${home}`);
       expect(text).toContain(`HOME=${home}`);
     }
+    // The helper and the updater (plain env -i plists) name the scope; the
+    // launcher-started console worker cannot (the signed launcher admits no
+    // fixture-only name) and derives it from HOME instead.
+    for (const text of [out.updaterPlist, out.maintenanceArgs.join("\n")]) expect(text).toContain(`${FIXTURE_ACCOUNT_HOME_ENV}=${home}`);
+    expect(out.webPlist).not.toContain(FIXTURE_ACCOUNT_HOME_ENV);
     expect(out.scopedIntent).toBe("accepted");
     expect(out.productionIntent).toBe("invalid label");
   });
@@ -445,5 +455,167 @@ describe("production web worker environment", () => {
     const env = managedWebWorkerEnvironment({ HOME: "/home/example", TMPDIR: "/home/example/tmp", PATH: "/usr/bin" }, undefined);
     expect(env.TMPDIR).toBe("/home/example/tmp");
     expect(env[FIXTURE_ACCOUNT_HOME_ENV]).toBeUndefined();
+  });
+});
+
+describe.runIf(process.platform === "darwin")("fixture worker definitions against the signed launcher's validator", () => {
+  const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
+  const launcherBytes = join(import.meta.dirname, "..", "..", "resources", "macos-launcher", "launcher");
+  /** The exact web and agent argv the fixture's own producers would persist, with a node that does not exist. */
+  const producerScript = (home: string) => `
+    const [launchd, paths, web, target] = await Promise.all([
+      import(${JSON.stringify(distUrl("service/launchd/launchd.js"))}),
+      import(${JSON.stringify(distUrl("service/launchd/launcher-paths.js"))}),
+      import(${JSON.stringify(distUrl("service/web/service.js"))}),
+      import(${JSON.stringify(distUrl("service/background/target.js"))}),
+    ]);
+    const home = ${JSON.stringify(home)};
+    const launcherPath = paths.sharedLauncherPaths(home).executable;
+    const nodePath = home + "/missing/bin/node";
+    const cliPath = home + "/.mono-agent/runtimes/agent-app/example/node_modules/@mono-agent/app/dist/cli.js";
+    const callerEnv = { HOME: home, PATH: "/usr/bin:/bin", USER: "morgan", TMPDIR: process.env.TMPDIR ?? "/tmp" };
+    const webArgv = launchd.buildWebLaunchdProgramArguments({ label: launchd.WEB_LAUNCHD_LABEL, launcherPath, nodePath, cliPath,
+      cwd: home, host: "127.0.0.1", port: 50123, theme: "ocean", name: "Fixture", stdoutPath: "/dev/null", stderrPath: "/dev/null",
+      environment: web.managedWebWorkerEnvironment(callerEnv, undefined) });
+    const configPath = home + "/agents/alpha/mono-agent.config.json";
+    const agentArgv = launchd.buildLaunchdProgramArguments({ label: launchd.deriveLaunchdLabel(configPath), launcherPath, nodePath, cliPath,
+      cwd: home + "/agents/alpha", configPath, stdoutPath: "/dev/null", stderrPath: "/dev/null",
+      expectedBackgroundSnapshot: "snapshot-proof", expectedManagedRuntimeLaunch: "launch-proof",
+      environment: target.managedBackgroundEnvironment(callerEnv) });
+    const helperEnv = target.managedLaunchdLogMaintenanceEnvironment(callerEnv);
+    const info = paths.launcherInfoPlist(paths.sharedLauncherId(), paths.sharedLauncherDisplayName(), "shared");
+    process.stdout.write(JSON.stringify({ launcherPath, webArgv, agentArgv, helperEnv, info, agentLabel: launchd.deriveLaunchdLabel(configPath) }));`;
+  /** The TypeScript definition readers (they mirror the launcher) over the installed fixture bundle. */
+  const decodeScript = (home: string, input: { webArgv: string[]; agentArgv: string[]; agentLabel: string }) => `
+    const [launchd, definition] = await Promise.all([
+      import(${JSON.stringify(distUrl("service/launchd/launchd.js"))}),
+      import(${JSON.stringify(distUrl("service/web/web-service-definition.js"))}),
+    ]);
+    const home = ${JSON.stringify(home)};
+    const input = ${JSON.stringify(input)};
+    const at = input.webArgv.indexOf("HOME=" + home) + 1;
+    process.stdout.write(JSON.stringify({
+      web: definition.decodeLaunchdWebWorker(input.webArgv, home) !== undefined,
+      agent: launchd.parseLaunchdManagedWorkerArguments(input.agentArgv, { label: input.agentLabel, home }) !== undefined,
+      webWithVariable: definition.decodeLaunchdWebWorker([...input.webArgv.slice(0, at), ${JSON.stringify(FIXTURE_ACCOUNT_HOME_ENV)} + "=" + home, ...input.webArgv.slice(at)], home) !== undefined,
+    }));`;
+
+  /** Install the shipped launcher bytes at `executable` and sign them ad hoc, as provisioning would. */
+  async function installLauncher(executable: string, info?: string): Promise<void> {
+    const { copyFile } = await import("node:fs/promises");
+    await mkdir(join(executable, ".."), { recursive: true, mode: 0o700 });
+    if (info !== undefined) await writeFile(join(executable, "..", "..", "Info.plist"), info, { mode: 0o600 });
+    await copyFile(launcherBytes, executable);
+    await chmod(executable, 0o700);
+    const signed = spawnSync("/usr/bin/codesign", ["--force", "--sign", "-", executable], { encoding: "utf8" });
+    expect(signed.status, signed.stderr).toBe(0);
+  }
+
+  /** Run the launcher with a definition. 64 = refused by validation; 127 = validated, then env found no node (nothing was started). */
+  function launch(argv: readonly string[]): { status: number | null; stderr: string } {
+    const result = spawnSync(argv[0]!, argv.slice(1), { env: {}, encoding: "utf8", timeout: 10_000 });
+    return { status: result.status, stderr: result.stderr };
+  }
+
+  it("admits the fixture console and agent definitions and refuses both causes of the first harness run", async () => {
+    const home = await validFixture();
+    const inFixture = (source: string) => spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home },
+      encoding: "utf8",
+    });
+    const produced = inFixture(producerScript(home));
+    expect(produced.status, produced.stderr).toBe(0);
+    const out = JSON.parse(produced.stdout) as { launcherPath: string; webArgv: string[]; agentArgv: string[]; helperEnv: Record<string, string>; info: string; agentLabel: string };
+    expect(out.launcherPath).toBe(join(home, ".mono-agent", "launchers", "Mono Agent.app", "Contents", "MacOS", "Mono Agent"));
+    expect(out.webArgv[0]).toBe(out.launcherPath);
+    expect(out.agentArgv[0]).toBe(out.launcherPath);
+    for (const argv of [out.webArgv, out.agentArgv]) {
+      expect(argv.some((arg) => arg.startsWith(`${FIXTURE_ACCOUNT_HOME_ENV}=`))).toBe(false);
+      expect(argv).toContain(`HOME=${home}`);
+      expect(argv.some((arg) => /^(?:TMPDIR|TMP|TEMP)=/u.test(arg))).toBe(false);
+    }
+    expect(out.helperEnv).toMatchObject({ HOME: home, MONO_AGENT_MANAGED_LOG_MAINTENANCE: "1" });
+    expect(out.helperEnv).not.toHaveProperty("TMPDIR");
+
+    await installLauncher(out.launcherPath, out.info);
+    // Run 1 also logged "Unrecognized cached web worker definition": the readers refuse the fixture variable too.
+    const decoded = inFixture(decodeScript(home, out));
+    expect(decoded.status, decoded.stderr).toBe(0);
+    expect(JSON.parse(decoded.stdout)).toEqual({ web: true, agent: true, webWithVariable: false });
+    for (const argv of [out.webArgv, out.agentArgv]) {
+      const result = launch(argv);
+      expect(result.stderr).not.toContain("invalid managed worker definition");
+      expect(result.status, result.stderr).toBe(127);
+    }
+    // Cause 1 of the first run: a fixture-only variable in the worker environment.
+    const withVariable = [...out.webArgv];
+    withVariable.splice(withVariable.indexOf(`HOME=${home}`) + 1, 0, `${FIXTURE_ACCOUNT_HOME_ENV}=${home}`);
+    expect(launch(withVariable)).toMatchObject({ status: 64, stderr: expect.stringContaining("invalid managed worker definition") });
+    // Cause 2: a renamed bundle executable (the launcher anchors its runtime to ".../Mono Agent.app/Contents/MacOS/Mono Agent").
+    const renamed = join(home, ".mono-agent", "launchers", "Mono Agent Fixture 0123456789abcdef.app", "Contents", "MacOS", "Mono Agent Fixture 0123456789abcdef");
+    await installLauncher(renamed);
+    expect(launch([renamed, ...out.webArgv.slice(1)])).toMatchObject({ status: 64, stderr: expect.stringContaining("invalid managed worker definition") });
+  }, 60_000);
+});
+
+describe.skipIf(process.platform === "win32")("fixture scope derived by launchd-started managed children", () => {
+  const distUrl = (path: string): string => pathToFileURL(join(import.meta.dirname, "..", "..", "dist", path)).href;
+  const script = `
+    const [{ accountHomeDirectory }, fixture] = await Promise.all([
+      import(${JSON.stringify(distUrl("host/account-home.js"))}),
+      import(${JSON.stringify(distUrl("host/fixture-account-home.js"))}),
+    ]);
+    let scope;
+    try { scope = fixture.activeFixtureAccountScope()?.labelSuffix ?? "off"; } catch (error) { scope = "refused"; }
+    process.stdout.write(JSON.stringify({ scope, home: scope === "refused" ? undefined : accountHomeDirectory(), inherited: process.env[${JSON.stringify(FIXTURE_ACCOUNT_HOME_ENV)}] ?? null }));`;
+  const run = (env: Record<string, string>) => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), ...env },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout) as { scope: string; home?: string; inherited: string | null };
+  };
+
+  it("pins the managed child markers to their producers", async () => {
+    const [{ MANAGED_LAUNCHD_CHILD_MARKERS }, { MANAGED_BACKGROUND_WORKER_ENV }, { MANAGED_LAUNCHD_LOG_MAINTENANCE_ENV }, { MANAGED_WEB_WORKER_ENV }, { MANAGED_WEB_LOG_MAINTENANCE_ENV }] = await Promise.all([
+      import("../host/fixture-account-home.js"),
+      import("../service/background/background-environment.js"),
+      import("../service/launchd/launchd.js"),
+      import("../service/web/web-service-definition.js"),
+      import("../service/launchd/managed-web-maintenance-environment.js"),
+    ]);
+    expect([...MANAGED_LAUNCHD_CHILD_MARKERS].sort()).toEqual([MANAGED_BACKGROUND_WORKER_ENV, MANAGED_LAUNCHD_LOG_MAINTENANCE_ENV, MANAGED_WEB_WORKER_ENV, MANAGED_WEB_LOG_MAINTENANCE_ENV].sort());
+  });
+
+  it.each(["MONO_AGENT_MANAGED_WORKER", "MONO_AGENT_MANAGED_LOG_MAINTENANCE", "MONO_AGENT_MANAGED_WEB_WORKER", "MONO_AGENT_MANAGED_WEB_LOG_MAINTENANCE"])(
+    "scopes a %s child whose HOME is a valid fixture, and passes the scope on", async (marker) => {
+      const home = await validFixture();
+      expect(run({ HOME: home, [marker]: "1" })).toEqual({ scope: ".fixture-0123456789abcdef", home, inherited: home });
+    });
+
+  it("never derives without a managed marker, without a marker file, or for a marker other than \"1\"", async () => {
+    const home = await validFixture();
+    expect(run({ HOME: home }).scope).toBe("off");
+    expect(run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "0" }).scope).toBe("off");
+    const plain = join(scratch!, "plain");
+    await mkdir(plain, { mode: 0o700 });
+    expect(run({ HOME: plain, MONO_AGENT_MANAGED_WORKER: "1" })).toMatchObject({ scope: "off", inherited: null });
+  });
+
+  it("refuses (never falls back to the real home) when HOME holds a marker the seam's checks reject", async () => {
+    const home = await validFixture();
+    await chmod(home, 0o755);
+    expect(run({ HOME: home, MONO_AGENT_MANAGED_WEB_WORKER: "1" }).scope).toBe("refused");
+    await chmod(home, 0o700);
+    await chmod(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE), 0o644);
+    expect(run({ HOME: home, MONO_AGENT_MANAGED_WORKER: "1" }).scope).toBe("refused");
+  });
+
+  it("leaves a child whose HOME is the real account home alone without touching the filesystem", async () => {
+    const { derivedManagedChildFixtureHome } = await import("../host/fixture-account-home.js");
+    const lstat = (): never => { throw new Error("must not be called"); };
+    expect(derivedManagedChildFixtureHome({ HOME: "/home/example", MONO_AGENT_MANAGED_WORKER: "1" }, { lstat, realAccountHome: () => "/home/example" })).toBeUndefined();
+    expect(derivedManagedChildFixtureHome({ HOME: "/home/example/elsewhere", [FIXTURE_ACCOUNT_HOME_ENV]: "/tmp/x", MONO_AGENT_MANAGED_WORKER: "1" }, { lstat, realAccountHome: () => "/home/example" })).toBeUndefined();
   });
 });

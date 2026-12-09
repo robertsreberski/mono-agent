@@ -32,7 +32,7 @@ import {
   decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
-import { activeFixtureAccountScope, fixtureScopeEnvironment } from "../../host/fixture-account-home.js";
+import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
 import { inspectOwnerPrivateLaunchdPlist, readOwnerPrivateLaunchdPlist, writeOwnerPrivateLaunchdFile } from "../launchd/plist-files.js";
@@ -823,18 +823,17 @@ export async function startWebBackground(
 
 /**
  * The deliberately allowlisted, non-secret environment of the managed web
- * worker plist. Under the internal fixture account home it also carries the
- * scope and never a temp-root override, so every fixture hop resolves the same
- * system temporary directory the scope was validated against.
+ * worker plist. Under the internal fixture account home it carries the fixture
+ * HOME (the worker derives the scope from it) and never a temp-root override,
+ * so every fixture hop resolves the same system temporary directory the scope
+ * was validated against.
  */
 export function managedWebWorkerEnvironment(
   env: Readonly<Record<string, string | undefined>>,
   allowedHosts: string | undefined,
   appearanceStartup?: string,
 ): Readonly<Record<string, string>> {
-  const scoped = activeFixtureAccountScope() !== undefined;
-  const operational = Object.fromEntries(Object.entries(selectBackgroundOperationalEnvironment(env))
-    .filter(([name]) => !scoped || (name !== "TMPDIR" && name !== "TMP" && name !== "TEMP")));
+  const operational = withoutFixtureTempOverrides(selectBackgroundOperationalEnvironment(env));
   return {
     ...operational,
     PATH: defaultPathEnv(env),
@@ -847,8 +846,9 @@ export function managedWebWorkerEnvironment(
     ...(env.MONO_AGENT_WEB_PUSH_SUBJECT === undefined
       ? {}
       : { MONO_AGENT_WEB_PUSH_SUBJECT: env.MONO_AGENT_WEB_PUSH_SUBJECT }),
-    // Empty in production; a fixture console must inherit the fixture scope.
-    ...fixtureScopeEnvironment(),
+    // Empty in production; a fixture console derives its scope from HOME
+    // (the signed launcher admits no fixture-only variable).
+    ...fixtureManagedChildEnvironment(),
   };
 }
 

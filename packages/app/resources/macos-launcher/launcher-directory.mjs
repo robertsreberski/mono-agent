@@ -15,9 +15,12 @@ let fixtureScope;
 /**
  * Internal fixture account home only (set once by the app's launcher-paths
  * module from the validated scope): every launcher bundle identifier, TCC
- * identifier and the shared bundle's name become fixture-scoped, so a fixture
- * bundle can never share an identity (LaunchServices registration, TCC
- * grants) with the real launcher. Production never calls this.
+ * identifier and the shared bundle's display name become fixture-scoped, so a
+ * fixture bundle can never share an identity (LaunchServices registration,
+ * TCC grants) with the real launcher. The bundle directory and executable keep
+ * the production name: the signed launcher binary anchors its runtime to
+ * `…/.mono-agent/launchers/Mono Agent.app/Contents/MacOS/Mono Agent` (ABI 2),
+ * and that path lies inside the fixture home. Production never calls this.
  */
 export function useFixtureLauncherScope(labelSuffix) {
   if (typeof labelSuffix !== "string" || !FIXTURE_SCOPE.test(labelSuffix)) throw new Error("Invalid fixture launcher scope.");
@@ -30,8 +33,13 @@ export function sharedLauncherId() {
   return fixtureScope === undefined ? SHARED_LAUNCHER_ID : `${SHARED_LAUNCHER_ID}${fixtureScope}`;
 }
 
-/** The shared launcher's bundle and executable name for this process. */
+/** The shared launcher's bundle directory and executable name: fixed by the launcher ABI, also under a fixture. */
 export function sharedLauncherName() {
+  return SHARED_LAUNCHER_NAME;
+}
+
+/** The shared launcher's CFBundleName/CFBundleDisplayName (what macOS privacy prompts show) for this process. */
+export function sharedLauncherDisplayName() {
   return fixtureScope === undefined ? SHARED_LAUNCHER_NAME : `${SHARED_LAUNCHER_NAME} Fixture ${fixtureScope.slice(-16)}`;
 }
 export const WEB_LAUNCHD_LABEL = "com.mono-agent-web";
@@ -201,7 +209,7 @@ export function readSharedLauncher(home, uid = process.getuid?.()) {
     if (error?.code === "ENOENT") return undefined;
     throw error;
   }
-  checkBundleFiles(paths, uid, launcherInfoPlist(sharedLauncherId(), sharedLauncherName(), "shared"));
+  checkBundleFiles(paths, uid, launcherInfoPlist(sharedLauncherId(), sharedLauncherDisplayName(), "shared"));
   return paths;
 }
 

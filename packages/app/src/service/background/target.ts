@@ -2,7 +2,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 
-import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
+import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 
 import {
   resolveAppTraceGlobalDiscovery,
@@ -20,11 +20,13 @@ export function managedBackgroundEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
   return {
-    ...selectBackgroundOperationalEnvironment(env),
+    ...withoutFixtureTempOverrides(selectBackgroundOperationalEnvironment(env)),
     PATH: defaultPathEnv({ ...env }),
     // This is a lifecycle marker, not a config override. It tells cli.ts to
     // discard launchd's ambient environment before loading the chosen dotenv.
     [MANAGED_BACKGROUND_WORKER_ENV]: "1",
+    // Empty in production; a fixture worker derives its scope from HOME.
+    ...fixtureManagedChildEnvironment(),
   };
 }
 
@@ -33,11 +35,13 @@ export function managedLaunchdLogMaintenanceEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
   return {
-    ...selectBackgroundOperationalEnvironment(env),
+    ...withoutFixtureTempOverrides(selectBackgroundOperationalEnvironment(env)),
     // This unattended helper needs only pinned system tools. Do not persist a
     // caller-controlled PATH that could shadow launchctl on a later run.
     PATH: "/usr/bin:/bin",
     [MANAGED_LAUNCHD_LOG_MAINTENANCE_ENV]: "1",
+    // Empty in production; a fixture helper derives its scope from HOME.
+    ...fixtureManagedChildEnvironment(),
   };
 }
 

@@ -10,7 +10,7 @@ import { accountHomeDirectory } from "../../host/account-home.js";
 import { packageRootForCli } from "../managed-runtime/layout.js";
 import { deriveLaunchdLabel, readLaunchdArguments, readLaunchdField, type LaunchctlResult, type LaunchctlRunner } from "./launchd.js";
 import { launcherAbi, launcherIdentifier, launcherInfoPlist, launcherPaths, readPerServiceLauncher,
-  readSharedLauncher, sharedLauncherEntitlementsPlist, sharedLauncherId, sharedLauncherName, sharedLauncherPaths,
+  readSharedLauncher, sharedLauncherDisplayName, sharedLauncherEntitlementsPlist, sharedLauncherId, sharedLauncherName, sharedLauncherPaths,
   SHARED_LAUNCHER_PRIVACY, WEB_LAUNCHD_LABEL, type LauncherBundlePaths, type LauncherLayout } from "./launcher-paths.js";
 
 const exec = promisify(execFile);
@@ -149,7 +149,7 @@ async function createSharedBundle(runtimeCliPath: string, destination: ReturnTyp
     const entitlements = resolve(staging, "entitlements.plist");
     for (const dir of [bundle, contents, macos]) await mkdir(dir, { mode: 0o700 });
     await writeFile(executable, bytes, { mode: 0o700, flag: "wx" });
-    await writeFile(resolve(contents, "Info.plist"), launcherInfoPlist(sharedLauncherId(), sharedLauncherName(), "shared"), { mode: 0o600, flag: "wx" });
+    await writeFile(resolve(contents, "Info.plist"), launcherInfoPlist(sharedLauncherId(), sharedLauncherDisplayName(), "shared"), { mode: 0o600, flag: "wx" });
     await writeFile(entitlements, sharedLauncherEntitlementsPlist(), { mode: 0o600, flag: "wx" });
     await sign(codesign, ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, "--timestamp=none", bundle]);
     await verifyBundle({ ...destination, bundle, executable }, uid, sharedLauncherId(), undefined, codesign);

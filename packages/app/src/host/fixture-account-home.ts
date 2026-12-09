@@ -130,10 +130,56 @@ function readOwnerOnlyMarker(path: string): string {
   }
 }
 
+/**
+ * Lifecycle markers of the processes launchd starts from managed plists (agent
+ * worker, agent recovery helper, console worker, console helper). Pinned to
+ * their producers' constants by test.
+ */
+export const MANAGED_LAUNCHD_CHILD_MARKERS = [
+  "MONO_AGENT_MANAGED_WORKER",
+  "MONO_AGENT_MANAGED_LOG_MAINTENANCE",
+  "MONO_AGENT_MANAGED_WEB_WORKER",
+  "MONO_AGENT_MANAGED_WEB_LOG_MAINTENANCE",
+] as const;
+
+/**
+ * The fixture a launchd-started managed child belongs to, derived from its own
+ * environment instead of a dedicated variable: the signed macOS launcher (and
+ * the definition readers that mirror it) admit only a fixed set of names, and
+ * the agent plists persist only operational names. The derivation applies only
+ * to a process carrying one of the managed lifecycle markers set to "1", whose
+ * HOME is not the real account home and holds the fixture marker file; that
+ * HOME then goes through exactly the same validation as the variable (temp
+ * root, ownership, 0700, marker schema). Production children (HOME is the real
+ * home, or no marker file) are unaffected.
+ */
+export function derivedManagedChildFixtureHome(
+  env: Readonly<Record<string, string | undefined>>,
+  probe: Pick<FixtureAccountHomeProbe, "lstat" | "realAccountHome"> = defaultFixtureAccountHomeProbe(),
+): string | undefined {
+  if (env[FIXTURE_ACCOUNT_HOME_ENV] !== undefined) return undefined;
+  if (!MANAGED_LAUNCHD_CHILD_MARKERS.some((name) => env[name] === "1")) return undefined;
+  const home = env.HOME;
+  if (home === undefined || !isAbsolute(home)) return undefined;
+  let realHome: string | undefined;
+  try { realHome = probe.realAccountHome(); } catch { realHome = undefined; }
+  if (realHome !== undefined && resolve(realHome) === resolve(home)) return undefined;
+  try {
+    probe.lstat(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE));
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT" || (error as { code?: unknown }).code === "ENOTDIR") return undefined;
+    // Anything else (unreadable, permission) is not proof of absence: validate and refuse.
+  }
+  return home;
+}
+
 // Captured once at module evaluation, before any CLI entrypoint sanitises
 // process.env: a later scrub cannot silently turn the seam off mid-process.
-const capturedValue = process.env[FIXTURE_ACCOUNT_HOME_ENV];
+const derivedHome = derivedManagedChildFixtureHome(process.env);
+const capturedValue = process.env[FIXTURE_ACCOUNT_HOME_ENV] ?? derivedHome;
 const capturedHome = process.env.HOME;
+// Descendants of a derived fixture child inherit the scope explicitly.
+if (derivedHome !== undefined) process.env[FIXTURE_ACCOUNT_HOME_ENV] = derivedHome;
 let memo: { readonly scope?: FixtureAccountScope; readonly error?: unknown } | undefined;
 
 /** The active fixture scope of this process, `undefined` in production. Throws when misconfigured. */
@@ -167,6 +213,27 @@ export function fixtureScopeEnvironment(
   scope: FixtureAccountScope | undefined = activeFixtureAccountScope(),
 ): Readonly<Record<string, string>> {
   return scope === undefined ? {} : { [FIXTURE_ACCOUNT_HOME_ENV]: scope.home, HOME: scope.home };
+}
+
+/**
+ * Environment entries a managed worker or recovery-helper plist must carry
+ * under a fixture: only HOME (an operational name every definition reader and
+ * the signed launcher admit). The child derives the scope from it
+ * (`derivedManagedChildFixtureHome`). Empty in production.
+ */
+export function fixtureManagedChildEnvironment(
+  scope: FixtureAccountScope | undefined = activeFixtureAccountScope(),
+): Readonly<Record<string, string>> {
+  return scope === undefined ? {} : { HOME: scope.home };
+}
+
+/** Under a fixture, temp-root overrides are never persisted: every hop validates against the system temp directory. */
+export function withoutFixtureTempOverrides(
+  env: Readonly<Record<string, string>>,
+  scope: FixtureAccountScope | undefined = activeFixtureAccountScope(),
+): Readonly<Record<string, string>> {
+  if (scope === undefined) return env;
+  return Object.fromEntries(Object.entries(env).filter(([name]) => name !== "TMPDIR" && name !== "TMP" && name !== "TEMP"));
 }
 
 const READ_ONLY_LAUNCHCTL = new Set(["print", "list", "print-disabled", "blame"]);
