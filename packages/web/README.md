@@ -801,7 +801,9 @@ chain, same-model retries, route-level effort, and Pi's actual effective thinkin
 level. Configured subagents keep independent attribution in their own Activity
 row: the launch route badges from the moment the delegation starts — marked
 requested, not a confirmed run — and the completed child's executed route
-replaces it. Delegations recorded before the launch route existed keep showing
+replaces it. The badge carries the route on its own; the expanded row adds a
+route note only when the child deviated, by the same rule as an assistant
+message. Delegations recorded before the launch route existed keep showing
 no badge rather than a guessed one. The browser never infers a fallback from selector state, and the
 route-attribution payload never carries raw provider errors or request identifiers.
 

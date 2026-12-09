@@ -162,8 +162,8 @@ describe("subagent collapsed badges", () => {
     // The purpose owns the row; profile/route are secondary metadata.
     expect(screen.getByText("read the router")).toBeVisible();
     expect(screen.queryByText("Subagent")).toBeNull();
-    // The expanded routing detail stays where it was.
-    expect(screen.getByText(/Ran with/u)).toBeInTheDocument();
+    // The badge is the route; a routine run adds no duplicate note inside.
+    expect(screen.queryByText(/^Ran with/u)).toBeNull();
   });
 
   it("uses the executed model's available grades, never the requested model's grade", () => {
