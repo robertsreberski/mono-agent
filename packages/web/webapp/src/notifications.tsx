@@ -1,3 +1,4 @@
+import { DEFAULT_NOTIFICATION_ICON, notificationAgentIcon } from "./notification-icon";
 import { routeWriteState } from "./mobile-history";
 import { formatNotification, notificationThreadTag } from "../../src/notification-format";
 import { dismissThreadNotifications, isConsoleFocused, NOTIFICATION_SHOWN_MESSAGE_TYPE } from "./notification-dismissal";
@@ -522,17 +523,23 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
           if (existing.some((notification) => notification.data?.turnId === arrival.turnId) || !canNotify()) return;
           const formatted = responseNotification(detail, arrival.turnId, agent?.label, store.agents.length > 1);
           if (!formatted) return;
+          const icon = await notificationAgentIcon(agent?.logoUrl);
+          if (!canNotify()) return;
           const target = new URL(window.location.href);
           target.searchParams.set("thread", arrival.thread.id);
           const options: NotificationOptions & { readonly renotify: true } = {
             body: formatted.body,
             tag,
             renotify: true,
-            icon: "/icon-192.png",
+            icon,
             badge: "/badge-96.png",
             data: { threadId: arrival.thread.id, turnId: arrival.turnId, url: target.href },
           };
-          await registration.showNotification(formatted.title, options);
+          try { await registration.showNotification(formatted.title, options); }
+          catch (error) {
+            if (icon === DEFAULT_NOTIFICATION_ICON) throw error;
+            if (canNotify()) await registration.showNotification(formatted.title, { ...options, icon: DEFAULT_NOTIFICATION_ICON });
+          }
         } catch {
           dispatchNotice("The response arrived, but its notification could not be shown.");
         }

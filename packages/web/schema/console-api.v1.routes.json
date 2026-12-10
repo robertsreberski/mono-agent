@@ -62,6 +62,40 @@
     },
     {
       "method": "PUT",
+      "path": "/api/v1/agents/:id/logo",
+      "requestType": "Binary",
+      "responseType": "ApiAgent",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/agents/:id/logo",
+      "requestType": "NoBody",
+      "responseType": "ApiAgent",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:id/logo/:digest",
+      "requestType": "NoBody",
+      "responseType": "Binary",
+      "successStatus": [
+        200,
+        304
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
+      "method": "PUT",
       "path": "/api/v1/agents/:id/run-defaults",
       "requestType": "ApiPutRunDefaults",
       "responseType": "ApiAgent",

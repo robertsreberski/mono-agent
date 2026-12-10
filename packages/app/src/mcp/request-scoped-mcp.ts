@@ -19,6 +19,7 @@ interface RequestScopedMcpEndpointOptions {
   readonly serverName: string;
   readonly startingMessage: string;
   readonly replyPresentation?: true;
+  readonly privateCapability?: true;
   /** A fresh server is required for every SDK-dispatched stateless HTTP request. */
   readonly createServer: (input: Parameters<RuntimeOptionsExtension>[0]) => McpServer;
   readonly onUnavailable?: (error: unknown) => void;
@@ -46,6 +47,7 @@ export function createRequestScopedMcpRuntimeExtension(options: RequestScopedMcp
       });
       const spec = appOwnedMcpServerSpec(options.serverName, { type: "http", url: endpoint.url }, options.historyScopes);
       if (options.replyPresentation) markReplyPresentationServer(spec);
+      if (options.privateCapability) Object.defineProperty(spec, Symbol.for("@mono-agent/private-capability-url"), { value: true });
       return {
         runtimeOptions: { mcpServers: { [options.serverName]: spec } },
         cleanup: endpoint.close,

@@ -81,7 +81,7 @@ companion, not an MCP server injected into every composed agent. Add project
 MCP servers to the agent's own `mcp.json`; do not copy the documentation server
 there unless the resulting agent itself must answer mono-agent framework questions.
 
-`History`, `MemoryJournal`, and `SetConversationTitle` are app-owned
+`History`, `MemoryJournal`, `SetConversationTitle`, and `SetAgentLogo` are app-owned
 request-scoped tools, not entries for `mcp.json`. In the current logical session,
 History `tools` searches retained prior-run managed-tool calls/results, `runs`
 reads settled runs, and `said` retrieves sanitized conversation text and portable
@@ -91,6 +91,12 @@ Normal `"*"` policy allows it; a named allowlist must include it and explicit de
 wins. Generated summaries are not owner authority or renewed approval. `SetConversationTitle` appears only for writable interactive web threads;
 it keeps automatic semantic titles current, while a user rename permanently
 wins. Allow-all exposes eligible tools; a specific allowlist must name each one.
+`SetAgentLogo({ path })` sets or replaces this agent’s web console logo only when
+asked in an ordinary owner web turn and the console grants access. Use a static
+PNG, JPEG or WebP inside the workspace, up to 512 KiB (524288 bytes) and
+1024 × 1024 px. It is not a reply presentation tool. Only the operator can
+remove a logo in Settings. A restrictive allowlist must name `SetAgentLogo`;
+deny wins.
 `MemoryJournal` also requires `memory.recallTool.enabled` and an affirmative local
 browse capability. See the History section below for host-specific scope support.
 To read a different web chat, enable `tools.conversationRead.enabled: true` and

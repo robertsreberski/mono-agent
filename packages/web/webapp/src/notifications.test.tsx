@@ -374,6 +374,28 @@ describe("response notifications", () => {
     expect(showNotification).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the agent logo in the page notification and retains the badge and tag on fallback", async () => {
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+    const logoUrl = `/api/v1/agents/agent/logo/${"d".repeat(64)}`;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { headers: { "content-type": "image/jpeg" } }));
+    vi.stubGlobal("fetch", fetch);
+    showNotification.mockRejectedValueOnce(new Error("Logo refused"));
+    const withLogo = (current: typeof running) => ({ ...createStore(current), agents: [{ ...source, logoUrl }] });
+    storeMock.current = withLogo(running);
+    vi.mocked(api.thread).mockResolvedValue({ thread: complete, messages: [{ id: "response", threadId: "thread", turnId: "turn-1", role: "assistant",
+      parts: [{ type: "text", text: "The investigation is complete." }], attachments: [], createdAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", status: "complete" }] });
+    const tree = () => <NotificationsProvider><NotificationBell /></NotificationsProvider>;
+    const view = render(tree());
+    storeMock.current = withLogo(complete);
+    view.rerender(tree());
+    const url = new URL(logoUrl, window.location.origin).href;
+    await waitFor(() => expect(showNotification).toHaveBeenCalledTimes(2));
+    expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ method: "HEAD" }));
+    const common = { badge: "/badge-96.png", tag: "mono-agent-thread-thread", renotify: true };
+    expect(showNotification).toHaveBeenNthCalledWith(1, "Investigation", expect.objectContaining({ ...common, icon: url }));
+    expect(showNotification).toHaveBeenNthCalledWith(2, "Investigation", expect.objectContaining({ ...common, icon: "/icon-192.png" }));
+  });
+
   it("uses the same question formatter and tag when a later reply replaces a page notification", async () => {
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
     const next = { ...complete, runState: { id: "turn-2", status: "complete" as const } };

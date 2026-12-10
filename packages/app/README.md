@@ -1241,6 +1241,16 @@ written and checks that against configured credential values, known token shapes
 credential assignments, and terminal/bidi controls. A match is rejected rather
 than redacted, so a mangled value is never persisted behind a success result.
 
+### Agent logo tool
+
+`SetAgentLogo({ path })` sets or replaces this agent’s web console logo from
+an ordinary workspace image when the operator asks in an eligible web turn.
+Use a static PNG, JPEG or WebP up to 512 KiB (524288 bytes) and 1024 × 1024 px.
+The tool does not read private roots, links or paths outside the workspace.
+The last authorized write wins, including over a previous Settings upload.
+Only the operator can remove a logo in Settings. To reserve edits for the
+operator, deny `SetAgentLogo` in [tool policy](../../docs/tools/policy.md#setagentlogo).
+
 ### Console project tools
 
 Local BuJo agents may opt in with `tools.conversationSearch.datedSnippets: true`

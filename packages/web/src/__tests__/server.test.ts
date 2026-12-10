@@ -1,3 +1,5 @@
+import { AGENT_LOGO_MAX_BYTES } from "../agent-logo.js";
+import { logoJpeg, logoPng, pngChunk } from "./agent-logo-fixture.js";
 import { EventEmitter } from "node:events";
 import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
@@ -3907,5 +3909,90 @@ describe("conversation usage route", () => {
     expect(usage.computedAt).toEqual(expect.any(String));
     const missing = await fetch(`${baseUrl}/api/v1/threads/unknown/usage`);
     expect(missing.status).toBe(404);
+  });
+});
+
+
+describe("agent logo HTTP contract", () => {
+  it("changes only the selected source, preserves the current asset on refusals, and invalidates only for changes", async () => {
+    const first = fakeDiscoveredAgent();
+    const second = fakeDiscoveredAgent({ source: { ...first.source, sourceId: "beta", label: "Beta Agent" } });
+    const { baseUrl } = await start({ discoverImpl: async () => [first, second] });
+    const path = `${baseUrl}/api/v1/agents/agent-one/logo`;
+    const png = logoPng();
+    const upload = (body: Buffer<ArrayBuffer>, mime = "image/png", origin = baseUrl) => fetch(path, {
+      method: "PUT", headers: { origin, "content-type": mime }, body,
+    });
+    const sse = (await fetch(`${baseUrl}/api/v1/events`)).body!.getReader();
+    const next = sseEventReader(sse);
+    const expectInvalidation = async () => {
+      const event = await next();
+      expect(event.type).toBe("agents.changed");
+      expect(event.payload).toBeUndefined();
+    };
+    try {
+      expect(await next()).toMatchObject({ type: "ready" });
+      const manifest = await (await fetch(`${baseUrl}/manifest.webmanifest`)).json();
+      const firstWrite = await upload(png);
+      expect(firstWrite.status).toBe(200);
+      const logo = (await firstWrite.json() as { agent: { logoUrl: string } }).agent.logoUrl;
+      await expectInvalidation();
+      expect(logo).toMatch(/^\/api\/v1\/agents\/agent-one\/logo\/[a-f0-9]{64}$/u);
+      const asset = await fetch(`${baseUrl}${logo}`);
+      const etag = asset.headers.get("etag")!;
+      expect(etag).toBe(`"${logo.split("/").at(-1)}"`);
+      expect(Buffer.from(await asset.arrayBuffer())).toEqual(png);
+      expect(Object.fromEntries(asset.headers)).toMatchObject({
+        "content-type": "image/png", "content-disposition": "inline", "x-content-type-options": "nosniff",
+        "cross-origin-resource-policy": "same-origin", "content-security-policy": "default-src 'none'; sandbox",
+        "cache-control": "private, no-cache, no-transform",
+      });
+      const head = await fetch(`${baseUrl}${logo}`, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe(String(png.length));
+      expect(await head.text()).toBe("");
+      expect((await rawGet(baseUrl, logo, { "if-none-match": etag })).status).toBe(304);
+      expect((await fetch(`${baseUrl}${logo.replace("agent-one", "beta")}`)).status).toBe(404);
+      expect((await fetch(`${baseUrl}/api/v1/agents/gone/logo`, { method: "PUT", headers: { origin: baseUrl, "content-type": "image/png" }, body: png })).status).toBe(404);
+      expect((await fetch(path, { method: "DELETE" })).status).toBe(403);
+      expect((await upload(png, "application/json", "https://elsewhere.example")).status).toBe(403);
+      const assertPrior = async () => expect(Buffer.from(await (await fetch(`${baseUrl}${logo}`)).arrayBuffer())).toEqual(png);
+      await assertPrior();
+      const apng = Buffer.concat([png.subarray(0, 33), pngChunk("acTL", Buffer.alloc(8)), png.subarray(33)]);
+      for (const [bytes, mime, status] of [[png, "image/svg+xml", 415], [png, "image/jpeg", 415], [Buffer.from("GIF89a"), "image/png", 415],
+        [apng, "image/png", 415], [png.subarray(0, -1), "image/png", 400], [logoPng(1025), "image/png", 400],
+        [Buffer.alloc(AGENT_LOGO_MAX_BYTES + 1), "image/png", 413]] as const) {
+        expect((await upload(Buffer.from(bytes), mime)).status).toBe(status);
+        await assertPrior();
+      }
+      const compressed = await fetch(path, { method: "PUT", headers: { origin: baseUrl, "content-type": "image/png", "content-encoding": "gzip" }, body: png });
+      expect(compressed.status).toBe(415);
+      const chunked = await fetch(path, { method: "PUT", duplex: "half", headers: { origin: baseUrl, "content-type": "image/png" }, body: new ReadableStream<Uint8Array>({
+        start(stream) { stream.enqueue(Buffer.alloc(AGENT_LOGO_MAX_BYTES)); stream.enqueue(Buffer.alloc(1)); stream.close(); },
+      }) } as RequestInit);
+      expect(chunked.status).toBe(413);
+      await assertPrior();
+      expect((await upload(png)).status).toBe(200); // identical rewrite, no SSE
+      const pin = async (pinned: boolean) => fetch(`${baseUrl}/api/v1/agents/beta`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ pinned }) });
+      await pin(true);
+      expect(await next()).toMatchObject({ type: "agents.changed", payload: { sourceId: "beta", pinned: true } });
+
+      const replacement = await upload(logoJpeg, "image/jpeg");
+      expect(replacement.status).toBe(200);
+      const current = (await replacement.json() as { agent: { logoUrl: string } }).agent.logoUrl;
+      expect(current).not.toBe(logo);
+      await expectInvalidation();
+      const stale = await fetch(`${baseUrl}${logo}`, { method: "HEAD" });
+      expect(stale.status).toBe(404);
+      expect(stale.headers.get("cache-control")).toBe("private, no-store");
+      const clear = () => fetch(path, { method: "DELETE", headers: { origin: baseUrl } });
+      expect((await (await clear()).json() as { agent: unknown }).agent).not.toHaveProperty("logoUrl");
+      await expectInvalidation();
+      expect((await fetch(`${baseUrl}${current}`)).status).toBe(404);
+      expect((await clear()).status).toBe(200); // identical clear, no SSE
+      await pin(false);
+      expect(await next()).toMatchObject({ type: "agents.changed", payload: { sourceId: "beta", pinned: false } });
+      expect(await (await fetch(`${baseUrl}/manifest.webmanifest`)).json()).toEqual(manifest);
+    } finally { await sse.cancel(); }
   });
 });

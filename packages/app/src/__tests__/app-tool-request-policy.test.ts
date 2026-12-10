@@ -22,6 +22,7 @@ import { createRequestScopedMcpRuntimeExtension } from "../mcp/request-scoped-mc
 import { isMemoryJournalToolAllowed, MEMORY_JOURNAL_MCP_SERVER_NAME } from "../memory/memory-journal.js";
 import { isRememberToolAllowed, MEMORY_REMEMBER_MCP_SERVER_NAME } from "../memory/memory-remember.js";
 import { isProviderUsageToolAllowed, SERVER as PROVIDER_USAGE_MCP_SERVER_NAME } from "../providers/provider-usage-tool.js";
+import { AGENT_LOGO_SERVER, isSetAgentLogoToolAllowed } from "../request-tools/agent-logo.js";
 import { isSetConversationTitleToolAllowed, SET_CONVERSATION_TITLE_MCP_SERVER_NAME } from "../request-tools/conversation-title.js";
 import { isSuggestRepliesToolAllowed, SUGGEST_REPLIES_SERVER_NAME } from "../request-tools/suggest-replies.js";
 import { isProposeRestartToolAllowed, PROPOSE_RESTART_SERVER_NAME } from "../service/restart/restart-proposal.js";
@@ -43,6 +44,7 @@ const toolsByServer: Record<string, string[]> = {
   "mono-agent-history": ["History"],
   [MEMORY_JOURNAL_MCP_SERVER_NAME]: ["MemoryJournal"], [MEMORY_REMEMBER_MCP_SERVER_NAME]: ["Remember"],
   [PROVIDER_USAGE_MCP_SERVER_NAME]: ["ProviderUsage"], [SET_CONVERSATION_TITLE_MCP_SERVER_NAME]: ["SetConversationTitle"],
+  [AGENT_LOGO_SERVER]: ["SetAgentLogo"],
   [SUGGEST_REPLIES_SERVER_NAME]: ["SuggestReplies"], [PROPOSE_RESTART_SERVER_NAME]: ["ProposeRestart"],
   [REPLY_ARTIFACT_MCP_SERVER_NAME]: ["PublishReplyFile"], [PEER_AGENT_MCP_SERVER_NAME]: ["PeerAgent"],
   [CONSOLE_PROJECT_MCP_SERVER_NAME]: Object.keys(CONSOLE_PROJECT_SCHEMAS),
@@ -51,6 +53,7 @@ const toolsByServer: Record<string, string[]> = {
 const predicates: Record<string, (policy: { allowedTools: string[]; disallowedTools: string[] }) => boolean> = {
   History: policy => resolveHistoryScopes(policy).length > 0,
   MemoryJournal: isMemoryJournalToolAllowed, Remember: isRememberToolAllowed, ProviderUsage: isProviderUsageToolAllowed,
+  SetAgentLogo: isSetAgentLogoToolAllowed,
   SetConversationTitle: isSetConversationTitleToolAllowed, SuggestReplies: isSuggestRepliesToolAllowed,
   ProposeRestart: isProposeRestartToolAllowed, PublishReplyFile: isPublishReplyFileToolAllowed,
   // Mirror PeerAgent's private config predicate (peers/peer-agent.ts).

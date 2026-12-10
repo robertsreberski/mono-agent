@@ -1,3 +1,5 @@
+import { validateAgentLogo } from "../agent-logo.js";
+import { logoPng } from "./agent-logo-fixture.js";
 import { createECDH } from "node:crypto";
 import { once } from "node:events";
 import { rm } from "node:fs/promises";
@@ -13,6 +15,7 @@ import { notificationThreadTag } from "../notification-format.js";
 import { webPushPreview } from "../push-preview.js";
 import {
   createWebPushPinnedLookup,
+  fitWebPushRequest,
   generateWebPushIdentity,
   validateWebPushEndpoint,
   validateWebPushKeys,
@@ -709,4 +712,58 @@ describe("Web Push safety and persistence", () => {
       expect(webPushPreview(once)).toBe(once);
     }
   });
+});
+
+
+it("uses the sending subscription's origin and the current source digest at claim time", async () => {
+  const now = () => new Date("2030-01-02T12:00:00Z");
+  const store = await storeAt(now);
+  try {
+    const identity = store.ensureWebPushIdentity(generateWebPushIdentity);
+    store.registerWebPushSubscription(subscriptionInput(identity.fingerprint));
+    const old = validateAgentLogo(logoPng());
+    const current = validateAgentLogo(logoPng(96, true));
+    store.setAgentLogo(agent.sourceId, old);
+    const enqueue = (logicalKey: string, sourceId?: string) => store.enqueueWebPushEvent({ logicalKey, kind: "response.ready",
+      ...(sourceId === undefined ? {} : { sourceId }), title: "Reply", body: "Sample", expiresAt: "2030-01-03T00:00:00Z", notBefore: "2030-01-02T12:00:00.000Z" });
+    enqueue("with-source", agent.sourceId);
+    enqueue("no-source");
+    store.setAgentLogo(agent.sourceId, current);
+    const claims = store.claimDueWebPushDeliveries(10);
+    const withLogo = claims.find((claim) => claim.event.sourceId === agent.sourceId)!;
+    const without = claims.find((claim) => claim.event.sourceId === undefined)!;
+    const notification = (claim: ClaimedWebPushDelivery) => JSON.parse(webPushPayload(claim, "Reply", "Sample")).notification;
+    expect(notification(withLogo).icon).toBe(`https://console.example.test/api/v1/agents/agent-one/logo/${current.digest}`);
+    expect(notification(without)).not.toHaveProperty("icon");
+    expect(notification({ ...withLogo, event: { ...withLogo.event, kind: "test" } })).not.toHaveProperty("icon");
+    const wrongOrigin = "https://elsewhere.example/suspicious";
+    expect(notification({ ...withLogo, logoDigest: wrongOrigin })).not.toHaveProperty("icon");
+    expect(notification({ ...withLogo, event: { ...withLogo.event, sourceId: "//elsewhere.example" } }).icon).toMatch(/^https:\/\/console\.example\.test\//u);
+    expect(notification({ ...withLogo, event: { ...withLogo.event, sourceId: "a".repeat(1024) } })).not.toHaveProperty("icon");
+  } finally { store.close(); }
+});
+
+it("drops the icon before shortening text under the encrypted 4 KiB limit", async () => {
+  const store = await storeAt(() => new Date("2030-01-02T12:00:00Z"));
+  try {
+    const identity = store.ensureWebPushIdentity(generateWebPushIdentity);
+    const ecdh = createECDH("prime256v1"); ecdh.generateKeys();
+    store.registerWebPushSubscription({ ...subscriptionInput(identity.fingerprint), p256dh: ecdh.getPublicKey().toString("base64url") });
+    const logo = validateAgentLogo(logoPng());
+    store.setAgentLogo(agent.sourceId, logo);
+    store.enqueueWebPushEvent({ logicalKey: "budget", kind: "response.ready", sourceId: agent.sourceId,
+      title: "Budget example", body: "Sample", expiresAt: "2030-01-03T00:00:00Z", notBefore: "2030-01-02T12:00:00.000Z" });
+    const claimed = store.claimDueWebPushDeliveries(1)[0]!;
+    const baseline = Buffer.byteLength(webPushPayload(claimed, claimed.event.title, "", false));
+    const delivery = { ...claimed, event: { ...claimed.event, body: "🙂".repeat(Math.floor((3980 - baseline) / 4)) } };
+    const generate = vi.spyOn(webPush, "generateRequestDetails");
+    const result = fitWebPushRequest(delivery, delivery.subscription.endpoint, identity, "mailto:owner@example.test", 60);
+    expect(result.body!.byteLength).toBeLessThanOrEqual(4096);
+    expect(generate.mock.calls).toHaveLength(2);
+    expect(generate.mock.results[0]?.value.body.byteLength).toBeGreaterThan(4096);
+    const payloads = generate.mock.calls.map(([, json]) => JSON.parse(json as string).notification);
+    expect(payloads[0]).toHaveProperty("icon");
+    expect(payloads[1]).not.toHaveProperty("icon");
+    expect(payloads[1]).toMatchObject({ title: delivery.event.title, body: delivery.event.body });
+  } finally { store.close(); }
 });

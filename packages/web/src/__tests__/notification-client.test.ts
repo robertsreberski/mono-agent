@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 
-import { deliverWebNotification, createWebConsoleToolClient } from "../notification-client.js";
+import { deliverWebNotification, createWebAgentLogoClient, createWebConsoleToolClient } from "../notification-client.js";
 import { prepareWebStatePaths } from "../state-paths.js";
 import { fakeProcessJob, temporaryRoot } from "./helpers.js";
 
@@ -283,4 +283,19 @@ describe("console tool callback client", () => {
     expect(fetchImpl.mock.calls[1]![1]).toMatchObject({ redirect: "error", headers: { authorization: `Bearer ${"b".repeat(43)}` } });
     expect(JSON.parse(fetchImpl.mock.calls[1]![1].body)).toEqual({ operationId: "1234567890123456", tool: "ListProjects", args: {} });
   });
+});
+
+
+it("uses a separate binary logo grant and does not retry an uncertain write", async () => {
+  const base = await temporaryRoot(); cleanup.push(base);
+  const stateDir = join(base, "state");
+  await writeIngressRecord(stateDir);
+  const fetchImpl = vi.fn().mockResolvedValueOnce(Response.json({ capability: "b".repeat(43) })).mockRejectedValueOnce(new Error("request dropped"));
+  const write = await createWebAgentLogoClient({ sourceId: "alpha", threadId: "thread", turnId: "turn" }, { stateDir, fetchImpl });
+  const bytes = Buffer.from([1, 2, 3]);
+  await expect(write(bytes)).rejects.toMatchObject({ code: "console_tool_delivery_unknown", message: expect.stringContaining("do not automatically retry") });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(fetchImpl.mock.calls[1]).toEqual([expect.stringMatching(/\/internal\/v1\/console-tools\/agent-logo$/u), expect.objectContaining({
+    method: "PUT", redirect: "error", headers: { authorization: `Bearer ${"b".repeat(43)}`, "content-type": "application/octet-stream" }, body: bytes,
+  })]);
 });

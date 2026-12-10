@@ -1,6 +1,7 @@
 import { useConsoleStore } from "../../console-store";
 import { Icon } from "../Icon";
-import { agentInitials, agentShortLabel } from "./dashboard-model";
+import { AgentMark } from "./AgentMark";
+import { agentShortLabel } from "./dashboard-model";
 
 /**
  * Every agent as one square, on one horizontally scrolling line.
@@ -55,7 +56,7 @@ export function AgentStrip({
                 title={`${agent.label} · ${agent.status}`}
                 onClick={() => selectAgent(agent.sourceId)}
               >
-                <span className="agent-chip-initials">{agentInitials(agent.label)}</span>
+                <AgentMark className="agent-chip-initials" label={agent.label} url={agent.logoUrl} />
                 {/* The accessible name already says ", pinned"; this is the same
                     fact for the eye, in the corner the count does not take. */}
                 {pinned && (

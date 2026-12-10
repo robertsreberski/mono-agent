@@ -349,6 +349,7 @@ interface ConsoleStoreValue {
   readonly restartFromProposal: typeof api.restartFromProposal;
   readonly restartStatus: typeof api.restartStatus;
   readonly latestAgentRestart: typeof api.latestAgentRestart;
+  readonly updateAgentLogo: (sourceId: string, previousUrl: string | undefined, file: File | null) => Promise<void>;
   readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
   readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
   readonly selectThread: (threadId: string) => void;
@@ -6318,6 +6319,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, []);
 
   // Feedback belongs to the Settings source/visit, not the Dashboard's global action toast.
+  const updateAgentLogo = useCallback(async (sourceId: string, previousUrl: string | undefined, file: File | null) => {
+    const { logoUrl } = await (file === null ? api.deleteAgentLogo(sourceId) : api.putAgentLogo(sourceId, file));
+    // Do not replace the rest of the agent summary or roll back a newer SSE snapshot.
+    setBootstrap((current) => current === null ? current : {
+      ...current, agents: current.agents.map((item) => item.sourceId === sourceId && item.logoUrl === previousUrl
+        ? { ...item, logoUrl } : item),
+    });
+    if (connection !== "live") scheduleRefreshRef.current({ bootstrap: true });
+  }, [connection]);
+
   const setAgentRunDefaults = useCallback(async (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => {
     const agent = await api.setAgentRunDefaults(sourceId, { model, effort, ...(context1M === undefined ? {} : { context1M }) });
     applyAgentUpdate(agent);
@@ -7517,6 +7528,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       latestAgentRestart: api.latestAgentRestart,
       setAgentRunDefaults,
       clearAgentRunDefaults,
+      updateAgentLogo,
       selectThread,
       selectCronJob,
       setNavigationDestination,
@@ -7566,6 +7578,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       bootstrap,
       cancelTurn,
       clearAgentRunDefaults,
+      updateAgentLogo,
       connection,
       createThread,
       cronLoading,

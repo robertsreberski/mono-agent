@@ -38,6 +38,7 @@ import {
 import compression from "compression";
 import express, { type NextFunction, type Request, type Response } from "express";
 
+import { readAgentLogoBody } from "./agent-logo.js";
 import {
   WEB_API_VERSION,
   WEB_MAX_PROJECT_CONTEXT_CHARACTERS,
@@ -333,6 +334,41 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         }
       })(), activeOperations).catch(next);
     } catch (error) { next(error); }
+  });
+
+  app.put("/api/v1/agents/:id/logo", (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    exactRequestOrigin(req);
+    if (service.store.getAgent(req.params.id) === undefined) {
+      throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
+    }
+    next();
+  }, readAgentLogoBody<{ id: string }>(), (req, res) => {
+    res.json({ agent: service.putAgentLogo(req.params.id, req.body, req.header("content-type")) });
+  });
+  app.delete("/api/v1/agents/:id/logo", (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    exactRequestOrigin(req);
+    res.json({ agent: service.clearAgentLogo(req.params.id) });
+  });
+  // Express also dispatches HEAD to GET. Never fall through to the SPA on a miss.
+  app.get("/api/v1/agents/:id/logo/:digest", (req, res) => {
+    const digest = req.params.digest;
+    res.setHeader("Cache-Control", "private, no-store");
+    const asset = /^[a-f0-9]{64}$/u.test(digest) ? service.store.getAgentLogo(req.params.id, digest) : undefined;
+    if (asset === undefined) throw new WebConsoleError("agent_logo_not_found", "Agent logo not found.", 404);
+    res.set({
+      "Content-Type": asset.mime,
+      "Content-Disposition": "inline",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Cache-Control": "private, no-cache, no-transform",
+      ETag: `"${asset.digest}"`,
+    });
+    if (req.fresh) { res.status(304).end(); return; }
+    res.setHeader("Content-Length", asset.bytes.byteLength);
+    res.end(req.method === "HEAD" ? undefined : asset.bytes);
   });
 
   registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);

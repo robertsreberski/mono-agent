@@ -25,6 +25,8 @@ const thread = {
   revision: 1, messageCount: 3, runState: { status: "idle" }, canSend: true,
   canUpload: true, runModel: null, runEffort: null,
 } satisfies W.WebThread;
+const logoAgent = { sourceId: thread.sourceId, label: "Example agent", status: "offline", supportsAttachments: false,
+  runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: at } satisfies W.WebAgentSummary;
 const tag = { id: "tag-example", sourceId: thread.sourceId, name: "Examples", color: "blue",
   createdAt: at, updatedAt: at, revision: 1 } satisfies W.WebTag;
 const project = { id: "project-example", sourceId: thread.sourceId, name: "Sample project", context: "Fictional examples only.",
@@ -114,6 +116,8 @@ function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebAp
 }
 
 export const FIXTURES = [
+  fixture("agent-with-logo", "ApiAgent", { agent: { ...logoAgent, logoUrl: `/api/v1/agents/${logoAgent.sourceId}/logo/${"d".repeat(64)}` } }),
+  fixture("agent-without-logo", "ApiAgent", { agent: logoAgent }),
   fixture("console-appearance-patch", "ApiPatchConsoleAppearance", { name: null, monogram: "G" }),
   fixture("console-appearance-input", "ApiConsoleAppearance", { name: "Garden", theme: "ocean", monogram: "G" }),
   fixture("console-appearance-read", "ApiConsoleIdentity", { hostName: "fictional", displayName: "Garden", theme: "ocean",

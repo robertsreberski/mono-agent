@@ -18,5 +18,5 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["vite.config.ts", "vitest.browser.config.ts", "shared-sources.ts"]
+  "include": ["vite.config.ts", "vitest.browser.config.ts", "shared-sources.ts", "scripts/agent-logo-browser-command.ts", "../src/__tests__/agent-logo-fixture.ts"]
 }

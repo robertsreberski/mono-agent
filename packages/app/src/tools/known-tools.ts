@@ -43,6 +43,7 @@ export const CHILD_ONLY_TOOL_NAMES: readonly string[] = ["AskParent"];
 export const APP_TOOL_NAMES = [
   "History",
   "SetConversationTitle",
+  "SetAgentLogo",
   "SuggestReplies",
   "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule",
   "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject",

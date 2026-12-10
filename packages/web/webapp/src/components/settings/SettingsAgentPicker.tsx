@@ -1,12 +1,12 @@
 import { useLayoutEffect, useRef } from "react";
 import { Menu } from "@base-ui/react/menu";
 import type { AgentSummary } from "../../types";
+import { AgentMark } from "../dashboard/AgentMark";
 import { Icon } from "../Icon";
 
 function Tile({ agent }: { readonly agent: AgentSummary }) {
-  return <span aria-hidden="true" className={`settings-agent-switch-tile${agent.status === "offline" ? " is-offline" : ""}`}>
-    {agent.label.slice(0, 2).toUpperCase()}
-  </span>;
+  return <AgentMark label={agent.label} url={agent.logoUrl} initials={agent.label.slice(0, 2).toUpperCase()}
+    className={`settings-agent-switch-tile${agent.status === "offline" ? " is-offline" : ""}`} />;
 }
 
 export function SettingsAgentPicker({ agent, sourceId, agents, onSelect }: {

@@ -118,6 +118,7 @@ const BUILTIN_TOOL_HINTS: Readonly<Record<string, string>> = {
 const APP_TOOL_HINTS: Readonly<Record<string, string>> = {
   History: "retrieve retained text (said), prior tool calls/results (tools), and settled runs (runs) where supported",
   SuggestReplies: "offer non-blocking quick reply choices in web conversations",
+  SetAgentLogo: "set this agent’s web console logo when asked",
   SetConversationTitle: "maintain semantic titles for writable web conversations",
   ListTags: "list the originating agent's tags",
   CreateTag: "create a named colored conversation tag",

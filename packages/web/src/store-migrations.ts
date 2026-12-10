@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { parseProcessJobProjection } from "@mono-agent/contracts";
 
+import { AGENT_LOGO_MAX_BYTES } from "./agent-logo.js";
 import { WebConsoleError } from "./errors.js";
 
 /** Bootstrap and transaction ownership stay with WebStore.initialize. */
@@ -13,6 +14,13 @@ export interface WebStorageMigrationContext {
   readonly backfillMessageSearch: () => void;
   readonly refreshMessageSearch: () => void;
 }
+
+const AGENT_LOGOS_SHAPE = `(
+      source_id TEXT PRIMARY KEY NOT NULL REFERENCES agents(source_id) ON DELETE CASCADE,
+      mime TEXT NOT NULL CHECK (mime IN ('image/png','image/jpeg','image/webp')),
+      digest TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+      bytes BLOB NOT NULL CHECK (typeof(bytes) = 'blob' AND length(bytes) BETWEEN 1 AND ${AGENT_LOGO_MAX_BYTES})
+    ) STRICT`;
 
 export interface WebStorageMigration {
   readonly version: number;
@@ -388,6 +396,9 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
     addColumn(database, "restart_operations", "kind", "TEXT NOT NULL DEFAULT 'restart' CHECK (kind IN ('restart', 'settings-save-restart', 'settings-undo-restart'))");
     addColumn(database, "restart_operations", "parent_operation_id", "TEXT REFERENCES restart_operations(id)");
   } },
+  { version: 46, name: "agent-logos", up: ({ database }) => {
+    database.exec(`CREATE TABLE IF NOT EXISTS agent_logos ${AGENT_LOGOS_SHAPE}`);
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -476,6 +487,8 @@ export function validateWebStorageShape(database: DatabaseSync): void {
     const overrideDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_run_overrides'").get() as { sql: string };
     if (!overrideDdl.sql.includes("context_1m IS NOT NULL")) throw new Error("Invalid flag-only default constraint.");
     assertWakeScheduleShape(database);
+    const logoDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_logos' AND type = 'table'").get();
+    if (logoDdl?.sql !== `CREATE TABLE agent_logos ${AGENT_LOGOS_SHAPE}`) throw new Error("Invalid agent logo storage shape.");
     if (database.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('model_transitions', 'project_transitions')").get() !== undefined) throw new Error("Legacy transition tables remain.");
     const readRevision = (database.prepare("PRAGMA table_info(threads)").all() as Array<{
       name: string; type: string; notnull: number; dflt_value: string | null;
@@ -557,6 +570,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
     }
     for (const [table, from, target, onDelete] of [
       ["agent_run_overrides", "source_id", "agents", "CASCADE"],
+      ["agent_logos", "source_id", "agents", "CASCADE"],
       ["tags", "source_id", "agents", "CASCADE"],
       ["thread_tags", "thread_id", "threads", "CASCADE"],
       ["thread_tags", "tag_id", "tags", "CASCADE"],

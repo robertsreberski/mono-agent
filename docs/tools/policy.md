@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-The tool policy decides which tools an agent may call — built-in tools (Read, Bash, …) and policy-gated app-owned MCP tools such as `History`, `MemoryJournal`, `SetConversationTitle`, `SuggestReplies`, `Remember`, and adapter send tools. It is **allow-all by default**: an agent with no `tools` block gets every policy-gated tool, and you subtract from there. You declare it under `tools.allowedTools` / `tools.disallowedTools` (coverage: `config`), with deny always winning and overlaps rejected up front. External MCP-server tools use server declaration as their boundary instead.
+The tool policy decides which tools an agent may call — built-in tools (Read, Bash, …) and policy-gated app-owned MCP tools such as `History`, `MemoryJournal`, `SetConversationTitle`, `SetAgentLogo`, `SuggestReplies`, `Remember`, and adapter send tools. It is **allow-all by default**: an agent with no `tools` block gets every policy-gated tool, and you subtract from there. You declare it under `tools.allowedTools` / `tools.disallowedTools` (coverage: `config`), with deny always winning and overlaps rejected up front. External MCP-server tools use server declaration as their boundary instead.
 
 ## Allow-all by default
 
@@ -89,7 +89,7 @@ The example above keeps allow-all (every tool stays available) but denies `Bash`
 
 ## Deny enforcement
 
-`disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, and every policy-gated app-owned tool: `History`, `MemoryJournal`, `Remember`, `ProviderUsage`, `SetConversationTitle`, `SuggestReplies`, `PublishReplyFile`, `ProposeRestart`, `PeerAgent`, `AskUser`, adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, `TelegramSendFile`), and console project/tag/conversation/wake tools. The Pi runtime honors the effective merged request/run policy for all of those on every route, including authoritative request overrides and global `"*"` denies. Denied app-owned tools are not offered to the model and cannot be invoked through the runtime.
+`disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, and every policy-gated app-owned tool: `History`, `MemoryJournal`, `Remember`, `ProviderUsage`, `SetConversationTitle`, `SetAgentLogo`, `SuggestReplies`, `PublishReplyFile`, `ProposeRestart`, `PeerAgent`, `AskUser`, adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, `TelegramSendFile`), and console project/tag/conversation/wake tools. The Pi runtime honors the effective merged request/run policy for all of those on every route, including authoritative request overrides and global `"*"` denies. Denied app-owned tools are not offered to the model and cannot be invoked through the runtime.
 
 `MemoryRecall` is deliberately exempt from both `allowedTools` and `disallowedTools`, including request overrides that preserve its configured endpoint. Its off switch is `memory.recallTool.enabled: false`; this does not disable automatic memory context. See [Tools not gated by allowedTools](#tools-not-gated-by-allowedtools).
 
@@ -185,6 +185,15 @@ restrictive `tools.allowedTools` must include the name, and deny wins.
 It adds non-blocking choices rather than waiting for a response. Use `AskUser`
 when the run must wait. See [web-only quick replies](./rich-replies.md#web-only-quick-replies)
 for label limits, persistence, and unsupported-destination behavior.
+
+## SetAgentLogo
+
+`SetAgentLogo` is an app-owned, request-scoped tool for ordinary owner web turns
+when the console grants access. Deny `SetAgentLogo` (or its qualified name
+`mcp__mono-agent-agent-logo__SetAgentLogo`) to reserve logo edits for the
+operator. An explicit allowlist must include it to offer it; deny still wins,
+including under a request policy override. The tool sets or replaces a logo but
+cannot remove it. See [the agent logo tool](./mcp.md#setagentlogo-web-console-identity).
 
 ## SetConversationTitle
 
