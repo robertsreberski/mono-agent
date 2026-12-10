@@ -2,7 +2,7 @@ import type { PiWarning } from "../../execution/pi/types.js";
 import { describe, expect, it, vi } from "vitest";
 import { emptyReplyFinalizationPrompt, runEmptyReplyRetry, shouldRetryEmptyReply } from "../../execution/pi/empty-reply.js";
 
-const eligible = { finalText: "", stopReason: "stop", outputSchema: undefined, runError: undefined, externalAbort: false, maxTurnsHit: false, silent: false, pendingQuestion: false };
+const eligible = { finalText: "", stopReason: "stop", outputSchema: undefined, runError: undefined, externalAbort: false, maxTurnsHit: false, silent: false, terminalReplyPresentationText: undefined, pendingQuestion: false };
 
 describe("empty reply finalization", () => {
   it("uses an overridable plain-text nudge without promoting thinking", () => {
@@ -20,9 +20,19 @@ describe("empty reply finalization", () => {
   it("allows tool-use finalization only for presentation or invalidated silence", () => {
     const toolUse = { ...eligible, stopReason: "toolUse" };
     expect(shouldRetryEmptyReply(toolUse)).toBe(false);
-    expect(shouldRetryEmptyReply({ ...toolUse, terminalReplyPresentation: true })).toBe(true);
+    expect(shouldRetryEmptyReply({ ...toolUse, terminalReplyPresentationText: "" })).toBe(true);
     expect(shouldRetryEmptyReply({ ...toolUse, invalidatedSilentCompletion: true })).toBe(true);
-    expect(shouldRetryEmptyReply({ ...toolUse, terminalReplyPresentation: true, pendingQuestion: true })).toBe(false);
+    expect(shouldRetryEmptyReply({ ...toolUse, terminalReplyPresentationText: "", pendingQuestion: true })).toBe(false);
+  });
+
+  it("ignores fallback narration for terminal presentation only", () => {
+    const narrated = { ...eligible, finalText: "Reading the draft…" };
+    const presentation = { ...narrated, stopReason: "toolUse", terminalReplyPresentationText: "" };
+    expect(shouldRetryEmptyReply(presentation)).toBe(true);
+    expect(shouldRetryEmptyReply({ ...presentation, terminalReplyPresentationText: " \n" })).toBe(true);
+    expect(shouldRetryEmptyReply({ ...presentation, terminalReplyPresentationText: "The draft is ready." })).toBe(false);
+    expect(shouldRetryEmptyReply(narrated)).toBe(false);
+    expect(shouldRetryEmptyReply({ ...narrated, stopReason: "toolUse", invalidatedSilentCompletion: true })).toBe(false);
   });
 
   function harness() {

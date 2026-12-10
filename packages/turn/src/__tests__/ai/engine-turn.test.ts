@@ -1733,7 +1733,11 @@ describe("pi-native AgentHarness bridge", () => {
       part.type === "tool_result" && part.is_error && part.content.includes("not_sole_call")))).toBe(true);
   });
 
-  it.each(["Here is the draft.", ""])("finalizes a thinking-only presentation turn once (reply: %j)", async (reply) => {
+  it.each([
+    { outcome: "text", reply: "Here is the draft.", error: null },
+    { outcome: "empty", reply: "", error: null },
+    { outcome: "failed", reply: "An unfinished draft reply", error: "Draft finalization fixture failed" },
+  ])("finalizes a thinking-only presentation turn once ($outcome)", async ({ outcome, reply, error }) => {
     const { call, close } = mockPresentationMcp("SuggestReplies");
     try {
       const model = setup({ reasoning: true });
@@ -1747,7 +1751,8 @@ describe("pi-native AgentHarness bridge", () => {
           expect(context.messages.filter((entry) => entry.role === "toolResult")).toMatchObject([
             { toolCallId: "choices-empty", isError: false },
           ]);
-          return fauxAssistantMessage(reply ? [fauxText(reply)] : [fauxThinking("Still private")]);
+          return fauxAssistantMessage(reply ? [fauxText(reply)] : [fauxThinking("Still private")],
+            error ? { stopReason: "error", errorMessage: error } : {});
         },
       ]);
       const result = await generateEngineTurnResponse("system", runOptions(model, {
@@ -1757,12 +1762,52 @@ describe("pi-native AgentHarness bridge", () => {
       }));
       expect(call).toHaveBeenCalledTimes(1);
       expect(requests).toHaveBeenCalledTimes(2);
-      expect(result).toMatchObject({ error: null, text: reply });
+      expect(result).toMatchObject({ error, text: outcome === "text" ? reply : "" });
       expect(result.runtimeWarnings.filter((warning: Warning) => warning.warning_kind === "empty_reply_retry")
-        .map((warning: Warning) => warning.outcome)).toEqual(["started", reply ? "text" : "empty"]);
+        .map((warning: Warning) => warning.outcome)).toEqual(["started", outcome]);
       // Framework-authored user text must never reach channel history/activity.
       expect(result.events.filter((event: TestEvent) => event.type === "user").every((event: TestEvent) =>
         event.message!.content!.every((block: EventPart) => block.type === "tool_result"))).toBe(true);
+    } finally { close(); }
+  });
+
+  it.each([
+    { outcome: "text", reply: "The draft is ready.", error: null },
+    { outcome: "empty", reply: "", error: null },
+    { outcome: "failed", reply: "An unfinished answer", error: "Finalization fixture failed" },
+  ])("finalizes a narrated, thinking-only presentation turn ($outcome)", async ({ outcome, reply, error }) => {
+    const { call, close } = mockPresentationMcp("SuggestReplies");
+    try {
+      const model = setup({ reasoning: true });
+      const requests = vi.spyOn(fauxModels!, "streamSimple");
+      const narration = "Reading the draft…";
+      const path = join(sessionsRoot, "sample-draft.txt");
+      writeFileSync(path, "Fictional draft");
+      faux!.setResponses([
+        fauxAssistantMessage([fauxText(narration), fauxToolCall("Read", { file_path: path }, { id: "read-draft" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxThinking("Private draft notes"), fauxToolCall("SuggestReplies", {}, { id: "choices" })], { stopReason: "toolUse" }),
+        (context) => {
+          expect(getCurrentTools(context.messages)).toEqual([]);
+          expect(context.messages.at(-1)).toMatchObject({ role: "user" });
+          expect(JSON.stringify(context.messages.at(-1))).toContain("user-facing reply");
+          expect(context.messages.filter((entry) => entry.role === "toolResult")).toMatchObject([
+            { toolCallId: "read-draft", isError: false }, { toolCallId: "choices", isError: false },
+          ]);
+          return fauxAssistantMessage(reply ? [fauxText(reply)] : [fauxThinking("Still private")],
+            error ? { stopReason: "error", errorMessage: error } : {});
+        },
+      ]);
+      const result = await generateEngineTurnResponse("system", runOptions(model, {
+        messages: [{ role: "user", content: "Review the draft" }],
+        allowedTools: ["Read"],
+        toolContext: createToolContext({ workspace: sessionsRoot }),
+        mcpServers: { reply: presentationSpec },
+      }));
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(requests).toHaveBeenCalledTimes(3);
+      expect(result).toMatchObject({ error, text: outcome === "text" ? reply : narration });
+      expect(result.runtimeWarnings.filter((warning: Warning) => warning.warning_kind === "empty_reply_retry")
+        .map((warning: Warning) => warning.outcome)).toEqual(["started", outcome]);
     } finally { close(); }
   });
 
@@ -1841,6 +1886,7 @@ describe("pi-native AgentHarness bridge", () => {
       expect(call).toHaveBeenCalledTimes(2);
       expect(requests).toHaveBeenCalledTimes(1);
       expect(result).toMatchObject({ error: null, text: "Approve option A" });
+      expect(result.runtimeWarnings.some((warning: Warning) => warning.warning_kind === "empty_reply_retry")).toBe(false);
       expect(result.events.flatMap((event: TestEvent) => event.type === "user" ? event.message?.content ?? [] : [])
         .map((part: EventPart) => part.tool_use_id)).toEqual(["choices-1", "choices-2"]);
     } finally { close(); }

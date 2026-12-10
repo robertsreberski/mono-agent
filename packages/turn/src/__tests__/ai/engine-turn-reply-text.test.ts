@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APP_REPLY_PRESENTATION } from "../../tools/mcp/reply-presentation.js";
-import { finalReplyText, hasTerminalReplyPresentationBatch, isReplyPresentationTool } from "../../execution/pi/reply-text.js";
+import { finalReplyText, hasTerminalReplyPresentationBatch, isReplyPresentationTool, replyChainText } from "../../execution/pi/reply-text.js";
 
 const assistant = (text: string, ...names: string[]) => ({
   role: "assistant",
@@ -100,6 +100,15 @@ describe("final reply text", () => {
       assistant("", "PublishReplyFile"),
       assistant(""),
     ])).toBe("Approve option A");
+  });
+
+  it("reads the presentation answer chain without falling back to narration", () => {
+    const narration = assistant("Reading the draft…", "Read");
+    const presentation = assistant("", "SuggestReplies");
+    expect(replyChainText([narration, presentation])).toBe("");
+    expect(finalReplyText([narration, presentation], ["Reading the draft…"])).toBe("Reading the draft…");
+    expect(replyChainText([narration, assistant("The draft is ready.", "SuggestReplies"), presentation]))
+      .toBe("The draft is ready.");
   });
 
   it("preserves the existing stream fallback when the chain has no text", () => {

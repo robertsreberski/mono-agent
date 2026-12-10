@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recover the reply when a turn ends with a presentation tool and no answer
+  text, even if the agent narrated earlier tool work.
+
 - Move an npm installation to the managed clone on nightly: after
   `mono-agent update status --channel nightly`, `mono-agent update` (or
   **Move to managed clone** in Settings → Console → Updates) creates and
