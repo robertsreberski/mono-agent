@@ -1,3 +1,4 @@
+import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
 import { useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, settingsV2Rows,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
@@ -32,6 +33,7 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "sandbox.network.allowlist": "Listed hosts", "sandbox.readableRoots": "Commands can read", "sandbox.writableRoots": "Commands can write", "sandbox.denyWrite": "Never write",
   "sandbox.fallback": "If the sandbox can’t start",
 };
+const inlineUngrantable = (name: string) => INLINE_SUBAGENT_UNGRANTABLE.some((denied) => denied.toLowerCase() === name.toLowerCase());
 const choices: Readonly<Record<string, string>> = { native: "Native sandbox", off: "Off", none: "No network", localhost: "This machine only",
   allowlist: "Listed hosts", all: "Any host", "fail-closed": "Stop the command", "unsafe-host-process": "Run on the host, unprotected", "cua-driver": "CuaDriver" };
 const reasons: Record<SettingsV2Unavailable["code"], string> = {
@@ -98,8 +100,8 @@ const defaultLabels: Partial<Record<SettingsV2Field, string>> = { "subagents.max
   "sandbox.network.mode": "No network", "sandbox.fallback": "Stop the command", "tools.computerUse.backend": "Off" };
 const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
-function Tokens({ value, set, options, noun, disabled, describe }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
-  readonly options?: readonly string[]; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
+function Tokens({ value, set, options, noun, disabled, describe, ineffective }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
+  readonly options?: readonly string[]; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
   const [entry, setEntry] = useState("");
   const [announcement, announce] = useState("");
   const id = useId();
@@ -114,16 +116,17 @@ function Tokens({ value, set, options, noun, disabled, describe }: { readonly va
   };
   return <div className="cap-tokens" aria-describedby={describe}>
     {value.map((name, index) => {
-      const unknown = options !== undefined && !options.includes(name);
-      return <span className={`cap-token${unknown ? " is-retained" : ""}`} key={`${name}:${index}`}>{options === undefined || unknown ? <code>{name}</code> : <span>{name}</span>}{unknown && <small>not recognized</small>}
-        <button id={`${id}-${index}`} type="button" className="cap-token-remove" disabled={disabled} aria-label={`Remove ${name}${unknown ? ", not recognized" : ""}`} onClick={() => remove(name, index)}><Icon name="close" size={11} strokeWidth={2} /></button></span>;
+      const unavailable = ineffective?.(name) === true;
+      const unknown = !unavailable && options !== undefined && !options.includes(name);
+      return <span className={`cap-token${unknown || unavailable ? " is-retained" : ""}`} key={`${name}:${index}`}>{options === undefined || unknown || unavailable ? <code>{name}</code> : <span>{name}</span>}{unavailable ? <small>configured, ineffective</small> : unknown && <small>not recognized</small>}
+        <button id={`${id}-${index}`} type="button" className="cap-token-remove" disabled={disabled} aria-label={`Remove ${name}${unavailable ? ", configured but ineffective" : unknown ? ", not recognized" : ""}`} onClick={() => remove(name, index)}><Icon name="close" size={11} strokeWidth={2} /></button></span>;
     })}
     {remaining !== undefined ? <Select id={id} className="is-add" aria-label={`Add a ${noun}`} value="" disabled={disabled || value.length >= SETTINGS_V2_MAX_ROWS || !remaining.length} onChange={(event) => add(event.currentTarget.value)}>
       <option value="">Add a {noun}…</option>{remaining.map((name) => <option key={name}>{name}</option>)}
     </Select> : <div className="cap-token-entry"><Text id={id} aria-label={`Add a ${noun}`} placeholder={`Add a ${noun}`} value={entry} maxLength={512}
       disabled={disabled || value.length >= SETTINGS_V2_MAX_ROWS} onChange={(event) => { if (bytes(event.currentTarget.value) <= 512) setEntry(event.currentTarget.value); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(entry.trim()); } }} />
       <button type="button" className="settings-button cap-drawn" disabled={disabled || !entry.trim() || value.includes(entry.trim()) || value.length >= SETTINGS_V2_MAX_ROWS} onClick={() => { add(entry.trim()); document.getElementById(id)?.focus(); }}>Add</button></div>}
-    {options !== undefined && value.some((name) => !options.includes(name)) && <p className="settings-row-note">Unrecognized entries stay as written until you remove them.</p>}
+    {options !== undefined && value.some((name) => !ineffective?.(name) && !options.includes(name)) && <p className="settings-row-note">Unrecognized entries stay as written until you remove them.</p>}
     <span className="sr-only" role="status">{announcement}</span>
   </div>;
 }
@@ -270,10 +273,11 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
 }
 
 export function SandboxSummary({ value, label, preview = false }: { readonly value: SettingsV2Sandbox; readonly label: string; readonly preview?: boolean }) {
-  const retained = value.effective === "native" && value.configured === "off";
+  const retained = value.effective === "native" && (value.loadedMode ?? value.configured) === "off" && value.retainedJobs > 0;
   const effective = { native: retained ? "Native sandbox, workspace only" : "Native sandbox", off: "None", blocked: "Commands blocked", "unsafe-host-process": "Unprotected", unprobed: preview ? "Native sandbox" : "Native sandbox not yet checked" }[value.effective];
   const explanation = { native: retained ? <><strong>Retained ProcessJobs protection still applies.</strong> {value.retainedJobs} protected job {value.retainedJobs === 1 ? "folder keeps" : "folders keep"} commands sandboxed while Protection is Off.</>
-    : "Commands run inside the sandbox with the network and folders below.", off: `Commands run directly on the host with ${label}’s own permissions.`,
+    : preview ? "Commands run inside the sandbox with the reviewed network and folders."
+      : "Commands run inside the sandbox using the settings loaded on the last start.", off: `Commands run directly on the host with ${label}’s own permissions.`,
     blocked: `The sandbox can’t start, and ${label} stops a command rather than run it unprotected.`,
     "unsafe-host-process": "The sandbox can’t start, so commands run directly on the host.", unprobed: preview ? `Checked when ${label} next starts; this review does not start the sandbox.` : `The console hasn’t verified sandbox availability for ${label}.` }[value.effective];
   return <div className="cap-v2-cell cap-effective" role="status"><strong>{preview ? "After restart" : "In effect"}</strong><div><strong className="cap-live" data-effect={value.effective}><i aria-hidden="true" />{effective}</strong>
@@ -333,7 +337,8 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       {kind.map((item) => <option key={item} value={item}>{choices[item] ?? item}</option>)}</Select>;
     else if (["tools", "servers", "hosts", "folders"].includes(kind)) body = <Tokens value={strings(value).length === 0 && id === "sandbox.denyWrite" ? field.defaultTokens ?? [] : strings(value)}
       noun={kind === "tools" ? "tool" : kind === "servers" ? "server" : kind === "hosts" ? "host" : id === "sandbox.denyWrite" ? "path" : "folder"}
-      options={kind === "tools" ? snapshot.knownTools : kind === "servers" ? snapshot.mcpServers.filter((server) => id === "tools.mcpRequestContextServers" ? server.transport === "stdio" : server.transport !== "remote").map(({ name }) => name) : undefined}
+      options={kind === "tools" ? id === "subagents.inline.allowedTools" ? snapshot.knownTools.filter((name) => !inlineUngrantable(name)) : snapshot.knownTools : kind === "servers" ? snapshot.mcpServers.filter((server) => id === "tools.mcpRequestContextServers" ? server.transport === "stdio" : server.transport !== "remote").map(({ name }) => name) : undefined}
+      {...(id === "subagents.inline.allowedTools" ? { ineffective: inlineUngrantable } : {})}
       disabled={disabled} describe={unavailable && !repeated ? helpId : undefined} set={set} />;
     else if (kind === "duration") body = <Duration id={attrs.id} label={expandedLabels[id]} value={value} defaultMs={durationDefaults[id]} disabled={disabled} describe={attrs["aria-describedby"]} set={set} />;
     else body = <Text {...attrs} disabled={disabled || (id === "tools.computerUse.command" && backend !== "cua-driver")}

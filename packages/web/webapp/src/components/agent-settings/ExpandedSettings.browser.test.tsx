@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { commands, page } from "@vitest/browser/context";
+import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
-import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Field, type SettingsV2Projection, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, parseSettingsV2PreviewInput, parseSettingsV2SaveInput, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Field, type SettingsV2Projection, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { api } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
 import { capabilitySnapshot, capabilityActions } from "../../test/capability-fixtures";
@@ -33,6 +33,7 @@ const projections: Partial<Record<SettingsV2Field, SettingsV2Projection["saved"]
   "sandbox.network.allowlist": { state: "value", value: ["example.com"] },
   "sandbox.readableRoots": { state: "value", value: ["docs"] },
   "sandbox.writableRoots": { state: "value", value: ["output"] },
+  "subagents.inline.allowedTools": { state: "value", value: ["Read", "Agent", "TelegramSendFile"] },
   "sandbox.denyWrite": { state: "value", value: denyWrite },
 };
 function fixture(group: SettingsV2Group): SettingsV2Snapshot {
@@ -42,7 +43,7 @@ function fixture(group: SettingsV2Group): SettingsV2Snapshot {
       ...(id.startsWith("tools.computerUse") ? { unavailable: { code: "desktop-unavailable" as const } }
         : id === "tools.conversationSearch.datedSnippets" ? { unavailable: { code: "needs-bujo" as const, target: "memory" as const } } : {}),
     })),
-    knownTools: ["Read", "Grep", "Glob", "Bash", "Exec", "WebFetch", "Agent", "AgentManage"], callableTools: ["Read", "Grep", "Glob"], toolEvidence: "last-turn",
+    knownTools: ["Read", "Grep", "Glob", "Bash", "Exec", "WebFetch", "Agent", "AgentManage", "AskParent", "TelegramSendFile"], callableTools: ["Read", "Grep", "Glob"], toolEvidence: "last-turn",
     peers: ["grove"], mcpServers: [],
     ...(group === "sandbox" ? { sandbox: { configured: "native" as const, effective: "native" as const, network: "allowlist" as const, fallback: "fail-closed" as const, retainedJobs: 0 } } : {}),
   };
@@ -123,8 +124,26 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
   vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
   const groups = vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => fixture(group));
-  const review = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, input) => ({
-    version: 2, process: input.process, revision: input.revision, kind: "ready", intent: "edit", expiresAt: new Date(Date.now() + 300_000).toISOString(), receipt: "a".repeat(64),
+  const receipt = "a".repeat(64);
+  let reviewed: ReturnType<typeof parseSettingsV2PreviewInput> | undefined;
+  const expectedEdits = [
+    { kind: "set", field: "tools.allowedTools", value: ["Read", "Grep", "Glob", "Bash", "LegacyShell", "WebFetch"] },
+    { kind: "set", field: "sandbox.network.allowlist", value: ["example.com", "api.example.com"] },
+    { kind: "set", field: "sandbox.denyWrite", value: [...denyWrite, "future/"] },
+    ...(tall ? [{ kind: "rows", field: "peers", rows: [
+      ...savedPeers.map(({ handle }) => ({ handle, cells: {} })), { cells: { alias: "birch", sourceId: "grove" } },
+    ] }] : []),
+  ];
+  const review = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (source, raw) => {
+    const input = parseSettingsV2PreviewInput(raw);
+    expect(source).toBe("atlas");
+    expect(input).toMatchObject({ process: baseline.process, revision: baseline.revision, intent: { kind: "edit", basic: [] } });
+    if (input.intent.kind !== "edit") throw new Error("Expected the fixture edit.");
+    expect(input.intent.edits).toHaveLength(expectedEdits.length);
+    expect(input.intent.edits).toEqual(expect.arrayContaining(expectedEdits));
+    reviewed = input;
+    return {
+    version: 2, process: input.process, revision: input.revision, kind: "ready", intent: "edit", expiresAt: new Date(Date.now() + 300_000).toISOString(), receipt,
     effects: [{ code: "tools-expanded" }, { code: "network-expanded" }, ...(tall ? [{ code: "peer-audience" as const }] : [])], issues: [], warnings: [], basicIssues: [], basicChanges: [],
     sandbox: { configured: "native", effective: "unprobed", network: "allowlist", fallback: "fail-closed", retainedJobs: 0 },
     changes: [{ field: "tools.allowedTools", before: projections["tools.allowedTools"]!, after: { state: "value", value: ["Read", "Grep", "Glob", "Bash", "LegacyShell", "WebFetch"] } },
@@ -133,8 +152,15 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
       ...(tall ? [{ field: "peers" as const, before: projections.peers!, after: { state: "value" as const, value: [
         ...savedPeers, { handle: "7".repeat(64), cells: { alias: "birch", sourceId: "grove" } },
       ] } }] : [])],
-  }));
-  const save = vi.spyOn(api, "saveAgentSettingsV2").mockResolvedValue({ version: 2, process: baseline.process, kind: "saved", revision: "d".repeat(64), apply: "next-start" });
+    };
+  });
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockImplementation(async (source, raw) => {
+    const packet = parseSettingsV2SaveInput(raw);
+    expect(source).toBe("atlas");
+    expect(reviewed?.revision).toBe(baseline.revision);
+    expect(packet).toEqual({ version: 2, process: reviewed?.process, receipt, confirmed: true });
+    return { version: 2, process: packet.process, kind: "saved", revision: "d".repeat(64), apply: "next-start" };
+  });
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
   render(<CapabilityBrowserPreview width={width} editable settingsGroups={["delegation", "tools", "sandbox"]} />);
   await screen.findByText("What Atlas can do and how it is configured.");
@@ -178,6 +204,11 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   expect(inline).toBeChecked();
   fireEvent.click(helpers.getByRole("button", { name: "Use default for Inline helpers" }));
   expect(inline).toBePartiallyChecked();
+  const ceiling = within(inline.closest("details")!).getByRole("combobox", { name: "Add a tool" });
+  expect(within(ceiling).queryByRole("option", { name: "AgentManage" })).toBeNull();
+  expect(within(ceiling).queryByRole("option", { name: "AskParent" })).toBeNull();
+  expect(helpers.getByRole("button", { name: "Remove Agent, configured but ineffective" })).toBeVisible();
+  expect(helpers.getByRole("button", { name: "Remove TelegramSendFile, configured but ineffective" })).toBeVisible();
   fireEvent.click(helpers.getByText("Inline helpers", { selector: "summary" }));
   fireEvent.click(limits);
   await waitFor(() => expect(screen.queryByText("Atlas Mini")).toBeNull());
@@ -260,7 +291,10 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   expect(await desktop.findByRole("combobox", { name: "Desktop driver" })).toBeDisabled();
   expect(desktop.getAllByText(/Not available on this host/)).toHaveLength(1);
   await regular("07-unavailable", document.getElementById("capability-desktop-control"));
-  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  if (tall) {
+    screen.getByRole("button", { name: "Review changes" }).focus();
+    await userEvent.keyboard("{Enter}");
+  } else await page.getByRole("button", { name: "Review changes" }).click();
   const sheet = await screen.findByRole("dialog", { name: tall ? "Review 4 changes" : "Review 3 changes" });
   const dialog = within(sheet);
   expect(await dialog.findByText("What these changes allow")).toBeVisible();
@@ -284,9 +318,16 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
     expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
     expect(forecast.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(explanation.getBoundingClientRect().bottom);
     expect(followingHeading.getBoundingClientRect().top).toBeGreaterThanOrEqual(forecast.getBoundingClientRect().bottom);
-    expect(getComputedStyle(dialog.getByRole("heading", { name: "Review 4 changes" })).outlineStyle).toBe("none");
+    const title = dialog.getByRole("heading", { name: "Review 4 changes" });
+    expect(title).toHaveFocus();
+    expect(getComputedStyle(title).outlineStyle).toBe("solid");
     await take("05-review-tall-844");
-  } else await regular("05-review");
+  } else {
+    const title = dialog.getByRole("heading", { name: "Review 3 changes" });
+    expect(title).toHaveFocus();
+    expect(getComputedStyle(title).outlineStyle).toBe("none");
+    await regular("05-review");
+  }
   fireEvent.click(dialog.getByRole("button", { name: "Save only" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));

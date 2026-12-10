@@ -1,3 +1,4 @@
+import { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 import { configProviderOptions } from "./configured-runtime-options.js";
 import { readFileSync } from "node:fs";
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -46,16 +47,6 @@ function selectMcpServers(
   return selected;
 }
 
-/** Denied for every subagent regardless of profile. Mirrors the kernel's own list. */
-const SUBAGENT_HARD_DENY = [
-  "Agent",
-  "AgentManage",
-  "AskUser",
-  "SlackSendMessage",
-  "TelegramSendMessage",
-  "TelegramSendFile",
-] as const;
-
 /** Read-only default when a profile does not enumerate its tools. */
 const DEFAULT_SUBAGENT_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"] as const;
 
@@ -75,7 +66,7 @@ export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[
     ? [...BUILTIN_TOOL_NAMES]
     : config.tools.allowedTools.map(canonicalToolName);
   const denied = new Set([
-    ...SUBAGENT_HARD_DENY as readonly string[],
+    ...INLINE_SUBAGENT_UNGRANTABLE,
     ...config.tools.disallowedTools.map(canonicalToolName),
   ]);
   const ceiling = configured === undefined ? parentTools.filter((name) => (BUILTIN_TOOL_NAMES as readonly string[]).includes(name))

@@ -10055,6 +10055,9 @@
             "omitted"
           ]
         },
+        "loadedMode": {
+          "$ref": "#/definitions/SettingsV2Sandbox"
+        },
         "effective": {
           "type": "string",
           "enum": [

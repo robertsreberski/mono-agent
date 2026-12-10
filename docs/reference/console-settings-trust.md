@@ -31,8 +31,11 @@ again at publication. The Console never runs a selected program in Review.
   line. Bare names use the agent's durable `PATH`; an unsafe earlier directory
   is refused even when it has no matching program yet. For skipped PATH
   entries only, Review allows group-writable root-owned macOS `wheel` or
-  `daemon` system directories, including the cryptex search prefix. That
-  exception does not apply to the selected program. With no override, the
+  `daemon` directories in the canonical system cryptex search tree. The
+  `/private/var/run` parent qualifies only when entering that tree. That
+  exception does not apply to the selected program. Review checks the
+  entire search sequence again before issuing evidence, and guarded Save
+  or restore recomputes that evidence before replacing the config. With no override, the
   desktop driver keeps the ordinary runtime lookup order, including its local
   installation fallbacks.
 - Sandbox **Never write** accepts absolute or workspace-relative patterns,

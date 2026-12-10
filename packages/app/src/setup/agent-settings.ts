@@ -14,7 +14,7 @@ import {
   mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson,
   SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue, type GuardedSettingsJsonWrite,
 } from "@mono-agent/contracts";
-import { resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
+import { readSandboxConfig, resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { supportsPiContext1M } from "@mono-agent/turn/ai";
 import { isAutodiscoverableProviderId, modelReferenceKey } from "@mono-agent/turn/host/config";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
@@ -442,8 +442,23 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const inventory = toolInventory(input.loaded, roster);
       const mcpServers = (mcp ?? []).filter(({ name }) => name.length <= 128).slice(0, 32).map(({ name, transport }) => ({ name, transport }));
       const peers = group !== "delegation" ? [] : names(await input.policy?.peerIdentities?.().catch(() => []) ?? [], /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u, 128);
-      const sandbox = group !== "sandbox" ? undefined : sandboxProjection(input.loaded,
-        await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput).catch(() => fail("agent_settings_unavailable")), loadedSandbox());
+      const sandbox = group !== "sandbox" ? undefined : await (async () => {
+        const running = sandboxProjection(input.loaded,
+          await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput).catch(() => fail("agent_settings_unavailable")), loadedSandbox());
+        // Keep the actual loaded boundary separate from the durable settings.
+        // An invalid hand-edit must still let the individual fields report
+        // their invalid/opaque state, including the repairable fallback pair.
+        const workspace = input.loaded.runtime.workspace;
+        let saved: MonoAgentConfig["sandbox"];
+        try { saved = readSandboxConfig(base.json.sandbox, workspace); }
+        catch {
+          const mode = lookup(base.json, "sandbox.mode") === "off" ? "off" : "native";
+          saved = readSandboxConfig({ mode }, workspace);
+        }
+        const configured: "native" | "off" | "omitted" = saved?.mode ?? "omitted";
+        return { ...running, configured, ...(running.configured === configured ? {} : { loadedMode: running.configured }),
+          network: saved?.network.mode ?? "all", fallback: saved?.fallback ?? "fail-closed" };
+      })();
       const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers,
         undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
         ...(sandbox === undefined ? {} : { sandbox }) };

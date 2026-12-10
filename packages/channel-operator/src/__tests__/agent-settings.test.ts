@@ -66,3 +66,10 @@ it("carries deny-write syntax to the owning registry while keeping wire shape an
     intent: "edit", kind: "blocked", effects: [], warnings: [], changes: [], basicIssues: [], basicChanges: [], issues: [{ code: "invalid-value", field }] };
   expect(parseSettingsV2Preview(refused)).toEqual(refused);
 });
+
+
+it("rejects invisible Unicode prompt controls but allows ordinary multiline whitespace", () => {
+  const edit = (prompt: string) => ({ kind: "rows", field: "subagents.definitions", rows: [{ cells: { prompt } }] });
+  for (const char of ["\u0085", "\u202e", "\u200d", "\u0000"]) expect(() => parseSettingsV2Edit(edit(`Fictional${char}prompt`))).toThrow();
+  expect(parseSettingsV2Edit(edit("Fictional\r\n\tprompt"))).toEqual(edit("Fictional\r\n\tprompt"));
+});

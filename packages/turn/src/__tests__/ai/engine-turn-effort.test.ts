@@ -37,5 +37,7 @@ it("forwards the effective turn model and effort through the real Agent tool bui
 
 it("validates and deduplicates before capping the observed roster", () => {
   const invalid = Array.from({ length: 129 }, (_, n) => ({ name: `invalid tool ${n}` }));
-  expect(observedToolNames([...invalid, { name: "x".repeat(129) }, { name: "Read" }, { name: "Read" }, { name: "mcp_grove.notes" }])).toEqual(["Read", "mcp_grove.notes"]);
+  const good = Array.from({ length: 130 }, (_, n) => ({ name: `mcp_grove.tool_${n}` }));
+  expect(observedToolNames([...invalid, { name: "x".repeat(129) }, { name: "Read" }, { name: "Read" }, ...good]))
+    .toEqual(["Read", ...good.slice(0, 127).map(({ name }) => name)]);
 });

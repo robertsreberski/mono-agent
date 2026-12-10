@@ -419,6 +419,7 @@ ForwardedUpkeepAccounting
 GuardedSettingsJsonWrite
 HostWakeDeliveryResult
 HostWakeDisposition
+INLINE_SUBAGENT_UNGRANTABLE
 InternalProcessJobTool
 JsonEnvFieldSpec
 MAX_AGENT_REPLY_PARTS
@@ -516,6 +517,7 @@ ResilientMessageStream
 ResilientMessageStreamLogger
 RunningChannel
 RunningProcessJobChannel
+SUBAGENT_HARD_DENY
 SecretSafeLogSink
 SessionToolHistoryEventMetadata
 SessionToolHistoryTerminalState

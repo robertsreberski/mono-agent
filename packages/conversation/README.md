@@ -1178,6 +1178,7 @@ loadSkillIndexFromDirectory
 loadToolPolicyFromJsonFile
 loadToolPolicyFromJsonFileSync
 logicalConversationIdForFence
+parseToolPolicyDocument
 processIncarnationFromJson
 readProcessIncarnation
 renderSkillIndexSection

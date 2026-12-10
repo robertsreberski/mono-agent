@@ -42,8 +42,9 @@ prompt file binding requires Save only.
   existing peer threads under their old alias.
 - **Tools:** Default is distinct from an explicitly empty list. Deny rules
   take precedence for built-ins. Unrecognized existing tokens remain in the
-  file until removed. MCP details show only server names and transport classes;
-  edit the server file itself in the owner terminal. Desktop permissions are
+  file until removed. Bind a trusted MCP file and edit the supported selectors
+  in Capabilities. The Console lists bounded server names and transport
+  classes; edit server definitions and connection details in the owner terminal. Desktop permissions are
   still granted in the operating system, not the Console.
 - **Sandbox:** the first sandbox setting can activate native protection with
   network access off and commands stopped on sandbox startup failure. Preview
@@ -394,9 +395,10 @@ reported values and any supported controls. A **Terminal** marker means the
 setting is managed in the agent folder; **Manual setup** links to its guide.
 Inspecting a memory tier doesn't select it for the agent.
 
-On supporting agents, eligible rows still offer **Enable Memory Lite…**,
-**Enable cron controls…** or **Enable subagents…**. **Configuration recovery**,
-below the groups, offers **Undo last console save…** while the save fence holds.
+On supporting agents, eligible rows still offer **Enable Memory Lite…** and
+**Enable cron controls…**. **Turn on delegation…** reviews Subagents and any
+required `Agent` allow entry before saving. **Configuration recovery**, below
+the groups, offers **Undo last console save…** while the save fence holds.
 The tree doesn't accept arbitrary config patches. Older agents with read-only
 discovery retain manual guidance; versions that don't report capabilities show
 an explicit unsupported notice. Tracing is already enabled; removed exporters

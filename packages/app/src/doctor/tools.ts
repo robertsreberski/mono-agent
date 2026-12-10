@@ -7,8 +7,7 @@ import { resolve } from "node:path";
 import {
   classifyContinuationMcpServerTransport,
   isStdioMcpServerSpec,
-  createToolPolicy,
-  type ToolPolicyInput,
+  parseToolPolicyDocument,
   loadToolPolicyFromJsonFile,
 } from "@mono-agent/conversation";
 import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
@@ -412,7 +411,7 @@ async function inspectMcpConfiguration(config: MonoAgentConfig, attested?: Valid
     if (bytes !== undefined || await pathExists(config.tools.mcpConfigPath)) {
       details.push(`MCP config: ${config.tools.mcpConfigPath}`);
       try {
-        const policy = bytes === undefined ? await loadToolPolicyFromJsonFile(config.tools.mcpConfigPath) : createToolPolicy(JSON.parse(bytes.toString("utf8")) as ToolPolicyInput);
+        const policy = bytes === undefined ? await loadToolPolicyFromJsonFile(config.tools.mcpConfigPath) : parseToolPolicyDocument(JSON.parse(bytes.toString("utf8")));
         configuredMcpServers = policy.mcpServers ?? {};
         configuredMcpServerNames = Object.keys(configuredMcpServers);
       } catch {

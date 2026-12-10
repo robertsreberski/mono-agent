@@ -54,6 +54,9 @@ function FallbackDiff({ change, catalog }: { readonly change: AgentSettingsChang
     {before.filter((row) => !after.some(({ handle }) => handle !== undefined && handle === row.handle)).map((row, i) => <li key={row.handle ?? `${row.model}-${i}`}><s><RouteDetails route={row} catalog={catalog} /></s> <span className="settings-chip is-warning">Removed</span></li>)}
   </ol>;
 }
+export function labelReviewWarning(row: number | undefined, text: string): string {
+  return row === undefined ? text : `Fallback ${row + 1}: ${text}`;
+}
 function warningText(warning: AgentSettingsEffect, change: AgentSettingsChange, catalog: SettingsCatalog) {
   if (warning.code === "provider-changed") {
     const after = warning.row === undefined ? undefined : rows(change.after)[warning.row];
@@ -147,7 +150,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
           {result?.kind === "ready" && extended && <>
             <SettingsEffects label={label} effects={extended.effects} undo={undo} basic={{ model: result.warnings.map((warning) => {
               const change = result.changes.find(({ field }) => field === warning.field);
-              return change === undefined ? null : warningText(warning, change, catalog);
+              return change === undefined ? null : labelReviewWarning(warning.row, warningText(warning, change, catalog));
             }).filter(Boolean) }} />
             {extended.sandbox && extended.changes.some((change) => change.field.startsWith("sandbox.")) && <SandboxSummary label={label} value={extended.sandbox} preview />}
             {Object.entries(expandedTitles).map(([capability, title]) => {
@@ -169,7 +172,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
                 <div>{settingLabels[change.field]}</div>
                 <div>{change.field === "runtime.fallbacks" ? <FallbackDiff change={change} catalog={catalog} /> : <div className="cap-diff-line"><span className="cap-before"><SettingValue id={change.field} state={change.before} hint={ref(change.field)} catalog={catalog} /></span><span aria-hidden="true">→</span>
                   <strong><SettingValue id={change.field} state={change.after} hint={ref(change.field)} catalog={catalog} /></strong>{change.after.state === "unset" && <span className="settings-chip">Reset</span>}</div>}
-                  {!extended && result.warnings.filter(({ field }) => field === change.field).map((warning) => <p key={`${warning.code}-${warning.row ?? "field"}`} className="cap-effect">{warning.row === undefined ? "" : `Fallback ${warning.row + 1}: `}{warningText(warning, change, catalog)}</p>)}
+                  {!extended && result.warnings.filter(({ field }) => field === change.field).map((warning) => <p key={`${warning.code}-${warning.row ?? "field"}`} className="cap-effect">{labelReviewWarning(warning.row, warningText(warning, change, catalog))}</p>)}
                 </div>
               </div>)}</section>;
             })}

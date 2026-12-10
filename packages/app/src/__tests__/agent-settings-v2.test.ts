@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
+import { validateMonoAgentFolder } from "../doctor/doctor.js";
 import { contextSection } from "../doctor/context.js";
 import { ADAPTER_SEND_TOOL_NAMES } from "../tools/known-tools.js";
 import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
@@ -33,7 +34,7 @@ afterEach(async () => {
   expect(probes.splice(0)).toEqual([]);
 });
 const model = "openai-codex:gpt-6.1-terra";
-async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Partial<SettingsPolicyInput> } = {}) {
+async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
   const parent = await realpath(process.cwd());
   const cwd = await mkdtemp(join(parent, ".worklab-b2a-")); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
@@ -333,26 +334,71 @@ it("accepts a proven Linux user-private group, not another member or an incomple
   ]) await expect(verify(override)).rejects.toThrow("Unsafe or missing settings path.");
 });
 
-it("skips a root:daemon cryptex PATH prefix before the trusted local fallback", async () => {
+it("skips only a canonical root:daemon cryptex prefix before the trusted local fallback", async () => {
   const f = await fixture();
-  const daemon = join(f.cwd, "run"), path = join(daemon, "cryptex", "bin");
+  const daemon = "/private/var/run";
+  const prefix = `${daemon}/com.apple.security.cryptexd`;
+  const path = `${prefix}/codex.system/bootstrap/usr/bin`;
+  const other = join(f.cwd, "group-bin");
   const local = join(f.cwd, ".local", "bin"), driver = join(local, "cua-driver");
-  await mkdir(path, { recursive: true });
+  await mkdir(other);
   await mkdir(local, { recursive: true });
   await writeFile(driver, "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  // Model only the fixed OS directory chain; the actual fallback is a real
+  // executable file, and the fixture never touches the host's cryptex.
+  const systemDirectories = new Set(["/private", "/private/var", daemon, prefix, `${prefix}/codex.system`, `${prefix}/codex.system/bootstrap`, `${prefix}/codex.system/bootstrap/usr`, path]);
   let gid = 1;
-  const stat = ((entry: string) => lstat(entry).then((value) => entry === daemon ? Object.assign(value, { uid: 0, gid, mode: 0o40775 }) : value)) as typeof lstat;
+  const stat = (async (entry: string) => {
+    if (systemDirectories.has(entry) || entry === other) return Object.assign(await lstat(other), {
+      uid: 0, gid, mode: entry === daemon || entry === other ? 0o40775 : 0o40755,
+    });
+    if (entry === `${path}/cua-driver`) throw Object.assign(new Error("Missing fixture driver."), { code: "ENOENT" });
+    return lstat(entry);
+  }) as typeof lstat;
+  const canonicalize = ((entry: string) => systemDirectories.has(entry) ? Promise.resolve(entry) : realpath(entry)) as typeof realpath;
   const options = { platform: "darwin" as const, env: { PATH: path, HOME: f.cwd } };
-  const trust = settingsPathTrust({ platform: "darwin", uid: process.getuid!(), gid: 20, groups: [20, 80] }, stat);
-  const candidates = cuaDriverCandidates(undefined, options);
-  expect(resolveCuaDriverCommand(undefined, options)).toBe(driver);
-  await expect(trust.candidates(candidates)).resolves.toContain(driver);
+  const trust = settingsPathTrust({ platform: "darwin", uid: process.getuid!(), gid: 20, groups: [20, 80] }, stat, undefined, canonicalize);
+  expect(resolveCuaDriverCommand(undefined, { ...options, executable: (candidate) => candidate === driver })).toBe(driver);
+  await expect(trust.candidates(cuaDriverCandidates(undefined, options))).resolves.toContain(driver);
+  await expect(trust.candidates(cuaDriverCandidates(undefined, { ...options, env: { ...options.env, PATH: other } }))).rejects.toThrow("Unsafe or missing settings path.");
   gid = 20;
-  await expect(trust.candidates(candidates)).rejects.toThrow("Unsafe or missing settings path.");
-  gid = 1;
-  await writeFile(join(path, "cua-driver"), "#!/bin/sh\nexit 41\n", { mode: 0o700 });
-  expect(resolveCuaDriverCommand(undefined, options)).toBe(join(path, "cua-driver"));
-  await expect(trust.candidates(candidates)).rejects.toThrow("Unsafe or missing settings path.");
+  await expect(trust.candidates(cuaDriverCandidates(undefined, options))).rejects.toThrow("Unsafe or missing settings path.");
+});
+
+it("rechecks a skipped candidate that becomes executable during the attestation", async () => {
+  const f = await fixture();
+  const early = join(f.cwd, "early");
+  const late = join(f.cwd, "late");
+  const earlier = join(early, "cua-driver"), selected = join(late, "cua-driver");
+  await mkdir(early); await mkdir(late);
+  const executable = "#!/bin/sh\nexit 41\n";
+  await writeFile(selected, executable, { mode: 0o700 });
+  let created = false;
+  const stat = (async (entry: string) => {
+    if (entry === selected && !created) { created = true; await writeFile(earlier, executable, { mode: 0o700 }); }
+    return lstat(entry);
+  }) as typeof lstat;
+  const choices = [{ path: earlier, directory: early }, { path: selected, directory: late }];
+  await expect(settingsPathTrust({}, stat).candidates(choices)).rejects.toThrow("Unsafe or missing settings path.");
+  expect(created).toBe(true);
+});
+
+it("refuses Save and exact Undo when an earlier executable supersedes the reviewed driver", async () => {
+  const f = await fixture({ tools: { computerUse: { backend: "cua-driver" } } }, { desktop: true });
+  const early = join(f.cwd, "early"), late = join(f.cwd, "late");
+  await mkdir(early); await mkdir(late);
+  f.env.PATH = [early, late].join(delimiter);
+  await writeFile(join(late, "cua-driver"), "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  await f.save(await f.edit([{ kind: "unset", field: "tools.computerUse.backend" }]));
+  const enable = await f.edit([{ kind: "set", field: "tools.computerUse.backend", value: "cua-driver" }]);
+  const undo = await f.review({ kind: "undo" });
+  expect(enable).toMatchObject({ kind: "ready" });
+  expect(undo).toMatchObject({ kind: "ready" });
+  const exact = await readFile(f.configPath, "utf8");
+  await writeFile(join(early, "cua-driver"), "#!/bin/sh\nexit 42\n", { mode: 0o700 });
+  await expect(f.save(enable)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await readFile(f.configPath, "utf8")).toBe(exact);
 });
 
 it("leaves unchanged MCP and prompt bindings alone, including after enabling and on Undo", async () => {
@@ -536,4 +582,38 @@ it("memoizes a compatible legacy Undo probe by the current and exact backup dige
   await writeFile(path, saved + "\n");
   expect(await undo()).toBe("eligible");
   expect(provenance.mock.calls.length).toBeGreaterThan(calls);
+});
+
+
+it("refuses the same malformed MCP document shape as the runtime file loader", async () => {
+  const f = await fixture();
+  await writeFile(join(f.cwd, "array-mcp.json"), '{"mcpServers":[{"command":"fictional-driver"}]}', { mode: 0o600 });
+  const edit = (value: string) => f.edit([{ kind: "set", field: "tools.mcpConfigPath", value }]);
+  expect(await edit("array-mcp.json")).toEqual(await edit("missing-mcp.json"));
+  expect(await edit("array-mcp.json")).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  const path = join(f.cwd, "array-mcp.json");
+  const bytes = await readFile(path);
+  await writeFile(f.configPath, JSON.stringify({ ...f.config, tools: { mcpConfigPath: "array-mcp.json" } }));
+  const report = await validateMonoAgentFolder({ cwd: f.cwd, configPath: f.configPath, env: f.env, liveness: false, subprocessProbes: false,
+    allowFilesystemWrites: false, builtInChannelsOnly: true, attestedSettingsFiles: new Map([[path, { bytes }]]) });
+  expect(report.sections.find(({ id }) => id === "mcp")).toMatchObject({ status: "error" });
+});
+
+it("reports saved sandbox mode, network and fallback separately from the loaded boundary", async () => {
+  const f = await fixture({ sandbox: { mode: "native", network: { mode: "none" } } }, {
+    policy: { loadedSandbox: () => ({ configured: true, configuredMode: "native", effective: "native", engine: "srt", engineAvailable: true, fallback: "fail-closed", fallbackActive: false, unsafeAllowHostProcess: false }) },
+  });
+  await f.save(await f.edit([{ kind: "set", field: "sandbox.fallback", value: "unsafe-host-process" }]));
+  expect((await f.service.v2.read("sandbox")).sandbox).toMatchObject({ configured: "native", effective: "native", fallback: "unsafe-host-process" });
+  await f.save(await f.edit([{ kind: "set", field: "sandbox.mode", value: "off" }]));
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("sandbox")).sandbox).toMatchObject({ configured: "off", loadedMode: "native", effective: "native", network: "none", fallback: "unsafe-host-process" });
+});
+
+it("reviews a profile changing from authored effort back to inherited effort", async () => {
+  const f = await fixture({ tools: { allowedTools: ["Agent"] }, subagents: { enabled: true, definitions: [{ name: "helper", description: "Fictional helper", prompt: "Fictional instructions", effort: "low" }] } });
+  const group = await f.service.v2.read("delegation");
+  const saved = group.fields.find(({ id }) => id === "subagents.definitions")?.saved;
+  if (saved?.state !== "value" || !Array.isArray(saved.value)) throw new Error("Missing fixture profile.");
+  const handle = (saved.value[0] as { handle: string }).handle;
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { effort: null } }] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
 });

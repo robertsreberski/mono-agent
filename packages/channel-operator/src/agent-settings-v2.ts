@@ -69,6 +69,7 @@ export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; 
 export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable }
 export interface SettingsV2Sandbox {
   readonly configured: "native" | "off" | "omitted";
+  readonly loadedMode?: SettingsV2Sandbox["configured"];
   readonly effective: "native" | "off" | "blocked" | "unsafe-host-process" | "unprobed";
   readonly network: "none" | "localhost" | "allowlist" | "all";
   readonly fallback: "fail-closed" | "unsafe-host-process";
@@ -172,7 +173,7 @@ function scalar(raw: unknown, kind: string | readonly string[], promptProjection
         const prompt = object(raw, ["bytes", "digest"]);
         return { bytes: integer(prompt.bytes, 1), digest: typeof prompt.digest === "string" && /^[a-f0-9]{12}$/u.test(prompt.digest) ? prompt.digest : invalid() };
       }
-      if (typeof raw !== "string" || !raw.trim() || /[^\S\r\n\t]*[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(raw)) return invalid();
+      if (typeof raw !== "string" || !raw.trim() || /[\p{Cc}\p{Cf}]/u.test(raw.replace(/[\r\n\t]/gu, ""))) return invalid();
       return encoder.encode(raw).length <= SETTINGS_V2_PROMPT_BYTES ? raw : size("agent_settings_prompt_too_large");
     }
     default: return text(raw);
@@ -245,8 +246,9 @@ function processOf(r: Record<string, unknown>): AgentSettingsProcess {
   return parseAgentSettingsPreviewInput({ version: v1(r).version, process: r.process, revision: r.revision, intent: { kind: "undo" } }).process;
 }
 function sandbox(raw: unknown): SettingsV2Sandbox {
-  const r = object(raw, ["configured", "effective", "network", "fallback", "retainedJobs"]);
-  return { configured: choice(r.configured, ["native", "off", "omitted"]), effective: choice(r.effective, ["native", "off", "blocked", "unsafe-host-process", "unprobed"]),
+  const r = object(raw, ["configured", "loadedMode", "effective", "network", "fallback", "retainedJobs"]);
+  return { configured: choice(r.configured, ["native", "off", "omitted"]),
+    ...(r.loadedMode === undefined ? {} : { loadedMode: choice(r.loadedMode, ["native", "off", "omitted"] as const) }), effective: choice(r.effective, ["native", "off", "blocked", "unsafe-host-process", "unprobed"]),
     network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {

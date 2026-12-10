@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 
@@ -24,9 +24,15 @@ interface BinaryResolutionOptions {
 export function cuaDriverCandidates(command?: string, options: BinaryResolutionOptions = {}) {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const home = options.home ?? (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
   const cwd = options.cwd ?? process.cwd();
   const paths = platform === "win32" ? win32 : { join, resolve, isAbsolute, dirname };
+  const absolute = (value: string | undefined) => value && paths.isAbsolute(value) ? value : undefined;
+  // os.homedir() itself consults HOME/USERPROFILE. If that value is bad,
+  // fall back to the OS account, never the caller's or server's working dir.
+  const accountHome = () => {
+    try { return absolute(userInfo().homedir); } catch { return undefined; }
+  };
+  const home = absolute(options.home) ?? absolute(platform === "win32" ? env.USERPROFILE : env.HOME) ?? absolute(homedir()) ?? accountHome();
   const candidate = (path: string, relativePath = false) => ({ path, directory: paths.dirname(path), relativePath });
   if (command !== undefined && (paths.isAbsolute(command) || /[\\/]/u.test(command))) return [candidate(paths.resolve(cwd, command))];
   const name = command ?? (platform === "win32" ? "cua-driver.exe" : "cua-driver");
@@ -35,9 +41,11 @@ export function cuaDriverCandidates(command?: string, options: BinaryResolutionO
     .filter((part) => part.length > 0)
     .flatMap((part) => names.map((entry) => candidate(paths.resolve(cwd, part, entry), !paths.isAbsolute(part))));
   if (command === undefined) {
+    const appData = absolute(env.LOCALAPPDATA) ?? (home === undefined ? undefined : paths.join(home, "AppData", "Local"));
     const defaults = platform === "win32"
-      ? [paths.join(env.LOCALAPPDATA ?? paths.join(home, "AppData", "Local"), "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe")]
-      : [join(home, ".local", "bin", "cua-driver"), ...(platform === "darwin" ? ["/Applications/CuaDriver.app/Contents/MacOS/cua-driver"] : [])];
+      ? appData === undefined ? [] : [paths.join(appData, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe")]
+      : [...(home === undefined ? [] : [join(home, ".local", "bin", "cua-driver")]),
+        ...(platform === "darwin" ? ["/Applications/CuaDriver.app/Contents/MacOS/cua-driver"] : [])];
     candidates.push(...defaults.map((path) => candidate(path)));
   }
   return candidates;

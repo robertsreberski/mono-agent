@@ -71,10 +71,7 @@ export async function loadToolPolicyFromJsonFile(filePath: string): Promise<Tool
       cause: error instanceof Error ? error.message : String(error),
     });
   }
-  if (!isRecord(parsed)) {
-    throw new ToolPolicyError("invalid_tool_policy", "Tool policy JSON must be an object.", { path: resolvedPath });
-  }
-  return createToolPolicy(parsedToPolicyInput(parsed));
+  return parseToolPolicyDocument(parsed, resolvedPath);
 }
 
 export function loadToolPolicyFromJsonFileSync(filePath: string): ToolPolicy {
@@ -88,8 +85,13 @@ export function loadToolPolicyFromJsonFileSync(filePath: string): ToolPolicy {
       cause: error instanceof Error ? error.message : String(error),
     });
   }
-  if (!isRecord(parsed)) {
-    throw new ToolPolicyError("invalid_tool_policy", "Tool policy JSON must be an object.", { path: resolvedPath });
+  return parseToolPolicyDocument(parsed, resolvedPath);
+}
+
+/** Validate decoded JSON identically for file loaders and hosts using attested bytes. */
+export function parseToolPolicyDocument(parsed: unknown, path?: string): ToolPolicy {
+  if (!isRecord(parsed) || Array.isArray(parsed)) {
+    throw new ToolPolicyError("invalid_tool_policy", "Tool policy JSON must be an object.", path === undefined ? {} : { path });
   }
   return createToolPolicy(parsedToPolicyInput(parsed));
 }

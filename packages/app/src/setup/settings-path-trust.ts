@@ -12,6 +12,16 @@ const MAX_FILE = 4 * 1024 * 1024;
 const MAX_EXECUTABLE = 128 * 1024 * 1024;
 const MAC_ADMIN_GID = 80;
 const MAC_SYSTEM_PATH_GROUPS = new Set([0, 1]); // wheel and daemon
+const MAC_CRYPTEX_RUN = "/private/var/run/com.apple.security.cryptexd";
+const MAC_CRYPTEX_PREBOOT = "/System/Volumes/Preboot/Cryptexes/App/System";
+const inTree = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+function knownCryptexPath(path: string, next: readonly string[]) {
+  // The walker checks the resolved components, not an authored PATH spelling.
+  // /var/run resolves to /private/var/run; allow that parent only while
+  // entering the cryptex subtree, never for a sibling search path.
+  return inTree(path, MAC_CRYPTEX_RUN) || inTree(path, MAC_CRYPTEX_PREBOOT)
+    || (path === dirname(MAC_CRYPTEX_RUN) && next[0] === "com.apple.security.cryptexd");
+}
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const identity = (stat: Stats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 const directoryIdentity = (stat: Stats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode].join(":");
@@ -52,22 +62,19 @@ async function userPrivatePrimaryGroup(uid: number, gid: number, read: ReadLocal
   } catch { return false; }
 }
 
-export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lstat, readAccountFile = readLocalAccountFile) {
+export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lstat, readAccountFile = readLocalAccountFile, canonicalize = realpath) {
   const uid = account.uid ?? process.getuid?.();
   const gid = account.gid ?? process.getgid?.();
   const groups = account.groups ?? process.getgroups?.() ?? [];
   const platform = account.platform ?? process.platform;
   const safeOwner = (entry: Stats) => uid !== undefined && (entry.uid === uid || entry.uid === 0);
   let privateGroup: Promise<boolean> | undefined;
-  async function safeDirectory(entry: Stats, pathSearch = false) {
+  async function safeDirectory(entry: Stats, cryptexSearch = false) {
     if (!entry.isDirectory() || !safeOwner(entry) || (entry.mode & 0o002) !== 0) return false;
     if ((entry.mode & 0o020) === 0) return true;
     if (platform === "darwin") {
       if (entry.gid === MAC_ADMIN_GID && groups.includes(entry.gid)) return true;
-      // A skipped PATH prefix (e.g. /var/run, root:daemon) can be writable
-      // by the system's privileged wheel/daemon identities. Do not extend
-      // this to arbitrary low GIDs or to the selected executable's chain.
-      return pathSearch && entry.uid === 0 && MAC_SYSTEM_PATH_GROUPS.has(entry.gid);
+      return cryptexSearch && entry.uid === 0 && MAC_SYSTEM_PATH_GROUPS.has(entry.gid);
     }
     if (uid === undefined || gid === undefined || entry.gid !== gid) return false;
     return await (privateGroup ??= userPrivatePrimaryGroup(uid, gid, readAccountFile));
@@ -83,7 +90,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     let next = path.split("/");
     let current = "/";
     const root = await stat(current);
-    if (!await safeDirectory(root, pathSearch)) return refuse();
+    if (!await safeDirectory(root)) return refuse();
     const proof = [directoryIdentity(root)];
     let onlyRoot = root.uid === 0;
     let leaf = root;
@@ -94,7 +101,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       const part = next.shift()!;
       if (part === "" || part === ".") continue;
       if (part === "..") { current = dirname(current); leaf = await stat(current); missing = false; continue; }
-      if (!missing && !await safeDirectory(leaf, pathSearch)) return refuse();
+      if (!missing && !await safeDirectory(leaf, pathSearch && knownCryptexPath(current, [part, ...next]))) return refuse();
       const at = resolve(current, part);
       if (missing) { current = at; continue; }
       const entry = await stat(at).catch((error: unknown) => {
@@ -110,14 +117,14 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         if (isAbsolute(target)) { current = "/"; leaf = root; }
         next = [...target.split("/"), ...next];
       } else {
-        if (entry.isDirectory() && !await safeDirectory(entry, pathSearch)) return refuse();
+        if (entry.isDirectory() && !await safeDirectory(entry, pathSearch && knownCryptexPath(at, next))) return refuse();
         proof.push(`${at}:${entry.isDirectory() ? directoryIdentity(entry) : identity(entry)}`);
         onlyRoot &&= entry.uid === 0;
         current = at;
         leaf = entry;
       }
     }
-    if (!missing && await realpath(path) !== current) return refuse();
+    if (!missing && await canonicalize(path) !== current) return refuse();
     return { current, proof: JSON.stringify(proof), leaf: missing ? undefined : leaf, onlyRoot };
   }
   async function attest(path: string, type: "file" | "directory" | "executable", wantBytes = false) {
@@ -161,25 +168,30 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     } catch { return refuse(); }
   }
 
-  async function candidates(paths: readonly { readonly path: string; readonly directory: string; readonly relativePath?: boolean }[]) {
-    const skipped: string[] = [];
+  type Candidate = { readonly path: string; readonly directory: string; readonly relativePath?: boolean };
+  async function sample(candidate: Candidate) {
+    const dir = await walk(candidate.directory, "path-search");
+    const resolved = await walk(candidate.path, "path-search");
+    const executable = resolved.leaf?.isFile() === true && await access(candidate.path, constants.X_OK).then(() => true, () => false);
+    return { executable, proof: JSON.stringify([dir.proof, resolved.proof, executable]) };
+  }
+  async function candidates(paths: readonly Candidate[]) {
+    const searched: { candidate: Candidate; proof: string }[] = [];
     try {
       for (const candidate of paths) {
-        if (skipped.length >= 128 || candidate.relativePath) return refuse();
-        const dir = await walk(candidate.directory, "path-search");
-        // A missing PATH directory can safely be skipped only below a trusted
-        // existing prefix. Record missing/earlier entries to fence lookup drift.
-        const resolved = await walk(candidate.path, "path-search");
-        if (resolved.leaf?.isFile()) {
-          const executable = await access(candidate.path, constants.X_OK).then(() => true, () => false);
-          if (executable) {
-            const found = await attest(candidate.path, "executable");
-            // Recheck the selection in the order the runtime will search.
-            if ((await walk(candidate.directory, "path-search")).proof !== dir.proof || (await walk(candidate.path, "path-search")).proof !== resolved.proof) return refuse();
-            return JSON.stringify([...skipped, dir.proof, found.evidence]);
-          }
+        if (searched.length >= 128 || candidate.relativePath) return refuse();
+        const initial = await sample(candidate);
+        searched.push({ candidate, proof: initial.proof });
+        if (!initial.executable) continue;
+        // Attest the chosen file without the system-prefix exception, then
+        // check every skipped candidate and the selection again in lookup
+        // order. This same proof is recomputed under the guarded writer in
+        // both Save and restore, not cached from Preview.
+        const found = await attest(candidate.path, "executable");
+        for (const { candidate: earlier, proof } of searched) {
+          if ((await sample(earlier)).proof !== proof) return refuse();
         }
-        skipped.push(JSON.stringify([dir.proof, resolved.proof]));
+        return JSON.stringify([searched.map(({ proof }) => proof), found.evidence]);
       }
     } catch { return refuse(); }
     return refuse();

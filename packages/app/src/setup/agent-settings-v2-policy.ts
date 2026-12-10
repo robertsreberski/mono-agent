@@ -4,7 +4,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Issue, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { findDuplicateJsonKeyPaths, type SettingsJson } from "@mono-agent/contracts";
-import { createToolPolicy, type ToolPolicyInput } from "@mono-agent/conversation";
+import { parseToolPolicyDocument } from "@mono-agent/conversation";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
 import { COMPUTER_USE_SERVER_NAME, cuaDriverCandidates } from "../host/computer-use.js";
 import { DEFAULT_HELPER_RETRY_BUDGET_MS } from "../composition/configured-runtime-options.js";
@@ -78,7 +78,7 @@ function settingsMcpIdentities(bytes: Buffer): SettingsMcpIdentity[] {
   try {
     if (!bytes.toString("utf8").trim()) throw new Error("Empty tool policy.");
     const doc = parseSettingsDocument(bytes);
-    return projectSettingsMcpInventory(createToolPolicy(doc as ToolPolicyInput).mcpServers ?? {});
+    return projectSettingsMcpInventory(parseToolPolicyDocument(doc).mcpServers ?? {});
   } catch { throw new UnsafeSettingsPath(); }
 }
 
@@ -248,7 +248,7 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const oldPeers = Object.entries(before.peers ?? {}), peers = Object.entries(after.peers ?? {});
   if (peers.some(([alias, row]) => before.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-audience");
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");
-  if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined)
+  if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo && !explains(old, next, expanded)) emit("other-config-restored");

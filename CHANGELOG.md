@@ -21,6 +21,8 @@
   macOS fallback when PATH includes the system cryptex, and let Never write
   retain absolute paths when a new pattern is added. Show mixed settings
   in Undo and verify MCP server activation and restart support before saving.
+  Keep saved sandbox settings separate from the running boundary and recheck
+  earlier executable search paths before applying a reviewed change.
 
 - Update all running services, a single agent, or just the console from
   **Settings → Console → Updates** on a managed macOS source checkout. Confirm

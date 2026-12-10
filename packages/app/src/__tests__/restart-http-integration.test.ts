@@ -504,6 +504,20 @@ it("defers the authenticated helper on a committed, unexpired hold and fails clo
   } finally { await f.cleanup(); }
 });
 
+it("checks the prepared binding review version even with a valid legacy receipt", async () => {
+  const f = await compoundFixture();
+  try {
+    const review = await f.review();
+    const wire = await f.prepare(review, { reviewVersion: 2 });
+    const result = await f.post(wire);
+    expect(result.status).toBe(409);
+    expect(await f.readOperation()).toMatchObject({ phase: "prepared", binding: { reviewVersion: 2 } });
+    expect(f.publish).not.toHaveBeenCalled();
+    const { operationId: _operationId, ...save } = wire;
+    await expect(f.service.save(save)).resolves.toMatchObject({ kind: "saved" });
+  } finally { await f.cleanup(); }
+});
+
 it("binds a composed v2 receipt to the v2 compound route with the existing publication fence", async () => {
   const f = await compoundFixture();
   try {
