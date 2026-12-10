@@ -6,4 +6,4 @@ export { supportsPiContext1M } from "#turn/providers/pi/context-1m";
 
 export { packageRenameError } from "./package-renames.js";
 
-export { DEFAULT_RUNTIME_RETRY_BACKOFF_MS, DEFAULT_RUNTIME_RETRY_MAX_BACKOFF_MS } from "#turn/runtime/retry-defaults";
+export { DEFAULT_PI_MAX_RETRIES, DEFAULT_PI_MAX_RETRY_DELAY_MS, DEFAULT_RUNTIME_RETRY_BACKOFF_MS, DEFAULT_RUNTIME_RETRY_MAX_BACKOFF_MS } from "#turn/runtime/retry-defaults";

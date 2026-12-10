@@ -3,6 +3,7 @@ type CredentialInputs = { apiKeys: Map<string, string> | undefined; resolvePiApi
 import type { Models, Model, Api } from "@earendil-works/pi-ai";
 import type { PiOptions, PiRunState, PiRuntime, PiPreparedControl, PiWarning, PiEventSink, PiMcpClient, PiTranscript } from "./types.js";
 import type { PiCredential, PiApiKeyResolver } from "../../providers/pi/auth.js";
+import { DEFAULT_PI_MAX_RETRIES, DEFAULT_PI_MAX_RETRY_DELAY_MS } from "../../runtime/retry-defaults.js";
 import { assertNoRetiredRunOptions } from "../../runtime/retired-options.js";
 import { runHarnessPrompt } from "./prompt-operation.js";
 import { canCertifySilentTurn } from "../../runtime/silent-turn.js";
@@ -697,10 +698,10 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // Preserve the legacy count; child outage profiles change ownership later.
     const retryValue = typeof options.piMaxRetries === "string" && options.piMaxRetries.trim() !== ""
       ? Number(options.piMaxRetries) : options.piMaxRetries;
-    const maxRetries = Number.isFinite(retryValue) ? Math.max(0, Math.min(8, Math.trunc(retryValue as number))) : 2;
+    const maxRetries = Number.isFinite(retryValue) ? Math.max(0, Math.min(8, Math.trunc(retryValue as number))) : DEFAULT_PI_MAX_RETRIES;
     const maxRetryDelayMs = Number.isFinite(Number(options.maxRetryDelayMs)) && Number(options.maxRetryDelayMs) > 0
       ? Number(options.maxRetryDelayMs)
-      : 60_000;
+      : DEFAULT_PI_MAX_RETRY_DELAY_MS;
     // Steering controls user follow-up delivery, not tool scheduling. Keep it
     // independent from piToolExecutionMode; the adapter gates invoked calls.
     const toolSteeringMode = "one-at-a-time";

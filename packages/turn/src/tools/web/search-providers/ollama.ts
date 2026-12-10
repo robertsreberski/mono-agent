@@ -110,9 +110,8 @@ function normalizeOllamaSearchConfig(input: any, backend: any) {
   }
   const hasResolvedKey = typeof input?.apiKey === "string" && input.apiKey.trim().length > 0;
   const hasKeyRef = typeof input?.apiKeyEnv === "string" && input.apiKeyEnv.length > 0;
-  if (official && !hasResolvedKey && !hasKeyRef) {
-    return { error: "Hosted Ollama Web Search requires a resolved API key.", code: "auth_missing" };
-  }
+  // An unbound hosted origin is a valid prepared configuration. Search, not
+  // chain configuration, checks authentication so other backends stay usable.
   return { value: {
     baseUrl,
     trustPublicUrl: input?.trustPublicUrl === true,

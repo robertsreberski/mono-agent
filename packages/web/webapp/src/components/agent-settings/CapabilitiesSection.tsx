@@ -277,11 +277,10 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
         }
         if (field.disposition !== "credential" || !showsCredentials(node)) return null;
         const card = field.value;
-        const control = <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0}
+        const disclosure = node.fields.some((item) => item.disposition === "expanded") && (node.id === "web-search" || node.id === "web-fetch");
+        return <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0}
+          {...(disclosure ? { disclosureTitle: field.label } : {})}
           onReportedConfigPending={(pending) => recordConfigPending(card, pending)} setNotice={(value, settled) => retainCredentialNotice(card, value, settled)} />;
-        return node.fields.some((item) => item.disposition === "expanded") && (node.id === "web-search" || node.id === "web-fetch")
-          ? <details className="cap-manual cap-editor-more cap-web-credential"><summary><Icon name="chevron" size={12} className="cap-tree-chevron" />{field.label}…</summary>
-            <p className="settings-row-note">Separate write-only action. Stored keys are not part of Save or Undo.</p>{control}</details> : control;
       }} />
     {showB1aRecovery ? b1aRecovery : undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">
       <h2 id="capability-recovery">Configuration recovery</h2>

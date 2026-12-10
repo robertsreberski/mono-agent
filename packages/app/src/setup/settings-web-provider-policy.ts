@@ -2,9 +2,10 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { resolveConfiguredProviders, subagentProviderRoutes, type MonoAgentConfig } from "@mono-agent/config";
 import type { SettingsJson } from "@mono-agent/contracts";
 import { getPiBuiltinModel } from "@mono-agent/turn/ai";
-import { isAutodiscoverableProviderId, isPiBuiltinProvider, parseMonoRuntimeModelReference, validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
+import { DEFAULT_PI_MAX_RETRIES, DEFAULT_PI_MAX_RETRY_DELAY_MS, isAutodiscoverableProviderId, isPiBuiltinProvider, parseMonoRuntimeModelReference, validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
 import type { LocalProviderModelDefinition, ProviderDefinition, RuntimeModelReference } from "@mono-agent/turn/host/types";
 import type { SettingsV2Effect, SettingsV2Issue } from "@mono-agent/channel-operator";
+import { DEFAULT_PI_REQUEST_RETRY_BUDGET_MS } from "../composition/configured-runtime-options.js";
 import { selectProviderAuthCheckModel } from "../providers/provider-model-catalog.js";
 import { lookup, record } from "./agent-settings-registry.js";
 import { canonicalProviderRows } from "./settings-provider-rows.js";
@@ -63,6 +64,11 @@ export function webProviderPolicy(before: MonoAgentConfig, after: MonoAgentConfi
     order.includes("parallel") ? web?.search.parallel?.apiKeyEnv : undefined];
   const fetchDestination = (web: typeof a, order: typeof fetch) => [order, order.includes("parallel") ? web?.fetch.parallel?.apiKeyEnv : undefined];
   if (!equal(searchDestination(a, oldSearch), searchDestination(b, search))) effects.push({ code: "search-audience", order: search });
+  const hostedUnbound = (web: typeof a) => web?.search.ollama?.baseUrl === "https://ollama.com"
+    && web.search.ollama.apiKeyEnv === undefined && !web.search.ollama.apiKey;
+  if (hostedUnbound(b) && (!hostedUnbound(a) || (!oldSearch.includes("ollama") && search.includes("ollama")))) {
+    effects.push({ code: "ollama-credential-required" });
+  }
   if (!equal(fetchDestination(a, oldFetch), fetchDestination(b, fetch))) effects.push({ code: "fetch-audience", order: fetch });
   // Removing the credential reference belongs to its owner too; no config Undo
   // may add/remove/replace one, or move an endpoint while a key remains bound.
@@ -80,7 +86,13 @@ export function webProviderPolicy(before: MonoAgentConfig, after: MonoAgentConfi
   if ((a?.coordination ?? "process") !== (b?.coordination ?? "process")) effects.push({ code: "host-web-coordination" });
   if (a?.search.maxRequestsPerRun !== b?.search.maxRequestsPerRun || (oldSearch.includes("codex") || search.includes("codex")) && a?.search.codex?.model !== b?.search.codex?.model) effects.push({ code: "search-budget-model" });
   const pa = before.providers?.piNative, pb = after.providers?.piNative;
-  const piRequest = (p: typeof pa) => [p?.cacheRetention ?? "long", p?.piMaxRetries, p?.maxRetryDelayMs, p?.requestRetryBudgetMs];
+  // The config parser normalizes legacy numeric strings to numbers. Compare
+  // the effective policy, including the absence of retries when disabled.
+  const piRequest = (p: typeof pa) => {
+    const retries = p?.piMaxRetries ?? DEFAULT_PI_MAX_RETRIES;
+    return [p?.cacheRetention ?? "long", retries, ...(retries === 0 ? []
+      : [p?.maxRetryDelayMs ?? DEFAULT_PI_MAX_RETRY_DELAY_MS, p?.requestRetryBudgetMs ?? DEFAULT_PI_REQUEST_RETRY_BUDGET_MS])];
+  };
   if (!equal(piRequest(pa), piRequest(pb))) effects.push({ code: "pi-retry-cache" });
   if ((pa?.promptCacheDiagnostics ?? false) !== (pb?.promptCacheDiagnostics ?? false)) effects.push({ code: "pi-diagnostics" });
 

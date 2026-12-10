@@ -9579,6 +9579,7 @@
         "delegation-model-changed",
         "model-route-restored",
         "search-audience",
+        "ollama-credential-required",
         "fetch-audience",
         "browser-rendering",
         "browser-rendering-disabled",

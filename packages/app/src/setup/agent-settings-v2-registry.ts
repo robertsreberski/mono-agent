@@ -67,6 +67,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
   function value(id: SettingsV2Field, json: SettingsJson, rev: string, handles?: readonly string[], loaded?: MonoAgentConfig): SettingsV2Value {
     const kind = SETTINGS_V2_FIELDS[id][2];
     let raw: unknown = lookup(json, id);
+    if (id === "providers.piNative.piMaxRetries" && typeof raw === "string" && /^\d+$/u.test(raw.trim())) raw = Number(raw);
     if (id === "providers") return providers.value(raw, rev, loaded);
     if (id === searxng) {
       const legacy = lookup(json, legacySearxng);

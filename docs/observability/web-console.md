@@ -57,7 +57,8 @@ Save only.
   and the browser command and scripts used by automatic rendering. Rendering
   needs Local in the fetch chain. Browser command editing is unavailable on
   Windows. Use the existing masked Parallel search/fetch and hosted Ollama
-  cards to add keys after saving their configuration.
+  cards to add keys after saving their configuration. An unbound hosted Ollama
+  destination is unavailable; an ordered chain can still use its other backends.
 - **Provider definitions:** create and edit endpoints, model allowlists,
   capabilities, pricing and Pi request options. A new endpoint cannot shadow
   a Pi built-in provider. Save and restart before routing to a newly added

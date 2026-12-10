@@ -38,7 +38,7 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "tools.web.search.ollama.baseUrl": "Ollama address", "tools.web.search.ollama.trustPublicUrl": "Trust public Ollama",
   "tools.web.search.codex.model": "Codex search model", "tools.web.search.maxRequestsPerRun": "Requests per run",
   "tools.web.coordination": "Shared limits", "tools.web.fetch.provider": "Providers", "tools.web.fetch.render": "Render pages",
-  "tools.web.fetch.browserCommand": "Browser command", providers: "Provider definitions", "providers.piNative.transport": "Transport",
+  "tools.web.fetch.browserCommand": "Browser command", providers: "Providers", "providers.piNative.transport": "Transport",
   "providers.piNative.cacheRetention": "Cache retention", "providers.piNative.promptCacheDiagnostics": "Cache diagnostics",
   "providers.piNative.piMaxRetries": "Request retries", "providers.piNative.maxRetryDelayMs": "Maximum retry delay",
   "providers.piNative.requestRetryBudgetMs": "Request retry budget",
@@ -288,8 +288,8 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
 
 const webNames: Readonly<Record<string, string>> = { local: "Local", parallel: "Parallel", searxng: "SearXNG", ollama: "Ollama", codex: "Codex",
   keyless: "Keyless", duckduckgo: "DuckDuckGo", startpage: "Startpage" };
-const webDestinations: Readonly<Record<string, string>> = { local: "Built-in Node provider · no key", parallel: "Parallel’s hosted service", searxng: "This machine · no key",
-  ollama: "Configured Ollama origin", codex: "ChatGPT subscription", keyless: "Public search engines · no key", duckduckgo: "duckduckgo.com · no key", startpage: "startpage.com · no key" };
+const webDestinations: Readonly<Record<string, string>> = { local: "This machine · no key", parallel: "Parallel’s hosted service", searxng: "This machine · no key",
+  ollama: "Your Ollama address", codex: "ChatGPT subscription", keyless: "Public search engines · no key", duckduckgo: "duckduckgo.com · no key", startpage: "startpage.com · no key" };
 const moveFocus = (id: string) => requestAnimationFrame(() => document.getElementById(id)?.focus());
 const ActionIcon = ({ action, label, ...props }: { readonly action: "up" | "down" | "close"; readonly label: string } & Omit<ComponentProps<"button">, "type">) =>
   <button {...props} type="button" className="settings-button is-ghost cap-drawn" data-move={action === "up" ? -1 : action === "down" ? 1 : undefined} aria-label={label} title={label}><Icon name={action === "close" ? "close" : "chevron-down"} size={14} strokeWidth={2} /></button>;
@@ -302,7 +302,7 @@ function WebChain({ id, allowed, selected, disabled, isDefault, dirty, set, reve
   const options = allowed.filter((name) => !selected.includes(name));
   const search = id === "tools.web.search.backend";
   const noun = search ? "backend" : "provider";
-  return <section className="cap-list cap-web-chain" aria-label={expandedLabels[id]}>
+  return <section className="cap-list cap-web-chain" aria-label={expandedLabels[id]} data-dirty={dirty || undefined}>
     <header><strong>{expandedLabels[id]} <small>{selected.length}</small></strong><span className="settings-row-note">Tried in this order. {search ? "Queries go to the first backend that answers." : "Fetch URLs go to the first provider that can return a page."}</span></header>
     <ol className="cap-list-items">{selected.map((name, index) => <li className="cap-item" key={name}><div className="cap-item-row">
       <span className="cap-item-id"><small>{index + 1}.</small> {webNames[name]}</span><span className="cap-item-summary">{webDestinations[name]}</span>
@@ -317,13 +317,13 @@ function WebChain({ id, allowed, selected, disabled, isDefault, dirty, set, reve
         set(selected.filter((id) => id !== name)); announce(`${webNames[name]} removed.`); moveFocus(`${prefix}-add`);
       }} /></div>
     </div></li>)}</ol>
-    <div className="cap-web-chain-actions"><Select id={`${prefix}-add`} aria-label={`Add a ${noun}`} disabled={disabled || options.length === 0} value="" onChange={({ currentTarget }) => {
+    <div className="cap-web-chain-actions"><Select id={`${prefix}-add`} className="is-add" aria-label={`Add a ${noun}`} disabled={disabled || options.length === 0} value="" onChange={({ currentTarget }) => {
       if (!currentTarget.value) return;
       set([...selected, currentTarget.value]); announce(`${webNames[currentTarget.value]} added.`);
       if (options.length === 1) moveFocus(`${prefix}-${currentTarget.value}-up`);
     }}><option value="">Add a {noun}…</option>{options.map((name) => <option key={name} value={name}>{webNames[name]}</option>)}</Select>
     {isDefault ? <span className="cap-v2-aside">Default</span> : <button className="settings-button is-ghost cap-drawn" type="button" disabled={disabled} onClick={() => set(undefined)}>Use default order</button>}
-    {dirty && <button className="settings-button is-ghost cap-drawn" type="button" disabled={disabled} onClick={revert}>Revert</button>}</div>
+    {dirty && <button className="cap-revert" type="button" disabled={disabled} onClick={revert}>Revert</button>}</div>
     <span className="sr-only" role="status">{announcement}</span>
   </section>;
 }
@@ -356,7 +356,7 @@ const modelLabels: Readonly<Record<string, string>> = { name: "Model name", alia
 const providerLabels: Readonly<Record<string, string>> = { id: "Provider ID", type: "Type", baseUrl: "Address", enabled: "Enabled", trustPublicUrl: "Trust public address", maxAdvertisedModels: "Advertised model limit" };
 const boundCopy = "Locked while a key is bound. Detach it in the owner terminal and restart before changing Type or Address, or removing this provider.";
 function providerControl(id: string, key: string, label: string, kind: string | readonly string[], value: unknown, disabled: boolean,
-  set: (value: SettingsV2Scalar | null) => void, note?: string) {
+  set: (value: SettingsV2Scalar | null) => void, note?: ReactNode) {
   const describe = note === undefined ? undefined : `${id}-note`;
   const props = { id, disabled, "aria-describedby": describe };
   return <div key={id} className="cap-v2-cell"><label htmlFor={id}>{label}</label><div>
@@ -387,7 +387,7 @@ function changeCells(row: SettingsV2ModelRowEdit, base: SettingsV2ModelRow | und
   return cells;
 }
 
-function DefinitionList<Edit extends SettingsV2ModelRowEdit>({ saved, rows, disabled, noun, set, render, title, blank, restore }: { readonly saved: readonly SettingsV2ModelRow[]; readonly rows: readonly Edit[]; readonly blank: () => Edit; readonly restore: (handle: string) => Edit;
+function DefinitionList<Edit extends SettingsV2ModelRowEdit>({ saved, rows, disabled, noun, set, render, title, blank, restore, agent = "The agent", foot }: { readonly agent?: string; readonly foot?: ReactNode; readonly saved: readonly SettingsV2ModelRow[]; readonly rows: readonly Edit[]; readonly blank: () => Edit; readonly restore: (handle: string) => Edit;
   readonly disabled: boolean; readonly noun: "provider" | "model"; readonly set: (rows: readonly Edit[]) => void;
   readonly title?: string; readonly render: (base: SettingsV2ModelRow | undefined, row: Edit, key: string, disabled: boolean, update: (row: Edit) => void) => ReactNode }) {
   const prefix = useId();
@@ -407,25 +407,26 @@ function DefinitionList<Edit extends SettingsV2ModelRowEdit>({ saved, rows, disa
         <div className="cap-item-id"><button className="settings-button is-ghost" id={`${id}-toggle`} type="button" aria-expanded={expanded} aria-controls={`${id}-body`} onClick={() => setOpened((old) => {
           const next = new Set(old); if (expanded) next.delete(key); else next.add(key); return next;
         })}><Icon name="chevron" size={12} className="cap-tree-chevron" />{name}</button></div>
-        <span className="cap-item-summary">{typeof title === "string" && title}</span>{status && <span className="cap-item-state"><i aria-hidden="true" />{status}</span>}
+        <span className="cap-item-summary">{typeof title === "string" && title}</span>{status && <span className="cap-item-state" data-tone={status === "Key bound" || status === "Off" ? "quiet" : undefined}><i aria-hidden="true" />{status}</span>}
         <div className="cap-item-actions cap-route-actions"><ActionIcon action="close" label={`Remove ${name}`} disabled={disabled || provider?.credentialBound === true || base?.opaque === true}
           onClick={() => { set(rows.filter((_, n) => n !== index)); announce(`${name} removed.`); moveFocus(base ? `${id}-restore` : `${prefix}-add`); }} /></div>
       </div>
-      {((provider?.credentialBound && !expanded) || base?.opaque || provider?.afterRestart) && <p className="settings-row-note cap-item-reason">{provider?.credentialBound ? boundCopy
-        : base?.opaque ? "Retained settings. This row can’t be removed here; unrecognized values stay in the file." : "Not routable yet. The running agent loads this provider on its next start."}</p>}
+      {provider?.credentialBound && !expanded && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={boundCopy} /></p>}
+      {base?.opaque && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text="Retained settings. This row can’t be removed here; unrecognized values stay in the file." /></p>}
+      {provider?.afterRestart && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={`Not in Model routes yet. ${agent} loads this provider when it next starts.`} /></p>}
       {expanded && <div id={`${id}-body`} className="cap-item-body">{render(base, row, id, disabled, (next) => set(rows.map((item, n) => n === index ? next : item)))}</div>}</li>;
-    })}{removed.map((row) => <li className="cap-item" key={row.handle}><div className="cap-item-row is-removed"><s className="cap-item-id">{label(row.cells)}</s><span className="cap-item-state">Removed</span>
-      <div className="cap-item-actions cap-route-actions"><button id={`${prefix}-${row.handle}-restore`} type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} onClick={() => {
+    })}{removed.map((row) => <li className="cap-item" data-dirty key={row.handle}><div className="cap-item-row is-removed"><s>{label(row.cells)}</s><span>Removed</span>
+      <button id={`${prefix}-${row.handle}-restore`} type="button" className="settings-button cap-drawn" aria-label={`Restore ${label(row.cells)}`} disabled={disabled} onClick={() => {
         set([...rows, restore(row.handle)]); announce(`${label(row.cells)} restored.`); moveFocus(`${prefix}-${row.handle}-toggle`);
-      }}>Restore</button></div></div></li>)}</ul>
-    <button id={`${prefix}-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => {
+      }}>Restore</button></div></li>)}</ul>
+    <div className="cap-list-foot"><button id={`${prefix}-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => {
       const key = `new-${rows.length}`; set([...rows, blank()]); setOpened((old) => new Set([...old, key])); announce(`New ${noun} added.`);
       moveFocus(`${prefix}-${key}-${noun === "provider" ? "id" : "name"}`);
-    }}>Add {noun}</button><span className="sr-only" role="status">{announcement}</span>
+    }}><Icon name="new" size={14} />Add {noun}</button>{foot}</div><span className="sr-only" role="status">{announcement}</span>
   </section>;
 }
 
-function ProviderRows({ field, editor, disabled, providerLink }: { readonly field: SettingsV2Projection; readonly editor: AgentSettingsEditor; readonly disabled: boolean; readonly providerLink: ReactNode }) {
+function ProviderRows({ field, editor, disabled, providerLink, label }: { readonly label: string; readonly field: SettingsV2Projection; readonly editor: AgentSettingsEditor; readonly disabled: boolean; readonly providerLink: ReactNode }) {
   const saved = collection(field.saved);
   const defaults = saved.map(({ handle }) => ({ handle, cells: {} }));
   const draft = editor.expanded.providers;
@@ -434,23 +435,25 @@ function ProviderRows({ field, editor, disabled, providerLink }: { readonly fiel
     const ordered = [...saved.flatMap(({ handle }) => next.filter((row) => row.handle === handle)), ...next.filter(({ handle }) => handle === undefined)];
     editor.changeExpanded("providers", JSON.stringify(defaults) === JSON.stringify(ordered) ? undefined : { field: "providers", kind: "rows", rows: ordered });
   };
-  return <><p className="settings-row-note">These definitions apply on next start. Add a provider and restart before selecting its models in Model routes. Legacy provider arrays and auth store paths stay in the terminal.</p>
+  return <><p className="settings-row-note">Changes apply when {label} next starts. Add a provider and restart before choosing its models in Model routes.</p>
     {providerLink && <div className="cap-links">{providerLink}</div>}
-    <DefinitionList<SettingsV2RowEdit> blank={() => ({ cells: {} })} restore={(handle) => ({ handle, cells: {} })} saved={saved} rows={rows} disabled={disabled} noun="provider" set={persist}
+    <DefinitionList<SettingsV2RowEdit> blank={() => ({ cells: {} })} restore={(handle) => ({ handle, cells: {} })} saved={saved} rows={rows} disabled={disabled} noun="provider" set={persist} agent={label}
+      foot={draft && <button className="cap-revert" type="button" disabled={disabled} onClick={() => editor.changeExpanded("providers")}>Revert</button>}
       render={(base, edit, id, disabled, update) => {
         const provider = base as SettingsV2Row | undefined, row = edit as SettingsV2RowEdit;
         const cells = withCells(base, row), providerId = String(cells.id ?? ""), intrinsic = providerId === "ollama" || providerId === "lmstudio";
         const bound = provider?.credentialBound === true;
         const editCell = (key: string, value: SettingsV2Scalar | null) => update({ ...row, cells: changeCells(row, base, key, value) });
-        const control = (key: keyof typeof SETTINGS_V2_FIELDS.providers[2]["keys"], lock = false, note?: string) => providerControl(`${id}-${key}`, key, providerLabels[key]!, SETTINGS_V2_FIELDS.providers[2].keys[key], cells[key], disabled || lock, (value) => editCell(key, value), note);
+        const control = (key: keyof typeof SETTINGS_V2_FIELDS.providers[2]["keys"], lock = false, note?: ReactNode) => providerControl(`${id}-${key}`, key, providerLabels[key]!, SETTINGS_V2_FIELDS.providers[2].keys[key], cells[key], disabled || lock, (value) => editCell(key, value), note);
         const modelDefaults = provider?.models?.map(({ handle }) => ({ handle, cells: {} })) ?? [];
         return <>{base ? <div className="cap-v2-cell"><strong>Provider ID</strong><div><code>{providerId || "Unavailable"}</code><p className="settings-row-note">Fixed after the first save.</p></div></div>
           : control("id", false, "Lowercase letters, digits and hyphens. Fixed after the first save.")}
           {control("type", bound || !!provider?.builtin || intrinsic, intrinsic ? `Built-in local type: ${choices[providerId]}.` : provider?.builtin ? "Pi owns the endpoint for this provider. You can narrow its catalog." : undefined)}
-          {control("baseUrl", bound || !!provider?.builtin || !!provider?.addressUnavailable, provider?.addressUnavailable ? "This legacy address is hidden. Clean it up in the owner terminal."
-            : bound ? boundCopy : provider?.builtin ? "Pi owns this address." : "Public endpoints require HTTPS and explicit trust. Never put a key in an address.")}
+          {control("baseUrl", bound || !!provider?.builtin || !!provider?.addressUnavailable, provider?.addressUnavailable || bound ? <>
+            {bound && <Reason text={boundCopy} />}{provider?.addressUnavailable && <>{bound && " "}This saved address is hidden. Correct it in the owner terminal.</>}
+            </> : provider?.builtin ? "Pi owns this address." : "Public endpoints require HTTPS and explicit trust. Never put a key in an address.")}
           {control("enabled")}{control("trustPublicUrl", !!provider?.builtin)}{control("maxAdvertisedModels")}
-          {!provider?.builtin && <More title={bound ? "Key set in terminal" : "Set up in terminal"} count="credentials"><p className="settings-row-note">In the agent folder, bind a key using your provider’s credential environment reference. To move this provider, detach its key in the terminal and restart first. Key values are never shown here or included in Undo.</p></More>}
+          {!provider?.builtin && <More title={bound ? "Key set in terminal" : "Set up in terminal"} count=""><p className="settings-row-note">In the agent folder, put the key in <code>.env</code> (or the configured environment file) and set this provider’s <code>apiKeyEnv</code> to the variable’s name. Then restart {label}. To move or remove the provider later, remove its <code>apiKeyEnv</code> and any old inline <code>apiKey</code> first, then restart. Keys are never shown here and are not part of Undo.</p></More>}
           {provider?.modelsUnavailable ? <p className="settings-row-note"><Reason text={reasons[provider.modelsUnavailable]} /></p> : <DefinitionList<SettingsV2ModelRowEdit> blank={() => ({ cells: {} })} restore={(handle) => ({ handle, cells: {} })} saved={provider?.models ?? []} rows={row.models ?? modelDefaults} noun="model" title="Models" disabled={disabled}
             set={(models) => {
               const ordered = [...modelDefaults.flatMap(({ handle }) => models.filter((model) => model.handle === handle)), ...models.filter(({ handle }) => handle === undefined)];
@@ -466,8 +469,7 @@ function ProviderRows({ field, editor, disabled, providerLink }: { readonly fiel
               return <>{controls(false)}<More title="Capabilities and pricing" count={`16 settings${setCount ? ` · ${setCount} set` : ""}`}>{controls(true)}</More></>;
             }} />}
         </>;
-      }} />
-      {draft && <button className="settings-button is-ghost cap-drawn cap-provider-revert" type="button" disabled={disabled} onClick={() => editor.changeExpanded("providers")}>Revert provider definitions</button>}</>;
+      }} /></>;
 }
 
 export function SandboxSummary({ value, label, preview = false }: { readonly value: SettingsV2Sandbox; readonly label: string; readonly preview?: boolean }) {
@@ -511,7 +513,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       {field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}
       {"target" in unavailable && unavailable.target !== undefined && <button className="cap-revert" type="button" onClick={() => jump(unavailable.target!)}>Go to {unavailable.target === "memory" ? "Memory" : expandedTitles[unavailable.target]}</button>}</p>;
     const set = (next: SettingsV2Scalar | undefined) => editor.changeExpanded(id, next === undefined ? { kind: "unset", field: id } : { kind: "set", field: id, value: next });
-    if (id === "providers") return <div key={id} id={controlId}><ProviderRows field={field} editor={editor} disabled={disabled} providerLink={providerLink} />{reason}</div>;
+    if (id === "providers") return <div key={id} id={controlId}><ProviderRows field={field} editor={editor} disabled={disabled} providerLink={providerLink} label={label} />{reason}</div>;
     if (settingsV2Rows(kind)) return <div id={controlId} key={id}><Rows field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} disabled={disabled} describe={unavailable && helpId} />{reason}</div>;
     if (id === "tools.web.search.backend" || id === "tools.web.fetch.provider") return <div id={controlId} key={id}>
       <WebChain id={id} allowed={SETTINGS_V2_FIELDS[id][2].chain} selected={value === undefined ? id === "tools.web.search.backend" ? ["parallel", "ollama"] : ["local"] : strings(value)}
@@ -521,7 +523,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     const defaultLabel = id === "sandbox.mode" ? fields.some((entry) => entry.id !== id && resolved(entry.id) !== undefined)
       ? "Native sandbox" : "Off until configured" : defaultLabels[id];
     const offDraft = id === "sandbox.mode" && value === "off" && editor.expanded[id] !== undefined;
-    const webNote = id === "tools.web.search.searxng.endpoint" ? "Must be on this machine. Saving this field replaces the legacy address spelling."
+    const webNote = id === "tools.web.search.searxng.endpoint" ? "Must be on this machine. If the file still uses the older name for this setting, saving replaces it."
       : id === "tools.web.search.ollama.baseUrl" ? "Use the exact https://ollama.com origin for hosted search. Save it before adding a key."
       : id === "tools.web.fetch.render" ? "Automatic rendering can run page scripts. Requires Local in the provider chain."
       : id === "tools.web.fetch.browserCommand" ? "One bare executable name or absolute path. No arguments." : undefined;
@@ -603,6 +605,7 @@ const effectCopy = (label: string) => ({
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
   "delegation-model-changed": ["Helpers may use a different model.", "Usage and cost can change with it."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
+  "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound.", "An ordered search chain can still use its other backends."],
   "search-audience": ["Search queries reach a different destination or order.", "The next backend is used only when the earlier one cannot answer."],
   "fetch-audience": ["Fetch URLs or content reach a different destination or order."],
   "browser-rendering-disabled": ["Local fetch no longer starts a browser to render pages."],
@@ -612,7 +615,7 @@ const effectCopy = (label: string) => ({
   "provider-destination": ["Inference can go to a different endpoint.", "A bound key cannot be moved with these settings."],
   "pi-retry-cache": ["Retry or cache policy changes.", "This can affect provider billing or retention."],
   "pi-diagnostics": ["Run artifacts change what cache metadata they keep."],
-  "pricing-probe-changed": ["Check access can use a different model.", "These prices guide the check, not the vendor’s bill."],
+  "pricing-probe-changed": ["Check access may test a different model.", "When model prices are comparable, the check picks the lowest estimated cost. These prices don’t change what the provider bills."],
   "embedding-only-route": ["An embedding-only model is not a text route.", "It won’t appear in the text model picker."],
   "search-budget-model": ["Web search model use or request budget changes.", "This can affect usage or quota."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
@@ -630,7 +633,7 @@ export function SettingsEffects({ effects, label, undo = false, basic }: { reado
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
         const lead = first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${webNames[first] ?? first} first.`;
-        return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map((id) => webNames[id] ?? id).join(" → ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" ? "Config file" : expandedTitles[capability]}</small></li>;
+        return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map((id) => webNames[id] ?? id).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" ? "Config file" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;
     })}</section>;
 }
@@ -649,23 +652,24 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "opaque-row": "This row has settings the console can’t safely replace or remove. Keep it or edit it in the agent folder.",
 };
 function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
-  const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias"].includes(key));
+  const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
     ? `Prompt written here, ${cell.bytes} bytes` : <>{modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {key === "model" && typeof cell === "string" ? <ModelName model={cell} catalog={catalog} />
-      : Array.isArray(cell) ? cell.join(", ") : String(cell)}</>}</span>)}</>;
+      : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off" : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
 }
 function ExpandedValues({ value, order = false }: { readonly value: SettingsV2Value; readonly order?: boolean }) {
   if (value.state !== "value") return <>{value.state === "unset" ? "Default" : value.state === "oversized" ? `${value.count} retained entries` : "Not representable"}</>;
   const raw = scalar(value);
-  return <>{Array.isArray(raw) ? <code>{raw.length ? order ? raw.map((name) => webNames[name] ?? name).join(" → ") : raw.join(", ") : "[empty]"}</code> : typeof raw === "boolean" ? raw ? "On" : "Off" : choices[String(raw)] ?? String(raw)}</>;
+  if (order && Array.isArray(raw) && raw.length) return <>{raw.map((name) => webNames[String(name)] ?? String(name)).join(", ")}</>;
+  return <>{Array.isArray(raw) ? <code>{raw.length ? raw.join(", ") : "[empty]"}</code> : typeof raw === "boolean" ? raw ? "On" : "Off" : choices[String(raw)] ?? String(raw)}</>;
 }
 
 function DefinitionDiff({ before, after, catalog }: { readonly before: readonly SettingsV2Row[]; readonly after: readonly SettingsV2Row[]; readonly catalog: SettingsCatalog }) {
   const cellDiff = (a: SettingsV2ModelRow, b: SettingsV2ModelRow) => {
     const keys = [...new Set([...Object.keys(a.cells), ...Object.keys(b.cells)])].filter((key) => JSON.stringify(a.cells[key]) !== JSON.stringify(b.cells[key]));
     if (!keys.length) return null;
-    return <div className="cap-diff-line"><span className="cap-before"><RowFacts catalog={catalog} row={{ ...a, cells: Object.fromEntries(keys.flatMap((key) => a.cells[key] === undefined ? [] : [[key, a.cells[key]]])) }} /></span><span aria-hidden="true">→</span>
-      <strong><RowFacts catalog={catalog} row={{ ...b, cells: Object.fromEntries(keys.flatMap((key) => b.cells[key] === undefined ? [] : [[key, b.cells[key]]])) }} /></strong></div>;
+    const shown = (cell: unknown) => cell === undefined ? "Default" : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off" : choices[String(cell)] ?? String(cell);
+    return <>{keys.map((key) => <div className="cap-diff-line" key={key}><span className="cap-before">{modelLabels[key] ?? providerLabels[key] ?? key}: {shown(a.cells[key])}</span><span aria-hidden="true">→</span><strong>{shown(b.cells[key])}</strong></div>)}</>;
   };
   const modelDelta = (old: readonly SettingsV2ModelRow[], next: readonly SettingsV2ModelRow[]) => {
     const match = (a: SettingsV2ModelRow, b: SettingsV2ModelRow) => a.handle === b.handle || a.cells.name !== undefined && a.cells.name === b.cells.name;

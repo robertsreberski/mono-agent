@@ -74,7 +74,7 @@ export async function webToolsSection(
       details.push("[WARN] Ollama Web Search is selected but its resolved configuration is missing.");
     } else if (ollama.baseUrl === "https://ollama.com" && ollama.apiKeyEnv === undefined && !ollama.apiKey) {
       status = "waiting";
-      details.push("Hosted Ollama Web Search needs a credential before sending requests.");
+      details.push(`Hosted Ollama Web Search stays unavailable until a key is bound. ${fallback}`);
     } else if (!liveness || chained) {
       details.push(`Ollama Web Search origin: ${ollama.baseUrl}. ${search.backend === "ollama" ? "Strict Ollama mode has no fallback." : fallback}`);
       details.push(chained ? "Ollama Web Search readiness is checked lazily when the chain reaches it." : "Ollama Web Search liveness was not probed.");
@@ -88,7 +88,9 @@ export async function webToolsSection(
       }
     }
   } else if (search.ollama !== undefined) {
-    details.push(`Ollama Web Search is configured but inactive because backend ${search.backend} is strict.`);
+    const hostedUnbound = search.ollama.baseUrl === "https://ollama.com" && search.ollama.apiKeyEnv === undefined && !search.ollama.apiKey;
+    details.push(hostedUnbound ? "Hosted Ollama Web Search is not selected and stays unavailable until a key is bound."
+      : "Ollama Web Search is configured but not selected.");
   }
 
   if (chained && chain.includes("codex")) {

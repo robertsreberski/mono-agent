@@ -1,10 +1,12 @@
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { basename, delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import { webToolsSection } from "../doctor/web-tools.js";
 import { contextSection } from "../doctor/context.js";
 import { ADAPTER_SEND_TOOL_NAMES } from "../tools/known-tools.js";
 import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
@@ -20,18 +22,47 @@ const roots: string[] = [];
 const probes = vi.hoisted(() => [] as string[]);
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
-  const guard = <T>(method: T) => new Proxy(method as (...args: unknown[]) => unknown, { apply(target, owner, args) {
-    const name = basename(String(args[0]));
-    if (["launchctl", "ps", "sysctl", "codesign", "cua-driver", "srt", "bwrap", "sandbox-exec", "chromium", "agent-browser"].includes(name)) {
-      probes.push(name); throw new Error("An actual host probe is forbidden in a settings review.");
+  type ProcessFn = (...args: unknown[]) => unknown;
+  const forbidden = /(?:^|[\s/])(?:launchctl|ps|sysctl|codesign|cua-driver|srt|bwrap|sandbox-exec|chromium|agent-browser)(?:$|\s)/u;
+  const invoke = (target: ProcessFn, owner: unknown, args: unknown[]) => {
+    const command = String(args[0]);
+    if (forbidden.test(command)) {
+      probes.push(basename(command)); throw new Error("An actual host probe is forbidden in a settings review.");
     }
     return Reflect.apply(target, owner, args);
-  } }) as T;
-  return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync) };
+  };
+  const guard = <T>(method: T) => {
+    const target = method as ProcessFn & { [promisify.custom]?: ProcessFn };
+    function wrapped(this: unknown, ...args: unknown[]) { return invoke(target, this, args); }
+    const custom = target[promisify.custom];
+    if (custom !== undefined) Object.defineProperty(wrapped, promisify.custom, { value: (...args: unknown[]) => {
+      // Stub only the lock's own processStartId evidence, including PID/boot
+      // evidence for its actual lock owner. No other caller bypasses the guard.
+      const stack = new Error().stack ?? "";
+      if (stack.includes("settings-json-lock.") && stack.includes("processStartId")) {
+        const [file, argv] = args;
+        if (file === "/usr/sbin/sysctl" && JSON.stringify(argv) === '["-n","kern.bootsessionuuid"]') {
+          return Promise.resolve({ stdout: "11111111-2222-4333-8444-555555555555\n", stderr: "" });
+        }
+        if (file === "/bin/ps" && JSON.stringify(argv) === JSON.stringify(["-p", String(process.pid), "-o", "lstart="])) {
+          return Promise.resolve({ stdout: "Sat Jan 1 01:00:00 2000\n", stderr: "" });
+        }
+      }
+      return invoke(custom, undefined, args);
+    } });
+    return wrapped as T;
+  };
+  return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync),
+    exec: guard(actual.exec), execSync: guard(actual.execSync) };
 });
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
   expect(probes.splice(0)).toEqual([]);
+});
+it("cannot bypass the probe guard through a promisified child process", async () => {
+  const { execFile } = await import("node:child_process");
+  expect(() => promisify(execFile)("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])).toThrow(/actual host probe/);
+  expect(probes.splice(0)).toEqual(["ps"]);
 });
 const model = "openai-codex:gpt-6.1-terra";
 async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
@@ -652,7 +683,9 @@ it("reviews both web orders, preserves the SearXNG alias until its explicit repl
 it("attests browser commands without running them, fences command drift, and requires local rendering", async () => {
   const f = await fixture({ tools: { web: { fetch: { provider: "local" } } } });
   const command = join(f.cwd, "agent-browser");
-  await writeFile(command, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  const sentinel = join(f.cwd, "browser-started");
+  const script = `#!/bin/sh\nprintf ran > '${sentinel.replaceAll("'", "'\\''")}'\n`;
+  await writeFile(command, `${script}exit 99\n`, { mode: 0o700 });
   const render = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
   const plan = await f.edit([render]);
   expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering" }], restartUnavailable: "browser-binding-changed" });
@@ -660,10 +693,11 @@ it("attests browser commands without running them, fences command drift, and req
   for (const invalid of ["./agent-browser", "agent-browser --arg", "missing-browser"]) {
     expect(await f.edit([{ kind: "set", field: "tools.web.fetch.browserCommand", value: invalid }])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
   }
-  await writeFile(command, "#!/bin/sh\nexit 97\n");
+  await writeFile(command, `${script}exit 97\n`);
   await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
   await f.save(await f.edit([render]));
   expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering-disabled" }] });
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("reports Win32 browser limitations without hiding or refusing unrelated web edits", async () => {
@@ -701,7 +735,7 @@ it("requires exact hosted Ollama and keeps credential attachment and endpoint ro
   const f = await fixture({ tools: { web: { search: { backend: "ollama" } } } });
   const address = { kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" } as const;
   const plan = await f.edit([address]);
-  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }] });
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required" }] });
   await f.save(plan);
   expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search.ollama).toEqual({ baseUrl: "https://ollama.com" });
   const before = { ...f.config, tools: { web: { search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com" } } } } };
@@ -771,4 +805,29 @@ it("rejects stranding a referenced text route and does not offer a just-saved pr
   expect((await providerRows(f)).find(({ cells }) => cells.id === "grove")).toMatchObject({ afterRestart: true });
   const route = await f.review({ kind: "edit", basic: [{ kind: "set", field: "runtime.model", value: "grove:fast" }], edits: [] });
   expect(route).toMatchObject({ kind: "blocked" });
+});
+
+
+it("reports the prepared hosted destination in Review and doctor without blocking other search backends", async () => {
+  const f = await fixture({ tools: { web: { search: { backend: ["parallel"] } } } });
+  const plan = await f.edit([{ kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" }]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "ollama-credential-required" }] });
+  await f.save(plan);
+  const saved = (await readSettingsJson(f.configPath)).json;
+  const doctor = (backend: string[]) => webToolsSection(resolveJsonMonoAgentConfig({ cwd: f.cwd, json: { ...saved,
+    tools: { web: { search: { backend, ollama: { baseUrl: "https://ollama.com" } } } } } }), { cwd: f.cwd, configPath: f.configPath, env: f.env, subprocessProbes: false }, false);
+  expect(await doctor(["parallel"])).toMatchObject({ status: "ok", details: expect.arrayContaining([expect.stringContaining("not selected and stays unavailable until a key is bound")]) });
+  expect(await doctor(["ollama", "parallel"])).toMatchObject({ status: "waiting", details: expect.arrayContaining([expect.stringContaining("Unavailable providers advance to the next entry")]) });
+});
+
+it("does not warn when authoring effective Pi retry defaults or replacing legacy numeric spelling", async () => {
+  for (const extra of [{}, { providers: { piNative: { piMaxRetries: "2" } } }]) {
+    const f = await fixture(extra);
+    expect(await f.edit([
+      { kind: "set", field: "providers.piNative.piMaxRetries", value: 2 },
+      { kind: "set", field: "providers.piNative.maxRetryDelayMs", value: 60_000 },
+      { kind: "set", field: "providers.piNative.requestRetryBudgetMs", value: 120_000 },
+    ])).toMatchObject({ kind: "ready", effects: [] });
+    expect(await f.edit([{ kind: "set", field: "providers.piNative.requestRetryBudgetMs", value: 121_000 }])).toMatchObject({ kind: "ready", effects: [{ code: "pi-retry-cache" }] });
+  }
 });

@@ -4028,7 +4028,7 @@ describe("validateMonoAgentFolder — web tools", () => {
     expect(web.details.some((detail) => detail.includes("response exceeded 2097152 bytes"))).toBe(true);
   });
 
-  it("does not probe an Ollama block outside auto or strict Ollama and reports it explicitly", async () => {
+  it("reports an unselected Ollama block without probing it", async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
     const configPath = await writeWebToolsConfig({
@@ -4036,7 +4036,7 @@ describe("validateMonoAgentFolder — web tools", () => {
     });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: true });
     expect(sectionById(report, "web-tools").details).toContain(
-      "Ollama Web Search is configured but inactive because backend keyless is strict.",
+      "Ollama Web Search is configured but not selected.",
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   });

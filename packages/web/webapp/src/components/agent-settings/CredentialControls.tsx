@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
 import type { AgentSummary, WebCredentialSnapshot, WebCredentialSaveRequest } from "../../types";
+import { Icon } from "../Icon";
 import type { CapabilityRestartState } from "./CapabilityActionControls";
 
 type CardId = WebCredentialSaveRequest["card"];
@@ -17,7 +18,7 @@ const prerequisites = {
   "invalid-destination": "The configured credential environment name is invalid or reserved. Resolve it in the owner terminal.",
   keyless: "This local/keyless embedding service stays keyless. No credential entry is offered.",
 } as const;
-export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending }: { readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
+export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending, disclosureTitle }: { readonly disclosureTitle?: string; readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
   const [report, setReport] = useState<{ identity: string; snapshot: WebCredentialSnapshot } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -84,7 +85,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     setRevision((value) => value + 1);
   };
   const refreshButton = <button type="button" className="settings-button" disabled={disabled} onClick={refresh}>Refresh credential status</button>;
-  return <div className="capability-action" aria-live="polite">
+  const content = <div className="capability-action" aria-live="polite">
     <h4>{titles[card] ?? "Write-only credentials"}</h4>
     {card === "embeddings" && <p>Optional for prepared Journal/BuJo embeddings only. Local/keyless embeddings remain unchanged; no memory roots are created or migrated.</p>}
     {card === "ollama-search" && <p>Only the exact https://ollama.com endpoint is eligible. Local Ollama remains keyless.</p>}
@@ -114,4 +115,11 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     {notice?.outcome === "too-long" && <p role="alert">Value too long. Each field must be at most 4096 UTF-8 bytes. Enter shorter values; nothing was sent.</p>}
     {!canEdit && refreshButton}
   </div>;
+  if (disclosureTitle === undefined) return content;
+  const keyState = readError ? undefined : status?.fields.find(({ id }) => id === "credential")?.state;
+  return <details className="cap-manual cap-editor-more cap-web-credential" onToggle={({ currentTarget }) => { if (!currentTarget.open) form.current?.reset(); }}>
+    <summary><Icon name="chevron" size={12} className="cap-tree-chevron" />{disclosureTitle}…
+      {keyState !== undefined && <small>{keyState === "set" ? "Stored" : "Not set"}</small>}</summary>
+    <p className="settings-row-note">Separate write-only action. Stored keys are not part of Save or Undo.</p>{content}</details>;
+
 }
