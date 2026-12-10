@@ -145,7 +145,8 @@ async function selectChannel(env: HostUpdateEnvironment, channel: UpdateChannel,
     const change = await changeUpdatePolicy(env, { channel });
     if (!json && change.previousChannel !== channel) {
       write(terminalSafe(`Update channel: ${channel}${change.previousChannel === null ? "" : ` (was ${change.previousChannel})`}.\n`)
-        + (change.policy.sourceKind === "npm-install" && channel === "nightly" ? "Nightly requires a source checkout (coming with managed clone support).\n" : ""));
+        + (change.policy.sourceKind === "npm-install" && channel === "nightly"
+          ? "Nightly requires a source checkout; an npm installation stays on stable updates through npm.\n" : ""));
     }
     return true;
   } catch (error) {
@@ -268,6 +269,7 @@ async function executeApply(
     return 0;
   }
   say(`Target: ${target}${preflight.kind === "already-built" ? " (already built)" : ` (will build in ${plan.checkoutPath})`}\n`);
+  if (plan.reattachMain !== undefined) say("Branch: the managed clone moves from its detached release onto local `main` at the target.\n");
   say(preflight.restart.length === 0 ? "Restart: none of the selected services is running.\n"
     : `Restart, in order (busy agents are interrupted): ${preflight.restart.map(displayLabel).join(", ")}\n`);
   if (preflight.onTarget.length > 0) say(`Already on the target: ${preflight.onTarget.map(displayLabel).join(", ")}\n`);
@@ -358,11 +360,18 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   const channelNote = status.channelSource === "policy" ? "" : " (default for this install)";
   lines.push(`Channel: ${status.channel}${channelNote}`);
   if (detail.enrollmentDetail !== undefined) lines.push(`Policy: ${detail.enrollmentDetail}`);
+  if (detail.controller !== undefined) {
+    lines.push(detail.controller.thisCli
+      ? `Controller: the managed clone (this CLI). Run it as \`${detail.controller.command}\` followed by the command; other mono-agent CLIs are refused for the services it controls.`
+      : `Controller: the managed clone. Run \`${detail.controller.command}\` followed by the same command for updates and its services.`);
+  }
   if (detail.lastErrorDetail !== undefined) lines.push(`Last error detail: ${detail.lastErrorDetail}`);
   const install = status.install;
   const version = install.packageVersion === null ? "unknown version" : `@mono-agent/app ${install.packageVersion}`;
   if (install.sourceKind === "existing-checkout") {
     lines.push(`Install: source checkout ${detail.checkoutRoot ?? detail.packageRoot} (${version})`);
+  } else if (install.sourceKind === "updater-managed-clone") {
+    lines.push(`Install: managed clone ${detail.checkoutRoot ?? detail.packageRoot} (${version})`);
   } else if (install.sourceKind === "npm-install") {
     lines.push(`Install: npm package ${detail.packageRoot} (${version})`);
   } else {

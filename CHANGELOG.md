@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add the managed clone: a private, built checkout you prepare at
+  `~/.mono-agent/updates/source/repo` is recognized by its own CLI, enrolled
+  from a trusted origin when no update policy exists, and updated in place on
+  either channel with `mono-agent update` or **Settings → Console → Updates**.
+  It can move from a detached stable release onto nightly `main` when local
+  `main` is a plain branch that fast-forwards to the target and the clone is
+  its only worktree. While the policy enrolls it, other mono-agent CLIs
+  refuse to start, restart or stop the services it controls, or to reset its
+  console, and name the clone's command instead. Hosts without a managed
+  clone are unchanged.
+
 - Update all running services, a single agent, or just the console from
   **Settings → Console → Updates** on a managed macOS source checkout. Confirm
   the target and restart scope, then follow per-service progress and the final

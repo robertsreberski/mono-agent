@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import process from "node:process";
 
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
@@ -13,10 +14,11 @@ import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
-import { defaultPackageRoot, detectInstall, installSummary } from "./install.js";
+import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, isSourceCheckoutKind } from "./install.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
 import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
+import { MANAGED_CLONE_COMMAND, managedCloneBinding } from "./managed-clone.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
@@ -48,6 +50,7 @@ import {
 } from "./status-projection.js";
 import { HOST_UPDATE_STATUS_SCHEMA } from "./types.js";
 import type {
+  HostUpdateDetail,
   HostUpdateReport,
   HostUpdateStatus,
   InstallSummary,
@@ -152,6 +155,31 @@ interface Enrollment {
   readonly policy?: UpdatePolicy;
 }
 
+/** Where a policy that cannot enroll this install leads the owner instead of a generic re-enroll. */
+function mismatchDetail(policy: UpdatePolicy, install: DetectedInstall, policyPath: string): string {
+  if (policy.sourceKind === "updater-managed-clone") {
+    return "The update policy enrolls the managed clone; it updates and controls its services."
+      + ` Run \`${MANAGED_CLONE_COMMAND}\` followed by the same command (for example \`update status\`).`;
+  }
+  const bound = policy.packageRoot === undefined ? "no install binding" : policy.packageRoot;
+  if (install.managedClone !== undefined && !legacyOwnBinding(policy, install)) {
+    return `The update policy enrolls a different install (${policy.sourceKind}, ${bound}); the managed clone is enrolled only when`
+      + ` no update policy exists${policy.sourceKind === "npm-install" ? "" : ` (remove ${policyPath} to move updates to it)`}.`;
+  }
+  return `The update policy enrolls a different install (${policy.sourceKind}, ${bound}); run`
+    + " `mono-agent update status --channel <stable|nightly>` from this install to re-enroll it.";
+}
+
+/**
+ * A legacy ordinary binding (no packageRoot yet) of exactly this checkout:
+ * this install's own enrollment, which `--channel` upgrades in place, also
+ * at the managed clone's fixed path.
+ */
+function legacyOwnBinding(policy: UpdatePolicy, install: DetectedInstall): boolean {
+  return policy.sourceKind === "existing-checkout" && policy.packageRoot === undefined
+    && install.kind === "existing-checkout" && policy.checkoutPath === install.checkoutRoot;
+}
+
 export function defaultChannelFor(install: DetectedInstall): UpdateChannel {
   return install.kind === "npm-install" ? "stable" : "nightly";
 }
@@ -162,21 +190,14 @@ function policyMatchesInstall(policy: UpdatePolicy, install: DetectedInstall): b
   return policy.sourceKind === "npm-install" || policy.checkoutPath === install.checkoutRoot;
 }
 
-function enrollmentFor(read: UpdatePolicyRead, install: DetectedInstall): Enrollment {
+function enrollmentFor(read: UpdatePolicyRead, install: DetectedInstall, policyPath: string): Enrollment {
   const fallback = defaultChannelFor(install);
   if (read.kind === "absent") return { channel: fallback, channelSource: "default", state: "default" };
   if (read.kind === "invalid") {
     return { channel: fallback, channelSource: "default", state: "invalid", detail: `The update policy is invalid: ${read.detail}.` };
   }
   if (!policyMatchesInstall(read.policy, install)) {
-    const bound = read.policy.packageRoot === undefined ? "no install binding" : read.policy.packageRoot;
-    return {
-      channel: fallback,
-      channelSource: "default",
-      state: "mismatch",
-      detail: `The update policy enrolls a different install (${read.policy.sourceKind}, ${bound}); run`
-        + " `mono-agent update status --channel <stable|nightly>` from this install to re-enroll it.",
-    };
+    return { channel: fallback, channelSource: "default", state: "mismatch", detail: mismatchDetail(read.policy, install, policyPath) };
   }
   return { channel: read.policy.channel, channelSource: "policy", state: "enrolled", policy: read.policy };
 }
@@ -207,7 +228,7 @@ interface TrustInputs {
 async function trustInputs(env: HostUpdateEnvironment, install: DetectedInstall, enrollment: Enrollment): Promise<TrustInputs> {
   const trustedUpstreams = enrollment.policy?.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS;
   const registry = enrollment.policy?.registry ?? DEFAULT_NPM_REGISTRY;
-  const upstream = install.kind === "existing-checkout" && env.git !== undefined
+  const upstream = isSourceCheckoutKind(install.kind) && env.git !== undefined
     ? await resolveApprovedUpstream(env.git, install.checkoutRoot!, trustedUpstreams)
     : undefined;
   const endpoint = upstream === undefined ? "" : upstream.kind === "approved" ? upstream.endpoint.url : "refused";
@@ -234,7 +255,7 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date): 
     return unavailable("policy_unusable", "Repair or re-enroll the update policy on the host before applying.");
   }
   if (!status.allowConsoleApply) return unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
-  if (status.inventory !== "launchd" || status.install.sourceKind !== "existing-checkout") {
+  if (status.inventory !== "launchd" || !isSourceCheckoutKind(status.install.sourceKind)) {
     return unavailable("apply_unsupported", "Applying from the console requires a managed macOS source checkout.");
   }
   if (!status.services.some((service) => service.kind === "web-console" && service.ownership === "owned" && service.loaded === true)) {
@@ -255,8 +276,10 @@ export async function readHostUpdateStatus(
   options: { readonly includeUpdateGuard?: boolean } = {},
 ): Promise<HostUpdateReport> {
   const paths = updatePaths(env.homeDir);
-  const install = await detectInstall(env.packageRoot, env.git);
-  const enrollment = enrollmentFor(await readUpdatePolicy(paths), install);
+  const policyRead = await readUpdatePolicy(paths);
+  const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), policyRead);
+  const enrollment = enrollmentFor(policyRead, install, paths.policyPath);
+  const controller = await managedCloneController(env.homeDir, policyRead, install);
   const inventory = await collectUpdateInventory(install.cliPath, {
     ...env.inventory,
     platform: env.platform,
@@ -331,9 +354,26 @@ export async function readHostUpdateStatus(
       ...(updateHold === undefined ? {} : { updateHold }),
       ...(install.unsupportedReason === undefined ? {} : { unsupportedReason: install.unsupportedReason }),
       ...(enrollment.detail === undefined ? {} : { enrollmentDetail: enrollment.detail }),
+      ...(controller === undefined ? {} : { controller }),
       ...(entry?.lastError === null || entry?.lastError === undefined ? {} : { lastErrorDetail: diagnostic(entry.lastError.message) }),
       services: inventory.details,
     },
+  };
+}
+
+/**
+ * CLI-only: under a managed-clone policy that binds the fixed path (the same
+ * binding the lifecycle guard enforces), the clone's CLI is the active
+ * controller of updates and its services.
+ */
+async function managedCloneController(homeDir: string, read: UpdatePolicyRead, install: DetectedInstall): Promise<HostUpdateDetail["controller"]> {
+  const binding = await managedCloneBinding(homeDir, read);
+  if (binding === undefined || read.kind !== "valid") return undefined;
+  return {
+    sourceKind: "updater-managed-clone",
+    cliPath: binding.paths.cliPath,
+    command: MANAGED_CLONE_COMMAND,
+    thisCli: policyMatchesInstall(read.policy, install),
   };
 }
 
@@ -345,9 +385,11 @@ function autoCheckEnabled(enrollment: Enrollment): boolean {
 
 /** Background-check gate for the managed console, read fresh on every tick. */
 export async function hostUpdateAutoCheckEnabled(env: HostUpdateEnvironment): Promise<boolean> {
-  const install = await detectInstall(env.packageRoot, env.git);
+  const paths = updatePaths(env.homeDir);
+  const read = await readUpdatePolicy(paths);
+  const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), read);
   if (install.kind === "unsupported") return false;
-  return autoCheckEnabled(enrollmentFor(await readUpdatePolicy(updatePaths(env.homeDir)), install));
+  return autoCheckEnabled(enrollmentFor(read, install, paths.policyPath));
 }
 
 /**
@@ -496,7 +538,7 @@ const ATTEMPT_CLOCK_SKEW_MS = 5_000;
 
 /** True when this check will contact an upstream (git fetch, registry or release metadata). */
 function contactsUpstream(env: HostUpdateEnvironment, install: DetectedInstall, channel: UpdateChannel, trust: TrustInputs): boolean {
-  if (install.kind === "existing-checkout") return env.git !== undefined && trust.upstream?.kind === "approved";
+  if (isSourceCheckoutKind(install.kind)) return env.git !== undefined && trust.upstream?.kind === "approved";
   if (install.kind === "npm-install") return channel === "stable";
   return false;
 }
@@ -511,8 +553,9 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
   const queuedAttempt = await readUpdateAttemptRecord(paths);
   try {
     return await withUpdateLock(paths.checkLockPath, "The update check", async () => {
-      const install = await detectInstall(env.packageRoot, env.git);
-      const enrollment = enrollmentFor(await readUpdatePolicy(paths), install);
+      const read = await readUpdatePolicy(paths);
+      const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), read);
+      const enrollment = enrollmentFor(read, install, paths.policyPath);
       const trust = await trustInputs(env, install, enrollment);
       const cache = await readUpdateStatusCache(paths);
       const previous = cache[enrollment.channel];
@@ -635,16 +678,36 @@ export async function changeUpdatePolicy(
   change: { readonly channel?: UpdateChannel; readonly allowConsoleApply?: boolean; readonly autoCheck?: boolean },
   options: { readonly onlyIfAbsent?: boolean } = {},
 ): Promise<UpdatePolicyChange> {
-  const install = await detectInstall(env.packageRoot, env.git);
-  if (install.kind === "unsupported") {
-    throw new Error(`This install cannot be enrolled for updates: ${install.unsupportedReason ?? "unsupported layout"}.`);
+  const detected = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
+  if (detected.kind === "unsupported") {
+    throw new Error(`This install cannot be enrolled for updates: ${detected.unsupportedReason ?? "unsupported layout"}.`);
   }
-  const sourceKind = install.kind;
-  if (install.checkoutRoot !== undefined) {
-    const outsideFixture = await fixtureCheckoutRefusal(env.git, install.checkoutRoot);
+  if (detected.checkoutRoot !== undefined) {
+    const outsideFixture = await fixtureCheckoutRefusal(env.git, detected.checkoutRoot);
     if (outsideFixture !== undefined) throw new Error(outsideFixture);
   }
   const paths = updatePaths(env.homeDir);
+  // A checkout at the fixed path becomes the managed clone only through its
+  // own clone enrollment (standalone: no policy yet) or an existing one; an
+  // ordinary enrollment of it stays ordinary. Clone enrollment needs the
+  // proven private layout and an approved origin: the trust set of its own
+  // policy, or the built-in defaults before it has one. Local reads only
+  // (no fetch); the policy write below re-checks that the state is the same.
+  const cloneTrustFor = (read: UpdatePolicyRead): readonly string[] | undefined => {
+    if (detected.managedClone === undefined) return undefined;
+    if (read.kind === "absent") return DEFAULT_TRUSTED_UPSTREAMS;
+    const effective = effectiveInstall(detected, read);
+    return effective.kind !== "existing-checkout" && read.kind === "valid" ? read.policy.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS : undefined;
+  };
+  const cloneTrust = cloneTrustFor(await readUpdatePolicy(paths));
+  if (cloneTrust !== undefined) {
+    const clone = detected.managedClone!;
+    if (!clone.eligible) throw new Error(`The managed clone cannot be enrolled: the managed checkout location cannot be verified: ${clone.reason}.`);
+    const upstream = env.git === undefined
+      ? { kind: "refused" as const, detail: "No trusted git executable was found." }
+      : await resolveApprovedUpstream(env.git, detected.checkoutRoot!, cloneTrust);
+    if (upstream.kind === "refused") throw new Error(`The managed clone cannot be enrolled: ${upstream.detail}`);
+  }
   let previousChannel: UpdateChannel | null = null;
   let enrolled = false;
   const policy = await mutateUpdatePolicy(paths, (current) => {
@@ -652,8 +715,30 @@ export async function changeUpdatePolicy(
     if (current.kind === "invalid") {
       throw new Error(`The update policy is invalid (${current.detail}); repair or remove it first.`);
     }
-    const same = current.kind === "valid" && policyMatchesInstall(current.policy, install) ? current.policy : undefined;
+    if (JSON.stringify(cloneTrustFor(current)) !== JSON.stringify(cloneTrust)) {
+      throw new Error("The update policy changed while the managed clone's origin was verified; retry.");
+    }
+    const install = current.kind === "absent" && cloneTrust !== undefined
+      ? { ...detected, kind: "updater-managed-clone" as const }
+      : effectiveInstall(detected, current);
+    if (install.kind === "unsupported") {
+      throw new Error(`This install cannot be enrolled for updates: ${install.unsupportedReason ?? "unsupported layout"}.`);
+    }
+    const sourceKind = install.kind;
     const prior = current.kind === "valid" ? current.policy : undefined;
+    // At the fixed path, a legacy ordinary binding of exactly this checkout
+    // is its own enrollment: it upgrades in place and keeps its opt-outs.
+    const legacyOwn = install.managedClone !== undefined && prior !== undefined && legacyOwnBinding(prior, install);
+    const same = prior !== undefined && (policyMatchesInstall(prior, install) || legacyOwn) ? prior : undefined;
+    // Never silently re-enroll over the managed clone, and the checkout at
+    // its fixed path enrolls only where no policy exists (an npm enrollment
+    // is never replaced here); its own matching enrollment always works.
+    if (prior !== undefined && same === undefined
+      && (prior.sourceKind === "updater-managed-clone" || install.managedClone !== undefined)) {
+      throw new Error(prior.sourceKind === "updater-managed-clone"
+        ? `${mismatchDetail(prior, install, paths.policyPath)} To enroll this install instead, remove ${paths.policyPath} first.`
+        : mismatchDetail(prior, install, paths.policyPath));
+    }
     previousChannel = same?.channel ?? null;
     enrolled = same === undefined;
     return {
