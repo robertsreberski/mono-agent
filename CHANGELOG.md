@@ -13,6 +13,17 @@
   console, and name the clone's command instead. Hosts without a managed
   clone are unchanged.
 
+- Edit delegation profiles and model choices, persistent helpers, peers, tool
+  access, and sandbox settings in Capabilities. Review what Save or Undo changes
+  before confirming; settings still apply only at the next start. Helper tool
+  grants and removed sandbox protections appear in Review. An unavailable
+  group does not hide the rest of the editor. Keep the desktop driver’s
+  macOS fallback when PATH includes the system cryptex, and let Never write
+  retain absolute paths when a new pattern is added. Show mixed settings
+  in Undo and verify MCP server activation and restart support before saving.
+  Keep saved sandbox settings separate from the running boundary and recheck
+  earlier executable search paths before applying a reviewed change.
+
 - Update all running services, a single agent, or just the console from
   **Settings → Console → Updates** on a managed macOS source checkout. Confirm
   the target and restart scope, then follow per-service progress and the final

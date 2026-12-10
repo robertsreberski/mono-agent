@@ -1,6 +1,8 @@
+import { parseSettingsV2Edit, parseSettingsV2Preview } from "../agent-settings-v2.js";
+import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
-import { AGENT_SETTINGS_CLAIM, AGENT_SETTINGS_FIELD_IDS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, parseAgentSettingsSnapshot } from "../agent-settings.js";
+import { AGENT_SETTINGS_CLAIM, AGENT_SETTINGS_FIELD_IDS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSnapshot } from "../agent-settings.js";
 const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
 const base = { version: 1 as const, process: processIdentity };
 const revision = "a".repeat(64);
@@ -43,4 +45,31 @@ it("advertises its version, rejects malformed bytes and never leaks service erro
     expect(JSON.parse(previewBody)).toMatchObject({ error: { code: "agent_settings_unavailable" } });
     expect(previewBody).not.toContain("fixture");
   } finally { await adapter.stop(); }
+});
+
+
+it("keeps the v1 compound count closed while v2 supports composed larger reviews", () => {
+  const response = { ...base, operationId: "fixture", restart: "accepted", save: { kind: "committed", savedAt: processIdentity.startedAt, changeCount: AGENT_SETTINGS_FIELD_IDS.length + 1 } };
+  expect(() => parseAgentSettingsSaveAndRestartResult(response)).toThrow();
+  expect(parseSettingsV2RestartResult({ ...response, version: 2 }).save.changeCount).toBe(AGENT_SETTINGS_FIELD_IDS.length + 1);
+  expect(() => parseSettingsV2PreviewInput({ ...base, version: 2, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { command: "/fictional/not-admitted" } }] }] } })).toThrow();
+});
+
+
+it("carries deny-write syntax to the owning registry while keeping wire shape and collection limits", () => {
+  const field = "sandbox.denyWrite";
+  const value = ["/fictional/private/**", "future/", "bad\u0000pattern"];
+  expect(parseSettingsV2Edit({ kind: "set", field, value })).toEqual({ kind: "set", field, value });
+  expect(() => parseSettingsV2Edit({ kind: "set", field, value: [42] })).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "set", field, value: Array(33).fill("future/") })).toThrow();
+  const refused = { version: 2, process: { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" }, revision: "a".repeat(64),
+    intent: "edit", kind: "blocked", effects: [], warnings: [], changes: [], basicIssues: [], basicChanges: [], issues: [{ code: "invalid-value", field }] };
+  expect(parseSettingsV2Preview(refused)).toEqual(refused);
+});
+
+
+it("rejects invisible Unicode prompt controls but allows ordinary multiline whitespace", () => {
+  const edit = (prompt: string) => ({ kind: "rows", field: "subagents.definitions", rows: [{ cells: { prompt } }] });
+  for (const char of ["\u0085", "\u202e", "\u200d", "\u0000"]) expect(() => parseSettingsV2Edit(edit(`Fictional${char}prompt`))).toThrow();
+  expect(parseSettingsV2Edit(edit("Fictional\r\n\tprompt"))).toEqual(edit("Fictional\r\n\tprompt"));
 });

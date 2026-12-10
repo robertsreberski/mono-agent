@@ -7,8 +7,10 @@ import { readSettingsJson, readSettingsJsonBackup, restoreGuardedSettingsJson, S
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 import type {
   ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsReconnect, SettingsRestoreReview,
-  SettingsRestartDisposition, SettingsSaveRequest, WebManagedSettingsController,
+  SettingsRestartDisposition, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController,
 } from "@mono-agent/web";
+import { evaluateSettingsInverse, parseSettingsDocument } from "../../setup/agent-settings-v2-policy.js";
+import { withConfigCandidate } from "../../setup/config-candidate-validation.js";
 import { validateMonoAgentFolder } from "../../doctor/doctor.js";
 import { managedSettingsDigest } from "../../setup/managed-settings-restart.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
@@ -62,18 +64,21 @@ interface ControllerOptions {
   readonly isAlive?: (pid: number) => boolean;
   readonly acquireLease?: typeof acquireBackgroundWorkerLease;
   readonly acquireBarrier?: typeof acquireManagedRuntimePublicationBarrier;
+  readonly workerInfo?: typeof launchdWorkerInfo;
+  readonly verifyRuntime?: typeof verifyManagedRuntimeLaunch;
   readonly ownerEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 /** No paths, snapshots or digests cross the Console port. */
 export function createManagedSettingsController(options: ControllerOptions): WebManagedSettingsController & {
-  previewOwnerRestore(configPath: string): Promise<{ id: string; sourceId: string; configPath: string; review: SettingsRestoreReview } | undefined>;
+  previewOwnerRestore(configPath: string): Promise<{ id: string; sourceId: string; configPath: string; review: SettingsV2RestoreReview } | undefined>;
   restoreForOwner(sourceId: string, id: string, restoreId: string, receipt: string): Promise<SettingsRecovery>;
 } {
   const home = options.home ?? accountHomeDirectory();
   const uid = options.uid ?? process.getuid!();
   const runner = options.runner ?? makeLaunchctlRunner(1_200);
   const now = options.clock ?? Date.now;
+  const workerInfo = options.workerInfo ?? launchdWorkerInfo;
   const sourceList = options.loadSources ?? (async () => (await listTraceSources({ registryDir: options.registryDir })).sources);
   const isAlive = options.isAlive ?? ((pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; } });
   const target = (label: string) => ({ label, paths: launchdPathsFor(label, home) });
@@ -94,7 +99,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   };
 
   async function definitelyUnloaded(label: string): Promise<boolean> {
-    const info = await launchdWorkerInfo(runner, label, uid, { home }).catch(() => undefined);
+    const info = await workerInfo(runner, label, uid, { home }).catch(() => undefined);
     return info?.loaded === false;
   }
 
@@ -106,7 +111,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   async function observe(label: string, signal = AbortSignal.timeout(4_000)) {
     const t = target(label);
     const raw = await runner(["print", serviceTarget(label, uid)]);
-    const info = await launchdWorkerInfo(runner, label, uid, { home }, raw);
+    const info = await workerInfo(runner, label, uid, { home }, raw);
     if (!info.loaded || info.definition === undefined || info.relaunchOnFailure !== true) return undefined;
     const definition = info.definition;
     if (definition.plistPath !== t.paths.plistPath || definition.stdoutPath !== t.paths.stdoutPath || definition.stderrPath !== t.paths.stderrPath
@@ -150,7 +155,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     } catch { return ineligible("controller_unavailable"); }
   }
 
-  async function prepareSave(sourceId: string, id: string, input: SettingsSaveRequest): Promise<SettingsEligibility> {
+  async function prepareSave(sourceId: string, id: string, input: SettingsSaveRequest | SettingsV2SaveRequest): Promise<SettingsEligibility> {
     try {
       const source = await getSource(sourceId);
       if (source?.configPath === undefined || !isAbsolute(source.configPath)) return ineligible("target_unverified");
@@ -166,6 +171,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         await managedSettingsOperationWriter.prepare(held, {
           operationId: id, binding: { sourceId, configPath: proof.observed.definition.configPath, cwd: proof.observed.definition.cwd,
             ...proof.observed.identity, process: input.process, expiresAt: input.expiresAt, revision: input.revision,
+            ...(input.version === 2 ? { reviewVersion: 2 as const } : {}),
             receiptDigest: managedSettingsDigest(input.receipt), workerVersion: 1, helperVersion: 1,
             bootEnvironment: selectBackgroundOperationalEnvironment(proof.observed.definition.environment),
             loadedSnapshot: encodeBackgroundSnapshot(proof.loaded), holdUntil: new Date(now() + MANAGED_SETTINGS_HOLD_MS).toISOString() },
@@ -246,7 +252,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     }
     const restart: SettingsRestartDisposition = record.phase === "restart_accepted" ? "accepted" : record.phase === "dispatch_started" ? "unknown"
       : record.phase === "restart_refused" || record.phase === "restart_preparation_refused" ? "refused" : "not_requested";
-    return { id: record.operationId, save: "save" in record ? { kind: "committed", savedAt: record.save.savedAt, changeCount: record.save.changeCount }
+    return { id: record.operationId, ...(record.binding.reviewVersion === 2 ? { reviewVersion: 2 as const } : {}), save: "save" in record ? { kind: "committed", savedAt: record.save.savedAt, changeCount: record.save.changeCount }
       : { kind: record.phase === "saving" ? "unknown" : "not_done" }, restart,
       ...(reconnect === undefined ? {} : { reconnect }), ...(waitingUntil === undefined ? {} : { waitingUntil }),
       ...(restore === undefined ? {} : { restore }), recovery };
@@ -257,7 +263,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     const path = record.binding.configPath;
     const currentStat = await lstat(path);
     if (!currentStat.isFile() || currentStat.nlink !== 1 || currentStat.size > MAX_CONFIG_BYTES) return NO_RECOVERY("config_changed");
-    if ((await readSettingsJson(path)).version !== record.save.configDigest) return NO_RECOVERY("config_changed");
+    const active = await readSettingsJson(path);
+    if (active.version !== record.save.configDigest || active.duplicateKeyPaths.length) return NO_RECOVERY("config_changed");
     const size = await lstat(`${path}.bak`).catch(() => undefined);
     if (size === undefined) return NO_RECOVERY("backup_missing");
     if (!size.isFile() || size.size > MAX_CONFIG_BYTES * 1.5) return NO_RECOVERY("backup_invalid");
@@ -271,12 +278,12 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     const proofKey = await loadBackgroundSnapshotKey(path, { homeDir: home });
     const version = { dev: 0n, ino: BigInt(ino), size: BigInt(n), mtimeNs: BigInt(mtime), ctimeNs: BigInt(ctime), mode: BigInt(`0o${mode}`) };
     if (fingerprintBackgroundRegularFile({ path, label: "config", bytes: prior, version, proofKey }) !== snapshot.configFingerprint) return NO_RECOVERY("prior_invalid");
-    return { prior, snapshot, priorDigest: managedSettingsDigest(prior) };
+    return { prior, active: active.json, priorJson: parseSettingsDocument(prior), snapshot, priorDigest: managedSettingsDigest(prior) };
   }
 
-  function token(record: ManagedSettingsOperation, expires: number, priorDigest: string, owner: boolean) {
+  function token(record: ManagedSettingsOperation, expires: number, priorDigest: string, owner: boolean, version: 1 | 2, review: unknown) {
     return createHmac("sha256", recoverySecret).update(JSON.stringify([record.operationId, record.binding, "save" in record ? record.save : null,
-      priorDigest, record.restore?.operationId, expires, owner])).digest("hex");
+      priorDigest, record.restore?.operationId, expires, owner, version, review])).digest("hex");
   }
 
   async function withQuiescence<T>(record: ManagedSettingsOperation, owner: boolean, work: (
@@ -333,20 +340,45 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     });
   }
 
-  async function preview(record: ManagedSettingsOperation, owner: boolean): Promise<SettingsRestoreReview> {
+  const reviewEvidence = (result: NonNullable<Awaited<ReturnType<typeof assessRestore>>>) =>
+    result.kind === "legacy" ? [] : [result.dependencies, result.effects];
+  async function assessRestore(record: ManagedSettingsOperation, inputs: Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>, environment: Record<string, string | undefined>, version: 1 | 2) {
+    const result = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
+      cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, getuid: () => uid, desktopHome: environment.HOME ?? home,
+    }, version === 1 ? { legacy: true } : {});
+    return result.kind === "requires-v2-review" || (result.kind === "reviewed" && result.mcpIssues.length > 0) ? undefined : result;
+  }
+  function restoreValidation(record: ManagedSettingsOperation, candidate: string, durable: Awaited<ReturnType<typeof captureForRestore>>, assessment: NonNullable<Awaited<ReturnType<typeof assessRestore>>>, provenance?: string) {
+    return validateMonoAgentFolder({ cwd: record.binding.cwd, configPath: candidate,
+      durableConfigPath: record.binding.configPath, env: durable.environment, builtInChannelsOnly: true, allowFilesystemWrites: false,
+      liveness: false, subprocessProbes: false,
+      ...(assessment.kind === "reviewed" ? { attestedSettingsFiles: assessment.files, retainedSettingsBindings: assessment.retained } : {}),
+      ...(provenance === undefined ? {} : { verifiedRuntimeProvenanceDetail: provenance }) });
+  }
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1): Promise<SettingsRestoreReview>;
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 2): Promise<SettingsV2RestoreReview>;
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1 | 2): Promise<SettingsRestoreReview | SettingsV2RestoreReview> {
     try {
       return await withQuiescence(record, owner, async (current, observed) => {
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
         const durable = await captureForRestore(current, observed);
         if (!sameBackgroundSnapshot({ ...durable.snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot)) return NO_RECOVERY("target_changed");
+        const assessment = await assessRestore(current, inputs, durable.environment, version).catch(() => undefined);
+        if (assessment === undefined) return NO_RECOVERY("prior_invalid");
+        if (version === 2) {
+          const report = await withConfigCandidate(inputs.prior, (path) => restoreValidation(current, path, durable, assessment));
+          if (!report.structurallyValid) return NO_RECOVERY("prior_invalid");
+        }
         const expires = now() + REVIEW_MS;
-        return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner)}`, expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt } as const;
+        return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner, version, reviewEvidence(assessment))}`,
+          expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt,
+          ...(version === 2 ? { version, effects: assessment.kind === "reviewed" ? assessment.effects : [] } : {}) } as const;
       });
     } catch { return unavailable(); }
   }
 
-  async function execute(sourceId: string, id: string, nextId: string, receipt: string, owner: boolean, reserve?: () => boolean): Promise<SettingsRecovery> {
+  async function execute(sourceId: string, id: string, nextId: string, receipt: string, owner: boolean, version: 1 | 2, reserve?: () => boolean): Promise<SettingsRecovery> {
     try {
       const record = await lookup(sourceId, id);
       if (record === undefined || record.operationId !== id) return NO_RECOVERY("target_changed");
@@ -356,21 +388,31 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const prior = inputs.prior;
         const [expiry, signature] = receipt.split(".");
         const expires = Number(expiry);
-        if (!/^\d{13}\.[a-f0-9]{64}$/u.test(receipt) || signature === undefined || expires <= now() || expires > now() + REVIEW_MS
-          || !timingSafeEqual(Buffer.from(signature), Buffer.from(token(current, expires, inputs.priorDigest, owner)))) return NO_RECOVERY("review_expired");
+        if (!/^\d{13}\.[a-f0-9]{64}$/u.test(receipt) || signature === undefined || expires <= now() || expires > now() + REVIEW_MS) return NO_RECOVERY("review_expired");
         const durable = await captureForRestore(current, observed);
+        const assessment = await assessRestore(current, inputs, durable.environment, version).catch(() => undefined);
+        if (assessment === undefined) return NO_RECOVERY("prior_invalid");
+        const expected = token(current, expires, inputs.priorDigest, owner, version, reviewEvidence(assessment));
+        if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return NO_RECOVERY("review_expired");
         const matchOtherInputs = (snapshot: typeof durable.snapshot) => sameBackgroundSnapshot({ ...snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot);
         if (!matchOtherInputs(durable.snapshot)) return NO_RECOVERY("target_changed");
-        const runtime = observed === undefined ? undefined : await verifyManagedRuntimeLaunch({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
+        const runtime = observed === undefined ? undefined : await (options.verifyRuntime ?? verifyManagedRuntimeLaunch)({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
         let checkpointed = false;
         let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
         try {
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
           validate: async (_json, candidate) => {
-            const report = await validateMonoAgentFolder({ cwd: current.binding.cwd, configPath: candidate,
-              durableConfigPath: current.binding.configPath, env: durable.environment, builtInChannelsOnly: true, allowFilesystemWrites: false,
-              liveness: false, subprocessProbes: false,
-              ...(runtime === undefined ? {} : { verifiedRuntimeProvenanceDetail: runtime.provenanceDetail }) });
+            const recheck = async () => {
+              const fresh = await restoreInputs(current);
+              const checked = "status" in fresh ? undefined : await assessRestore(current, fresh, durable.environment, version).catch(() => undefined);
+              if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, reviewEvidence(checked)) !== expected) {
+                refusal = NO_RECOVERY("prior_invalid"); throw new Error("Restore review inputs changed.");
+              }
+              return checked;
+            };
+            const checked = await recheck();
+            const report = await restoreValidation(current, candidate, durable, checked, runtime?.provenanceDetail);
+            await recheck();
             if (!report.structurallyValid || now() >= expires) {
               refusal = NO_RECOVERY(report.structurallyValid ? "review_expired" : "prior_invalid");
               throw new Error("Restore refused before publication.");
@@ -448,15 +490,20 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     },
     async previewRestore(sourceId, id) {
       const record = await lookup(sourceId, id).catch(() => undefined);
-      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false);
+      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 1);
     },
-    restore: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, reserve),
+    restore: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, 1, reserve),
+    async previewRestoreV2(sourceId, id) {
+      const record = await lookup(sourceId, id).catch(() => undefined);
+      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 2);
+    },
+    restoreV2: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, 2, reserve),
     async previewOwnerRestore(path) {
       const canonical = await realpath(resolve(path));
       const record = await readManagedSettingsOperation(target(deriveLaunchdLabel(canonical)));
       if (record === undefined || record.binding.configPath !== canonical) return undefined;
-      return { id: record.operationId, sourceId: record.binding.sourceId, configPath: canonical, review: await preview(record, true) };
+      return { id: record.operationId, sourceId: record.binding.sourceId, configPath: canonical, review: await preview(record, true, 2) };
     },
-    restoreForOwner: (sourceId, id, restoreId, receipt) => execute(sourceId, id, restoreId, receipt, true),
+    restoreForOwner: (sourceId, id, restoreId, receipt) => execute(sourceId, id, restoreId, receipt, true, 2),
   };
 }

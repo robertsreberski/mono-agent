@@ -1,7 +1,7 @@
 import type { AgentSettingsRoute } from "@mono-agent/channel-operator/agent-settings";
 import { expect, it } from "vitest";
 import { restoreRoute } from "./AgentSettingsField";
-import { movedFrom } from "./AgentSettingsReview";
+import { labelReviewWarning, movedFrom } from "./AgentSettingsReview";
 
 const route = (name: string): AgentSettingsRoute => ({ model: `morgan:${name}`, handle: name.repeat(64).slice(0, 64) });
 const [a, b, c] = [route("a"), route("b"), route("c")];
@@ -25,4 +25,10 @@ it("labels a route as moved only when its order among kept routes changed", () =
   expect([1, 2].map((i) => movedFrom([a, b], [added, a, b], i))).toEqual([undefined, undefined]);
   // A swap reports each row's saved position.
   expect([0, 1, 2].map((i) => movedFrom([a, b, c], [b, a, c], i))).toEqual([2, 1, undefined]);
+});
+
+
+it("retains fallback row context without labeling agent-wide warnings as a route", () => {
+  expect(labelReviewWarning(1, "The provider changes.")).toBe("Fallback 2: The provider changes.");
+  expect(labelReviewWarning(undefined, "The provider changes.")).toBe("The provider changes.");
 });

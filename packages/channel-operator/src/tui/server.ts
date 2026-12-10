@@ -515,6 +515,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             restart: restartSupport,
             ...(options.credentialSetup === undefined ? {} : { credentialSetup: { version: 1, save: true } }),
             ...(options.agentSettings === undefined ? {} : { agentSettings: AGENT_SETTINGS_CLAIM }),
+            ...(options.agentSettings?.v2 === undefined ? {} : { agentSettingsV2: { version: 2, groups: options.agentSettings.v2.groups } }),
             ...(options.capabilityActions === undefined ? {} : { capabilityActions: { version: 1, preview: true, save: true } }),
             ...(options.capabilitySetup === undefined ? {} : {
               capabilitySetup: { version: 1, read: true, propose: false, apply: false },

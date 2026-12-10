@@ -31,6 +31,13 @@ export interface WebApiDtos {
   readonly ApiAgentSettingsPreview: W.WebAgentSettingsPreview;
   readonly ApiAgentSettingsSaveInput: W.WebAgentSettingsSaveInput;
   readonly ApiAgentSettingsSaved: W.WebAgentSettingsSaved;
+  readonly ApiSettingsV2Snapshot: W.SettingsV2Snapshot;
+  readonly ApiSettingsV2PreviewInput: W.SettingsV2PreviewInput;
+  readonly ApiSettingsV2Preview: W.SettingsV2Preview;
+  readonly ApiSettingsV2SaveInput: W.SettingsV2SaveInput;
+  readonly ApiSettingsV2Saved: W.SettingsV2Saved;
+  readonly ApiManagedSettingsV2Save: M.SettingsV2SaveRequest;
+  readonly ApiManagedSettingsV2RestoreReview: M.SettingsV2RestoreReview;
   readonly ApiManagedSettingsEligibility: M.SettingsEligibility;
   readonly ApiManagedSettingsStatus: M.ManagedSettingsStatus | null;
   readonly ApiManagedSettingsSave: M.SettingsSaveRequest;

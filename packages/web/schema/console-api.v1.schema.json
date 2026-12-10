@@ -4719,7 +4719,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6038-6070-src_api-contract.ts-6012-6071-src_api-contract.ts-5997-6071-src_api-contract.ts-5995-6073-src_api-contract.ts-5963-6074-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6455-6487-src_api-contract.ts-6429-6488-src_api-contract.ts-6414-6488-src_api-contract.ts-6412-6490-src_api-contract.ts-6380-6491-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
         }
       },
       "required": [
@@ -4891,7 +4891,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4316-4346-src_api-contract.ts-4291-4347-src_api-contract.ts-4259-4348-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4733-4763-src_api-contract.ts-4708-4764-src_api-contract.ts-4676-4765-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -4915,7 +4915,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4220-4257-src_api-contract.ts-4195-4258-src_api-contract.ts-4166-4259-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4637-4674-src_api-contract.ts-4612-4675-src_api-contract.ts-4583-4676-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5190,11 +5190,17 @@
         }
       ]
     },
+    "ApiManagedSettingsV2RestoreReview": {
+      "$ref": "#/definitions/SettingsV2RestoreReview"
+    },
+    "ApiManagedSettingsV2Save": {
+      "$ref": "#/definitions/SettingsV2SaveRequest"
+    },
     "ApiMcpAppAccess": {
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6230-6259-src_api-contract.ts-6204-6260-src_api-contract.ts-6189-6260-src_api-contract.ts-6187-6262-src_api-contract.ts-6159-6263-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6647-6676-src_api-contract.ts-6621-6677-src_api-contract.ts-6606-6677-src_api-contract.ts-6604-6679-src_api-contract.ts-6576-6680-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
         }
       },
       "required": [
@@ -5577,6 +5583,21 @@
       ],
       "additionalProperties": false
     },
+    "ApiSettingsV2Preview": {
+      "$ref": "#/definitions/SettingsV2Preview"
+    },
+    "ApiSettingsV2PreviewInput": {
+      "$ref": "#/definitions/SettingsV2PreviewInput"
+    },
+    "ApiSettingsV2Saved": {
+      "$ref": "#/definitions/SettingsV2Saved"
+    },
+    "ApiSettingsV2SaveInput": {
+      "$ref": "#/definitions/SettingsV2SaveInput"
+    },
+    "ApiSettingsV2Snapshot": {
+      "$ref": "#/definitions/SettingsV2Snapshot"
+    },
     "ApiSkills": {
       "$ref": "#/definitions/WebSkillRegistry"
     },
@@ -5709,7 +5730,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5526-5570-src_api-contract.ts-5500-5571-src_api-contract.ts-5485-5571-src_api-contract.ts-5483-5573-src_api-contract.ts-5459-5574-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5943-5987-src_api-contract.ts-5917-5988-src_api-contract.ts-5902-5988-src_api-contract.ts-5900-5990-src_api-contract.ts-5876-5991-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
         }
       },
       "required": [
@@ -6902,7 +6923,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2131-2157-1344545-2105-2158-1344545-1992-2158-1344545-1956-2159-1344545-0-2849>": {
+    "Extract<SettingsRecovery,structure-1344545-2317-2343-1344545-2291-2344-1344545-2178-2344-1344545-2142-2345-1344545-0-3501>": {
       "type": "object",
       "properties": {
         "status": {
@@ -6939,7 +6960,44 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5526-5570-src_api-contract.ts-5500-5571-src_api-contract.ts-5485-5571-src_api-contract.ts-5483-5573-src_api-contract.ts-5459-5574-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270>": {
+    "Extract<SettingsRecovery,structure-1344545-2542-2568-1344545-2516-2569-1344545-2384-2569-1344545-2345-2570-1344545-0-3501>": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "no_confirmed_save",
+            "restart_not_attempted",
+            "restart_refused",
+            "worker_running",
+            "down_unverified",
+            "target_changed",
+            "owner_restore_only",
+            "config_changed",
+            "restore_not_done",
+            "backup_missing",
+            "backup_invalid",
+            "backup_changed",
+            "prior_invalid",
+            "hold_expired",
+            "review_expired",
+            "already_used",
+            "controller_unavailable",
+            "busy"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "Extract<WebMessagePart,structure-src_api-contract.ts-5943-5987-src_api-contract.ts-5917-5988-src_api-contract.ts-5902-5988-src_api-contract.ts-5900-5990-src_api-contract.ts-5876-5991-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
       "anyOf": [
         {
           "type": "object",
@@ -7094,7 +7152,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6038-6070-src_api-contract.ts-6012-6071-src_api-contract.ts-5997-6071-src_api-contract.ts-5995-6073-src_api-contract.ts-5963-6074-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6455-6487-src_api-contract.ts-6429-6488-src_api-contract.ts-6414-6488-src_api-contract.ts-6412-6490-src_api-contract.ts-6380-6491-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7142,7 +7200,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6230-6259-src_api-contract.ts-6204-6260-src_api-contract.ts-6189-6260-src_api-contract.ts-6187-6262-src_api-contract.ts-6159-6263-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6647-6676-src_api-contract.ts-6621-6677-src_api-contract.ts-6606-6677-src_api-contract.ts-6604-6679-src_api-contract.ts-6576-6680-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7261,6 +7319,10 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "reviewVersion": {
+          "type": "number",
+          "const": 2
         },
         "save": {
           "anyOf": [
@@ -9079,6 +9141,32 @@
       ],
       "additionalProperties": false
     },
+    "Readonly<Record<string,(SettingsV2Scalar|null)>>": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SettingsV2Scalar"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "Readonly<Record<string,(SettingsV2Scalar|SettingsV2Prompt)>>": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SettingsV2Scalar"
+          },
+          {
+            "$ref": "#/definitions/SettingsV2Prompt"
+          }
+        ]
+      }
+    },
     "Readonly<Record<string,number>>": {
       "type": "object",
       "additionalProperties": {
@@ -9322,7 +9410,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2131-2157-1344545-2105-2158-1344545-1992-2158-1344545-1956-2159-1344545-0-2849%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2317-2343-1344545-2291-2344-1344545-2178-2344-1344545-2142-2345-1344545-0-3501%3E"
         }
       ]
     },
@@ -9358,6 +9446,968 @@
         "receipt",
         "revision",
         "version"
+      ]
+    },
+    "SettingsV2Change": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "$ref": "#/definitions/SettingsV2Field"
+        },
+        "before": {
+          "$ref": "#/definitions/SettingsV2Value"
+        },
+        "after": {
+          "$ref": "#/definitions/SettingsV2Value"
+        }
+      },
+      "required": [
+        "field",
+        "before",
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Edit": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unset"
+            },
+            "field": {
+              "$ref": "#/definitions/SettingsV2Field"
+            }
+          },
+          "required": [
+            "kind",
+            "field"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "field": {
+              "$ref": "#/definitions/SettingsV2Field"
+            },
+            "value": {
+              "$ref": "#/definitions/SettingsV2Scalar"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rows"
+            },
+            "field": {
+              "$ref": "#/definitions/SettingsV2Field"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2RowEdit"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "rows"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SettingsV2Effect": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/SettingsV2EffectCode"
+        },
+        "count": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2EffectCode": {
+      "type": "string",
+      "enum": [
+        "delegation-expanded",
+        "child-lifetime-expanded",
+        "tools-expanded",
+        "desktop-enabled",
+        "mcp-exposure",
+        "history-access",
+        "file-access-expanded",
+        "sandbox-defaults",
+        "sandbox-weakened",
+        "network-expanded",
+        "retained-job-protection",
+        "peer-audience",
+        "peer-alias-retained",
+        "mcp-context",
+        "child-expiry-changed",
+        "delegation-model-changed",
+        "model-route-restored",
+        "other-config-restored"
+      ]
+    },
+    "SettingsV2Field": {
+      "type": "string",
+      "enum": [
+        "subagents.enabled",
+        "subagents.definitions",
+        "subagents.models",
+        "subagents.maxConcurrent",
+        "subagents.maxPerTurn",
+        "subagents.timeoutMs",
+        "subagents.commandTimeoutMs",
+        "subagents.maxTurns",
+        "subagents.providerRetryBudgetMs",
+        "subagents.inline.enabled",
+        "subagents.inline.allowedTools",
+        "subagents.instances.enabled",
+        "subagents.instances.maxPerConversation",
+        "subagents.instances.idleTtlMs",
+        "subagents.instances.maxTurns",
+        "peers",
+        "tools.allowedTools",
+        "tools.disallowedTools",
+        "tools.filesystem.readableRoots",
+        "tools.filesystem.writableRoots",
+        "tools.conversationSearch.datedSnippets",
+        "tools.conversationRead.enabled",
+        "tools.mcpConfigPath",
+        "tools.mcpRequestContextServers",
+        "tools.continuationServers",
+        "tools.mcpCallTimeoutMs",
+        "tools.mcpCallMaxTotalTimeoutMs",
+        "tools.computerUse.backend",
+        "tools.computerUse.command",
+        "sandbox.mode",
+        "sandbox.network.mode",
+        "sandbox.network.allowlist",
+        "sandbox.readableRoots",
+        "sandbox.writableRoots",
+        "sandbox.denyWrite",
+        "sandbox.fallback"
+      ]
+    },
+    "SettingsV2Group": {
+      "type": "string",
+      "enum": [
+        "delegation",
+        "tools",
+        "sandbox"
+      ]
+    },
+    "SettingsV2Intent": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "undo"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "subagents-enable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "edit"
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Edit"
+              }
+            },
+            "basic": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsEdit"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "edits",
+            "basic"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SettingsV2Issue": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "path-platform-unsupported",
+            "invalid-value",
+            "unknown-row",
+            "inapplicable",
+            "unsafe-path",
+            "collection-too-large",
+            "prompt-too-large",
+            "request-too-large",
+            "response-too-large",
+            "candidate-invalid",
+            "undo-unavailable",
+            "plugin-declarations-changed",
+            "model-unavailable",
+            "needs-agent-tools",
+            "mcp-unavailable"
+          ]
+        },
+        "field": {
+          "$ref": "#/definitions/SettingsV2Field"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Preview": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            },
+            "receipt": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "type": "string"
+            },
+            "version": {
+              "type": "number",
+              "const": 2
+            },
+            "process": {
+              "$ref": "#/definitions/AgentSettingsProcess"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "intent": {
+              "type": "string",
+              "enum": [
+                "undo",
+                "subagents-enable",
+                "edit"
+              ]
+            },
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Change"
+              }
+            },
+            "basicChanges": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsChange"
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsEffect"
+              }
+            },
+            "basicIssues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsIssue"
+              }
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Effect"
+              }
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Issue"
+              }
+            },
+            "sandbox": {
+              "$ref": "#/definitions/SettingsV2Sandbox"
+            },
+            "restartUnavailable": {
+              "type": "string",
+              "enum": [
+                "mcp-binding-changed",
+                "prompt-binding-changed"
+              ]
+            }
+          },
+          "required": [
+            "basicChanges",
+            "basicIssues",
+            "changes",
+            "effects",
+            "expiresAt",
+            "intent",
+            "issues",
+            "kind",
+            "process",
+            "receipt",
+            "revision",
+            "version",
+            "warnings"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no-op",
+                "blocked"
+              ]
+            },
+            "version": {
+              "type": "number",
+              "const": 2
+            },
+            "process": {
+              "$ref": "#/definitions/AgentSettingsProcess"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "intent": {
+              "type": "string",
+              "enum": [
+                "undo",
+                "subagents-enable",
+                "edit"
+              ]
+            },
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Change"
+              }
+            },
+            "basicChanges": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsChange"
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsEffect"
+              }
+            },
+            "basicIssues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AgentSettingsIssue"
+              }
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Effect"
+              }
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Issue"
+              }
+            },
+            "sandbox": {
+              "$ref": "#/definitions/SettingsV2Sandbox"
+            },
+            "restartUnavailable": {
+              "type": "string",
+              "enum": [
+                "mcp-binding-changed",
+                "prompt-binding-changed"
+              ]
+            }
+          },
+          "required": [
+            "basicChanges",
+            "basicIssues",
+            "changes",
+            "effects",
+            "intent",
+            "issues",
+            "kind",
+            "process",
+            "revision",
+            "version",
+            "warnings"
+          ]
+        }
+      ]
+    },
+    "SettingsV2PreviewInput": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "intent": {
+          "$ref": "#/definitions/SettingsV2Intent"
+        }
+      },
+      "required": [
+        "intent",
+        "process",
+        "revision",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Projection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/SettingsV2Field"
+        },
+        "saved": {
+          "$ref": "#/definitions/SettingsV2Value"
+        },
+        "defaultTokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "promptPathUnavailable": {
+          "type": "string",
+          "const": "path-platform-unsupported"
+        },
+        "unavailable": {
+          "$ref": "#/definitions/SettingsV2Unavailable"
+        }
+      },
+      "required": [
+        "id",
+        "saved"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Prompt": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "number"
+        },
+        "digest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bytes",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2RestoreReview": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "number",
+              "const": 2
+            },
+            "effects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2Effect"
+              }
+            },
+            "status": {
+              "type": "string",
+              "const": "ready"
+            },
+            "receipt": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "type": "string"
+            },
+            "savedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "effects",
+            "expiresAt",
+            "receipt",
+            "savedAt",
+            "status",
+            "version"
+          ]
+        },
+        {
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2542-2568-1344545-2516-2569-1344545-2384-2569-1344545-2345-2570-1344545-0-3501%3E"
+        }
+      ]
+    },
+    "SettingsV2Row": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "cells": {
+          "$ref": "#/definitions/Readonly%3CRecord%3Cstring%2C(SettingsV2Scalar%7CSettingsV2Prompt)%3E%3E"
+        }
+      },
+      "required": [
+        "handle",
+        "cells"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2RowEdit": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "cells": {
+          "$ref": "#/definitions/Readonly%3CRecord%3Cstring%2C(SettingsV2Scalar%7Cnull)%3E%3E"
+        }
+      },
+      "required": [
+        "cells"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Sandbox": {
+      "type": "object",
+      "properties": {
+        "configured": {
+          "$ref": "#/definitions/SettingsV2SandboxMode"
+        },
+        "loadedMode": {
+          "$ref": "#/definitions/SettingsV2SandboxMode"
+        },
+        "effective": {
+          "type": "string",
+          "enum": [
+            "native",
+            "off",
+            "blocked",
+            "unsafe-host-process",
+            "unprobed"
+          ]
+        },
+        "network": {
+          "type": "string",
+          "enum": [
+            "none",
+            "localhost",
+            "allowlist",
+            "all"
+          ]
+        },
+        "fallback": {
+          "type": "string",
+          "enum": [
+            "fail-closed",
+            "unsafe-host-process"
+          ]
+        },
+        "retainedJobs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "configured",
+        "effective",
+        "network",
+        "fallback",
+        "retainedJobs"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2SandboxMode": {
+      "type": "string",
+      "enum": [
+        "native",
+        "off",
+        "omitted"
+      ]
+    },
+    "SettingsV2Saved": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "saved",
+            "undone"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "apply": {
+          "type": "string",
+          "const": "next-start"
+        }
+      },
+      "required": [
+        "apply",
+        "kind",
+        "process",
+        "revision",
+        "version"
+      ]
+    },
+    "SettingsV2SaveInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "receipt": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "confirmed",
+        "process",
+        "receipt",
+        "version"
+      ]
+    },
+    "SettingsV2SaveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "receipt": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "confirmed",
+        "expiresAt",
+        "process",
+        "receipt",
+        "revision",
+        "version"
+      ]
+    },
+    "SettingsV2Scalar": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "SettingsV2Snapshot": {
+      "type": "object",
+      "properties": {
+        "knownTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callableTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "toolEvidence": {
+          "type": "string",
+          "enum": [
+            "policy",
+            "last-turn"
+          ]
+        },
+        "mcpServers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "stdio",
+                  "loopback-http",
+                  "remote"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "transport"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "peers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "group": {
+          "$ref": "#/definitions/SettingsV2Group"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2Projection"
+          }
+        },
+        "undo": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentSettingsUndoReason"
+            },
+            {
+              "type": "string",
+              "const": "requires-v2-review"
+            }
+          ]
+        },
+        "sandbox": {
+          "$ref": "#/definitions/SettingsV2Sandbox"
+        }
+      },
+      "required": [
+        "callableTools",
+        "fields",
+        "group",
+        "knownTools",
+        "mcpServers",
+        "peers",
+        "process",
+        "revision",
+        "toolEvidence",
+        "undo",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Unavailable": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "path-platform-unsupported",
+            "protection-off",
+            "desktop-unavailable",
+            "needs-bujo",
+            "needs-agent-tools",
+            "needs-mcp-file",
+            "mcp-unavailable",
+            "opaque-value",
+            "collection-too-large"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "memory",
+            "tool-policy",
+            "sandbox",
+            "mcp"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Value": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unset",
+                "invalid"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "oversized"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "state",
+            "count"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "value"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SettingsV2Scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/SettingsV2Row"
+                  }
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "value"
+          ],
+          "additionalProperties": false
+        }
       ]
     },
     "StartWebLiveInputInput": {
@@ -9707,6 +10757,12 @@
         "agentSettingsVersion": {
           "type": "number",
           "const": 1
+        },
+        "agentSettingsV2Groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2Group"
+          }
         },
         "supportsCredentialSetup": {
           "type": "boolean",
@@ -10430,7 +11486,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-4220-4257-src_api-contract.ts-4195-4258-src_api-contract.ts-4166-4259-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-4637-4674-src_api-contract.ts-4612-4675-src_api-contract.ts-4583-4676-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
       "anyOf": [
         {
           "type": "object",
@@ -10481,7 +11537,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-4316-4346-src_api-contract.ts-4291-4347-src_api-contract.ts-4259-4348-src_api-contract.ts-139-9269-src_api-contract.ts-0-9270>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-4733-4763-src_api-contract.ts-4708-4764-src_api-contract.ts-4676-4765-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
       "anyOf": [
         {
           "type": "object",

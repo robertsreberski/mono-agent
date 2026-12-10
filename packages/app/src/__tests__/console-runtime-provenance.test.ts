@@ -92,8 +92,8 @@ describe("console-originated validation", () => {
     const preview = await actions.preview({ action: "memory-lite", process: first.process });
     expect(await actions.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true }))
       .toMatchObject({ changed: true });
-    // A console save leaves an Undo backup, so this read revalidates the Undo candidate.
-    expect((await actions.read()).actions.find((action) => action.id === "config-undo")).toMatchObject({ reason: "eligible" });
+    // A capability action outside the basic settings registry now needs v2 Review.
+    expect((await actions.read()).actions.find((action) => action.id === "config-undo")).toMatchObject({ reason: "candidate-invalid" });
     const view = await credentials.read();
     await expect(credentials.save({
       card: "telegram", process: view.process, fence: view.fence, confirmed: true,

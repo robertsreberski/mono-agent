@@ -1,13 +1,14 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { createToolPolicy } from "@mono-agent/conversation";
 import { parseMcpServers } from "@mono-agent/turn/host/config";
+import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import { createConfiguredConversationHarness } from "../composition/configured-agent.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
-import { computerUseSection, configuredToolPolicyInput, resolveCuaDriverCommand } from "../host/computer-use.js";
+import { cuaDriverCandidates, computerUseSection, configuredToolPolicyInput, resolveCuaDriverCommand } from "../host/computer-use.js";
 
 let dir: string;
 let command: string;
@@ -39,6 +40,28 @@ describe("computer-use MCP integration", () => {
     expect(parseMcpServers(policy.mcpServers)).toEqual([{ name: "computer-use", transport: "stdio", command, args: ["mcp"] }]);
     expect(policy.mcpServers?.["computer-use"]).toEqual({ command, args: ["mcp"] });
   });
+  it.skipIf(process.platform === "win32")("uses the agent environment and keeps the ordinary Darwin fallback order", async () => {
+    const local = join(dir, ".local", "bin", "cua-driver");
+    const applications = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
+    await mkdir(join(dir, ".local", "bin"), { recursive: true });
+    await writeFile(local, "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+    const env = { HOME: dir, PATH: join(dir, "missing-bin") };
+    const implicit = configWithTools({ ...config.tools, computerUse: { backend: "cua-driver" } });
+    expect(configuredToolPolicyInput(implicit, undefined, env).mcpServers?.["computer-use"]).toMatchObject({ command: local });
+    expect(resolveCuaDriverCommand(undefined, { platform: "darwin", env, executable: (candidate) => [local, applications].includes(candidate) })).toBe(local);
+    expect(resolveCuaDriverCommand(undefined, { platform: "darwin", env, executable: (candidate) => candidate === applications })).toBe(applications);
+    expect(resolveCuaDriverCommand("cua-driver", { platform: "darwin", env, executable: (candidate) => candidate === applications })).toBeUndefined();
+  });
+  it.skipIf(process.platform === "win32")("does not search a relative or empty environment home", () => {
+    const expected = join(homedir(), ".local", "bin", "cua-driver");
+    for (const home of ["", "relative-home"]) {
+      const candidates = cuaDriverCandidates(undefined, { cwd: dir, platform: "darwin", env: { HOME: home, PATH: "" } });
+      expect(candidates[0]?.path).toBe(expected);
+      expect(candidates.every(({ path }) => isAbsolute(path))).toBe(true);
+    }
+    expect(cuaDriverCandidates(undefined, { platform: "win32", env: { USERPROFILE: "relative", LOCALAPPDATA: "relative" } })
+      .some(({ path }) => path.startsWith("relative"))).toBe(false);
+  });
   it("preserves declared servers and rejects a reserved-name collision", async () => {
     const mcpConfigPath = join(dir, "mcp.json");
     await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { other: { command: "other", args: [] } } }));
@@ -46,6 +69,7 @@ describe("computer-use MCP integration", () => {
     expect(Object.keys(configuredToolPolicyInput(enabled).mcpServers ?? {})).toEqual(["other", "computer-use"]);
     await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { "computer-use": { command: "other" } } }));
     expect(() => configuredToolPolicyInput(enabled)).toThrow(/name "computer-use" is reserved/u);
+    expect(loadedSettingsMcpInventory(enabled)).toMatchObject([{ name: "other" }]);
     const { computerUse: _computerUse, ...disabledTools } = enabled.tools;
     expect(configuredToolPolicyInput(configWithTools(disabledTools)).mcpServers).toEqual({ "computer-use": { command: "other" } });
   });

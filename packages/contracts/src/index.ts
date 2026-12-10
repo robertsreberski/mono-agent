@@ -370,3 +370,5 @@ export { readSettingsJsonBackup, restoreGuardedSettingsJson, withSettingsJsonLoc
 
 export { manualCompactionReasons, isManualCompactionReason, manualCompactionDiagnostic } from "./manual-compaction.js";
 export type { AgentManualCompactionReason, AgentManualCompactionDiagnostic } from "./manual-compaction.js";
+
+export { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "./subagent-tools.js";

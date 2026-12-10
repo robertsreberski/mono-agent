@@ -207,5 +207,5 @@ export type { WebAgentSettingsSnapshot, WebAgentSettingsPreviewInput, WebAgentSe
 
 export type {
   ManagedSettingsStatus, SettingsEligibility, SettingsReconnect, SettingsRecovery,
-  SettingsRestoreReview, SettingsRestartDisposition, SettingsSaveRequest, WebManagedSettingsController,
+  SettingsRestoreReview, SettingsRestartDisposition, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController,
 } from "./managed-settings.js";

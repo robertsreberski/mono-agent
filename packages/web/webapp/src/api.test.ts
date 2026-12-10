@@ -1130,21 +1130,30 @@ describe("capability setup reads", () => {
 });
 
 
-it("sends both managed settings mutations with a bounded signal without AbortSignal.timeout", async () => {
+it("aborts both managed settings mutations at the fallback bound without AbortSignal.timeout", async () => {
+  vi.useFakeTimers();
   const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
   Object.defineProperty(AbortSignal, "timeout", { configurable: true, value: undefined });
-  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json(null));
+  const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+  }));
   vi.stubGlobal("fetch", fetchMock);
   try {
-    await api.saveAndRestartSettings("fixture", { version: 1, revision: "fixture", expiresAt: "2026-03-01T10:00:00Z", process: { pid: 7, startedAt: "2026-03-01T09:00:00Z" }, receipt: "fixture", confirmed: true });
-    await api.restoreAndRestartSettings("fixture", "operation", "fixture");
+    const saving = api.saveAndRestartSettings("fixture", { version: 1, revision: "fixture", expiresAt: "2026-03-01T10:00:00Z", process: { pid: 7, startedAt: "2026-03-01T09:00:00Z" }, receipt: "fixture", confirmed: true });
+    const restoring = api.restoreAndRestartSettings("fixture", "operation", "fixture");
+    const settled = Promise.allSettled([saving, restoring]);
+    await vi.advanceTimersByTimeAsync(44_999);
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method, init.signal?.aborted])).toEqual([
       ["/api/v1/agents/fixture/agent-settings/save-and-restart", "POST", false],
       ["/api/v1/agents/fixture/agent-settings/operations/operation/restore", "POST", false],
     ]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock.mock.calls.every(([, init]) => init.signal?.aborted)).toBe(true);
+    expect((await settled).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
   } finally {
     if (descriptor !== undefined) Object.defineProperty(AbortSignal, "timeout", descriptor);
     else Reflect.deleteProperty(AbortSignal, "timeout");
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

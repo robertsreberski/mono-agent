@@ -27,7 +27,7 @@ import {
 const execFileAsync = promisify(execFile);
 const debugSrt = debuglog("mono-agent-srt");
 
-const DEFAULT_DENY_WRITE = [".env", ".env.*", ".git/config", ".git/hooks/**"] as const;
+export const DEFAULT_SANDBOX_DENY_WRITE = Object.freeze([".env", ".env.*", ".git/config", ".git/hooks/**"] as const);
 
 // SRT read policy is deny-then-allow. Deny `/` and re-open only the configured
 // roots plus this reviewed set of OS/runtime paths needed to start ordinary
@@ -172,7 +172,7 @@ export function createSandboxPolicy(input: SandboxPolicyInput = {}): SandboxPoli
 
   const readableRoots = normalizePathList(input.readableRoots ?? [root], root, "readableRoots");
   const writableRoots = normalizePathList(input.writableRoots ?? [root], root, "writableRoots");
-  const denyWrite = normalizeStringList(input.denyWrite ?? DEFAULT_DENY_WRITE, "denyWrite");
+  const denyWrite = normalizeStringList(input.denyWrite ?? DEFAULT_SANDBOX_DENY_WRITE, "denyWrite");
   const tempRoot = normalizePath(input.tempRoot ?? resolve(root, ".mono-agent", "tmp"), "tempRoot");
   const network = normalizeNetworkPolicy(input.network);
 
@@ -795,7 +795,7 @@ function protectedPathAliases(policy: SandboxPolicy): readonly string[] {
 
 function serializeDenyWrite(policy: SandboxPolicy): readonly string[] {
   const roots = [canonicalPolicyPath(policy.root)];
-  return [...new Set((policy.denyWrite ?? DEFAULT_DENY_WRITE).flatMap((entry) => (
+  return [...new Set((policy.denyWrite ?? DEFAULT_SANDBOX_DENY_WRITE).flatMap((entry) => (
     isAbsolute(entry) ? [entry] : roots.map((root) => resolve(root, entry))
   )))];
 }

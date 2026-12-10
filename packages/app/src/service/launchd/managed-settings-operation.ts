@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, open, opendir, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { AGENT_SETTINGS_FIELD_IDS, isAgentSettingsOperationId } from "@mono-agent/channel-operator";
+import { AGENT_SETTINGS_MAX_EDITS, isAgentSettingsOperationId } from "@mono-agent/channel-operator";
 import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import { z } from "zod";
 import { readBoundedOwnerOnlyFile, syncDirectory } from "../../durable-state/private-files.js";
@@ -31,6 +31,7 @@ const operationId = z.string().refine(isAgentSettingsOperationId);
 const binding = z.strictObject({
   sourceId: field, configPath: path, cwd: path,
   definitionDigest: digest, runtimeDigest: digest, helperDigest: digest,
+  reviewVersion: z.literal(2).optional(),
   workerVersion: z.literal(1), helperVersion: z.literal(1),
   process: z.strictObject({ pid: z.number().int().positive(), startedAt: date }),
   revision: digest, receiptDigest: digest, expiresAt: date, holdUntil: date.optional(),
@@ -55,7 +56,7 @@ const base = { schema: z.literal(SCHEMA), label: field, operationId, binding,
 // The live worker owns these checkpoints. Only the exact `.bak` envelope is retained on disk.
 const save = z.strictObject({
   configDigest: digest, backupDigest: digest, savedAt: date,
-  changeCount: z.number().int().min(1).max(AGENT_SETTINGS_FIELD_IDS.length),
+  changeCount: z.number().int().min(1).max(AGENT_SETTINGS_MAX_EDITS),
 });
 const intent = save.pick({ configDigest: true, backupDigest: true, changeCount: true });
 const attestedSave = save.extend({ expectedConfigFingerprint: fingerprint });

@@ -15,9 +15,10 @@ In builds with **Settings → This browser**, **Data & cache** and **Notificatio
 control this browser only. They are separate from agent configuration and shared
 console appearance.
 
-## Four ways to turn something on
+## Five ways to turn something on
 
-- **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** has an Enable button for three features: **Enable Memory Lite…**, **Enable cron controls…**, and **Enable subagents…**. Each one previews the exact config it will write and saves only after **Confirm Save**.
+- **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** offers **Enable Memory Lite…** and **Enable cron controls…**. The Subagents row offers **Turn on delegation…**, which reviews delegation together with the required `Agent` allow entry without changing deny rules.
+- **Console: edit Capabilities.** Edit subagent profiles and model choices, persistent helper limits, peers, built-in tools, file and history access, MCP file binding, desktop control, and sandbox policy. Review the composed draft once before saving. Background shell job limits and web/provider definitions still use their existing setup surfaces.
 - **Console: credentials.** Some Capabilities rows have write-only fields for a secret such as a bot token or API key. The value goes to the agent's `.env` file and is never shown again. Saving a Telegram, Slack, or OpenAI-compatible API credential also turns that channel on in the config.
 - **Config.** Edit `mono-agent.config.json` (and `.env` for secrets), run `mono-agent validate`, then restart the agent. In Capabilities, expand a row marked **Terminal** and open **Manual setup** for a short guide and a link to the relevant documentation.
 - **CLI or always on.** A few features are a command (`mono-agent sandbox setup`, `mono-agent auth login`) or need no setup at all.
@@ -40,11 +41,11 @@ Every console save changes the config file, not the running agent. The row says 
 
 | Feature | What the agent gets | How to turn it on | Learn more |
 | --- | --- | --- | --- |
-| Built-in tools | Read and edit files, run commands, background jobs | On by default (allow-all). **Config:** narrow with `tools.allowedTools` / `tools.disallowedTools`. | [Tool policy](/tools/policy/) |
-| MCP servers | Extra tools from MCP servers you prepare | **Config:** `tools.mcpConfigPath` pointing to an `mcp.json` | [MCP](/tools/mcp/) |
+| Built-in tools | Read and edit files, run commands, background jobs | On by default (allow-all). Edit allow and deny lists in **Capabilities → Built-in tools**, or set `tools.allowedTools` / `tools.disallowedTools` in config. | [Tool policy](/tools/policy/) |
+| MCP servers | Extra tools from MCP servers you prepare | Bind an existing trusted file and choose supported server selectors in **Capabilities → MCP servers**. Define server commands and connections in `mcp.json` or inline `tools.mcpServers`, both in the owner terminal. | [MCP](/tools/mcp/) |
 | Web research | `WebSearch` and `WebFetch` | **Config:** `tools.web.*`. **Console: credentials** for an already-selected provider: **Parallel search key**, **Parallel fetch key**, **Hosted Ollama search key** (in the **Web search** and **Web fetch** rows). | [Web research](/tools/web-research/) |
-| Subagents | Delegate focused work to configured subagents | **Console: Enable subagents…** on the **Subagents** row, once a `subagents` block exists. **Config:** `subagents.enabled` plus `Agent` in a restrictive `tools.allowedTools`. | [Subagents](/runtime/tools-and-guards/#subagents-agent) |
-| Sandbox | Commands confined by a filesystem and network policy | **Config:** the `sandbox` block (the `init` wizard asks about it). **CLI:** `mono-agent sandbox setup` installs the runtime on macOS. | [Sandbox](/tools/sandbox/) |
+| Subagents | Delegate focused work to configured subagents | **Turn on delegation…** in **Capabilities → Subagents** opens Review before saving delegation and any required `Agent` allow entry. Existing deny rules stay in force. **Config:** `subagents.enabled` plus `Agent` in a restrictive `tools.allowedTools`. | [Subagents](/runtime/tools-and-guards/#subagents-agent) |
+| Sandbox | Commands confined by a filesystem and network policy | Review protection, network, folders, and fallback in **Capabilities → Sandbox**, or edit the `sandbox` block. `mono-agent sandbox setup` installs the runtime on macOS. | [Sandbox](/tools/sandbox/) |
 | Skills | Reusable `SKILL.md` instructions loaded into context | **Config:** `context.skillsRoot`, `context.selectedSkills` | [Selected skills](/context/skills/) |
 
 ### Memory
@@ -91,4 +92,4 @@ After a console save, the **Configuration recovery** panel offers **Undo last co
 
 ## Not in the console
 
-These stay config or CLI only, even on a supporting agent: model routes, identity, tool policy, MCP servers, skills, the sandbox, webhook, Journal and BuJo memory setup, creating cron jobs, and plugin channels. There is no terminal Enable command; the CLI equivalent is editing the config and running `mono-agent validate`. For agents that do not report capabilities (published releases before 0.27.0), every feature uses the config route.
+These stay config or CLI only even on a supporting agent: identity and soul files, MCP server definitions and connection details, skills, installing the sandbox engine, webhook, Journal and BuJo memory setup, creating cron jobs, and plugin channels. Capabilities can edit tool policy, bind an existing MCP file, and change supported sandbox settings without editing the server definitions or installing an engine. There is no terminal Enable command; the CLI equivalent is editing the config and running `mono-agent validate`. For agents that do not report capabilities (published releases before 0.27.0), every feature uses the config route.

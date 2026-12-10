@@ -14,13 +14,15 @@ export class InvalidConfigCandidate extends Error {}
 
 /** No live drivers, runtime starts or liveness probes. Legacy validation semantics remain opt-in by caller. */
 export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, provenance: RuntimeProvenanceSource, builtInChannelsOnly?: true) {
-  return async (candidate: SettingsJson, candidatePath: string, hasDiscoveredRuntimeRoute?: ValidateMonoAgentFolderOptions["hasDiscoveredRuntimeRoute"]): Promise<string> => {
+  return async (candidate: SettingsJson, candidatePath: string, hasDiscoveredRuntimeRoute?: ValidateMonoAgentFolderOptions["hasDiscoveredRuntimeRoute"], attested?: ReadonlyMap<string, { readonly evidence: string; readonly bytes?: Buffer }>, retained?: ValidateMonoAgentFolderOptions["retainedSettingsBindings"]): Promise<string> => {
     const { drivers: _live, ...options } = input;
     const candidateInput = { ...options, configPath: candidatePath };
     const report = await validateMonoAgentFolder({
       ...candidateInput, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
       ...(builtInChannelsOnly ? { builtInChannelsOnly, durableConfigPath: input.configPath } : {}),
       ...(hasDiscoveredRuntimeRoute === undefined ? {} : { hasDiscoveredRuntimeRoute }),
+      ...(attested === undefined ? {} : { attestedSettingsFiles: attested }),
+      ...(retained === undefined ? {} : { retainedSettingsBindings: retained }),
       verifiedRuntimeProvenanceDetail: input.verifiedRuntimeProvenanceDetail ?? await provenance(),
     });
     if (!report.structurallyValid) throw new InvalidConfigCandidate();
@@ -35,6 +37,10 @@ export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, 
       ...(config.subagents?.definitions?.map((row) => row.promptPath) ?? [])]) {
       if (path === undefined) continue;
       hash.update(JSON.stringify(path));
+      const pinned = attested?.get(path);
+      if (pinned !== undefined) { hash.update(pinned.evidence); continue; }
+      if (path !== config.context.identityPath && path !== config.context.soulPath
+        && (retained?.mcp?.path === path || retained?.prompts.has(path))) continue;
       let file;
       try { file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK); }
       catch (error) {

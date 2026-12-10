@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimePromptOverrides } from "../contracts/policy.js";
 import type { RuntimeSubagentRunRequest, NativePreparedDispatch } from "../contracts/runtime.js";
 import { assertNoRetiredRunOptions } from "./retired-options.js";
@@ -111,6 +112,14 @@ function resolvePrompts(hostPrompts?: RuntimePromptOverrides, runPrompts?: Runti
     if (value !== undefined) merged[key] = value;
   }
   return merged;
+}
+
+const toolRosterScope = new AsyncLocalStorage<(names: readonly string[]) => void>();
+
+/** Host-only, request-scoped observation. It also works when the native runtime
+ * is shared by channels; the ordinary parent-turn gate still owns emission. */
+export function observeMonoToolRosterDuring<T>(observe: (names: readonly string[]) => void, run: () => T): T {
+  return toolRosterScope.run(observe, run);
 }
 
 export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance {
@@ -240,6 +249,10 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
         toolContext: runToolContext,
         observerHub: hub,
         onEvent: lifecycleGate.emit,
+        // Observe only ordinary parent loadouts, never a provider/access probe,
+        // child turn or no-tools continuation. Requests cannot inject the hook.
+        observeToolRoster: !options.manualCompaction && !options.providerCheckMaxTokens && !options.subagents?.depth
+          && options.allowedTools?.length !== 0 ? toolRosterScope.getStore() ?? host.observeToolRoster : undefined,
         // The host gate is the sole persistence owner. Provider subscribe
         // callbacks are synchronous and must never await the storage sink.
         toolLifecycleSink: undefined,

@@ -77,6 +77,28 @@ describe("createRuntime", () => {
     });
   });
 
+  it("observes only the scoped ordinary parent run on a shared native runtime", async () => {
+    const { observeMonoToolRosterDuring } = await import("../runtime/create-runtime.js");
+    const observe = vi.fn();
+    const foreign = vi.fn();
+    executeMock.mockImplementation(async (_prompt, options) => {
+      options.observeToolRoster?.(["Read"]);
+      return { text: "ok" };
+    });
+    const runtime = createRuntime();
+    const model = modelRef("anthropic", "x");
+    await Promise.all([
+      observeMonoToolRosterDuring(observe, async () => {
+        await runtime.run("ordinary", { model });
+        await runtime.run("no tools", { model, allowedTools: [] });
+        await runtime.run("child", { model, subagents: { depth: 1 } });
+      }),
+      runtime.run("other channel", { model, observeToolRoster: foreign }),
+    ]);
+    expect(observe).toHaveBeenCalledExactlyOnceWith(["Read"]);
+    expect(foreign).not.toHaveBeenCalled();
+  });
+
   it("ignores host keys it does not recognize when building the tool context", async () => {
     executeMock.mockResolvedValue({ text: "ok" });
     const runtime = createRuntime({ workspace: "/tmp/work", unrelated: "ignored" });

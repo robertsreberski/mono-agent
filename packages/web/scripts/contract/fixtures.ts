@@ -1,4 +1,4 @@
-import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsField, type AgentSettingsHint, type FieldIdV1 } from "@mono-agent/channel-operator/client";
+import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type AgentSettingsField, type AgentSettingsHint, type FieldIdV1 } from "@mono-agent/channel-operator/client";
 import type * as W from "../../src/contracts.js";
 import type { WebApiDtos } from "../../src/api-contract.js";
 
@@ -141,6 +141,20 @@ export const FIXTURES = [
   fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
   fixture("agent-settings-saved", "ApiAgentSettingsSaved", { version: 1, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
+  fixture("settings-v2-sandbox", "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group: "sandbox", revision: settingsRevision,
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "sandbox").map((id) => ({ id, saved: { state: "unset" } })),
+    undo: "requires-v2-review", knownTools: ["Read", "Bash"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
+    sandbox: { configured: "omitted", effective: "off", fallback: "fail-closed", network: "all", retainedJobs: 0 } }),
+  fixture("settings-v2-preview-input", "ApiSettingsV2PreviewInput", { version: 2, process: settingsProcess, revision: settingsRevision,
+    intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "sandbox.network.mode", value: "none" }] } }),
+  fixture("settings-v2-preview", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
+    intent: "edit", kind: "ready", changes: [{ field: "sandbox.network.mode", before: { state: "unset" }, after: { state: "value", value: "none" } }],
+    basicChanges: [], basicIssues: [], warnings: [], effects: [{ code: "sandbox-defaults" }], issues: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
+  fixture("settings-v2-save", "ApiSettingsV2SaveInput", { version: 2, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
+  fixture("settings-v2-saved", "ApiSettingsV2Saved", { version: 2, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
+  fixture("settings-v2-save-and-restart", "ApiManagedSettingsV2Save", { version: 2, process: settingsProcess, revision: settingsRevision, receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z", confirmed: true }),
+  fixture("settings-v2-restore-review", "ApiManagedSettingsV2RestoreReview", { version: 2, status: "ready", receipt: `1893585900000.${settingsReceipt}`,
+    expiresAt: "2030-01-02T12:05:00.000Z", savedAt: at, effects: [{ code: "sandbox-weakened" }] }),
   fixture("capability-actions", "ApiCapabilityActions", { version: 1, process: { pid: 42, startedAt: at }, actions: [{ id: "memory-lite", available: true, active: false, reason: "eligible" }, { id: "cron-controls", available: false, active: false, reason: "no-valid-jobs" }, { id: "subagents-enable", available: false, active: false, reason: "subagents-unconfigured" }, { id: "config-undo", available: false, active: false, reason: "undo-unavailable" }] }),
   fixture("capability-action-input", "ApiCapabilityActionInput", { action: "memory-lite", process: { pid: 42, startedAt: at } }),
   fixture("capability-action-save", "ApiCapabilityActionSaveInput", { action: "cron-controls", process: { pid: 42, startedAt: at }, expectedVersion: "a".repeat(64), confirmed: true }),

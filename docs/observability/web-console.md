@@ -27,6 +27,44 @@ identity, separate from managed agents and foreground Node. For an existing
 managed console, use `mono-agent web restart` to migrate. Prior `node` privacy
 grants do not transfer. See [macOS privacy identities](/reference/setup-security/#macos-privacy-identity-for-managed-services).
 
+## Reviewing delegation, tools, and sandbox settings
+
+In **Settings → Agent → Advanced → Capabilities**, expand the capability to
+edit. **Review changes** checks the whole draft against the agent's saved file
+and shows changes to execution, protection, data recipients, or model usage.
+**Save only** applies on the next start. **Save & restart** is offered only
+when the Console can verify managed restart and recovery. A changed MCP or
+prompt file binding requires Save only.
+
+- **Delegation:** named profiles use either an inline prompt or a trusted
+  existing prompt file. Inline replacement text isn't echoed in Review. Model
+  choices show their saved order. Removing or renaming a peer alias leaves
+  existing peer threads under their old alias.
+- **Tools:** Default is distinct from an explicitly empty list. Deny rules
+  take precedence for built-ins. Unrecognized existing tokens remain in the
+  file until removed. Bind a trusted MCP file and edit the supported selectors
+  in Capabilities. The Console lists bounded server names and transport
+  classes; edit server definitions and connection details in the owner terminal. Desktop permissions are
+  still granted in the operating system, not the Console.
+- **Sandbox:** the first sandbox setting can activate native protection with
+  network access off and commands stopped on sandbox startup failure. Preview
+  doesn't probe the engine. With Protection Off, network and folder settings are
+  retained but disabled; ProcessJobs may still require native protection.
+
+File-tool folders resolve relative to the agent folder. Sandbox folders resolve
+relative to the workspace. New file and executable references must pass local
+owner and path checks; a missing path and an unsafe path receive the same
+refusal. Executables are bare names on the durable `PATH` or absolute paths,
+not command lines. See [Console settings path trust](/reference/console-settings-trust/)
+for symlinks, trusted groups, and what Review discloses. Edits are bounded to 64 per review, 32 entries per list and
+8 KiB per inline prompt. Oversized saved lists aren't truncated to fit.
+
+**Undo** reviews effects before restoring the exact prior file. Recovery of a
+failed managed restart shows those effects before **Undo & restart**; the
+owner-terminal `mono-agent restore-settings` displays them before asking for
+confirmation and does not start the agent. Stored credentials are not part of
+settings Save or Undo. Older Consoles cannot bypass the newer Undo review.
+
 ## Start it once
 
 On Linux, use the [systemd user-service backend](./linux-services.md) for
@@ -357,9 +395,10 @@ reported values and any supported controls. A **Terminal** marker means the
 setting is managed in the agent folder; **Manual setup** links to its guide.
 Inspecting a memory tier doesn't select it for the agent.
 
-On supporting agents, eligible rows still offer **Enable Memory Lite…**,
-**Enable cron controls…** or **Enable subagents…**. **Configuration recovery**,
-below the groups, offers **Undo last console save…** while the save fence holds.
+On supporting agents, eligible rows still offer **Enable Memory Lite…** and
+**Enable cron controls…**. **Turn on delegation…** reviews Subagents and any
+required `Agent` allow entry before saving. **Configuration recovery**, below
+the groups, offers **Undo last console save…** while the save fence holds.
 The tree doesn't accept arbitrary config patches. Older agents with read-only
 discovery retain manual guidance; versions that don't report capabilities show
 an explicit unsupported notice. Tracing is already enabled; removed exporters

@@ -1,0 +1,343 @@
+import { AGENT_SETTINGS_EFFORTS, AGENT_SETTINGS_MAX_EDITS, AgentSettingsError, parseAgentSettingsPreview, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSaved, type AgentSettingsChange, type AgentSettingsEdit, type AgentSettingsEffect, type AgentSettingsIssue, type AgentSettingsProcess, type AgentSettingsSaveAndRestartContext, type AgentSettingsSaveAndRestartInput, type AgentSettingsSaveAndRestartResult, type AgentSettingsSaveInput, type AgentSettingsSaved, type AgentSettingsUndoReason } from "./agent-settings.js";
+
+export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
+export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
+export const SETTINGS_V2_MAX_ROWS = 32;
+export const SETTINGS_V2_PROMPT_BYTES = 8 * 1024;
+export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox"] as const;
+export type SettingsV2Group = typeof SETTINGS_V2_GROUPS[number];
+export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
+
+const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
+  allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration" } as const;
+const models = { name: "id", model: "model", context1M: "boolean" } as const;
+const peers = { alias: "id", sourceId: "peer" } as const;
+// The field ids are protocol identifiers, never caller-supplied JSON paths.
+export const SETTINGS_V2_FIELDS = {
+  "subagents.enabled": ["delegation", "subagents", "boolean"],
+  "subagents.definitions": ["delegation", "subagents", { keys: profiles, ordered: false }],
+  "subagents.models": ["delegation", "subagents", { keys: models, ordered: true }],
+  "subagents.maxConcurrent": ["delegation", "subagents", "integer"],
+  "subagents.maxPerTurn": ["delegation", "subagents", "integer"],
+  "subagents.timeoutMs": ["delegation", "subagents", "duration"],
+  "subagents.commandTimeoutMs": ["delegation", "subagents", "duration"],
+  "subagents.maxTurns": ["delegation", "subagents", "integer"],
+  "subagents.providerRetryBudgetMs": ["delegation", "subagents", "duration"],
+  "subagents.inline.enabled": ["delegation", "subagents", "boolean"],
+  "subagents.inline.allowedTools": ["delegation", "subagents", "tools"],
+  "subagents.instances.enabled": ["delegation", "subagent-instances", "boolean"],
+  "subagents.instances.maxPerConversation": ["delegation", "subagent-instances", "integer"],
+  "subagents.instances.idleTtlMs": ["delegation", "subagent-instances", "duration"],
+  "subagents.instances.maxTurns": ["delegation", "subagent-instances", "integer"],
+  peers: ["delegation", "peers", { keys: peers, ordered: false }],
+  "tools.allowedTools": ["tools", "tool-policy", "tools"],
+  "tools.disallowedTools": ["tools", "tool-policy", "tools"],
+  "tools.filesystem.readableRoots": ["tools", "files-history", "folders"],
+  "tools.filesystem.writableRoots": ["tools", "files-history", "folders"],
+  "tools.conversationSearch.datedSnippets": ["tools", "files-history", "boolean"],
+  "tools.conversationRead.enabled": ["tools", "files-history", "boolean"],
+  "tools.mcpConfigPath": ["tools", "mcp", "path"],
+  "tools.mcpRequestContextServers": ["tools", "mcp", "servers"],
+  "tools.continuationServers": ["tools", "mcp", "servers"],
+  "tools.mcpCallTimeoutMs": ["tools", "mcp", "duration"],
+  "tools.mcpCallMaxTotalTimeoutMs": ["tools", "mcp", "duration"],
+  "tools.computerUse.backend": ["tools", "computer-use", ["cua-driver"]],
+  "tools.computerUse.command": ["tools", "computer-use", "executable"],
+  "sandbox.mode": ["sandbox", "sandbox", ["native", "off"]],
+  "sandbox.network.mode": ["sandbox", "sandbox", ["none", "localhost", "allowlist", "all"]],
+  "sandbox.network.allowlist": ["sandbox", "sandbox", "hosts"],
+  "sandbox.readableRoots": ["sandbox", "sandbox", "folders"],
+  "sandbox.writableRoots": ["sandbox", "sandbox", "folders"],
+  "sandbox.denyWrite": ["sandbox", "sandbox", "folders"],
+  "sandbox.fallback": ["sandbox", "sandbox", ["fail-closed", "unsafe-host-process"]],
+} as const;
+export type SettingsV2Field = keyof typeof SETTINGS_V2_FIELDS;
+export type SettingsV2Capability = typeof SETTINGS_V2_FIELDS[SettingsV2Field][1];
+export const SETTINGS_V2_FIELD_IDS = Object.keys(SETTINGS_V2_FIELDS) as SettingsV2Field[];
+export type SettingsV2Scalar = boolean | number | string | readonly string[];
+export interface SettingsV2Prompt { readonly bytes: number; readonly digest: string }
+export interface SettingsV2Row { readonly handle: string; readonly cells: Readonly<Record<string, SettingsV2Scalar | SettingsV2Prompt>> }
+export interface SettingsV2RowEdit { readonly handle?: string; readonly cells: Readonly<Record<string, SettingsV2Scalar | null>> }
+export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV2Field }
+  | { readonly kind: "set"; readonly field: SettingsV2Field; readonly value: SettingsV2Scalar }
+  | { readonly kind: "rows"; readonly field: SettingsV2Field; readonly rows: readonly SettingsV2RowEdit[] };
+export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
+  | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
+const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "opaque-value", "collection-too-large"] as const;
+const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
+export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
+export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable }
+export type SettingsV2SandboxMode = "native" | "off" | "omitted";
+export interface SettingsV2Sandbox {
+  readonly configured: SettingsV2SandboxMode;
+  readonly loadedMode?: SettingsV2SandboxMode;
+  readonly effective: "native" | "off" | "blocked" | "unsafe-host-process" | "unprobed";
+  readonly network: "none" | "localhost" | "allowlist" | "all";
+  readonly fallback: "fail-closed" | "unsafe-host-process";
+  readonly retainedJobs: number;
+}
+export interface SettingsV2Inventory {
+  readonly knownTools: readonly string[];
+  readonly callableTools: readonly string[];
+  readonly toolEvidence: "policy" | "last-turn";
+  readonly mcpServers: readonly { readonly name: string; readonly transport: "stdio" | "loopback-http" | "remote" }[];
+  readonly peers: readonly string[];
+}
+interface SettingsV2Envelope { readonly version: 2; readonly process: AgentSettingsProcess }
+export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Inventory {
+  readonly group: SettingsV2Group;
+  readonly revision: string;
+  readonly fields: readonly SettingsV2Projection[];
+  readonly undo: AgentSettingsUndoReason | "requires-v2-review";
+  readonly sandbox?: SettingsV2Sandbox;
+}
+export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
+  | { readonly kind: "edit"; readonly edits: readonly SettingsV2Edit[]; readonly basic: readonly AgentSettingsEdit[] };
+export interface SettingsV2PreviewInput extends SettingsV2Envelope { readonly revision: string; readonly intent: SettingsV2Intent }
+export type SettingsV2SaveInput = Omit<AgentSettingsSaveInput, "version"> & SettingsV2Envelope;
+export type SettingsV2Saved = Omit<AgentSettingsSaved, "version"> & SettingsV2Envelope;
+export type SettingsV2RestartInput = Omit<AgentSettingsSaveAndRestartInput, "version"> & SettingsV2Envelope;
+export type SettingsV2RestartResult = Omit<AgentSettingsSaveAndRestartResult, "version"> & SettingsV2Envelope;
+export const SETTINGS_V2_EFFECTS = {
+  "delegation-expanded": ["execution", "subagents"], "child-lifetime-expanded": ["execution", "subagent-instances"],
+  "tools-expanded": ["execution", "tool-policy"], "desktop-enabled": ["execution", "computer-use"],
+  "mcp-exposure": ["execution", "mcp"], "history-access": ["execution", "files-history"],
+  "file-access-expanded": ["protection", "files-history"], "sandbox-defaults": ["protection", "sandbox"],
+  "sandbox-weakened": ["protection", "sandbox"], "network-expanded": ["protection", "sandbox"],
+  "retained-job-protection": ["protection", "sandbox"],
+  "peer-audience": ["audience", "peers"], "peer-alias-retained": ["audience", "peers"], "mcp-context": ["audience", "mcp"],
+  "child-expiry-changed": ["model", "subagent-instances"], "delegation-model-changed": ["model", "subagents"],
+  "model-route-restored": ["model", "settings"],
+  "other-config-restored": ["execution", "settings"],
+} as const;
+export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
+export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number }
+export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
+const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable"] as const;
+export interface SettingsV2Issue { readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field }
+interface SettingsV2ReviewBody extends SettingsV2Envelope {
+  readonly revision: string;
+  readonly intent: SettingsV2Intent["kind"];
+  readonly changes: readonly SettingsV2Change[];
+  readonly basicChanges: readonly AgentSettingsChange[];
+  readonly warnings: readonly AgentSettingsEffect[];
+  readonly basicIssues: readonly AgentSettingsIssue[];
+  readonly effects: readonly SettingsV2Effect[];
+  readonly issues: readonly SettingsV2Issue[];
+  readonly sandbox?: SettingsV2Sandbox;
+  readonly restartUnavailable?: "mcp-binding-changed" | "prompt-binding-changed";
+}
+export type SettingsV2Preview = SettingsV2ReviewBody & ({ readonly kind: "ready"; readonly receipt: string; readonly expiresAt: string } | { readonly kind: "no-op" | "blocked" });
+export interface SettingsV2Service {
+  readonly groups: readonly SettingsV2Group[];
+  read(group: SettingsV2Group): Promise<SettingsV2Snapshot>;
+  preview(input: SettingsV2PreviewInput): Promise<SettingsV2Preview>;
+  save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
+  saveAndRestart?(input: SettingsV2RestartInput, context: AgentSettingsSaveAndRestartContext): Promise<SettingsV2RestartResult>;
+}
+
+const invalid = (): never => { throw new AgentSettingsError("agent_settings_invalid"); };
+const size = (code: "agent_settings_collection_too_large" | "agent_settings_prompt_too_large"): never => { throw new AgentSettingsError(code); };
+const encoder = new TextEncoder();
+const has = Object.hasOwn;
+function object(raw: unknown, keys: readonly string[]): Record<string, unknown> {
+  return raw !== null && typeof raw === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(raw))
+    && Object.keys(raw).every((key) => keys.includes(key)) ? raw as Record<string, unknown> : invalid();
+}
+function choice<T extends string>(raw: unknown, values: readonly T[]): T { return typeof raw === "string" && values.includes(raw as T) ? raw as T : invalid(); }
+function entries(raw: unknown, max = SETTINGS_V2_MAX_ROWS): unknown[] {
+  if (!Array.isArray(raw)) return invalid();
+  return raw.length <= max ? raw : size("agent_settings_collection_too_large");
+}
+function integer(raw: unknown, min = 0): number { return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= min ? raw : invalid(); }
+function text(raw: unknown, max = 512): string {
+  return typeof raw === "string" && raw.trim() && encoder.encode(raw).length <= max && !/[\p{Cc}\p{Cf}]/u.test(raw) ? raw : invalid();
+}
+function token(raw: unknown): string { return typeof raw === "string" && /^[a-f0-9]{64}$/u.test(raw) ? raw : invalid(); }
+function distinct<T>(values: readonly T[]): void { if (new Set(values).size !== values.length) invalid(); }
+export function parseSettingsV2Group(raw: unknown): SettingsV2Group { return choice(raw, SETTINGS_V2_GROUPS); }
+export function parseSettingsV2Groups(raw: unknown): SettingsV2Group[] {
+  const values = entries(raw, 32).map((group) => text(group, 64));
+  distinct(values);
+  return SETTINGS_V2_GROUPS.filter((group) => values.includes(group));
+}
+const field = (raw: unknown) => choice(raw, SETTINGS_V2_FIELD_IDS);
+export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
+function scalar(raw: unknown, kind: string | readonly string[], promptProjection: boolean): SettingsV2Scalar | SettingsV2Prompt {
+  if (typeof kind !== "string") return choice(raw, kind);
+  switch (kind) {
+    case "boolean": return typeof raw === "boolean" ? raw : invalid();
+    case "integer": case "duration": return integer(raw);
+    case "tools": case "servers": case "folders": case "hosts": return entries(raw).map((item) => text(item));
+    case "prompt": {
+      if (promptProjection) {
+        const prompt = object(raw, ["bytes", "digest"]);
+        return { bytes: integer(prompt.bytes, 1), digest: typeof prompt.digest === "string" && /^[a-f0-9]{12}$/u.test(prompt.digest) ? prompt.digest : invalid() };
+      }
+      if (typeof raw !== "string" || !raw.trim() || /[\p{Cc}\p{Cf}]/u.test(raw.replace(/[\r\n\t]/gu, ""))) return invalid();
+      return encoder.encode(raw).length <= SETTINGS_V2_PROMPT_BYTES ? raw : size("agent_settings_prompt_too_large");
+    }
+    default: return text(raw);
+  }
+}
+function cells(raw: unknown, keys: Readonly<Record<string, string | readonly string[]>>, read: boolean) {
+  return Object.fromEntries(Object.entries(object(raw, Object.keys(keys))).map(([key, value]) => [key, !read && value === null ? null : scalar(value, keys[key]!, read)]));
+}
+export function parseSettingsV2Edit(raw: unknown): SettingsV2Edit {
+  const r = object(raw, ["field", "kind", "value", "rows"]);
+  const id = field(r.field);
+  const kind = SETTINGS_V2_FIELDS[id][2];
+  if (r.kind === "unset" && !has(r, "value") && !has(r, "rows")) return { kind: "unset", field: id };
+  if (r.kind === "set" && !settingsV2Rows(kind) && !has(r, "rows")) {
+    // "Never write" carries a bounded list of strings like before, but its
+    // syntax is diagnosed by the registry as a field issue during Review.
+    const value = id === "sandbox.denyWrite" ? entries(r.value).map((entry) => typeof entry === "string" ? entry : invalid())
+      : scalar(r.value, kind, false) as SettingsV2Scalar;
+    return { kind: "set", field: id, value };
+  }
+  if (r.kind !== "rows" || !settingsV2Rows(kind) || has(r, "value")) return invalid();
+  const rows = entries(r.rows).map((item) => {
+    const row = object(item, ["handle", "cells"]);
+    return { ...(row.handle === undefined ? {} : { handle: token(row.handle) }), cells: cells(row.cells, kind.keys, false) as SettingsV2RowEdit["cells"] };
+  });
+  distinct(rows.flatMap(({ handle }) => handle === undefined ? [] : [handle]));
+  return { kind: "rows", field: id, rows };
+}
+export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): SettingsV2Value {
+  const r = object(raw, ["state", "value", "count"]);
+  if ((r.state === "unset" || r.state === "invalid") && Object.keys(r).length === 1) return { state: r.state };
+  if (r.state === "oversized" && !has(r, "value")) return { state: r.state, count: integer(r.count, 1) };
+  if (r.state !== "value" || has(r, "count")) return invalid();
+  const kind = SETTINGS_V2_FIELDS[id][2];
+  if (!settingsV2Rows(kind)) return { state: "value", value: scalar(r.value, kind, true) as SettingsV2Scalar };
+  const rows = entries(r.value).map((item) => {
+    const row = object(item, ["handle", "cells"]);
+    return { handle: token(row.handle), cells: cells(row.cells, kind.keys, true) as SettingsV2Row["cells"] };
+  });
+  distinct(rows.map((row) => row.handle));
+  return { state: "value", value: rows };
+}
+function v1(r: Record<string, unknown>) { if (r.version !== 2) invalid(); return { ...r, version: 1 }; }
+export function parseSettingsV2PreviewInput(raw: unknown): SettingsV2PreviewInput {
+  const r = object(raw, ["version", "process", "revision", "intent"]);
+  const i = object(r.intent, ["kind", "edits", "basic"]);
+  const kind = choice(i.kind, ["edit", "undo", "subagents-enable"]);
+  if (kind === "edit") entries(i.basic, AGENT_SETTINGS_MAX_EDITS);
+  const base = parseAgentSettingsPreviewInput({ ...v1(r), intent: kind === "edit" ? { kind, edits: i.basic } : { kind: "undo" } });
+  if (kind !== "edit") return Object.keys(i).length !== 1 ? invalid() : { ...base, version: 2, intent: { kind } };
+  const edits = entries(i.edits, AGENT_SETTINGS_MAX_EDITS).map(parseSettingsV2Edit);
+  const basic = base.intent.kind === "edit" ? base.intent.edits : [];
+  if (edits.length + basic.length > AGENT_SETTINGS_MAX_EDITS) size("agent_settings_collection_too_large");
+  distinct(edits.map((edit) => edit.field));
+  return { ...base, version: 2, intent: { kind, edits, basic } };
+}
+export function parseSettingsV2SaveInput(raw: unknown): SettingsV2SaveInput {
+  return { ...parseAgentSettingsSaveInput(v1(object(raw, ["version", "process", "receipt", "confirmed"]))), version: 2 };
+}
+export function parseSettingsV2RestartInput(raw: unknown): SettingsV2RestartInput {
+  return { ...parseAgentSettingsSaveAndRestartInput(v1(object(raw, ["version", "process", "receipt", "confirmed", "operationId"]))), version: 2 };
+}
+export function parseSettingsV2RestartResult(raw: unknown): SettingsV2RestartResult {
+  return { ...parseAgentSettingsSaveAndRestartResult(v1(object(raw, ["version", "process", "save", "restart", "operationId"])), AGENT_SETTINGS_MAX_EDITS), version: 2 };
+}
+export function parseSettingsV2Saved(raw: unknown): SettingsV2Saved {
+  return { ...parseAgentSettingsSaved(v1(object(raw, ["version", "process", "kind", "revision", "apply"]))), version: 2 };
+}
+function processOf(r: Record<string, unknown>): AgentSettingsProcess {
+  return parseAgentSettingsPreviewInput({ version: v1(r).version, process: r.process, revision: r.revision, intent: { kind: "undo" } }).process;
+}
+function sandbox(raw: unknown): SettingsV2Sandbox {
+  const r = object(raw, ["configured", "loadedMode", "effective", "network", "fallback", "retainedJobs"]);
+  return { configured: choice(r.configured, ["native", "off", "omitted"]),
+    ...(r.loadedMode === undefined ? {} : { loadedMode: choice(r.loadedMode, ["native", "off", "omitted"] as const) }), effective: choice(r.effective, ["native", "off", "blocked", "unsafe-host-process", "unprobed"]),
+    network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
+}
+export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers"]);
+  const group = parseSettingsV2Group(r.group);
+  const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
+  const fields = entries(r.fields, expected.length).map((rawField) => {
+    const f = object(rawField, ["id", "saved", "defaultTokens", "promptPathUnavailable", "unavailable"]);
+    const id = choice(f.id, expected);
+    const reason = f.unavailable === undefined ? undefined : object(f.unavailable, ["code", "target"]);
+    if (f.promptPathUnavailable !== undefined && id !== "subagents.definitions") return invalid();
+    if (f.defaultTokens !== undefined && id !== "sandbox.denyWrite") return invalid();
+    return { id, saved: parseSettingsV2Value(id, f.saved),
+      ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
+      ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
+      code: choice(reason.code, reasons), ...(reason.target === undefined ? {} : { target: choice(reason.target, targets) }),
+    } }) };
+  });
+  distinct(fields.map(({ id }) => id));
+  if (fields.length !== expected.length || (group === "sandbox") !== (r.sandbox !== undefined)) return invalid();
+  const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
+  const mcpServers = entries(r.mcpServers).map((value) => {
+    const row = object(value, ["name", "transport"]);
+    return { name: text(row.name, 128), transport: choice(row.transport, ["stdio", "loopback-http", "remote"]) };
+  });
+  return { version: 2, process: processOf(r), group, revision: token(r.revision), fields,
+    undo: choice(r.undo, ["eligible", "missing", "invalid", "stale", "plugin-declarations-changed", "requires-v2-review"]),
+    ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
+    knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
+}
+export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
+  const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length).map((value) => {
+    const r = object(value, ["code", "count"]);
+    return { code: choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]), ...(r.count === undefined ? {} : { count: integer(r.count, 1) }) };
+  });
+  distinct(effects.map(({ code }) => code));
+  return effects;
+}
+export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
+  const r = object(raw, ["version", "process", "revision", "intent", "kind", "changes", "basicChanges", "effects", "warnings", "basicIssues", "issues", "receipt", "expiresAt", "sandbox", "restartUnavailable"]);
+  const process = processOf(r);
+  // Reuse the strict B1 codecs; the v2 envelope controls the overall disposition.
+  const basic = parseAgentSettingsPreview({ version: 1, process, revision: r.revision, intent: "edit", kind: "blocked", changes: r.basicChanges,
+    warnings: r.warnings, issues: [{ code: "candidate-invalid" }, ...entries(r.basicIssues, AGENT_SETTINGS_MAX_EDITS - 1)] });
+  const changes = entries(r.changes, SETTINGS_V2_FIELD_IDS.length).map((value) => {
+    const c = object(value, ["field", "before", "after"]);
+    const id = field(c.field);
+    return { field: id, before: parseSettingsV2Value(id, c.before), after: parseSettingsV2Value(id, c.after) };
+  });
+  distinct(changes.map((change) => change.field));
+  const issues = entries(r.issues, AGENT_SETTINGS_MAX_EDITS).map((value) => {
+    const i = object(value, ["code", "field"]);
+    return { code: choice(i.code, issueCodes), ...(i.field === undefined ? {} : { field: field(i.field) }) };
+  });
+  const effects = parseSettingsV2Effects(r.effects);
+  const intent = choice(r.intent, ["edit", "undo", "subagents-enable"]);
+  const kind = choice(r.kind, ["ready", "blocked", "no-op"]);
+  const base = { version: 2 as const, process, revision: basic.revision, intent, changes, basicChanges: basic.changes, warnings: basic.warnings, basicIssues: basic.issues.slice(1), effects, issues,
+    ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
+    ...(r.restartUnavailable === undefined ? {} : { restartUnavailable: choice(r.restartUnavailable, ["mcp-binding-changed", "prompt-binding-changed"]) }) };
+  const issueCount = issues.length + base.basicIssues.length;
+  if (kind === "ready") {
+    const date = text(r.expiresAt, 24);
+    if (issueCount || (intent !== "undo" && !changes.length && !basic.changes.length) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString() !== date) return invalid();
+    return { ...base, kind, receipt: token(r.receipt), expiresAt: date };
+  }
+  if (has(r, "receipt") || has(r, "expiresAt") || ((kind === "blocked") !== (issueCount > 0))
+    || (kind === "no-op" && (changes.length || basic.changes.length || effects.length || basic.warnings.length))) return invalid();
+  return { ...base, kind };
+}
+
+export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
+  "delegation-expanded": "Helpers can do more work or use more tools after this change.",
+  "child-lifetime-expanded": "The agent can keep more persistent helpers or continue them for more turns.",
+  "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
+  "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",
+  "mcp-exposure": "External MCP servers can supply tools to the agent or its helpers.",
+  "history-access": "The agent can see more retained conversation evidence in authorized owner sessions.",
+  "file-access-expanded": "File tools can access additional folders outside their previous scope.",
+  "sandbox-defaults": "The first sandbox setting activates native protection. Unless changed, network access is off and commands stop if the sandbox cannot start.",
+  "sandbox-weakened": "Commands have a broader filesystem scope or can run with less protection.",
+  "network-expanded": "Commands can reach destinations previously outside the sandbox network policy.",
+  "retained-job-protection": "Retained ProcessJobs folders still require native protection, even with Protection Off.",
+  "peer-audience": "Delegated messages can go to a new peer or to a different agent behind an alias.",
+  "peer-alias-retained": "Threads stay under their previous peer aliases. Removing or renaming an alias does not move or delete those threads.",
+  "mcp-context": "Additional MCP servers can receive request context or report continuation work.",
+  "child-expiry-changed": "The time persistent helper conversations stay available changes.",
+  "delegation-model-changed": "Helper model choices, routes or retry budget change; model usage or cost may change too.",
+  "model-route-restored": "The earlier model routes will be used for future turns.",
+  "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
+};

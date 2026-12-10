@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import {
   classifyContinuationMcpServerTransport,
   isStdioMcpServerSpec,
+  parseToolPolicyDocument,
   loadToolPolicyFromJsonFile,
 } from "@mono-agent/conversation";
 import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
@@ -157,7 +158,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
       details.push(`${renamedToolMessage(name, "disallowedTools")} The old name denies nothing.`);
     }
   }
-  const mcp = await inspectMcpConfiguration(config);
+  const mcp = await inspectMcpConfiguration(config, input.attestedSettingsFiles, input.retainedSettingsBindings?.mcp);
   const configuredMcpServerNames = mcp.serverNames;
   if (mcp.section.details.length > 0) details.push("See MCP servers for external server configuration findings.");
   if (mcp.section.status === "error") status = "error";
@@ -262,7 +263,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
       }
     }
     for (const definition of subagents.definitions ?? []) {
-      if (definition.promptPath !== undefined && !(await pathExists(definition.promptPath))) {
+      if (definition.promptPath !== undefined && !input.attestedSettingsFiles?.has(definition.promptPath) && !input.retainedSettingsBindings?.prompts.has(definition.promptPath) && !(await pathExists(definition.promptPath))) {
         status = "error";
         details.push(`Subagent "${definition.name}" promptPath does not exist: ${definition.promptPath}`);
       }
@@ -391,7 +392,7 @@ function endpointHost(url: string): string {
 }
 
 /** Structured MCP evidence, shared by CLI validation and read-only discovery. */
-async function inspectMcpConfiguration(config: MonoAgentConfig): Promise<{
+async function inspectMcpConfiguration(config: MonoAgentConfig, attested?: ValidateMonoAgentFolderOptions["attestedSettingsFiles"], retained?: NonNullable<ValidateMonoAgentFolderOptions["retainedSettingsBindings"]>["mcp"]): Promise<{
   readonly section: ValidationSection;
   readonly serverNames: readonly string[];
 }> {
@@ -400,11 +401,17 @@ async function inspectMcpConfiguration(config: MonoAgentConfig): Promise<{
     && config.tools.computerUse === undefined ? "disabled" : "ok";
   let configuredMcpServerNames: string[] = [];
   let configuredMcpServers: Record<string, unknown> = {};
-  if (config.tools.mcpConfigPath !== undefined) {
-    if (await pathExists(config.tools.mcpConfigPath)) {
+  const retainedBinding = retained !== undefined && retained.path === config.tools.mcpConfigPath;
+  if (retainedBinding) {
+    // Existing selectors are not revalidated against mutable external files
+    // in a Console review. New selections are checked by the settings owner.
+    details.push("Retained MCP binding was not reopened in settings review.");
+  } else if (config.tools.mcpConfigPath !== undefined) {
+    const bytes = attested?.get(config.tools.mcpConfigPath)?.bytes;
+    if (bytes !== undefined || await pathExists(config.tools.mcpConfigPath)) {
       details.push(`MCP config: ${config.tools.mcpConfigPath}`);
       try {
-        const policy = await loadToolPolicyFromJsonFile(config.tools.mcpConfigPath);
+        const policy = bytes === undefined ? await loadToolPolicyFromJsonFile(config.tools.mcpConfigPath) : parseToolPolicyDocument(JSON.parse(bytes.toString("utf8")));
         configuredMcpServers = policy.mcpServers ?? {};
         configuredMcpServerNames = Object.keys(configuredMcpServers);
       } catch {
@@ -427,7 +434,7 @@ async function inspectMcpConfiguration(config: MonoAgentConfig): Promise<{
       details.push(error instanceof Error ? error.message : "Computer-use MCP server name collision.");
     }
   }
-  for (const serverName of config.tools.mcpRequestContextServers ?? []) {
+  for (const serverName of retainedBinding ? [] : config.tools.mcpRequestContextServers ?? []) {
     if (!isValidMcpServerName(serverName)) {
       status = "error";
       details.push(
@@ -450,7 +457,7 @@ async function inspectMcpConfiguration(config: MonoAgentConfig): Promise<{
       );
     }
   }
-  for (const serverName of config.tools.continuationServers ?? []) {
+  for (const serverName of retainedBinding ? [] : config.tools.continuationServers ?? []) {
     if (!isValidMcpServerName(serverName)) {
       status = "error";
       details.push(
@@ -473,5 +480,5 @@ async function inspectMcpConfiguration(config: MonoAgentConfig): Promise<{
       );
     }
   }
-  return { section: { id: "mcp", label: "MCP servers", status, details }, serverNames: configuredMcpServerNames };
+  return { section: { id: "mcp", label: "MCP servers", status, details }, serverNames: retainedBinding ? [] : configuredMcpServerNames };
 }

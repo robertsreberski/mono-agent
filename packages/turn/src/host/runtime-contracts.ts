@@ -523,6 +523,7 @@ export interface MonoRuntimeCompactionRecord {
 
 
 export interface MonoRuntimeHostOptions extends RuntimeToolOptions {
+  readonly observeToolRoster?: (names: readonly string[]) => void;
   /** Optional host-owned help for a failed local permission operation. */
   readonly localPermissionHelp?: (failure: string) => string | undefined;
   readonly observers?: readonly unknown[];

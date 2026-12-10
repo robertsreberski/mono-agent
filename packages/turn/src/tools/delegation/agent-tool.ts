@@ -1,3 +1,4 @@
+import { SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 import type { RuntimeSubagentInstance } from "../../contracts/runtime.js";
 // The `Agent` built-in: delegate a self-contained task to a subagent that runs
 // independently and reports back.
@@ -30,19 +31,7 @@ const GENERAL_PURPOSE_SUBAGENT = "general-purpose";
  */
 export const DEFAULT_SUBAGENT_TOOLS = Object.freeze(["Read", "Glob", "Grep", "WebFetch", "WebSearch"]);
 
-/**
- * Never available to a subagent, whatever a profile asks for. `Agent` is the
- * third independent recursion lock; the rest would let a helper hijack the
- * user's conversation or post to a channel on the main agent's behalf.
- */
-export const SUBAGENT_HARD_DENY = Object.freeze([
-  "Agent",
-  "AgentManage",
-  "AskUser",
-  "SlackSendMessage",
-  "TelegramSendMessage",
-  "TelegramSendFile",
-]);
+export { SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 
 const DEFAULT_MAX_CONCURRENT = 5;
 const DEFAULT_MAX_PER_TURN = 20;

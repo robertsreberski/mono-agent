@@ -51,6 +51,7 @@ export async function saveAndRestartManagedSettings(input: {
   readonly reviewExpires: number;
   readonly changeCount: number;
   readonly request: AgentSettingsSaveAndRestartInput;
+  readonly reviewVersion?: 2;
   readonly context: AgentSettingsSaveAndRestartContext;
   readonly current: () => boolean;
   readonly save: (commit: NonNullable<GuardedSettingsJsonWrite["commit"]>) => Promise<void>;
@@ -67,7 +68,7 @@ export async function saveAndRestartManagedSettings(input: {
     const record = await readManagedSettingsOperation(worker.target).catch(() => { throw unavailable(); });
     if (cancelled() || record?.operationId !== id || record.phase !== "prepared" || record.abandoned || record.holdSuperseded) throw conflict();
     const b = record.binding;
-    if (b.sourceId !== input.sourceId || b.configPath !== configPath
+    if (b.reviewVersion !== input.reviewVersion || b.sourceId !== input.sourceId || b.configPath !== configPath
       || b.process.pid !== request.process.pid || b.process.startedAt !== request.process.startedAt
       || b.revision !== input.reviewedRevision || b.receiptDigest !== managedSettingsDigest(request.receipt)
       || Date.parse(b.expiresAt) > input.reviewExpires || Date.now() >= Date.parse(b.expiresAt)) throw conflict();

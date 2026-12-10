@@ -7,7 +7,13 @@ import {
   parseAgentSettingsSaveAndRestartInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaved, parseAgentSettingsSnapshot, type AgentSettingsService,
 } from "../agent-settings.js";
 
+import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
+  parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
+  SETTINGS_V2_FIELDS, type SettingsV2Service,
+} from "../agent-settings-v2.js";
+
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
+  registerV2(app, `${basePath}/v2/agent-settings`, service?.v2);
   const path = `${basePath}/v1/agent-settings`;
   const fail = (res: Response, error: AgentSettingsError, status: number = error.status): void => {
     res.status(status).json({ error: { code: error.code, message: error.message } });
@@ -76,4 +82,73 @@ function bindSaveAndRestart(service: AgentSettingsService, raw: unknown, res: Re
   const input = parseAgentSettingsSaveAndRestartInput(raw);
   return () => service.saveAndRestart!(input, { signal, onAccepted: (beginStop) => scheduleRestartStop(res, beginStop) })
     .then(parseAgentSettingsSaveAndRestartResult);
+}
+
+function registerV2(app: Express, path: string, service: SettingsV2Service | undefined) {
+  const fail = (res: Response, error: AgentSettingsError, status: number = error.status) => {
+    res.status(status).json({ error: { code: error.code, message: error.message } });
+  };
+  app.use(path, (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    if (Object.keys(req.query).length || (req.headers.origin !== undefined && req.headers.origin !== `${req.protocol}://${req.get("host")}`)) {
+      fail(res, new AgentSettingsError("agent_settings_invalid"));
+    } else next();
+  });
+  const handle = (operation: "read" | "preview" | "save" | "save-and-restart") => async (req: Request, res: Response) => {
+    if (service === undefined || !service.groups.length || (operation === "save-and-restart" && !service.saveAndRestart)) {
+      fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
+    }
+    const abort = new AbortController();
+    const closed = () => abort.abort();
+    let run;
+    try {
+      if (operation === "read") {
+        const group = parseSettingsV2Group(req.params.group);
+        if (!service.groups.includes(group)) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
+        run = () => service.read(group).then(parseSettingsV2Snapshot);
+      } else if (operation === "preview") {
+        const input = parseSettingsV2PreviewInput(req.body);
+        const intent = input.intent;
+        if (intent.kind === "edit" && intent.edits.some(({ field }) => !service.groups.includes(SETTINGS_V2_FIELDS[field][0]))
+            || intent.kind === "subagents-enable" && !(service.groups.includes("delegation") && service.groups.includes("tools"))) {
+          fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
+        }
+        run = () => service.preview(input).then(parseSettingsV2Preview);
+      } else if (operation === "save") {
+        const input = parseSettingsV2SaveInput(req.body);
+        run = () => service.save(input).then(parseSettingsV2Saved);
+      } else {
+        const input = parseSettingsV2RestartInput(req.body);
+        run = () => service.saveAndRestart!(input, { signal: abort.signal, onAccepted: (stop) => scheduleRestartStop(res, stop) }).then(parseSettingsV2RestartResult);
+        res.once("close", closed);
+        if (res.destroyed || res.closed) closed();
+      }
+    } catch (error) {
+      fail(res, error instanceof AgentSettingsError ? error : new AgentSettingsError("agent_settings_invalid")); return;
+    } finally { req.body = undefined; }
+    try {
+      const body = JSON.stringify(await run());
+      if (Buffer.byteLength(body) > SETTINGS_V2_RESPONSE_BYTES) throw new AgentSettingsError("agent_settings_response_too_large");
+      if (!res.destroyed) res.type("application/json").send(body);
+    } catch (error) {
+      if (!res.destroyed && !res.headersSent) fail(res, error instanceof AgentSettingsError && error.code !== "agent_settings_invalid" ? error
+        : new AgentSettingsError(operation.startsWith("save") ? "agent_settings_outcome_unknown" : "agent_settings_unavailable"));
+    } finally { res.off("close", closed); }
+  };
+  app.get(`${path}/save-and-restart`, (_req, res) => {
+    if (!service?.groups.length || !service.saveAndRestart) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
+    res.json({ version: 2, saveAndRestart: true });
+  });
+  app.get(`${path}/:group`, handle("read"));
+  for (const operation of ["preview", "save", "save-and-restart"] as const) app.post(`${path}/${operation}`, (req: Request, res: Response, next: NextFunction) => {
+    if (!req.is("application/json") || ![undefined, "identity"].includes(req.headers["content-encoding"])) fail(res, new AgentSettingsError("agent_settings_invalid"), 415);
+    else next();
+  }, express.json({ limit: SETTINGS_V2_REQUEST_BYTES, inflate: false, strict: true, verify: (_req, _res, bytes, encoding) => {
+    const text = bytes.toString("utf8");
+    if (encoding !== "utf-8" || !Buffer.from(text).equals(bytes) || findDuplicateJsonKeyPaths(text).length) throw new Error("Invalid request");
+  } }), handle(operation), (error: unknown, req: Request, res: Response, _next: NextFunction) => {
+    req.body = undefined;
+    fail(res, new AgentSettingsError((error as { status?: number })?.status === 413 ? "agent_settings_request_too_large" : "agent_settings_invalid"));
+  });
+  app.use(path, (_req, res) => fail(res, new AgentSettingsError("agent_settings_invalid"), 404));
 }

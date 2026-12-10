@@ -1,4 +1,5 @@
-import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, WebManagedSettingsController } from "./managed-settings.js";
+import { SETTINGS_V2_FIELDS, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
+import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
 import type { WebUsageAnalyticsQuery } from "./contracts.js";
@@ -134,7 +135,7 @@ import {
 } from "./effort-ladder.js";
 import { errorCode, errorMessage, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebSecretText } from "./log-redaction.js";
-import { OperatorClient, OperatorTurnFrameError, type AgentSettingsCall, type OperatorInfo } from "./operator-client.js";
+import { OperatorClient, OperatorTurnFrameError, type AgentSettingsCall, type OperatorInfo, type SettingsV2Call } from "./operator-client.js";
 import { isAskUserToolName } from "./run-activity.js";
 import {
   generateWebPushIdentity,
@@ -987,6 +988,9 @@ export class WebService {
       ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
         && agent.generation === connection.processGeneration && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
         ? { agentSettingsVersion: 1 as const } : {}),
+      ...(agent.status === "online" && connection?.info.agentSettingsV2Groups?.length && connection.pid !== undefined
+        && agent.generation === connection.processGeneration && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
+        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups } : {}),
       ...(connection?.info.supportsCapabilityActions === true ? { supportsCapabilityActions: true as const } : {}),
       ...(providerUsage ? { supportsProviderUsage: true as const } : {}),
       ...(providerUsage && connection?.info.supportsProviderUsageRefresh === true ? { supportsProviderUsageRefresh: true as const } : {}),
@@ -1009,6 +1013,7 @@ export class WebService {
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
       projected.agentSettingsVersion === 1 ? "agentSettings:v1" : "",
+      JSON.stringify(projected.agentSettingsV2Groups),
       projected.supportsProviderUsage === true ? "providerUsage" : "",
       projected.supportsProviderUsageRefresh === true ? "providerUsageRefresh" : "",
       projected.supportsProviderUsageHistory === true ? "providerUsageHistory" : "",
@@ -2296,7 +2301,41 @@ export class WebService {
     return result;
   }
 
-  async managedSettingsEligibility(sourceId: string): Promise<SettingsEligibility> {
+  async settingsV2(sourceId: string, ...call: SettingsV2Call) {
+    const [operation, input] = call;
+    const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);
+    if (agent === undefined) throw new WebConsoleError("agent_settings_unavailable", "Agent not found.", 404);
+    const error = (code: keyof typeof AGENT_SETTINGS_ERRORS): never => { const [status, message] = AGENT_SETTINGS_ERRORS[code]; throw new WebConsoleError(code, message, status); };
+    if (agent.status !== "online" || connection === undefined) return error("agent_settings_conflict");
+    const groups = connection.info.agentSettingsV2Groups ?? [];
+    const supported = (request: SettingsV2PreviewInput) => request.intent.kind === "undo"
+      || (request.intent.kind === "subagents-enable" ? groups.includes("delegation") && groups.includes("tools")
+        : request.intent.edits.every((edit) => groups.includes(SETTINGS_V2_FIELDS[edit.field][0])));
+    if (!groups.length || (operation === "read" && !groups.includes(input)) || (operation === "preview" && !supported(input))) return error("agent_settings_unsupported");
+    if (operation === "save") {
+      const active = this.store.activeRestartOperation(sourceId);
+      if (active && active.kind !== "restart") await this.refreshSettingsReservation(sourceId, active.id);
+      if (this.store.activeRestartOperation(sourceId) !== undefined || this.preparingSettingsRestore.has(sourceId)) return error("agent_settings_conflict");
+    }
+    if (agent.generation !== connection.processGeneration || connection.pid === undefined || connection.info.pid !== connection.pid || connection.info.startedAt !== connection.startedAt
+      || (operation !== "read" && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) return error("agent_settings_conflict");
+    const assertConnection = () => {
+      const current = this.store.getAgent(sourceId);
+      if (current?.status !== "online" || this.connections.get(sourceId)?.generation !== connection.generation || current.generation !== connection.processGeneration) {
+        error(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict");
+      }
+    };
+    const result = await connection.client.settingsV2(...call).catch((failure: unknown) => { assertConnection(); throw failure; });
+    assertConnection();
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt
+      || (operation === "read" && (!("group" in result) || result.group !== input))
+      || (operation === "preview" && (!("intent" in result) || result.intent !== input.intent.kind || result.revision !== input.revision))) {
+      return error(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict");
+    }
+    return result;
+  }
+
+  async managedSettingsEligibility(sourceId: string, version?: 1 | 2): Promise<SettingsEligibility> {
     const controller = this.options.managedSettings;
     const connection = this.connections.get(sourceId);
     if (connection?.info.runtimePlatform === "linux") return { available: false, reason: "platform_unsupported" };
@@ -2305,7 +2344,7 @@ export class WebService {
       || this.store.getAgent(sourceId)?.status !== "online") return { available: false, reason: "target_unverified" };
     const app = await controller.eligibility(sourceId, { pid: connection.pid, startedAt: connection.startedAt });
     if (!app.available) return app;
-    if (!await connection.client.supportsManagedSettingsRestart()) return { available: false, reason: "protocol_unavailable" };
+    if (!await connection.client.supportsManagedSettingsRestart(version ?? (connection.info.agentSettingsV2Groups?.length ? 2 : 1))) return { available: false, reason: "protocol_unavailable" };
     if (this.connections.get(sourceId) !== connection) return { available: false, reason: "target_unverified" };
     const active = this.store.activeRestartOperation(sourceId);
     if (active !== undefined) {
@@ -2341,11 +2380,11 @@ export class WebService {
     return status;
   }
 
-  async managedSettingsSave(sourceId: string, input: SettingsSaveRequest): Promise<ManagedSettingsStatus | null> {
+  async managedSettingsSave(sourceId: string, input: SettingsSaveRequest | SettingsV2SaveRequest): Promise<ManagedSettingsStatus | null> {
     const controller = this.options.managedSettings;
     const connection = this.connections.get(sourceId);
-    if (controller === undefined || connection?.pid !== input.process.pid || connection.startedAt !== input.process.startedAt
-      || !(await this.managedSettingsEligibility(sourceId)).available || this.connections.get(sourceId) !== connection) {
+    if (controller === undefined || (input.version === 2 && !connection?.info.agentSettingsV2Groups?.length) || connection?.pid !== input.process.pid || connection.startedAt !== input.process.startedAt
+      || !(await this.managedSettingsEligibility(sourceId, input.version)).available || this.connections.get(sourceId) !== connection) {
       throw new WebConsoleError("agent_settings_conflict", "Review the settings again before saving and restarting.", 409);
     }
     const row = this.reserveSettingsRestart(sourceId, connection.processGeneration, "settings-save-restart");
@@ -2358,7 +2397,9 @@ export class WebService {
         throw new WebConsoleError("agent_settings_conflict", "The reviewed worker is no longer available.", 409);
       }
       try {
-        const result = await connection.client.saveAndRestart({ version: 1, operationId: row.id, process: input.process, receipt: input.receipt, confirmed: true });
+        const confirmation = { operationId: row.id, process: input.process, receipt: input.receipt, confirmed: true } as const;
+        const result = input.version === 2 ? await connection.client.saveAndRestartV2({ ...confirmation, version: 2 })
+          : await connection.client.saveAndRestart({ ...confirmation, version: 1 });
         if (result.operationId !== row.id || result.process.pid !== input.process.pid || result.process.startedAt !== input.process.startedAt) {
           throw new WebConsoleError("agent_settings_outcome_unknown", "The settings operation could not be confirmed.", 502);
         }
@@ -2382,10 +2423,19 @@ export class WebService {
     return await this.options.managedSettings.previewRestore(sourceId, id);
   }
 
-  async managedSettingsRestore(sourceId: string, id: string, receipt: string) {
+  async managedSettingsRestoreReviewV2(sourceId: string, id: string): Promise<SettingsV2RestoreReview> {
+    const controller = this.options.managedSettings;
+    if (controller?.previewRestoreV2 === undefined) return { status: "unavailable", reason: "controller_unavailable" };
+    const previous = await this.managedSettingsStatus(sourceId, id);
+    if (previous?.id !== id) return { status: "unavailable", reason: "no_confirmed_save" };
+    return await controller.previewRestoreV2(sourceId, id);
+  }
+
+  async managedSettingsRestore(sourceId: string, id: string, receipt: string, version: 1 | 2 = 1) {
     const controller = this.options.managedSettings;
     const parent = this.store.restartOperation(id);
-    if (controller === undefined || parent?.sourceId !== sourceId || parent.kind !== "settings-save-restart") {
+    const restore = version === 1 ? controller?.restore : controller?.restoreV2;
+    if (controller === undefined || restore === undefined || parent?.sourceId !== sourceId || parent.kind !== "settings-save-restart") {
       return { result: { status: "unavailable", reason: "controller_unavailable" } as const, operation: null };
     }
     const active = this.store.activeRestartOperation(sourceId);
@@ -2400,7 +2450,7 @@ export class WebService {
     this.compoundDispatches.add(id);
     this.compoundDispatches.add(restoreId);
     try {
-      const result = await controller.restore(sourceId, id, restoreId, receipt, () => this.store.claimSettingsRestore({
+      const result = await restore.call(controller, sourceId, id, restoreId, receipt, () => this.store.claimSettingsRestore({
         id: restoreId, sourceId, parentOperationId: id, requestedAt: now.toISOString(), deadline: new Date(now.getTime() + 120_000).toISOString(),
       }));
       return { result, operation: await controller.status(sourceId, id) };

@@ -1,3 +1,4 @@
+import { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 import { configProviderOptions } from "./configured-runtime-options.js";
 import { readFileSync } from "node:fs";
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -46,16 +47,6 @@ function selectMcpServers(
   return selected;
 }
 
-/** Denied for every subagent regardless of profile. Mirrors the kernel's own list. */
-const SUBAGENT_HARD_DENY = [
-  "Agent",
-  "AgentManage",
-  "AskUser",
-  "SlackSendMessage",
-  "TelegramSendMessage",
-  "TelegramSendFile",
-] as const;
-
 /** Read-only default when a profile does not enumerate its tools. */
 const DEFAULT_SUBAGENT_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"] as const;
 
@@ -69,17 +60,34 @@ const DEFAULT_SUBAGENT_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
  * effective built-ins are the bound — an authored helper never reaches further
  * than its author.
  */
-function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[] {
+export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[] {
   const configured = config.subagents?.inline?.allowedTools;
   const parentTools = isAllowAllTools(config.tools.allowedTools)
     ? [...BUILTIN_TOOL_NAMES]
     : config.tools.allowedTools.map(canonicalToolName);
   const denied = new Set([
-    ...SUBAGENT_HARD_DENY as readonly string[],
+    ...INLINE_SUBAGENT_UNGRANTABLE,
     ...config.tools.disallowedTools.map(canonicalToolName),
   ]);
-  const ceiling = configured ?? parentTools.filter((name) => (BUILTIN_TOOL_NAMES as readonly string[]).includes(name));
+  const ceiling = configured === undefined ? parentTools.filter((name) => (BUILTIN_TOOL_NAMES as readonly string[]).includes(name))
+    : configured.length === 0 ? DEFAULT_SUBAGENT_TOOLS : configured;
   return ceiling.filter((name) => !denied.has(canonicalToolName(name)));
+}
+
+type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools">;
+
+function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy) {
+  return {
+    allowedTools: profile.allowedTools ?? DEFAULT_SUBAGENT_TOOLS,
+    disallowedTools: [...new Set([...(profile.disallowedTools ?? []), ...config.tools.disallowedTools, ...SUBAGENT_HARD_DENY])],
+  };
+}
+
+/** Operator profiles have their own grants; only the parent's denies carry down. */
+export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileToolPolicy): readonly string[] {
+  const policy = subagentToolPolicy(config, profile.allowedTools?.length === 0 ? { ...profile, allowedTools: DEFAULT_SUBAGENT_TOOLS } : profile);
+  const denied = new Set(policy.disallowedTools.map(canonicalToolName));
+  return [...policy.allowedTools.map(canonicalToolName), ...(persistentSubagentsEnabled(config) ? ["AskParent"] : [])].filter((name) => !denied.has(name));
 }
 
 interface SubagentRunRequest {
@@ -162,6 +170,7 @@ export function buildSubagentsOptions(
   config: MonoAgentConfig,
   deps: {
     readonly runtime: MonoRuntimeLike;
+    readonly env?: NodeJS.ProcessEnv;
     readonly baseModel: RuntimeModelReference;
     readonly runtimeForModel?: ConversationHarnessOptions["runtimeForModel"];
   },
@@ -174,14 +183,14 @@ export function buildSubagentsOptions(
   // Config, schema, doctor, and docs all advertise per-profile MCP servers, so
   // resolve the named subset here rather than silently handing every child an
   // empty map. Only the servers a profile names are exposed.
-  const availableMcpServers = (toolPolicyInput(config).mcpServers ?? {}) as Record<string, unknown>;
+  const availableMcpServers = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
   const definitions = (subagents.definitions ?? []).map((definition) => ({
     name: definition.name,
     description: definition.description,
     systemPrompt: resolveSubagentPrompt(definition),
     ...(definition.model === undefined ? {} : { model: definition.model }),
     ...(definition.effort === undefined ? {} : { effort: definition.effort }),
-    allowedTools: definition.allowedTools ?? [...DEFAULT_SUBAGENT_TOOLS],
+    allowedTools: definition.allowedTools?.length ? definition.allowedTools : [...DEFAULT_SUBAGENT_TOOLS],
     disallowedTools: [...new Set([...(definition.disallowedTools ?? []), ...SUBAGENT_HARD_DENY])],
     mcpServers: selectMcpServers(availableMcpServers, definition.mcpServers, definition.name),
     ...(definition.maxTurns === undefined ? {} : { maxTurns: definition.maxTurns }),
@@ -314,13 +323,13 @@ export function buildSubagentsOptions(
         : { skills: childSkills, skillsRoot: request.skillsRoot }),
       ...((request.definition.effort ?? request.effort) === undefined
         ? {} : { effort: request.definition.effort ?? request.effort }),
-      allowedTools: [...new Set([...(request.definition.allowedTools ?? DEFAULT_SUBAGENT_TOOLS), ...(askParentExposed ? ["AskParent"] : [])])],
-      disallowedTools: [...new Set([...(request.definition.disallowedTools ?? []), ...config.tools.disallowedTools, ...SUBAGENT_HARD_DENY])],
+      allowedTools: [...new Set([...subagentToolPolicy(config, request.definition).allowedTools, ...(askParentExposed ? ["AskParent"] : [])])],
+      disallowedTools: subagentToolPolicy(config, request.definition).disallowedTools,
       // Only the servers this profile named. A profile that names none gets an
       // empty map, keeping the app-owned AskUser and channel-send tools
       // structurally out of reach rather than merely denied by name.
       mcpServers: request.instance
-        ? selectMcpServers((toolPolicyInput(config).mcpServers ?? {}) as Record<string, unknown>, request.definition.mcpServerNames ?? [], request.definition.name)
+        ? selectMcpServers((toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>, request.definition.mcpServerNames ?? [], request.definition.name)
         : request.definition.mcpServers ?? {},
       abortSignal: request.abortSignal,
       ...(request.ownedForegroundProcesses ? { ownedForegroundProcesses: request.ownedForegroundProcesses } : {}),
@@ -351,6 +360,7 @@ export function buildSubagentsOptions(
       ? { ...result, ...continuity, subagentQuestion } : { ...result, ...continuity };
   };
 
+  const inlineTools = inlineSubagentCeiling(config);
   return {
     toolExposure: { persistentSubagents: persistentSubagentsEnabled(config) },
     subagents: {
@@ -364,9 +374,9 @@ export function buildSubagentsOptions(
       // Authoring is on unless an operator turns it off; the ceiling is what
       // keeps that safe, so it is always resolved here rather than left to the
       // kernel's conservative read-only fallback.
-      ...(config.subagents?.inline?.enabled === false
+      ...(config.subagents?.inline?.enabled === false || inlineTools.length === 0
         ? {}
-        : { inline: { allowedTools: inlineSubagentCeiling(config) } }),
+        : { inline: { allowedTools: inlineTools } }),
       ...(subagents.maxConcurrent === undefined ? {} : { maxConcurrent: subagents.maxConcurrent }),
       ...(subagents.maxPerTurn === undefined ? {} : { maxPerTurn: subagents.maxPerTurn }),
       ...(subagents.maxTurns === undefined ? {} : { maxTurns: subagents.maxTurns }),

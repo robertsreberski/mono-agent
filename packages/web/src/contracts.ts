@@ -211,6 +211,7 @@ export interface WebAgentSummary {
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
+  readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
   readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;
@@ -1699,3 +1700,5 @@ export type {
   AgentSettingsPreview as WebAgentSettingsPreview, AgentSettingsSaveInput as WebAgentSettingsSaveInput,
   AgentSettingsSaved as WebAgentSettingsSaved,
 } from "@mono-agent/channel-operator/client";
+
+export type { SettingsV2Snapshot, SettingsV2PreviewInput, SettingsV2Preview, SettingsV2SaveInput, SettingsV2Saved } from "@mono-agent/channel-operator/client";

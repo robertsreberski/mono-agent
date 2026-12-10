@@ -900,6 +900,7 @@ discoverLocalProviders
 monoRuntimeSupportsLiveInput
 monoRuntimeSupportsMcpApps
 monoRuntimeSupportsSessionResume
+observeMonoToolRosterDuring
 prepareContinuityUpkeep
 ```
 
@@ -932,6 +933,7 @@ validateProviderDefinition
 **`@mono-agent/turn/host/sandbox`**
 
 ```text
+DEFAULT_SANDBOX_DENY_WRITE
 MANAGED_SRT_LOCK_SHA256
 MANAGED_SRT_MARKER
 MANAGED_SRT_PACKAGE
