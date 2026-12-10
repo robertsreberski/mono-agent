@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
@@ -20,7 +20,9 @@ import {
 } from "../launchd/launchd.js";
 import type { LaunchctlRunner, LaunchdManagedWorkerDefinition } from "../launchd/launchd.js";
 import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
+import { MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE } from "../launchd/launchd-maintenance-command.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
+import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { resolveConfiguredManagedRuntimePackages } from "../managed-runtime/managed-runtime-packages.js";
 import type { ManagedBackgroundRuntime, ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import { ensureStartable } from "../start-preflight.js";
@@ -176,6 +178,15 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   readonly reconstructTarget?: (label: string, definition: PlannedDefinition) => Promise<InstanceTarget | string>;
   /** How long inspection and restart wait for the agent's lifecycle lock (default 2 minutes). */
   readonly lifecycleLockWaitMs?: number;
+  /**
+   * A capability every staged candidate closure must declare (a move:
+   * `managed-clone-guard-1`), read from the closure's authenticated
+   * maintenance entry, never inferred from file names. Staging fails, before
+   * any stop, when a closure does not declare it.
+   */
+  readonly requireCapability?: string;
+  /** Tests: read a staged closure's declared capabilities. */
+  readonly readCapabilities?: (runtime: { readonly cliPath: string; readonly launchProof: string }) => Promise<readonly string[]>;
   /** Pause before the one re-read of an agent that looks not loaded (default 1 s). */
   readonly settleMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -318,7 +329,14 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         const key = JSON.stringify([nodePath, additionalPackages.map((pkg) => [pkg.packageName, pkg.packageSource]).sort()]);
         if (seen.has(key)) continue;
         seen.add(key);
-        await backgroundDeps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
+        const runtime = await backgroundDeps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
+        if (input.requireCapability !== undefined) {
+          const declared = await (input.readCapabilities ?? (async (staged) => await readManagedRuntimeUpdateCapabilities({
+            currentEntrypointPath: join(dirname(staged.cliPath), MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE), launchProof: staged.launchProof, homeDir: input.homeDir,
+          })))(runtime).catch((error: unknown) => `its capabilities could not be read (${errorText(error)})`);
+          if (typeof declared === "string") return `the staged target ${declared}`;
+          if (!declared.includes(input.requireCapability)) return `the staged target does not declare ${input.requireCapability}: it cannot control services as the managed clone`;
+        }
       }
       input.note?.(`step candidate-staged (${String(seen.size)} closure${seen.size === 1 ? "" : "s"})`);
       return undefined;

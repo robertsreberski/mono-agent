@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// mono-agent-runtime-update-capabilities: source-guard-1 managed-settings-operation-1
+// mono-agent-runtime-update-capabilities: source-guard-1 managed-settings-operation-1 managed-clone-guard-1
 // This declaration must stay in the emitted entrypoint: its exact bytes are
 // authenticated by the loaded helper's managed runtime launch proof.
 

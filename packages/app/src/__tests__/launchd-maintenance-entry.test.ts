@@ -33,7 +33,7 @@ describe("launchd maintenance lightweight entry", () => {
     const entry = await readFile(new URL("../../dist/launchd-maintenance-entry.js", import.meta.url), "utf8");
     const declarations = [...entry.matchAll(/^\/\/ mono-agent-runtime-update-capabilities: (.*)$/gmu)];
     expect(declarations).toHaveLength(1);
-    expect(declarations[0]?.[1]?.split(" ")).toEqual(expect.arrayContaining(["source-guard-1", "managed-settings-operation-1"]));
+    expect(declarations[0]?.[1]?.split(" ")).toEqual(expect.arrayContaining(["source-guard-1", "managed-settings-operation-1", "managed-clone-guard-1"]));
   });
 
   it("uses the exact web marker and private argv before its dispersed heavy import", async () => {

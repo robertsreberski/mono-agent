@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { lstat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -216,14 +215,14 @@ async function proveClone(deps: HandoffRunDeps, progress: HandoffProgress): Prom
   if (layout !== undefined) throw step("managed-clone-path-unsafe", `the managed checkout location cannot be verified: ${layout}`);
 }
 
-/** The candidate is exactly the attested target and carries the managed clone's controls. */
+/**
+ * The candidate is exactly the attested target. Its managed-clone controls
+ * are proven later, in the closure the transfer stages (its declared
+ * capabilities), before anything stops.
+ */
 function candidateRefusal(plan: HandoffPlan, version: string): string | undefined {
   const stamp = appBuildStampRefusal(plan.clone.cliPath, { commit: plan.pins.mainCommit, version });
-  if (stamp !== undefined) return `the built app ${stamp}`;
-  if (!existsSync(join(plan.clone.packageRoot, "dist", "service", "update", "managed-clone-guard.js"))) {
-    return "the built target cannot control services as the managed clone";
-  }
-  return undefined;
+  return stamp === undefined ? undefined : `the built app ${stamp}`;
 }
 
 async function build(deps: HandoffRunDeps, pnpm: readonly string[], note: (message: string) => void): Promise<void> {

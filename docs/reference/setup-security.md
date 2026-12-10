@@ -359,8 +359,12 @@ trust model:
   --frozen-lockfile` and built with `pnpm run build` from trusted `main`, as
   the owner: unlike the guided-setup path above, this runs the target's
   install and build scripts. Its build is attested and must report exactly
-  the pinned commit before anything stops, and every moved service is then
-  started on the updater's Node.
+  the pinned commit before anything stops, and the closure staged for the
+  moved services must declare the managed clone's controls
+  (`managed-clone-guard-1`) in its authenticated entry. Every moved service
+  is then started on the updater's Node. Every resume relaunches the same
+  verified runner closure the first attempt used, so removing or upgrading
+  the npm installation mid-move changes neither.
 - **Scoped ownership.** Only services the npm installation owns and that
   are running at admission move; ownership is re-proved under each
   service's lifecycle lock, and either recorded controller (npm, or the

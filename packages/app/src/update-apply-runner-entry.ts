@@ -268,6 +268,9 @@ async function moveRun(
   }
 }
 
+/** Declared by a build whose lifecycle commands carry the managed clone's guard (launchd-maintenance-entry.ts). */
+const MANAGED_CLONE_CAPABILITY = "managed-clone-guard-1";
+
 /** A move leaves a service that is not loaded on the npm installation; the managed clone's CLI moves it when it starts it. */
 const MOVE_NOT_RUNNING_DETAIL = "not loaded; not moved — it stays on the npm installation until the managed clone's CLI starts it";
 
@@ -445,6 +448,8 @@ async function cutoverRun(input: {
     backgroundDeps: { ...background, ensureManagedRuntime: stage },
     globalSources: async () => await sources.traceSources?.(),
     processStartedAt, note, verifyOwned,
+    // A move's candidate must declare the managed clone's controls in the closure it stages.
+    ...(move === undefined ? {} : { requireCapability: MANAGED_CLONE_CAPABILITY }),
   });
   // A move: the target build alone is not "on target"; the clone must also be its controller.
   const lifecycle: typeof agentLifecycle = byClone === undefined ? agentLifecycle : {

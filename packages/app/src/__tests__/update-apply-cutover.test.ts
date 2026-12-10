@@ -600,6 +600,26 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
       .toEqual({ changed: "its definitions changed since this update stopped it" });
   });
 
+  it("a move proves the clone's controls in the staged closure's declared capabilities, before any stop", async () => {
+    const declared = (capabilities: readonly string[]) => {
+      const host = fakeAgentHost(ALPHA);
+      const read: string[] = [];
+      const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+        requireCapability: "managed-clone-guard-1",
+        readCapabilities: async (runtime) => { read.push(runtime.launchProof); return capabilities; },
+      });
+      return { host, cutover, read };
+    };
+    const capable = declared(["source-guard-1", "managed-clone-guard-1"]);
+    expect(await runApplyCutover(capable.cutover.deps)).toMatchObject({ ok: true, restarted: 1 });
+    // Read from the closure that was actually staged (its launch proof), not from a file name.
+    expect(capable.read).toEqual(["target-proof"]);
+    const older = declared(["source-guard-1", "managed-settings-operation-1"]);
+    expect(await runApplyCutover(older.cutover.deps)).toMatchObject({ ok: false, restarted: 0, detail: expect.stringMatching(/does not declare managed-clone-guard-1/u) });
+    expect(older.host.calls.filter((call) => call[0] === "bootout")).toEqual([]);
+    expect(older.host.main.loaded).toBe(true);
+  });
+
   it("parks the startup approval during a successful restart and discards it at commit", async () => {
     const host = fakeAgentHost(ALPHA);
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
