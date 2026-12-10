@@ -496,3 +496,63 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits web c
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(preview).toHaveBeenCalledOnce();
 });
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("shows unavailable web credentials and price checks at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  const small = { handle: "1".repeat(64), cells: { name: "small", "pricing.input_per_million": 0.1, "pricing.output_per_million": 0.1 } };
+  const medium = { handle: "2".repeat(64), cells: { name: "medium", "pricing.input_per_million": 0.2, "pricing.output_per_million": 0.2 } };
+  const provider: SettingsV2Row = { handle: "3".repeat(64), cells: { id: "harbor", type: "openai_compat", baseUrl: "http://127.0.0.1:8080/v1" }, models: [small, medium] };
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
+    saved: field.id === "providers" ? { state: "value", value: [provider] }
+      : field.id === "tools.web.search.backend" ? { state: "value", value: ["ollama"] } : field.saved,
+  })) }));
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  vi.spyOn(api, "credentials").mockResolvedValue({ version: 1, process: baseline.process, fence: "12345678-1234-4234-8234-123456789012", cards: [
+    { id: "ollama-search", available: false, reason: "no-reloadable-source", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+    { id: "parallel-search", available: false, reason: "no-reloadable-source", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+  ] });
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.intent).toMatchObject({ kind: "edit", basic: [], edits: expect.arrayContaining([
+      { kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" },
+      { kind: "rows", field: "providers", rows: [{ handle: provider.handle, cells: {}, models: [
+        { handle: small.handle, cells: { "pricing.input_per_million": null } }, { handle: medium.handle, cells: {} },
+      ] }] },
+    ]) });
+    return { ...request, kind: "ready", intent: "edit", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      warnings: [], basicIssues: [], issues: [], basicChanges: [],
+      changes: [{ field: "tools.web.search.ollama.baseUrl", before: { state: "unset" }, after: { state: "value", value: "https://ollama.com" } },
+        { field: "providers", before: { state: "value", value: [provider] }, after: { state: "value", value: [{ ...provider, models: [
+          { handle: small.handle, cells: { name: "small", "pricing.output_per_million": 0.1 } }, medium,
+        ] }] } }],
+      effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }, { code: "pricing-probe-unavailable" }],
+    };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["web", "providers"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const web = show("web-search", "tools-web");
+  const keyLink = await web.findByText("Hosted Ollama search key…", { selector: "summary" });
+  expect(await within(keyLink).findByText("Unavailable")).toBeVisible();
+  expect(within(keyLink).queryByText("Not set")).toBeNull();
+  await shot("04c-web-key-unavailable", width, color, document.getElementById("capability-web-search"));
+  fireEvent.click(web.getByText(/^Advanced/, { selector: "summary" }));
+  const address = web.getByRole("textbox", { name: "Ollama address" });
+  fireEvent.change(address, { target: { value: "https://ollama.com" } }); fireEvent.blur(address);
+  const providers = show("provider-definitions", "identity-models");
+  fireEvent.click(await providers.findByRole("button", { name: /^harbor$/ }));
+  fireEvent.click(providers.getByRole("button", { name: /^small$/ }));
+  fireEvent.click(providers.getByText("Capabilities and pricing", { selector: "summary" }));
+  fireEvent.change(providers.getByRole("spinbutton", { name: "Input / million" }), { target: { value: "" } });
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = within(await screen.findByRole("dialog"));
+  await sheet.findByText("Web search is unavailable until a key is bound.");
+  expect(sheet.getByText("Check access will stop running for this provider.")).toBeVisible();
+  expect(sheet.queryByText(/next backend|other backends|may test a different model/i)).toBeNull();
+  await shot("05b-web-review-unavailable", width, color);
+});

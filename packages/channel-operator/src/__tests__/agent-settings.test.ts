@@ -93,3 +93,14 @@ it("closes provider row cells and web URL/order envelopes at the v2 boundary", a
   expect(() => parseSettingsV2Effects([{ code: "fetch-audience", order: ["searxng"] }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "pi-diagnostics", order: ["local"] }])).toThrow();
 });
+
+
+it("accepts strict Ollama and unavailable price-probe effects without expanding other effect shapes", async () => {
+  const { parseSettingsV2Effects } = await import("../agent-settings-v2.js");
+  for (const strict of [true, false, undefined]) {
+    const effects = [{ code: "ollama-credential-required", ...(strict === undefined ? {} : { strict }) }, { code: "pricing-probe-unavailable" }];
+    expect(parseSettingsV2Effects(effects)).toEqual(effects);
+  }
+  expect(() => parseSettingsV2Effects([{ code: "ollama-credential-required", strict: "true" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "pricing-probe-unavailable", strict: false }])).toThrow();
+});

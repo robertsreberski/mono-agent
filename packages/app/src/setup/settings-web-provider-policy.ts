@@ -66,8 +66,11 @@ export function webProviderPolicy(before: MonoAgentConfig, after: MonoAgentConfi
   if (!equal(searchDestination(a, oldSearch), searchDestination(b, search))) effects.push({ code: "search-audience", order: search });
   const hostedUnbound = (web: typeof a) => web?.search.ollama?.baseUrl === "https://ollama.com"
     && web.search.ollama.apiKeyEnv === undefined && !web.search.ollama.apiKey;
-  if (hostedUnbound(b) && (!hostedUnbound(a) || (!oldSearch.includes("ollama") && search.includes("ollama")))) {
-    effects.push({ code: "ollama-credential-required" });
+  const onlyOllama = (order: typeof search) => order.length === 1 && order[0] === "ollama";
+  const strict = onlyOllama(search);
+  if (hostedUnbound(b) && (!hostedUnbound(a) || (!oldSearch.includes("ollama") && search.includes("ollama"))
+      || (strict && !onlyOllama(oldSearch)))) {
+    effects.push({ code: "ollama-credential-required", strict });
   }
   if (!equal(fetchDestination(a, oldFetch), fetchDestination(b, fetch))) effects.push({ code: "fetch-audience", order: fetch });
   // Removing the credential reference belongs to its owner too; no config Undo
@@ -137,7 +140,9 @@ export function webProviderPolicy(before: MonoAgentConfig, after: MonoAgentConfi
       }) }) };
       const fromPrice = selectProviderAuthCheckModel(id, { ...modelInput, providers: [baseline] });
       const toPrice = selectProviderAuthCheckModel(id, modelInput);
-      if ((fromPrice.kind === "selected" ? fromPrice.model.reference : undefined) !== (toPrice.kind === "selected" ? toPrice.model.reference : undefined)) changed.add("pricing-probe-changed");
+      if (toPrice.kind === "selected") {
+        if (fromPrice.kind !== "selected" || fromPrice.model.reference !== toPrice.model.reference) changed.add("pricing-probe-changed");
+      } else if (fromPrice.kind === "selected") changed.add("pricing-probe-unavailable");
     }
   }
   for (const code of changed) effects.push({ code });

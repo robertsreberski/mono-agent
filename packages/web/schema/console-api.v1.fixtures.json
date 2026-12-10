@@ -1209,9 +1209,15 @@
           {
             "code": "search-audience",
             "order": [
-              "searxng",
-              "parallel"
+              "ollama"
             ]
+          },
+          {
+            "code": "ollama-credential-required",
+            "strict": true
+          },
+          {
+            "code": "pricing-probe-unavailable"
           }
         ]
       }

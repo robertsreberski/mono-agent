@@ -149,13 +149,13 @@ export const SETTINGS_V2_EFFECTS = {
   "search-audience": ["audience", "web-search"], "ollama-credential-required": ["audience", "web-search"], "fetch-audience": ["audience", "web-fetch"],
   "browser-rendering": ["execution", "web-fetch"], "browser-rendering-disabled": ["execution", "web-fetch"], "host-web-coordination": ["protection", "web-search"],
   "provider-destination": ["audience", "provider-definitions"], "pi-retry-cache": ["model", "provider-definitions"],
-  "pi-diagnostics": ["model", "provider-definitions"], "pricing-probe-changed": ["model", "provider-definitions"],
+  "pi-diagnostics": ["model", "provider-definitions"], "pricing-probe-changed": ["model", "provider-definitions"], "pricing-probe-unavailable": ["model", "provider-definitions"],
   "embedding-only-route": ["model", "provider-definitions"], "text-route-restored": ["model", "provider-definitions"], "search-budget-model": ["model", "web-search"],
   "other-config-restored": ["execution", "settings"],
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
 type SettingsV2WebDestination = "searxng" | "ollama" | "codex" | "keyless" | "duckduckgo" | "startpage" | "parallel" | "local";
-export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[] }
+export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[]; readonly strict?: boolean }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
 const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row"] as const;
 export interface SettingsV2Issue { readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field }
@@ -373,12 +373,14 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length).map((value) => {
-    const r = object(value, ["code", "count", "order"]);
+    const r = object(value, ["code", "count", "order", "strict"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
+    if (r.strict !== undefined && (code !== "ollama-credential-required" || typeof r.strict !== "boolean")) return invalid();
     return { code, ...(r.count === undefined ? {} : { count: integer(r.count, 1) }),
-      ...(r.order === undefined ? {} : { order: chain(r.order, choices!) as SettingsV2WebDestination[] }) };
+      ...(r.order === undefined ? {} : { order: chain(r.order, choices!) as SettingsV2WebDestination[] }),
+      ...(r.strict === undefined ? {} : { strict: r.strict }) };
   });
   distinct(effects.map(({ code }) => code));
   return effects;
@@ -434,7 +436,7 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "child-expiry-changed": "The time persistent helper conversations stay available changes.",
   "delegation-model-changed": "Helper model choices, routes or retry budget change; model usage or cost may change too.",
   "model-route-restored": "The earlier model routes will be used for future turns.",
-  "ollama-credential-required": "Hosted Ollama Web Search stays unavailable until a key is bound. An ordered chain can try its other backends.",
+  "ollama-credential-required": "Hosted Ollama Web Search stays unavailable until a key is bound.",
   "search-audience": "The order or destination of recipients for search queries changes.",
   "fetch-audience": "The order or destination of services receiving fetched URLs or content changes.",
   "browser-rendering-disabled": "Local fetch no longer starts a browser to render pages.",
@@ -444,6 +446,7 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "provider-destination": "Future inference may use a different endpoint or protocol. A bound key cannot be moved with these settings.",
   "pi-retry-cache": "Retry or cache policy changes can affect usage, billing, or retention at the provider.",
   "pi-diagnostics": "Prompt cache diagnostics change the metadata kept in run artifacts.",
+  "pricing-probe-unavailable": "Check access won’t run for this provider until its eligible models have comparable prices.",
   "pricing-probe-changed": "The configured prices change which model Check access can use, not what the vendor bills.",
   "embedding-only-route": "A model advertised as embedding-only is not eligible for text generation.",
   "search-budget-model": "The web search request budget or Codex search model changes; usage can change too.",

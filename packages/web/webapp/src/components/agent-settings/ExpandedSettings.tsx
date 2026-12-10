@@ -605,8 +605,8 @@ const effectCopy = (label: string) => ({
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
   "delegation-model-changed": ["Helpers may use a different model.", "Usage and cost can change with it."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
-  "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound.", "An ordered search chain can still use its other backends."],
-  "search-audience": ["Search queries reach a different destination or order.", "The next backend is used only when the earlier one cannot answer."],
+  "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
+  "search-audience": ["Search queries reach a different destination or order."],
   "fetch-audience": ["Fetch URLs or content reach a different destination or order."],
   "browser-rendering-disabled": ["Local fetch no longer starts a browser to render pages."],
   "text-route-restored": ["A model is no longer marked embedding-only.", "It can be offered for text generation after restart."],
@@ -615,6 +615,7 @@ const effectCopy = (label: string) => ({
   "provider-destination": ["Inference can go to a different endpoint.", "A bound key cannot be moved with these settings."],
   "pi-retry-cache": ["Retry or cache policy changes.", "This can affect provider billing or retention."],
   "pi-diagnostics": ["Run artifacts change what cache metadata they keep."],
+  "pricing-probe-unavailable": ["Check access will stop running for this provider.", "It needs comparable prices for the eligible models before it can run again."],
   "pricing-probe-changed": ["Check access may test a different model.", "When model prices are comparable, the check picks the lowest estimated cost. These prices don’t change what the provider bills."],
   "embedding-only-route": ["An embedding-only model is not a text route.", "It won’t appear in the text model picker."],
   "search-budget-model": ["Web search model use or request budget changes.", "This can affect usage or quota."],
@@ -629,10 +630,11 @@ export function SettingsEffects({ effects, label, undo = false, basic }: { reado
     {(Object.keys(headings) as (keyof typeof headings)[]).map((heading) => {
       const rows = effects.filter(({ code }) => SETTINGS_V2_EFFECTS[code][0] === heading);
       if (rows.length === 0 && !basic?.[heading]?.length) return null;
-      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order }) => {
+      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict }) => {
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
-        const lead = first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${webNames[first] ?? first} first.`;
+        const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
+          : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${webNames[first] ?? first}${order!.length > 1 ? " first" : ""}.`;
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map((id) => webNames[id] ?? id).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" ? "Config file" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;
     })}</section>;

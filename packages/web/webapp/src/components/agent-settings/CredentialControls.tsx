@@ -116,10 +116,13 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     {!canEdit && refreshButton}
   </div>;
   if (disclosureTitle === undefined) return content;
-  const keyState = readError ? undefined : status?.fields.find(({ id }) => id === "credential")?.state;
+  const keyState = status?.fields.find(({ id }) => id === "credential")?.state;
+  const badge = readError || status === undefined ? undefined
+    : status.available ? keyState === undefined ? undefined : keyState === "set" ? "Stored" : "Not set"
+      : status.reason === "env-shadowed" ? "Set elsewhere" : "Unavailable";
   return <details className="cap-manual cap-editor-more cap-web-credential" onToggle={({ currentTarget }) => { if (!currentTarget.open) form.current?.reset(); }}>
     <summary><Icon name="chevron" size={12} className="cap-tree-chevron" />{disclosureTitle}…
-      {keyState !== undefined && <small>{keyState === "set" ? "Stored" : "Not set"}</small>}</summary>
+      {badge !== undefined && <small>{badge}</small>}</summary>
     <p className="settings-row-note">Separate write-only action. Stored keys are not part of Save or Undo.</p>{content}</details>;
 
 }

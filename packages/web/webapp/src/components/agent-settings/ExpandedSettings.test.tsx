@@ -34,3 +34,14 @@ it("summarizes additions and removals, ordering, and prompt size without duplica
   expect(screen.getByText(/Prompt written here, 42 bytes/)).toBeVisible();
   expect(screen.queryByText(new RegExp(digest))).toBeNull();
 });
+
+
+it("shows strict web search and unavailable Check access without promising a fallback", () => {
+  render(<SettingsEffects label="Atlas" effects={[
+    { code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }, { code: "pricing-probe-unavailable" },
+  ]} />);
+  expect(screen.getByText("Search queries go to Ollama.")).toBeVisible();
+  expect(screen.getByText("Web search is unavailable until a key is bound.")).toBeVisible();
+  expect(screen.getByText("Check access will stop running for this provider.")).toBeVisible();
+  expect(screen.queryByText(/next backend|other backends|may test a different model/i)).toBeNull();
+});

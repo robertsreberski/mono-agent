@@ -124,6 +124,7 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
   expect(validate("ApiAgentSettingsSaveInput", byName("settings-v2-save").value)).toBe(false);
   const restore = byName("settings-v2-restore-review").value;
   expect(validate("ApiManagedSettingsV2RestoreReview", { ...restore, effects: [{ code: "fictional-invented-effect" }] })).toBe(false);
+  expect(validate("ApiManagedSettingsV2RestoreReview", { ...restore, effects: [{ code: "ollama-credential-required", strict: "true" }] })).toBe(false);
   const registrar = readFileSync(new URL("../agent-settings-routes.ts", import.meta.url), "utf8");
   for (const { path } of routes.filter((route) => route.path.includes("/v2/"))) {
     const offset = registrar.indexOf(path);

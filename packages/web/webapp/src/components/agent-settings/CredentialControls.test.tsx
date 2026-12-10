@@ -168,3 +168,18 @@ it.each(["telegram", "slack", "openai-api"] as const)("shows the allowed-IDs hel
     expect(form.getByText(/Leave allowed IDs blank/)).toBeVisible();
   }
 });
+
+
+it.each([
+  ["env-shadowed", "Set elsewhere"], ["no-reloadable-source", "Unavailable"],
+] as const)("shows neutral status instead of dotenv presence for %s", async (reason, badge) => {
+  vi.spyOn(api, "credentials").mockResolvedValue({ ...view, cards: [
+    { id: "parallel-search", available: false, reason, fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+  ] });
+  const { container } = render(<CredentialControls agent={agent("fictional", { generation: "one" })} card="parallel-search"
+    disclosureTitle="Parallel search key" restart={null} notice={null} setNotice={vi.fn()} />);
+  const summary = container.querySelector("summary")!;
+  expect(await within(summary).findByText(badge)).toBeVisible();
+  expect(summary.closest("details")).not.toHaveAttribute("open");
+  expect(within(summary).queryByText(/^(Stored|Not set)$/u)).toBeNull();
+});

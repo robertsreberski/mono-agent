@@ -735,7 +735,7 @@ it("requires exact hosted Ollama and keeps credential attachment and endpoint ro
   const f = await fixture({ tools: { web: { search: { backend: "ollama" } } } });
   const address = { kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" } as const;
   const plan = await f.edit([address]);
-  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required" }] });
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }] });
   await f.save(plan);
   expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search.ollama).toEqual({ baseUrl: "https://ollama.com" });
   const before = { ...f.config, tools: { web: { search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com" } } } } };
@@ -811,7 +811,7 @@ it("rejects stranding a referenced text route and does not offer a just-saved pr
 it("reports the prepared hosted destination in Review and doctor without blocking other search backends", async () => {
   const f = await fixture({ tools: { web: { search: { backend: ["parallel"] } } } });
   const plan = await f.edit([{ kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" }]);
-  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "ollama-credential-required" }] });
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "ollama-credential-required", strict: false }] });
   await f.save(plan);
   const saved = (await readSettingsJson(f.configPath)).json;
   const doctor = (backend: string[]) => webToolsSection(resolveJsonMonoAgentConfig({ cwd: f.cwd, json: { ...saved,
@@ -830,4 +830,29 @@ it("does not warn when authoring effective Pi retry defaults or replacing legacy
     ])).toMatchObject({ kind: "ready", effects: [] });
     expect(await f.edit([{ kind: "set", field: "providers.piNative.requestRetryBudgetMs", value: 121_000 }])).toMatchObject({ kind: "ready", effects: [{ code: "pi-retry-cache" }] });
   }
+});
+
+
+it("reports web search unavailable when an already unbound hosted Ollama becomes the only backend", async () => {
+  const f = await fixture({ tools: { web: { search: { backend: ["parallel", "ollama"], ollama: { baseUrl: "https://ollama.com" } } } } });
+  const plan = await f.edit([{ kind: "set", field: "tools.web.search.backend", value: ["ollama"] }]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }] });
+  await f.save(plan);
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["parallel", "ollama"] }] });
+});
+
+it("distinguishes a pricing edit that stops Check access from one that changes its selected model", async () => {
+  const f = await fixture({ providers: { atlas: { ...atlasProvider, models: [
+    { name: "small", pricing: { input_per_million: 0.1, output_per_million: 0.1 } },
+    { name: "large", pricing: { input_per_million: 0.3, output_per_million: 0.3 } },
+  ] } } });
+  const [atlas] = await providerRows(f);
+  const [small, large] = atlas!.models!;
+  const plan = await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [
+    { handle: small!.handle, cells: { "pricing.input_per_million": null } },
+    { handle: large!.handle, cells: {} },
+  ] }])]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "pricing-probe-unavailable" }] });
+  await f.save(plan);
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "pricing-probe-changed" }] });
 });

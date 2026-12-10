@@ -9551,6 +9551,9 @@
           "items": {
             "$ref": "#/definitions/SettingsV2WebDestination"
           }
+        },
+        "strict": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -9588,6 +9591,7 @@
         "pi-retry-cache",
         "pi-diagnostics",
         "pricing-probe-changed",
+        "pricing-probe-unavailable",
         "embedding-only-route",
         "text-route-restored",
         "search-budget-model",

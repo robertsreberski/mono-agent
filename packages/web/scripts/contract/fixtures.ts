@@ -162,7 +162,7 @@ export const FIXTURES = [
   fixture("settings-v2-saved", "ApiSettingsV2Saved", { version: 2, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
   fixture("settings-v2-save-and-restart", "ApiManagedSettingsV2Save", { version: 2, process: settingsProcess, revision: settingsRevision, receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z", confirmed: true }),
   fixture("settings-v2-restore-review", "ApiManagedSettingsV2RestoreReview", { version: 2, status: "ready", receipt: `1893585900000.${settingsReceipt}`,
-    expiresAt: "2030-01-02T12:05:00.000Z", savedAt: at, effects: [{ code: "sandbox-weakened" }, { code: "search-audience", order: ["searxng", "parallel"] }] }),
+    expiresAt: "2030-01-02T12:05:00.000Z", savedAt: at, effects: [{ code: "sandbox-weakened" }, { code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }, { code: "pricing-probe-unavailable" }] }),
   fixture("capability-actions", "ApiCapabilityActions", { version: 1, process: { pid: 42, startedAt: at }, actions: [{ id: "memory-lite", available: true, active: false, reason: "eligible" }, { id: "cron-controls", available: false, active: false, reason: "no-valid-jobs" }, { id: "subagents-enable", available: false, active: false, reason: "subagents-unconfigured" }, { id: "config-undo", available: false, active: false, reason: "undo-unavailable" }] }),
   fixture("capability-action-input", "ApiCapabilityActionInput", { action: "memory-lite", process: { pid: 42, startedAt: at } }),
   fixture("capability-action-save", "ApiCapabilityActionSaveInput", { action: "cron-controls", process: { pid: 42, startedAt: at }, expectedVersion: "a".repeat(64), confirmed: true }),

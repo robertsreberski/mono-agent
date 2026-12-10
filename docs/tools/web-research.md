@@ -32,9 +32,10 @@ Use **Settings → Agent → Advanced → Capabilities → Web search / Web fetc
 to order providers and review new data destinations. For hosted Ollama, save
 `https://ollama.com` and select Ollama before opening its masked credential
 card. Review and doctor note that hosted Ollama stays unavailable until a key
-is bound. An ordered chain skips unbound hosted Ollama and can use its other
-backends; an unselected hosted origin does not affect the active backends. No
-credential reference is inferred. Parallel search and fetch have separate
+is bound. If hosted Ollama is the only backend, web search is unavailable until
+then. An ordered chain can use its other backends; an unselected hosted
+origin does not affect the active backends. No credential reference is
+inferred. Parallel search and fetch have separate
 masked actions. Their keys never participate in config Review or Undo.
 
 The framework defaults to `["parallel", "ollama"]` search (Parallel, then local
