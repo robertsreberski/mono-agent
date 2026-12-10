@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -179,18 +179,37 @@ describe("console — resuming an interrupted move", () => {
     expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
   });
 
-  it("shows the manual cleanup a leftover checkout location needs instead of offering a move that cannot start", async () => {
-    const { env } = await npmHost();
+  it("says an occupied checkout location blocks the move, and names a failed move as its origin only when the journal proves it", async () => {
+    const { env, plan } = await npmHost();
     const before = (await readHostUpdateStatus(env)).status.apply;
     expect(before.reasons.map((reason) => reason.code)).not.toContain("move_location_occupied");
-    // An earlier attempt failed before any stop and left source/ (its checkout set aside inside it).
-    mkdirSync(join(managedClonePaths(env.homeDir).container, "discarded-op-0123456789abcdef"), { recursive: true, mode: 0o700 });
-    const report = await readHostUpdateStatus(env);
-    expect(report.status.apply).toEqual({ available: false, reasons: [{ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE }] });
+    const container = managedClonePaths(realpathSync(env.homeDir)).container;
+    mkdirSync(join(container, "something"), { recursive: true, mode: 0o700 });
+    // Nothing proves where it came from: occupied, inspect and move aside, and no origin is claimed.
+    const unknown = await readHostUpdateStatus(env);
+    expect(unknown.status.apply).toEqual({ available: false, reasons: [{ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE }] });
+    expect(MOVE_LOCATION_OCCUPIED_MESSAGE).not.toMatch(/earlier move|left/u);
     // The console's DTO carries fixed text only; the CLI's detail names the path.
-    expect(JSON.stringify(report.status)).not.toContain(env.homeDir);
-    expect(report.detail.moveBlockedBy).toBe(managedClonePaths(realpathSync(env.homeDir)).container);
-    expect(renderUpdateReport(report)).toContain(`Move blocked: ${managedClonePaths(realpathSync(env.homeDir)).container} was left by an earlier move attempt`);
+    expect(JSON.stringify(unknown.status)).not.toContain(env.homeDir);
+    expect(unknown.detail.moveBlockedBy).toEqual({ path: container });
+    const line = renderUpdateReport(unknown);
+    expect(line).toContain(`Move blocked: ${container} is occupied. Inspect it and move it aside before moving again`);
+    expect(line).not.toContain("failed move");
+    // A failed move recorded creating exactly this directory: the CLI names it as the origin.
+    const ended = (source: string): ApplyJournal => ({
+      ...resumable(plan), state: "terminal", outcome: { result: "failed", at },
+      handoff: { plan, progress: { stage: "reserved", attempt: 1, reservation: { source } } },
+      phases: [{ name: "submitting", at }, { name: "terminal", at }], services: [],
+    });
+    const stats = lstatSync(container);
+    await writeApplyJournal(updatePaths(env.homeDir), ended(`${String(stats.dev)}:${String(stats.ino)}`));
+    const proven = await readHostUpdateStatus(env);
+    expect(proven.detail.moveBlockedBy).toEqual({ path: container, earlierMove: OP });
+    expect(renderUpdateReport(proven)).toContain(`is occupied (the failed move ${OP} created it`);
+    expect(proven.status.apply).toEqual(unknown.status.apply);
+    // A journal whose recorded directory is another one proves nothing.
+    await writeApplyJournal(updatePaths(env.homeDir), ended("1:2"));
+    expect((await readHostUpdateStatus(env)).detail.moveBlockedBy).toEqual({ path: container });
   });
 
   it("names a member that needs manual repair in status and progress, and offers no resume until it is repaired", async () => {

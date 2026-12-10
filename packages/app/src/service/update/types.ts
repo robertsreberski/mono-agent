@@ -307,12 +307,13 @@ export interface HostUpdateDetail {
   readonly unsupportedReason?: string;
   readonly enrollmentDetail?: string;
   /**
-   * An npm host with no unfinished move whose managed checkout location
-   * exists (left by an earlier, failed move attempt): no move can start
-   * until the owner removes it. The CLI prints this path; the console's
-   * DTO carries only fixed text.
+   * An npm host with no unfinished move whose managed checkout location is
+   * occupied: no move can start until the owner inspects it and moves it
+   * aside. `earlierMove` names the failed move that left it, only when the
+   * apply journal proves it (that move recorded creating exactly this
+   * directory). The CLI prints this; the console's DTO carries only fixed text.
    */
-  readonly moveBlockedBy?: string;
+  readonly moveBlockedBy?: { readonly path: string; readonly earlierMove?: string };
   /**
    * Present under a managed-clone policy: the clone's CLI controls updates
    * and its services; `command` is the fixed way to run it. `thisCli` says

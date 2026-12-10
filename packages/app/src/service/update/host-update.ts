@@ -262,8 +262,8 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
 }
 
 /** Fixed console text: a first move cannot start while an earlier attempt's checkout location remains. */
-export const MOVE_LOCATION_OCCUPIED_MESSAGE = "An earlier move attempt left its managed checkout location on the host, so a move cannot start. "
-  + "Remove it there (mono-agent update status on the host names it), then check again.";
+export const MOVE_LOCATION_OCCUPIED_MESSAGE = "The managed clone's checkout location on the host is occupied, so a move cannot start. "
+  + "Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
 
 function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined, moveBlocked = false): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
@@ -427,7 +427,7 @@ export async function readHostUpdateStatus(
   const pendingMove = await pendingMoveFor(env, paths, install, policyRead);
   // An npm host on nightly with no unfinished move: a leftover `source/` (an earlier failed attempt) blocks every move.
   const moveBlockedBy = pendingMove === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
-    && await managedCloneContainerExists(env.homeDir) ? managedClonePaths(await realpath(env.homeDir).catch(() => env.homeDir)).container : undefined;
+    ? await occupiedCloneLocation(env.homeDir, paths) : undefined;
   return {
     status: { ...status, apply: applyAvailability(status, now, pendingMove, moveBlockedBy !== undefined) },
     detail: {
@@ -904,6 +904,22 @@ export async function changeUpdatePolicy(
     return next;
   });
   return { policy, previousChannel, enrolled };
+}
+
+/**
+ * An occupied `~/.mono-agent/updates/source`, and the failed move that left
+ * it only when the journal proves that (the latest move recorded creating
+ * exactly this directory, by identity). Otherwise nothing is claimed about
+ * where it came from.
+ */
+async function occupiedCloneLocation(homeDir: string, paths: UpdatePaths): Promise<{ readonly path: string; readonly earlierMove?: string } | undefined> {
+  if (!await managedCloneContainerExists(homeDir)) return undefined;
+  const path = managedClonePaths(await realpath(homeDir).catch(() => homeDir)).container;
+  const read = await readApplyJournal(paths).catch(() => undefined);
+  const move = read?.kind === "valid" && read.journal.handoff !== undefined && read.journal.state === "terminal" ? read.journal : undefined;
+  const recorded = move?.handoff?.progress.reservation?.source;
+  const actual = await lstat(path).then((stats) => `${String(stats.dev)}:${String(stats.ino)}`, () => undefined);
+  return recorded !== undefined && actual === recorded ? { path, earlierMove: move!.operationId } : { path };
 }
 
 /** Whether `~/.mono-agent/updates/source` exists (any entry, or unreadable): a move may have begun. */

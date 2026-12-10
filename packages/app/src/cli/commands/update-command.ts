@@ -461,7 +461,9 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   lines.push(`Channel: ${status.channel}${channelNote}`);
   if (detail.enrollmentDetail !== undefined) lines.push(`Policy: ${detail.enrollmentDetail}`);
   if (detail.moveBlockedBy !== undefined) {
-    lines.push(`Move blocked: ${detail.moveBlockedBy} was left by an earlier move attempt. Check its contents and remove it before moving again.`);
+    const { path, earlierMove } = detail.moveBlockedBy;
+    lines.push(`Move blocked: ${path} is occupied${earlierMove === undefined ? "" : ` (the failed move ${earlierMove} created it and set its partial checkout aside inside it)`}.`
+      + " Inspect it and move it aside before moving again; nothing there is adopted or removed for you.");
   }
   if (detail.controller !== undefined) {
     lines.push(detail.controller.thisCli
