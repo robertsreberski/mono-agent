@@ -137,13 +137,15 @@ mono-agent update --agent personal --console  # build the target, restart only t
   the managed clone. Use
   `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`
   followed by the same command." There is no override. When the service's
-  definitions cannot be read, or what launchd has loaded contradicts the
-  definitions on disk, it refuses and asks you to retry. Before
+  definitions cannot be read, what launchd has loaded contradicts the
+  definitions on disk, or a running service records no controller, it
+  refuses and asks you to retry. Before
   the clone's CLI stops a service it controls, it reserves the service in
   `~/.mono-agent/updates/managed-clone-stopped.json` (it does not stop it
   when that cannot be saved) until the clone starts it again. When it cannot
   tell who controls the service, the clone's `stop` refuses, reserves
-  nothing and asks you to retry. If that file
+  nothing and asks you to retry; if that persists, restart the service with
+  the CLI that should control it, then stop it. If that file
   becomes unreadable, other CLIs and the clone's stops are refused until you
   repair it or, once every service it reserved runs again under the clone,
   remove it. A service proven controlled by another install, or with no

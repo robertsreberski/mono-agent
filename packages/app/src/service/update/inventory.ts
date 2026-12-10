@@ -404,10 +404,12 @@ export async function assessServiceOwnership(
  * `owned`/`managed-elsewhere` are the exact proofs of `assessServiceOwnership`;
  * `recorded-unverified` names the controller a definition records although
  * the full proof failed (e.g. launchd could not be read); `unclaimed` means
- * readable definitions record no controller; `absent` means no definition on
- * disk and nothing loaded; `unverifiable` means the evidence itself could not
- * be read, or the loaded definitions contradict (or cannot be read against)
- * the record on disk.
+ * readable definitions that are not loaded record no controller; `absent`
+ * means no definition on disk and nothing loaded; `unverifiable` means the
+ * evidence itself could not be read, the loaded definitions contradict (or
+ * cannot be read against) the record on disk, or the service is loaded with
+ * nothing recording its controller. Used only by the managed-clone lifecycle
+ * guard; the update inventory's ownership classification does not use it.
  */
 export type ServiceControlEvidence =
   | { readonly kind: "owned" | "managed-elsewhere" | "unclaimed" | "unverifiable"; readonly reason: string }
@@ -457,7 +459,9 @@ export async function assessServiceControlEvidence(
       return { kind: "recorded-unverified", controllerCli: record.binding.controllerCli, reason: assessed.reason };
     }
     if (state.state === "unreadable") return { kind: "unverifiable", reason: "launchd state could not be read" };
-    if (record.kind === "absent" && state.state === "not-loaded" && !await present(label)) {
+    // Running, but nothing records who controls it: not the same as nothing being there.
+    if (state.state === "loaded") return { kind: "unverifiable", reason: "the console is loaded but nothing records its controller CLI" };
+    if (record.kind === "absent" && !await present(label)) {
       return { kind: "absent", reason: "no console definition or record exists and nothing is loaded" };
     }
     return { kind: "unclaimed", reason: "the console's definitions record no controller CLI" };
@@ -476,6 +480,16 @@ export async function assessServiceControlEvidence(
   // A record on disk the loaded definitions contradict proves nothing about who runs the service.
   if (assessed.contradicted === true) return { kind: "unverifiable", reason: assessed.reason };
   if (assessed.helper !== undefined) {
+    // The proof may have stopped before probing launchd (e.g. the agent plist
+    // is missing): a loaded helper that is unreadable or differs from the
+    // plist on disk still contradicts it, so the disk record proves nothing.
+    const helperState = await printState(deps, helperLabel);
+    if (helperState.state === "loaded") {
+      const loaded = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
+      if (loaded === undefined || !sameHelper(loaded, assessed.helper)) {
+        return { kind: "unverifiable", reason: "the loaded recovery helper differs from its plist on disk or could not be read" };
+      }
+    }
     return { kind: "recorded-unverified", controllerCli: assessed.helper.controllerCliPath, reason: assessed.reason };
   }
   if (hasHelper) return { kind: "unverifiable", reason: assessed.reason };
@@ -488,7 +502,9 @@ export async function assessServiceControlEvidence(
       ? { kind: "unverifiable", reason: "a loaded recovery helper without a plist could not be read" }
       : { kind: "recorded-unverified", controllerCli: loaded.controllerCliPath, reason: "a recovery helper is loaded without its plist" };
   }
-  if (!hasMain && main.state === "not-loaded") return { kind: "absent", reason: "no agent definition exists and nothing is loaded" };
+  // Running, but nothing records who controls it: not the same as nothing being there.
+  if (main.state === "loaded") return { kind: "unverifiable", reason: "the agent is loaded but nothing records its controller CLI" };
+  if (!hasMain) return { kind: "absent", reason: "no agent definition exists and nothing is loaded" };
   return { kind: "unclaimed", reason: assessed.reason };
 }
 

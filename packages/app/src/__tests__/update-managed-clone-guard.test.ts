@@ -203,6 +203,45 @@ describe("managed clone lifecycle guard — under a clone policy", () => {
     expect(await h.guard(h.npmCli, cedar, "restart")).toEqual({ kind: "allowed" });
   });
 
+  it("does not let a stale helper plist mask a loaded clone helper when the agent plist is missing", async () => {
+    const h = host();
+    clonePolicy(h);
+    // npm's old helper plist on disk, no agent plist, the clone's helper still loaded.
+    const atlas = h.addAgent("atlas", h.npmCli);
+    rmSync(join(h.launchAgents, `${atlas}.plist`));
+    h.loadHelper("atlas", h.cloneCli);
+    for (const command of ["start", "restart", "stop"] as const) {
+      expect(await h.guard(h.npmCli, atlas, command)).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+    }
+    expect(await h.guard(h.cloneCli, atlas, "stop")).toEqual({ kind: "refused", message: MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL });
+    // The same stale plist with nothing loaded still only records another install.
+    h.printed.clear();
+    expect(await h.guard(h.npmCli, atlas, "stop")).toEqual({ kind: "allowed" });
+  });
+
+  it("treats a loaded service that records no controller as unverifiable, unlike an absent one", async () => {
+    const h = host();
+    clonePolicy(h);
+    // A running console whose service record is missing, or names no controller.
+    h.printed.set(WEB_LAUNCHD_LABEL, `${WEB_LAUNCHD_LABEL} = {\n\tprogram = /usr/bin/env\n}`);
+    const noController: WebRecordRead = { kind: "valid", binding: { host: "127.0.0.1", port: 5050 } };
+    for (const web of [{ kind: "absent" } as const, noController]) {
+      expect(await h.guard(h.cloneCli, WEB_LAUNCHD_LABEL, "stop", web)).toEqual({ kind: "refused", message: MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL });
+      expect(await h.guard(h.npmCli, WEB_LAUNCHD_LABEL, "restart", web)).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+    }
+    // A running agent with no recovery helper anywhere.
+    h.printed.set(AGENT, `${AGENT} = {\n\tprogram = /usr/bin/env\n}`);
+    expect(await h.guard(h.cloneCli, AGENT, "stop")).toEqual({ kind: "refused", message: MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL });
+    expect(await h.guard(h.npmCli, AGENT, "start")).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+    expect(await readManagedCloneStopped(h.f.home)).toEqual([]);
+    // Not loaded: genuinely absent (agent) or unclaimed definitions (console) stay usable.
+    h.printed.clear();
+    expect(await h.guard(h.cloneCli, AGENT, "stop")).toEqual({ kind: "clone-caller", cloneCli: h.cloneCli, retain: false });
+    expect(await h.guard(h.npmCli, AGENT, "start")).toEqual({ kind: "allowed" });
+    expect(await h.guard(h.cloneCli, WEB_LAUNCHD_LABEL, "stop", noController)).toEqual({ kind: "clone-caller", cloneCli: h.cloneCli, retain: false });
+    expect(await h.guard(h.npmCli, WEB_LAUNCHD_LABEL, "start", { kind: "absent" })).toEqual({ kind: "allowed" });
+  });
+
   it("refuses the clone's own stop on ambiguous evidence and reserves nothing", async () => {
     const h = host();
     clonePolicy(h);

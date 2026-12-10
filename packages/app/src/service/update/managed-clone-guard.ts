@@ -65,7 +65,8 @@ export const MANAGED_CLONE_UNVERIFIABLE_REFUSAL = "Could not verify whether the 
   + ` Retry, or use \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`;
 
 /** The clone's own stop with ambiguous evidence: no reservation from a guess. */
-export const MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL = "Could not verify which install controls this service; nothing was changed and nothing was reserved. Retry.";
+export const MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL = "Could not verify which install controls this service; nothing was changed and nothing was reserved."
+  + " Retry; if this persists, restart it with the CLI that should control it, then stop it.";
 
 /** The enrolled clone's location fails its proof: nobody is exempt and nothing it may hold is released. */
 export const MANAGED_CLONE_LAYOUT_REFUSAL = "The managed clone's location cannot be verified; nothing was changed."
