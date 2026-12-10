@@ -16,6 +16,8 @@ import {
 import type { ApplyJournal } from "./apply-journal.js";
 import { clearUpdateHold, readUpdateHoldRecord } from "./apply-hold.js";
 import type { ApplyPlan } from "./apply-plan.js";
+import { HANDOFF_MAX_ATTEMPTS, handoffRevision } from "./handoff-plan.js";
+import type { HandoffPlan } from "./handoff-plan.js";
 import { ensurePrivateUpdatesDirectory, isErrno, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
@@ -151,13 +153,21 @@ export interface AdmissionInput {
   readonly launch: UpdaterRunnerLaunch;
   readonly writePrivateFile?: (path: string, contents: string) => Promise<void>;
   readonly lockWaitMs?: number;
-  /** The preflight's exact plan: every operation is admitted with one. */
-  readonly plan: ApplyPlan;
+  /**
+   * What is admitted: the preflight's exact in-place plan, a first move to
+   * the managed clone, or a resume of the unfinished move named by its
+   * operation id and the journal revision (`handoffRevision`) the owner confirmed.
+   */
+  readonly plan?: ApplyPlan;
+  readonly handoff?: HandoffPlan;
+  readonly resume?: { readonly revision: string };
+  /** The caller holds the policy lock (console), so an interrupted move's commit can be finished here. */
+  readonly policyLocked?: boolean;
 }
 
 export type AdmissionResult =
   | { readonly kind: "submitted"; readonly reconciled: boolean }
-  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign"; readonly detail: string }
+  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign" | "handoff-recovery-required" | "resume-stale"; readonly detail: string }
   | { readonly kind: "ambiguous"; readonly detail: string };
 
 /**
@@ -169,7 +179,10 @@ export type AdmissionResult =
  */
 export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionResult> {
   const { paths } = input;
-  if (input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath) {
+  const kinds = [input.plan, input.handoff, input.resume].filter((entry) => entry !== undefined).length;
+  if (kinds !== 1) throw new Error("An admission names exactly one plan, move or resume.");
+  if ((input.plan !== undefined && (input.plan.operationId !== input.operationId || input.plan.checkoutPath !== input.checkoutPath))
+    || (input.handoff !== undefined && (input.handoff.operationId !== input.operationId || input.handoff.clone.repo !== input.checkoutPath))) {
     throw new Error("The apply plan does not belong to this admission.");
   }
   const apply = applyPaths(paths);
@@ -182,24 +195,48 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
       if (probe.state === "loaded") return { kind: "refused", reason: "live-job", detail: "an updater job is already loaded; it is never replaced" };
       if (probe.state === "unknown") return { kind: "refused", reason: "job-state-unknown", detail: probe.detail };
       const at = input.now().toISOString();
-      const journal: ApplyJournal = {
-        schema: APPLY_JOURNAL_SCHEMA,
-        operationId: input.operationId,
-        checkoutPath: input.checkoutPath,
-        target: {
-          channel: input.plan.channel,
-          commit: input.plan.targetCommit,
-          ...(input.plan.targetVersion === undefined ? {} : { version: input.plan.targetVersion }),
-        },
-        plan: input.plan,
-        state: "submitting",
-        createdAt: at,
-        updatedAt: at,
-        phases: [{ name: "submitting", at }],
-        services: [],
-        updater: { label: UPDATER_LAUNCHD_LABEL },
-        outcome: null,
-      };
+      const current = await readApplyJournal(paths);
+      const resumable = current.kind === "valid" && current.journal.state === "resumable" ? current.journal : undefined;
+      let journal: ApplyJournal;
+      if (input.resume !== undefined) {
+        // Exactly the move the owner confirmed: same operation, same journal revision.
+        if (resumable === undefined || resumable.operationId !== input.operationId || handoffRevision(resumable) !== input.resume.revision
+          || resumable.checkoutPath !== input.checkoutPath) {
+          return { kind: "refused", reason: "resume-stale", detail: "the interrupted move changed or is no longer resumable; check its status and confirm again" };
+        }
+        const record = resumable.handoff!;
+        if (record.progress.attempt >= HANDOFF_MAX_ATTEMPTS) {
+          return { kind: "refused", reason: "submission-failed", detail: "the move was resumed too many times; inspect `mono-agent update status`" };
+        }
+        journal = withApplyPhase({
+          ...resumable,
+          handoff: { plan: record.plan, progress: { ...record.progress, attempt: record.progress.attempt + 1 } },
+          state: "submitting",
+          updater: { label: UPDATER_LAUNCHD_LABEL },
+        }, "handoff:resumed", at);
+      } else {
+        if (resumable !== undefined) {
+          return { kind: "refused", reason: "handoff-recovery-required", detail: `the move ${resumable.operationId} to the managed clone must be resumed first` };
+        }
+        const target = input.plan !== undefined
+          ? { channel: input.plan.channel, commit: input.plan.targetCommit, ...(input.plan.targetVersion === undefined ? {} : { version: input.plan.targetVersion }) }
+          : { channel: "nightly" as const, commit: input.handoff!.pins.mainCommit };
+        journal = {
+          schema: APPLY_JOURNAL_SCHEMA,
+          operationId: input.operationId,
+          checkoutPath: input.checkoutPath,
+          target,
+          ...(input.plan === undefined ? {} : { plan: input.plan }),
+          ...(input.handoff === undefined ? {} : { handoff: { plan: input.handoff, progress: { stage: "admitted" as const, attempt: 1 } } }),
+          state: "submitting",
+          createdAt: at,
+          updatedAt: at,
+          phases: [{ name: "submitting", at }],
+          services: [],
+          updater: { label: UPDATER_LAUNCHD_LABEL },
+          outcome: null,
+        };
+      }
       await writeApplyJournal(paths, journal);
       try {
         const plist = buildUpdaterPlistXml(updaterPlistInput(paths, input.operationId, input.launch));
@@ -210,10 +247,7 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
         // itself has become unwritable.
         const failedAt = input.now().toISOString();
         const detail = boundedDetail(`the updater definition could not be written: ${error instanceof Error ? error.message : String(error)}`);
-        await writeApplyJournal(paths, withApplyPhase(journal, "terminal", failedAt, {
-          state: "terminal",
-          outcome: { result: "failed", at: failedAt, detail },
-        })).catch(() => undefined);
+        await writeApplyJournal(paths, notLaunched(journal, failedAt, detail)).catch(() => undefined);
         return { kind: "refused", reason: "submission-failed", detail };
       }
       let bootstrapCode: number;
@@ -227,10 +261,7 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
       if (after.state === "loaded") return { kind: "submitted", reconciled: true };
       if (after.state === "absent") {
         const failedAt = input.now().toISOString();
-        await writeApplyJournal(paths, withApplyPhase(journal, "terminal", failedAt, {
-          state: "terminal",
-          outcome: { result: "failed", at: failedAt, detail: `launchd refused the updater job (exit ${String(bootstrapCode)})` },
-        }));
+        await writeApplyJournal(paths, notLaunched(journal, failedAt, `launchd refused the updater job (exit ${String(bootstrapCode)})`));
         return { kind: "refused", reason: "bootstrap-refused", detail: `launchctl bootstrap exited ${String(bootstrapCode)}` };
       }
       // Neither proven loaded nor proven absent: keep `submitting`, never resubmit.
@@ -240,6 +271,18 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
     if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };
     throw error;
   }
+}
+
+/**
+ * No updater process ran for this attempt. An in-place update or a new move
+ * ends `failed`; a resumed move goes back to `resumable` (its earlier
+ * attempts may have stopped services, so it is never ended here).
+ */
+function notLaunched(journal: ApplyJournal, at: string, detail: string): ApplyJournal {
+  if (journal.handoff !== undefined && journal.handoff.progress.attempt > 1) {
+    return withApplyPhase({ ...journal, state: "resumable", updater: { label: journal.updater.label } }, "handoff:resumable", at, {}, detail);
+  }
+  return withApplyPhase(journal, "terminal", at, { state: "terminal", outcome: { result: "failed", at, detail } });
 }
 
 type ReconcileRefusal = Extract<AdmissionResult, { kind: "refused" }>;
@@ -257,13 +300,25 @@ async function reconcileEndedUpdaterLocked(input: {
   readonly runner: LaunchctlRunner;
   readonly uid: number;
   readonly now: () => Date;
+  readonly policyLocked?: boolean;
 }): Promise<{ readonly kind: "ok"; readonly probe: StrictLabelProbe } | ReconcileRefusal> {
   const { paths } = input;
   const apply = applyPaths(paths);
   let current = await readApplyJournal(paths);
   if (current.kind === "invalid") return { kind: "refused", reason: "journal-unreadable", detail: current.detail };
   let probe = await probeLaunchdLabelStrict(input.runner, UPDATER_LAUNCHD_LABEL, input.uid);
-  if (current.kind === "valid" && current.journal.state !== "terminal") {
+  if (current.kind === "valid" && current.journal.handoff !== undefined
+    && (current.journal.state === "submitting" || current.journal.state === "running")) {
+    // Only the handoff reconciler ends a move, and only after launchd proves its attempt ended.
+    const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
+    if (!ended) {
+      return { kind: "refused", reason: "pending-operation", detail: `operation ${current.journal.operationId} is ${current.journal.state}` };
+    }
+    const reconciled = await reconcileEndedHandoffLocked(paths, current.journal, input.now, input.policyLocked === true);
+    if (typeof reconciled === "string") return { kind: "refused", reason: "pending-operation", detail: reconciled };
+    current = { kind: "valid", journal: reconciled };
+  }
+  if (current.kind === "valid" && current.journal.state !== "terminal" && current.journal.state !== "resumable") {
     // A dead updater (job absent, or listed but provably ended) leaves an
     // unfinished journal and maybe a hold: record it abandoned and clear
     // only that operation's hold. A live or unknown job is never touched.
@@ -283,7 +338,7 @@ async function reconcileEndedUpdaterLocked(input: {
     await writeApplyJournal(paths, abandoned);
     current = { kind: "valid", journal: abandoned };
   }
-  if (current.kind === "valid") {
+  if (current.kind === "valid" && current.journal.handoff === undefined) {
     const refusal = await holdRefusal(paths, current.journal.operationId);
     if (refusal !== undefined) return refusal;
     if ((await readUpdateHoldRecord(paths)).kind === "valid") await clearUpdateHold(paths, current.journal.operationId);
@@ -297,6 +352,46 @@ async function reconcileEndedUpdaterLocked(input: {
   }
   if (probe.state === "unknown") return { kind: "refused", reason: "job-state-unknown", detail: probe.detail };
   return { kind: "ok", probe };
+}
+
+/**
+ * A move whose attempt launchd proves ended: finish an interrupted commit
+ * (needs the policy lock), keep a move that may have stopped a service
+ * `resumable`, and end one that provably stopped nothing after removing
+ * exactly its own reservation. Returns a reason when it cannot decide.
+ */
+async function reconcileEndedHandoffLocked(
+  paths: UpdatePaths,
+  journal: ApplyJournal,
+  now: () => Date,
+  policyLocked: boolean,
+): Promise<ApplyJournal | string> {
+  const { commitHandoffLocked, handoffReservationPaths, handoffTouchedServices } = await import("./handoff-run.js");
+  const record = journal.handoff!;
+  const at = now().toISOString();
+  if (record.progress.stage === "commit-intent") {
+    if (!policyLocked) return `the move ${journal.operationId} must finish binding the update policy; run \`mono-agent update\``;
+    return await commitHandoffLocked({ paths, operationId: journal.operationId, now, mode: "reconcile" });
+  }
+  if (handoffTouchedServices(journal) || record.progress.attempt > 1) {
+    const resumable = withApplyPhase({ ...journal, state: "resumable", updater: { label: journal.updater.label } }, "handoff:resumable", at, {},
+      "the updater ended during the move; resume it to finish");
+    await writeApplyJournal(paths, resumable);
+    return resumable;
+  }
+  const { removeReservation } = await import("./handoff-reservation.js");
+  let cleanup = "";
+  if (record.progress.reservation !== undefined) {
+    const removed = await removeReservation(handoffReservationPaths(record.plan), record.progress.reservation)
+      .catch((error: unknown) => ({ kind: "foreign" as const, detail: error instanceof Error ? error.message : String(error) }));
+    cleanup = removed.kind === "foreign" ? ` ${removed.detail}.` : removed.kind === "ours" ? " The partial managed checkout was removed." : "";
+  }
+  const ended = withApplyPhase(journal, "terminal", at, {
+    state: "terminal",
+    outcome: { result: "abandoned", at, detail: boundedDetail(`The updater ended before the move stopped any service; nothing was moved and the update policy is unchanged.${cleanup}`) },
+  });
+  await writeApplyJournal(paths, ended);
+  return ended;
 }
 
 /** A hold that is unreadable or names another operation refuses reconciliation. */
@@ -323,10 +418,13 @@ export async function reconcileEndedUpdater(input: {
 }): Promise<{ readonly kind: "ok" } | ReconcileRefusal> {
   await ensurePrivateUpdatesDirectory(input.paths);
   try {
-    return await withUpdateLock(applyPaths(input.paths).operationLockPath, "The update apply operation", async () => {
-      const reconciled = await reconcileEndedUpdaterLocked(input);
-      return reconciled.kind === "ok" ? { kind: "ok" } : reconciled;
-    }, input.lockWaitMs ?? OPERATION_LOCK_WAIT_MS);
+    // Policy lock, then the operation lock (the order every admission keeps):
+    // an interrupted move's commit binds the policy here.
+    return await withUpdateLock(input.paths.policyLockPath, "The update policy", async () =>
+      await withUpdateLock(applyPaths(input.paths).operationLockPath, "The update apply operation", async () => {
+        const reconciled = await reconcileEndedUpdaterLocked({ ...input, policyLocked: true });
+        return reconciled.kind === "ok" ? { kind: "ok" as const } : reconciled;
+      }, input.lockWaitMs ?? OPERATION_LOCK_WAIT_MS), input.lockWaitMs ?? OPERATION_LOCK_WAIT_MS);
   } catch (error) {
     if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };
     throw error;

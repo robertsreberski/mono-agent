@@ -69,6 +69,9 @@ export interface HandoffRecord {
   readonly progress: HandoffProgress;
 }
 
+/** Checkout + fetch (2.5 GiB) and state + one runtime closure (1.5 GiB): all under the account home. */
+export const MIN_FREE_HANDOFF_BYTES = 4 * 1024 ** 3;
+
 /** Bounded so a journal always fits; a move that needs more resumes is a bug, not a retry loop. */
 export const HANDOFF_MAX_ATTEMPTS = 20;
 
@@ -161,6 +164,15 @@ export function parseHandoffRecord(value: unknown): HandoffRecord | string {
   const progress = parseHandoffProgress(value.progress);
   if (typeof progress === "string") return progress;
   return { plan, progress };
+}
+
+/**
+ * The confirmation revision of a resumable move: it changes on every journal
+ * transition (each appends a phase), so a stale or replayed confirmation
+ * never matches.
+ */
+export function handoffRevision(journal: { readonly updatedAt: string; readonly phases: readonly unknown[] }): string {
+  return `${journal.updatedAt}#${String(journal.phases.length)}`;
 }
 
 /** Cohort agents (sorted by label) then the console: the transfer order. */

@@ -95,6 +95,9 @@ async function authenticatedRun(
     throw error;
   }
   note("authenticated; journal running");
+  if (running.handoff !== undefined) {
+    return await moveRun(running.handoff, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
+  }
   if (running.plan !== undefined) {
     return await planRun(running.plan, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
   }
@@ -197,6 +200,73 @@ async function planRun(
   }
 }
 
+/**
+ * The move of an npm host's services to the managed clone (see
+ * service/update/handoff-run.ts). This runner is the npm install's own
+ * packaged runner; the clone it builds is only the candidate.
+ */
+async function moveRun(
+  record: import("./service/update/handoff-plan.js").HandoffRecord,
+  paths: import("./service/update/policy.js").UpdatePaths,
+  homeDir: string,
+  uid: number,
+  note: (message: string) => void,
+  mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>,
+): Promise<number> {
+  const [{ runHandoff, commitHandoff }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { handoffTransferOrder }, { readUpdatePolicy }] = await Promise.all([
+    import("./service/update/handoff-run.js"),
+    import("./service/update/git.js"),
+    import("./service/update/bounded-process.js"),
+    import("./service/update/handoff-plan.js"),
+    import("./service/update/policy.js"),
+  ]);
+  const stop = new AbortController();
+  const onSignal = (signal: NodeJS.Signals): void => {
+    note(`received ${signal}; stopping the active step`);
+    stop.abort();
+  };
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, onSignal);
+  const { plan } = record;
+  const git = createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir), stop.signal);
+  const logged = async (change: Parameters<typeof mutate>[0]) => {
+    const next = await mutate(change);
+    note(`journal ${next.state}: ${next.phases.at(-1)?.name ?? "unknown"}`);
+    return next;
+  };
+  const policy = await readUpdatePolicy(paths);
+  try {
+    const final = await runHandoff({
+      paths, record, git, now: () => new Date(), note, signal: stop.signal, mutate: logged,
+      nodeVersion: process.versions.node,
+      ...(policy.kind === "valid" && policy.policy.trustedUpstreams !== undefined ? { trustedUpstreams: policy.policy.trustedUpstreams } : {}),
+      run: async (argv, options) => await runBoundedProcess(argv[0]!, argv.slice(1), options),
+      cutover: async ({ retry }) => {
+        const { readApplyJournal } = await import("./service/update/apply-journal.js");
+        const read = await readApplyJournal(paths);
+        const build = read.kind === "valid" ? read.journal.handoff?.progress.build : undefined;
+        if (build === undefined) return { ok: false, detail: "the move has no recorded build", restarted: 0 };
+        const order = handoffTransferOrder(plan);
+        return await cutoverRun({
+          move: {
+            operationId: plan.operationId,
+            plan: { cohort: order, selection: { agents: "all", console: true }, managedElsewhere: plan.managedElsewhere, notRunning: plan.notRunning, ...(retry.length === 0 ? {} : { retry }) },
+            candidateCli: plan.clone.cliPath,
+            incumbentCli: plan.npm.cliPath,
+            expectedBuild: { version: build.targetVersion, commit: plan.pins.mainCommit },
+          },
+          paths, homeDir, uid, note, signal: stop.signal, git, mutate: logged,
+        });
+      },
+      commit: async () => await commitHandoff({ paths, operationId: plan.operationId, now: () => new Date(), mode: "runner" }),
+    });
+    note(`outcome ${final.outcome?.result ?? final.state}`);
+    return final.outcome?.result === "succeeded" ? 0 : 1;
+  } finally {
+    for (const signal of signals) process.off(signal, onSignal);
+  }
+}
+
 type ServedBuild = import("./service/update/apply-runner.js").ServedConsoleBuild;
 
 function processIsAlive(pid: number): boolean {
@@ -276,8 +346,18 @@ async function consoleReplacementDeps(input: {
  * Phase 3: restart the selected services onto the attested build (see
  * service/update/apply-cutover.ts). Runs inside the build's hold.
  */
+/** A move to the managed clone: the frozen cohort, the clone as candidate and new controller, the npm CLI as incumbent. */
+interface MoveCutover {
+  readonly operationId: string;
+  readonly plan: import("./service/update/apply-cutover.js").CutoverPlan;
+  readonly candidateCli: string;
+  readonly incumbentCli: string;
+  readonly expectedBuild: { readonly version: string; readonly commit: string };
+}
+
 async function cutoverRun(input: {
-  readonly plan: import("./service/update/apply-plan.js").ApplyPlan;
+  readonly plan?: import("./service/update/apply-plan.js").ApplyPlan;
+  readonly move?: MoveCutover;
   readonly paths: import("./service/update/policy.js").UpdatePaths;
   readonly homeDir: string;
   readonly uid: number;
@@ -308,15 +388,24 @@ async function cutoverRun(input: {
     import("./service/web/web-maintenance-paths.js"),
     import("./service/update/inventory.js"),
   ]);
-  const { plan, note } = input;
-  const version = plan.targetVersion ?? await packageVersionAt(input.git, plan.checkoutPath, plan.targetCommit);
-  if (version === undefined) return { ok: false, detail: "the target's package version could not be read; no service was restarted", restarted: 0 };
-  // The candidate is this install's own CLI inside the attested checkout.
-  const candidateCli = plan.controllerCli;
-  if (!candidateCli.startsWith(`${plan.checkoutPath}/`)) {
-    return { ok: false, detail: "the install's CLI is not inside the attested checkout; no service was restarted", restarted: 0 };
+  const { note, move } = input;
+  const plan = input.plan;
+  let candidateCli: string;
+  let expectedBuild: { readonly version: string; readonly commit: string };
+  if (move !== undefined) {
+    candidateCli = move.candidateCli;
+    expectedBuild = move.expectedBuild;
+  } else {
+    const version = plan!.targetVersion ?? await packageVersionAt(input.git, plan!.checkoutPath, plan!.targetCommit);
+    if (version === undefined) return { ok: false, detail: "the target's package version could not be read; no service was restarted", restarted: 0 };
+    // The candidate is this install's own CLI inside the attested checkout.
+    candidateCli = plan!.controllerCli;
+    if (!candidateCli.startsWith(`${plan!.checkoutPath}/`)) {
+      return { ok: false, detail: "the install's CLI is not inside the attested checkout; no service was restarted", restarted: 0 };
+    }
+    expectedBuild = { version, commit: plan!.targetCommit };
   }
-  const expectedBuild = { version, commit: plan.targetCommit };
+  const operationId = move?.operationId ?? plan!.operationId;
   // Before the first stop: the candidate itself, and every closure staged from
   // it, must report exactly the target build (version, commit, clean).
   const candidateStamp = appBuildStampRefusal(candidateCli, expectedBuild);
@@ -333,18 +422,36 @@ async function cutoverRun(input: {
     return staged;
   });
   const sources = defaultInventorySources(input.homeDir, {}, input.uid);
-  // Ownership after the build, by the roster's own rules against the plan's
-  // controller CLI: another install may have restarted a service meanwhile.
-  const verifyOwned = serviceOwnershipReproof(plan.controllerCli, {
+  const reproofInput = {
     homeDir: input.homeDir, uid: input.uid, launchctl: createLaunchctlPrinter(undefined, input.signal),
     webRecord: async () => await readWebRecordBinding(input.homeDir),
-  });
-  const lifecycle = agentCutoverLifecycle({
+  };
+  // Ownership after the build, by the roster's own rules against the plan's
+  // controller CLI: another install may have restarted a service meanwhile.
+  // A move's frozen cohort may be controlled by either recorded controller:
+  // the npm install (not moved yet) or the clone (moved by an earlier attempt).
+  const byClone = move === undefined ? undefined : serviceOwnershipReproof(move.candidateCli, reproofInput);
+  const byIncumbent = serviceOwnershipReproof(move?.incumbentCli ?? plan!.controllerCli, reproofInput);
+  const verifyOwned: typeof byIncumbent = byClone === undefined ? byIncumbent : async (label) => {
+    const moved = await byClone(label);
+    return moved === undefined ? undefined : await byIncumbent(label);
+  };
+  const agentLifecycle = agentCutoverLifecycle({
     homeDir: input.homeDir, uid: input.uid, runner, candidateCli,
     backgroundDeps: { ...background, ensureManagedRuntime: stage },
     globalSources: async () => await sources.traceSources?.(),
     processStartedAt, note, verifyOwned,
   });
+  // A move: the target build alone is not "on target"; the clone must also be its controller.
+  const lifecycle: typeof agentLifecycle = byClone === undefined ? agentLifecycle : {
+    ...agentLifecycle,
+    inspectAgent: async (label) => {
+      const state = await agentLifecycle.inspectAgent(label);
+      if (state.state !== "running" || state.build === undefined || await byClone(label) === undefined) return state;
+      const { build: _build, ...rest } = state;
+      return rest;
+    },
+  };
   // What "the console the update planned" means: its launchd state, loaded arguments and service record.
   const consoleIdentity = async (): Promise<string> => {
     const printed = await runner(["print", `gui/${String(input.uid)}/${WEB_LAUNCHD_LABEL}`]);
@@ -353,7 +460,7 @@ async function cutoverRun(input: {
   };
   let plannedConsole: string | undefined;
   const consoleDeps = await consoleReplacementDeps({
-    paths: input.paths, operationId: plan.operationId, runner, uid: input.uid, homeDir: input.homeDir, note,
+    paths: input.paths, operationId, runner, uid: input.uid, homeDir: input.homeDir, note,
     expectedBuild: { ...expectedBuild, sourceState: "clean" }, currentCliPath: candidateCli, ensureManagedRuntime: stage,
     // Immediately before the stop, under the web lifecycle lock: the same owner and the same evidence.
     verifyUnchanged: async () => {
@@ -365,7 +472,7 @@ async function cutoverRun(input: {
     lifecycleLockWaitMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS,
   });
   return await runApplyCutover({
-    plan, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
+    plan: move?.plan ?? plan!, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
     ...lifecycle,
     processStartedAt,
     isAlive: processIsAlive,
@@ -394,8 +501,9 @@ async function cutoverRun(input: {
       const served = binding?.host === undefined || binding.port === undefined || probe.pid === undefined
         ? undefined : await fetchConsoleServedBuild(binding.host, binding.port);
       plannedConsole = await consoleIdentity();
-      // On target needs clean target provenance, not only the commit.
-      return { state: "running" as const, onTarget: served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
+      // On target needs clean target provenance, not only the commit (and, for a move, the clone as its controller).
+      const controlled = byClone === undefined || await byClone(WEB_LAUNCHD_LABEL) === undefined;
+      return { state: "running" as const, onTarget: controlled && served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
     }) ?? { state: "unknown", detail: "its lifecycle lock stayed held (a recovery pass or another web lifecycle command is running)" },
     replaceConsole: async (options) => await replaceWebConsole(consoleDeps, options),
   });

@@ -79,8 +79,11 @@ export type AgentRestartResult =
   }
   | { readonly ok: false; readonly detail: string; readonly skipped?: true };
 
+/** What the cutover reads of a plan (an in-place plan, or a move's frozen cohort). */
+export type CutoverPlan = Pick<ApplyPlan, "cohort" | "selection" | "managedElsewhere" | "notRunning" | "retry">;
+
 export interface ApplyCutoverDeps {
-  readonly plan: ApplyPlan;
+  readonly plan: CutoverPlan;
   readonly expectedBuild: CutoverExpectedBuild;
   readonly now: () => Date;
   readonly mutate: (change: (journal: ApplyJournal) => ApplyJournal) => Promise<ApplyJournal>;

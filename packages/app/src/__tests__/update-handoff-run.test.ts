@@ -1,0 +1,312 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { BuildCommandRunner } from "../service/update/apply-build.js";
+import type { CutoverResult } from "../service/update/apply-cutover.js";
+import { APPLY_JOURNAL_SCHEMA, readApplyJournal, withApplyService, writeApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import { admitUpdaterJob, mutateApplyJournalLocked, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
+import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
+import type { HandoffPlan, HandoffProgress } from "../service/update/handoff-plan.js";
+import { claimSourceContainer, createScratch, publishScratch, reservationPaths } from "../service/update/handoff-reservation.js";
+import { commitHandoff, runHandoff } from "../service/update/handoff-run.js";
+import type { HandoffRunDeps } from "../service/update/handoff-run.js";
+import { managedCloneLayoutRefusal, managedClonePaths } from "../service/update/managed-clone.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "../service/update/policy.js";
+import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
+import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
+
+const created: UpdateFixture[] = [];
+afterEach(() => {
+  for (const f of created.splice(0)) f.cleanup();
+});
+
+const OP = "op-0123456789abcdef";
+const AT = "2026-12-10T10:00:00.000Z";
+const AGENT = { id: "svc_atlas", kind: "agent" as const, label: "com.mono-agent.atlas-0123abcd", helperSourceGuard: null };
+const WEB = { id: "svc_web", kind: "web-console" as const, label: "com.mono-agent-web", helperSourceGuard: null };
+
+interface Host {
+  readonly f: UpdateFixture;
+  readonly plan: HandoffPlan;
+  readonly npmRoot: string;
+}
+
+/** An npm host (fictional) whose installed release v0.27.1 is tagged on a trusted main that has moved on to 0.28.0. */
+async function host(): Promise<Host> {
+  const f = createUpdateFixture();
+  created.push(f);
+  const release = f.git(f.work, "rev-parse", "HEAD");
+  f.git(f.work, "tag", "-a", "-m", "release", `v${STARTING_VERSION}`);
+  f.git(f.work, "push", "-q", "origin", `v${STARTING_VERSION}`);
+  const main = f.publish("feat: nightly", { "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.28.0" })}\n` });
+  const paths = updatePaths(f.home);
+  await ensurePrivateUpdatesDirectory(paths);
+  const npmRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+  mkdirSync(join(npmRoot, "dist"), { recursive: true });
+  writeFileSync(join(npmRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`);
+  writeFileSync(join(npmRoot, "dist", "cli.js"), "");
+  f.writePolicy({
+    schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined,
+    channel: "nightly", allowConsoleApply: false, autoCheck: false,
+  });
+  const clone = managedClonePaths(f.home);
+  const plan: HandoffPlan = {
+    schema: HANDOFF_PLAN_SCHEMA, operationId: OP,
+    npm: { packageRoot: npmRoot, cliPath: join(npmRoot, "dist", "cli.js"), version: STARTING_VERSION },
+    clone: { repo: clone.repo, packageRoot: clone.packageRoot, cliPath: clone.cliPath },
+    pins: { endpoint: f.upstream, installedVersion: STARTING_VERSION, tagObject: f.git(f.upstream, "rev-parse", `refs/tags/v${STARTING_VERSION}`), tagCommit: release, mainCommit: main },
+    tools: { node: realpathSync(process.execPath), git: realpathSync("/usr/bin/git") },
+    cohort: [AGENT, WEB], managedElsewhere: [], notRunning: [],
+  };
+  return { f, plan, npmRoot };
+}
+
+function journalFor(plan: HandoffPlan, progress: HandoffProgress, state: ApplyJournal["state"] = "running"): ApplyJournal {
+  return {
+    schema: APPLY_JOURNAL_SCHEMA, operationId: OP, checkoutPath: plan.clone.repo,
+    target: { channel: "nightly", commit: plan.pins.mainCommit }, handoff: { plan, progress },
+    state, createdAt: AT, updatedAt: AT, phases: [{ name: "submitting", at: AT }, ...(state === "running" ? [{ name: "running" as const, at: AT }] : [])],
+    services: [], updater: state === "running" ? { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" } : { label: UPDATER_LAUNCHD_LABEL },
+    outcome: null,
+  };
+}
+
+/** Fake pnpm: the root build publishes the provenance marker and the app stamp for HEAD, as the real one does. */
+function fakeBuild(plan: HandoffPlan, f: UpdateFixture, calls: string[][], fail?: "install" | "build"): BuildCommandRunner {
+  return async (argv, options) => {
+    calls.push([...argv.slice(-3)]);
+    const step = argv.includes("install") ? "install" : "build";
+    if (step === fail) return { code: 1, stdout: "", stderr: "failed", timedOut: false, truncated: false };
+    if (step === "build") {
+      const commit = f.git(options.cwd, "rev-parse", "HEAD");
+      writeFileSync(join(options.cwd, ".mono-agent-build.json"), `${JSON.stringify({
+        schemaVersion: 2, gitSha: commit, completedAt: AT, nodeVersion: "24.15.0", nodeAbi: "137", sourceState: "clean",
+        outputDigest: "a".repeat(64), dependencyDigest: "b".repeat(64),
+      })}\n`, { mode: 0o600 });
+      const dist = join(plan.clone.packageRoot, "dist");
+      mkdirSync(join(dist, "service", "update"), { recursive: true });
+      writeFileSync(join(dist, "cli.js"), "");
+      writeFileSync(join(dist, "service", "update", "managed-clone-guard.js"), "");
+      writeFileSync(join(dist, "build-identity.json"), `${JSON.stringify({ commit, sourceState: "clean" })}\n`);
+    }
+    return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+  };
+}
+
+function deps(h: Host, overrides: Partial<HandoffRunDeps> & { readonly calls?: string[][]; readonly fail?: "install" | "build" } = {}): HandoffRunDeps {
+  const paths = updatePaths(h.f.home);
+  return {
+    paths,
+    record: { plan: h.plan, progress: { stage: "admitted", attempt: 1 } },
+    git: h.f.env().git!,
+    run: fakeBuild(h.plan, h.f, overrides.calls ?? [], overrides.fail),
+    now: () => new Date(AT),
+    mutate: async (change) => await mutateApplyJournalLocked(paths, OP, change),
+    cutover: async () => ({ ok: true, restarted: 2, notRunning: 0, onTarget: 0 }),
+    commit: async () => await commitHandoff({ paths, operationId: OP, now: () => new Date(AT), mode: "runner" }),
+    nodeVersion: "24.15.0",
+    trustedUpstreams: [h.f.upstream],
+    freeBytes: async () => ({ free: 100 * 1024 ** 3 }),
+    resolveTools: async () => ({ node: h.plan.tools.node, pnpm: [h.plan.tools.node, "/opt/example/lib/pnpm.mjs"], pnpmVersion: "11.18.0", git: h.plan.tools.git }),
+    ...overrides,
+  };
+}
+
+/** Simulates the transfer stopping a member: it was running and is now mid-restart. */
+async function touch(h: Host, state: "restarting" | "failed" | "new" = "failed"): Promise<void> {
+  await mutateApplyJournalLocked(updatePaths(h.f.home), OP, (journal) => withApplyService(journal, {
+    id: AGENT.label, kind: "agent", label: AGENT.label, state, updatedAt: AT, wasRunning: true,
+  }));
+}
+
+/** launchd for these tests: the updater job is absent (its attempt provably ended), bootstrap succeeds. */
+const launchd = async (args: readonly string[]) => (args[0] === "print"
+  ? { code: 113, stdout: "", stderr: "Could not find service" }
+  : { code: 0, stdout: "", stderr: "" });
+
+describe("first move to the managed clone — happy path and commit", () => {
+  it("creates, builds and attests the clone before the transfer, then binds the policy keeping opt-outs", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    const calls: string[][] = [];
+    const order: string[] = [];
+    const final = await runHandoff(deps(h, {
+      calls,
+      cutover: async ({ retry }) => {
+        order.push(`cutover retry=${retry.join(",")}`);
+        // Everything is built and attested before the first stop.
+        expect(existsSync(join(h.plan.clone.repo, ".mono-agent-build.json"))).toBe(true);
+        expect((await readUpdatePolicy(paths)).kind === "valid" && (await readUpdatePolicy(paths) as { policy: { sourceKind: string } }).policy.sourceKind).toBe("npm-install");
+        return { ok: true, restarted: 2, notRunning: 0, onTarget: 0 };
+      },
+    }));
+    expect(final).toMatchObject({ state: "terminal", outcome: { result: "succeeded" } });
+    expect(order).toEqual(["cutover retry="]);
+    expect(calls.map((argv) => argv.join(" "))).toEqual([
+      "install --frozen-lockfile --config.confirmModulesPurge=false", "/opt/example/lib/pnpm.mjs run build",
+    ]);
+    expect(final.phases.map((phase) => phase.name)).toEqual([
+      "submitting", "running", "handoff:reserved", "handoff:published", "handoff:built", "handoff:commit-intent", "handoff:committed", "terminal",
+    ]);
+    const policy = await readUpdatePolicy(paths);
+    expect(policy).toMatchObject({ kind: "valid", policy: {
+      sourceKind: "updater-managed-clone", packageRoot: h.plan.clone.packageRoot, checkoutPath: h.plan.clone.repo, channel: "nightly",
+      allowConsoleApply: false, autoCheck: false, trustedUpstreams: [h.f.upstream],
+    } });
+    // The clone is exactly the pin on local main, in the proven private layout, and nothing else is left in source/.
+    expect(h.f.git(h.plan.clone.repo, "rev-parse", "HEAD")).toBe(h.plan.pins.mainCommit);
+    expect(h.f.git(h.plan.clone.repo, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(await managedCloneLayoutRefusal(h.f.home, h.f.env().git)).toBeUndefined();
+    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source", `.scratch-${OP}`))).toBe(false);
+    // The npm install was never touched.
+    expect(readFileSync(join(h.npmRoot, "package.json"), "utf8")).toContain(STARTING_VERSION);
+  });
+});
+
+describe("first move — failures before any stop end it with nothing changed", () => {
+  it("removes exactly its own clone when the build fails, keeping the npm policy", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    let transferred = false;
+    const final = await runHandoff(deps(h, { fail: "build", cutover: async () => { transferred = true; return { ok: true, restarted: 0, notRunning: 0, onTarget: 0 }; } }));
+    expect(transferred).toBe(false);
+    expect(final).toMatchObject({ state: "terminal", outcome: { result: "failed", detail: expect.stringContaining("before any service was stopped") } });
+    expect(final.phases.some((phase) => phase.name === "handoff:failed" && phase.detail?.startsWith("build-failed:"))).toBe(true);
+    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    expect(await readUpdatePolicy(paths)).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
+  });
+
+  it("refuses an occupied managed checkout location and leaves it as it was", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    const source = join(h.f.home, ".mono-agent", "updates", "source");
+    mkdirSync(source, { mode: 0o700 });
+    writeFileSync(join(source, "owner-notes.txt"), "mine\n");
+    const final = await runHandoff(deps(h));
+    expect(final.phases.find((phase) => phase.name === "handoff:failed")?.detail).toMatch(/^managed-clone-path-unsafe:/u);
+    expect(readFileSync(join(source, "owner-notes.txt"), "utf8")).toBe("mine\n");
+  });
+
+  it("refuses a tip that moved since the confirmation and a wrong floor, removing the partial clone", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor({ ...h.plan, pins: { ...h.plan.pins, mainCommit: h.plan.pins.tagCommit } }, { stage: "admitted", attempt: 1 }));
+    const moved = await runHandoff(deps({ ...h, plan: { ...h.plan, pins: { ...h.plan.pins, mainCommit: h.plan.pins.tagCommit } } }, {
+      record: { plan: { ...h.plan, pins: { ...h.plan.pins, mainCommit: h.plan.pins.tagCommit } }, progress: { stage: "admitted", attempt: 1 } },
+    }));
+    expect(moved.phases.find((phase) => phase.name === "handoff:failed")?.detail).toMatch(/^target-moved:/u);
+    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+  });
+});
+
+describe("first move — failures after a stop leave it resumable, and a resume finishes it", () => {
+  it("keeps the move resumable after a failed transfer, then resumes with the same pin, cohort and stopped members", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    const failed = await runHandoff(deps(h, {
+      cutover: async (): Promise<CutoverResult> => {
+        await touch(h, "failed");
+        return { ok: false, detail: "atlas: the restart failed", restarted: 0 };
+      },
+    }));
+    expect(failed).toMatchObject({ state: "resumable", outcome: null, updater: { label: UPDATER_LAUNCHD_LABEL } });
+    expect(failed.handoff?.progress.stage).toBe("transferring");
+    expect(existsSync(h.plan.clone.repo)).toBe(true);
+    expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "npm-install" } });
+    // Nothing else may start, and the policy cannot be changed, until it is resumed.
+    const other = await admitUpdaterJob({
+      paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: "op-fedcba9876543210", checkoutPath: h.plan.clone.repo,
+      launch: { nodePath: "/opt/example/node", entryPath: "/opt/example/runner.js", launchProof: "proof" },
+      handoff: { ...h.plan, operationId: "op-fedcba9876543210" }, writePrivateFile: async () => undefined,
+    });
+    expect(other).toMatchObject({ kind: "refused", reason: "handoff-recovery-required" });
+
+    // A stale or replayed confirmation is refused.
+    const launch = { nodePath: "/opt/example/node", entryPath: "/opt/example/runner.js", launchProof: "proof" };
+    const stale = await admitUpdaterJob({ paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
+      launch, resume: { revision: "2026-01-01T00:00:00.000Z" }, writePrivateFile: async () => undefined });
+    expect(stale).toMatchObject({ kind: "refused", reason: "resume-stale" });
+    const resumed = await admitUpdaterJob({ paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
+      launch, resume: { revision: handoffRevision(failed) }, writePrivateFile: async () => undefined });
+    expect(resumed).toMatchObject({ kind: "submitted" });
+    const submitted = await readApplyJournal(paths);
+    expect(submitted).toMatchObject({ kind: "valid", journal: { state: "submitting", handoff: { progress: { attempt: 2, stage: "transferring" } } } });
+    const replay = await admitUpdaterJob({ paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
+      launch, resume: { revision: handoffRevision(failed) }, writePrivateFile: async () => undefined });
+    expect(replay).toMatchObject({ kind: "refused" });
+
+    // The resumed attempt (authenticated: running) transfers again from the recorded clone.
+    const journal = (submitted as { journal: ApplyJournal }).journal;
+    await writeApplyJournal(paths, { ...journal, state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4343, processStartedAt: "start-2" } });
+    const retries: string[][] = [];
+    const calls: string[][] = [];
+    const done = await runHandoff(deps(h, {
+      calls,
+      record: journal.handoff!,
+      cutover: async ({ retry }) => { retries.push([...retry]); return { ok: true, restarted: 1, notRunning: 0, onTarget: 1 }; },
+    }));
+    expect(done).toMatchObject({ state: "terminal", outcome: { result: "succeeded" } });
+    expect(retries).toEqual([[AGENT.label]]);
+    // No second fetch or build on resume.
+    expect(calls).toEqual([]);
+    expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "updater-managed-clone" } });
+  });
+});
+
+describe("first move — crash recovery by the reconciler (launchd proves the attempt ended)", () => {
+  async function crashedAt(h: Host, stage: "reserved-scratch" | "claimed" | "published"): Promise<HandoffProgress> {
+    const paths = reservationPaths(h.f.home, OP);
+    const source = await claimSourceContainer(paths);
+    const scratch = await createScratch(paths, source);
+    if (stage === "reserved-scratch") return { stage: "reserved", attempt: 1, reservation: { source } };
+    if (stage === "claimed") {
+      mkdirSync(paths.repo, { mode: 0o700 });
+      return { stage: "reserved", attempt: 1, reservation: { source, scratch, gitDir: scratch } };
+    }
+    const repo = await publishScratch(paths, { source, scratch });
+    return { stage: "published", attempt: 1, reservation: { source, scratch, repo, gitDir: repo } };
+  }
+
+  it.each(["reserved-scratch", "claimed", "published"] as const)("removes exactly its reservation after a crash around the rename (%s)", async (stage) => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, await crashedAt(h, stage)));
+    expect(await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
+    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "abandoned" } } });
+    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "npm-install" } });
+  });
+
+  it("keeps a move resumable after a crash around the first stop", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    const progress = await crashedAt(h, "published");
+    await writeApplyJournal(paths, journalFor(h.plan, { ...progress, stage: "transferring", build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } }));
+    await touch(h, "restarting");
+    await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) });
+    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "resumable" } });
+    expect(existsSync(h.plan.clone.repo)).toBe(true);
+  });
+
+  it.each([false, true])("finishes an interrupted commit on either side of the policy write (policy already written: %s)", async (written) => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    const progress = await crashedAt(h, "published");
+    await writeApplyJournal(paths, journalFor(h.plan, { ...progress, stage: "commit-intent", build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } }));
+    await touch(h, "new");
+    if (written) {
+      h.f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "updater-managed-clone", packageRoot: h.plan.clone.packageRoot, checkoutPath: h.plan.clone.repo, channel: "nightly" });
+    }
+    expect(await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
+    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "succeeded" } } });
+    expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "updater-managed-clone", checkoutPath: h.plan.clone.repo } });
+  });
+});

@@ -8,6 +8,7 @@ import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
 import { readServiceRecord } from "../web/record.js";
 import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { readUpdateHold } from "./apply-hold.js";
+import { readApplyJournal } from "./apply-journal.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
@@ -715,6 +716,9 @@ export async function changeUpdatePolicy(
   }
   let previousChannel: UpdateChannel | null = null;
   let enrolled = false;
+  const journal = await readApplyJournal(paths);
+  const pendingMove = journal.kind === "valid" && journal.journal.handoff !== undefined && journal.journal.state !== "terminal"
+    ? journal.journal.operationId : undefined;
   const policy = await mutateUpdatePolicy(paths, (current) => {
     if (options.onlyIfAbsent === true && current.kind !== "absent") throw new Error("An update policy already exists.");
     if (current.kind === "invalid") {
@@ -746,7 +750,7 @@ export async function changeUpdatePolicy(
     }
     previousChannel = same?.channel ?? null;
     enrolled = same === undefined;
-    return {
+    const next: UpdatePolicy = {
       schema: UPDATE_POLICY_SCHEMA,
       sourceKind,
       packageRoot: install.packageRoot,
@@ -759,6 +763,11 @@ export async function changeUpdatePolicy(
       ...(prior?.registry === undefined ? {} : { registry: prior.registry }),
       updatedAt: env.now().toISOString(),
     };
+    // While a move to the managed clone is unresolved, its policy is not changed (an unchanged write is allowed).
+    if (pendingMove !== undefined && JSON.stringify({ ...next, updatedAt: "" }) !== JSON.stringify(prior === undefined ? undefined : { ...prior, updatedAt: "" })) {
+      throw new Error(`The move ${pendingMove} to the managed clone has not finished; run \`mono-agent update\` to resume it before changing the update policy.`);
+    }
+    return next;
   });
   return { policy, previousChannel, enrolled };
 }
