@@ -1,4 +1,4 @@
-import { CREDENTIAL_RESTART_REFUSAL, hasCredentialFence } from "../setup/channel-credential-fence.js";
+import { credentialStartupRefusal, hasCredentialFence } from "../setup/channel-credential-fence.js";
 import { observabilitySection } from "./observability.js";
 import { assertSupportedSessionsRoot } from "../conversation-admin/sessions-root.js";
 import { computerUseSection } from "../host/computer-use.js";
@@ -84,8 +84,7 @@ export async function validateMonoAgentFolder(
   }
 
   if (options.builtInChannelsOnly !== true && hasCredentialFence(options.configPath)) {
-    sections.push({ id: "credential-setup", label: "Credential setup", status: "waiting", details: [CREDENTIAL_RESTART_REFUSAL,
-      "In the owner terminal, use mono-agent reconcile-credentials with the exact config and channel card."] });
+    sections.push({ id: "credential-setup", label: "Credential setup", status: "waiting", details: [await credentialStartupRefusal(options.configPath)] });
   }
   sections.push(await runtimeProvenanceSection(options.verifiedRuntimeProvenanceDetail));
 

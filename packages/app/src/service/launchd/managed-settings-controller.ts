@@ -136,6 +136,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       || !sameProcess(source, identity)) return { result: ineligible("target_unverified") };
     const configPath = await realpath(source.configPath);
     if (configPath !== source.configPath) return { result: ineligible("target_unverified") };
+    if (hasCredentialFence(configPath)) return { result: ineligible("busy") };
     const label = deriveLaunchdLabel(configPath);
     let observed: Awaited<ReturnType<typeof observe>>;
     try { observed = await observe(label); } catch { return { result: ineligible("protocol_unavailable") }; }
@@ -344,7 +345,6 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   const reviewEvidence = (result: NonNullable<Awaited<ReturnType<typeof assessRestore>>>) =>
     result.kind === "legacy" ? [] : [result.dependencies, result.effects];
   async function assessRestore(record: ManagedSettingsOperation, inputs: Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>, durable: Awaited<ReturnType<typeof captureForRestore>>, version: 1 | 2) {
-    if (hasCredentialFence(record.binding.configPath)) return undefined;
     const environment = durable.environment;
     const result = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
       cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, durableEnvironment: { env: environment, fingerprint: JSON.stringify([durable.snapshot.dotenvFingerprint, durable.snapshot.operationalEnvironmentFingerprint]) }, getuid: () => uid, desktopHome: environment.HOME ?? home,
@@ -363,6 +363,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1 | 2, groups: readonly SettingsV2Group[] = []): Promise<SettingsRestoreReview | SettingsV2RestoreReview> {
     try {
       return await withQuiescence(record, owner, async (current, observed) => {
+        if (hasCredentialFence(current.binding.configPath)) return NO_RECOVERY("credential_setup_unfinished");
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
         const durable = await captureForRestore(current, observed);
@@ -389,6 +390,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       const record = await lookup(sourceId, id);
       if (record === undefined || record.operationId !== id) return NO_RECOVERY("target_changed");
       return await withQuiescence(record, owner, async (current, observed, releaseWorker, held) => {
+        if (hasCredentialFence(current.binding.configPath)) return NO_RECOVERY("credential_setup_unfinished");
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
         const prior = inputs.prior;
@@ -408,11 +410,17 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         try {
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
           assertBeforePublish: () => {
-            if (hasCredentialFence(current.binding.configPath)) throw new Error("Credential setup is unfinished.");
-            assertBackgroundInputVersionsUnchanged(durable.inputVersions);
+            if (hasCredentialFence(current.binding.configPath)) {
+              refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
+            }
+            try { assertBackgroundInputVersionsUnchanged(durable.inputVersions); }
+            catch (error) { refusal = NO_RECOVERY("config_changed"); throw error; }
           },
           validate: async (_json, candidate) => {
             const recheck = async () => {
+              if (hasCredentialFence(current.binding.configPath)) {
+                refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
+              }
               const fresh = await restoreInputs(current);
               const liveDurable = await captureForRestore(current, observed);
               const checked = "status" in fresh || !matchOtherInputs(liveDurable.snapshot) ? undefined : await assessRestore(current, fresh, liveDurable, version).catch(() => undefined);

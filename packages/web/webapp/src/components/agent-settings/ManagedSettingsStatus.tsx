@@ -21,6 +21,7 @@ const recoveryCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>[
   target_changed: "The background service changed.", owner_restore_only: "The background service is unloaded.",
   restore_not_done: "The config file was not replaced. Review again before restoring.", config_changed: "The config file changed after the save.",
   backup_missing: "The one-level backup is missing.", backup_invalid: "The backup can't be verified.", backup_changed: "The backup changed after the save.",
+  credential_setup_unfinished: "Token setup is unfinished. Finish it in Capabilities or use mono-agent reconcile-credentials in the owner terminal before restoring settings.",
   prior_invalid: "The earlier settings can't be verified.", hold_expired: "The console recovery window expired.",
   review_expired: "This recovery review expired. Check again.", already_used: "This recovery slot is no longer available.",
   controller_unavailable: "The console couldn't confirm recovery.", busy: "Another lifecycle operation is running.",

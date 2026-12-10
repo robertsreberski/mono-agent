@@ -10,7 +10,9 @@ export type CredentialNotice = { readonly outcome: "saved" | "saved-config-pendi
 export const CREDENTIAL_SAVE_UNCERTAIN = "Save outcome uncertain. Do not automatically resend credentials.";
 const labels = { bot: "Bot credential", app: "App credential", bearer: "Client bearer", credential: "Service credential" };
 const titles: Partial<Record<CardId, string>> = { a2a: "A2A provider bearer", embeddings: "Journal / BuJo embeddings key", "parallel-search": "Parallel search key", "parallel-fetch": "Parallel fetch key", "ollama-search": "Hosted Ollama search key" };
-const fieldLabel = (card: CardId, id: keyof typeof labels) => id === "credential" ? titles[card] ?? labels[id] : card === "a2a" && id === "bearer" ? "Provider bearer" : labels[id];
+const fieldLabel = (card: CardId, id: keyof typeof labels, channelToken = false) =>
+  id === "credential" ? titles[card] ?? labels[id] : card === "a2a" && id === "bearer" ? "Provider bearer"
+    : channelToken && (id === "bot" || id === "app") ? id === "bot" ? "Bot token" : "App token" : labels[id];
 const prerequisites = {
   "plugin-required": "A2A credential setup is managed in the owner terminal. The console doesn’t load plugins to check it.",
   "endpoint-required": "Prepare the selected endpoint first. A2A requires an enabled provider, Agent Card and skill; hosted Ollama requires the exact https://ollama.com endpoint.",
@@ -19,7 +21,7 @@ const prerequisites = {
   "invalid-destination": "The configured credential environment name is invalid or reserved. Resolve it in the owner terminal.",
   keyless: "This local/keyless embedding service stays keyless. No credential entry is offered.",
 } as const;
-export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending, disclosureTitle, channelKey }: { readonly channelKey?: { readonly field: "bot" | "app"; readonly state: SettingsV2KeyState | undefined }; readonly disclosureTitle?: string; readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
+export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending, disclosureTitle, channelKey }: { readonly channelKey?: { readonly field: "bot" | "app"; readonly required?: boolean; readonly pending?: boolean; readonly state: SettingsV2KeyState | undefined }; readonly disclosureTitle?: string; readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
   const [report, setReport] = useState<{ identity: string; snapshot: WebCredentialSnapshot } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -32,6 +34,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
   const noticeRef = useRef(notice); noticeRef.current = notice;
   const publishRef = useRef(setNotice); publishRef.current = setNotice;
   const reportPendingRef = useRef(onReportedConfigPending); reportPendingRef.current = onReportedConfigPending;
+  const channelToken = channelKey !== undefined;
   const identity = `${agent.sourceId}:${agent.generation}`;
   const snapshot = report?.identity === identity ? report.snapshot : null;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; form.current?.reset(); }; }, []);
@@ -43,12 +46,12 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
       setReport({ identity, snapshot: result });
       const fresh = result.cards.find((item) => item.id === card);
       reportPendingRef.current?.(fresh?.configPending === true);
-      if (noticeRef.current?.outcome === "unknown" && reconcile && fresh) publishRef.current({ outcome: "unknown", reconciliation: fresh.fields.map((field) => `${fieldLabel(card, field.id)}: ${field.state === "set" ? "set" : "not set"}`).join(" · ") });
+      if (noticeRef.current?.outcome === "unknown" && reconcile && fresh) publishRef.current({ outcome: "unknown", reconciliation: fresh.fields.map((field) => `${fieldLabel(card, field.id, channelToken)}: ${field.state === "set" ? "set" : "not set"}`).join(" · ") });
       else if (fresh?.configReady && !fresh.configPending && noticeRef.current?.outcome === "saved-config-pending") publishRef.current({ outcome: "saved" });
     } }).catch(() => { if (!controller.signal.aborted) setReadError(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); form.current?.reset(); };
-  }, [identity, agent.sourceId, card, revision, saveRevision]);
+  }, [identity, agent.sourceId, card, channelToken, revision, saveRevision]);
   const status = snapshot?.cards.find((item) => item.id === card);
   const dispatch = async (retry: boolean) => {
     if (inFlight.current || notice?.inFlight || loading || snapshot === null) return;
@@ -79,7 +82,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
   const hasAllowedIds = channelKey === undefined && (card === "telegram" || card === "slack");
   const pending = notice?.outcome === "saved-config-pending" || status?.configPending;
   const disabled = busy || notice?.inFlight === true || loading;
-  const canEdit = Boolean(status?.available && !pending);
+  const canEdit = Boolean(status?.available && !pending && !channelKey?.pending);
   const refresh = () => {
     form.current?.reset();
     manualRefresh.current = true;
@@ -93,16 +96,16 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     {(card === "parallel-search" || card === "parallel-fetch") && <p>Optional authentication for the selected Parallel provider. Leaving it alone preserves anonymous access. The default key is shared by search/fetch; existing custom references are preserved.</p>}
     <p>Saved only to the agent’s owner-only dotenv. Values are never shown again. Saving does not activate settings.</p>
     {status ? <>
-      <p>{status.fields.map((field) => `${fieldLabel(card, field.id)}: ${field.state === "set" ? "set" : "not set"}`).join(" · ")}</p>
+      <p>{status.fields.map((field) => `${fieldLabel(card, field.id, channelToken)}: ${field.state === "set" ? "set" : "not set"}`).join(" · ")}</p>
       {status.environmentOverrides && <p>Environment overrides some settings. Save stores credentials; overridden settings are not changed. Resolve overrides in the owner terminal to change them.</p>}
       {status.configReady && <p>Configuration prerequisites are satisfied. Check readiness after the next start.</p>}
-      {!status.available && <p>{status.reason === "no-reloadable-source" ? "Unavailable: this host has no reloadable dotenv source." : status.reason === "env-shadowed" ? "Unavailable: shell/environment credentials shadow this action. Resolve them in the owner terminal." : status.reason in prerequisites ? prerequisites[status.reason as keyof typeof prerequisites] : "Unavailable: resolve configuration prerequisites in the owner terminal."}</p>}
+      {!status.available && <p>{status.reason === "no-reloadable-source" ? "Unavailable: this host has no reloadable dotenv source." : status.reason === "env-shadowed" ? "Unavailable: shell/environment credentials shadow this action. Resolve them in the owner terminal." : titles[card] && status.reason === "prerequisites" ? "Set elsewhere. Check the key binding in the owner terminal." : status.reason in prerequisites ? prerequisites[status.reason as keyof typeof prerequisites] : "Unavailable: resolve configuration prerequisites in the owner terminal."}</p>}
       {canEdit && <form className="credential-form" ref={form} autoComplete="off" onSubmit={(event) => { event.preventDefault(); void dispatch(false); }} aria-label={`Save ${card} credentials`}>
-        {status.fields.filter(({ id }) => channelKey === undefined || channelKey.field === id).map((field) => <label className="capability-choice" key={field.id}>{fieldLabel(card, field.id)}<input name={field.id} type="password" autoComplete="new-password" maxLength={4096} spellCheck={false} aria-label={fieldLabel(card, field.id)} /></label>)}
+        {status.fields.filter(({ id }) => channelKey === undefined || channelKey.field === id).map((field) => <label className="capability-choice" key={field.id}>{fieldLabel(card, field.id, channelToken)}<input name={field.id} type="password" autoComplete="new-password" maxLength={4096} spellCheck={false} aria-label={fieldLabel(card, field.id, channelToken)} /></label>)}
         {hasAllowedIds && <label className="capability-choice">Allowed {card === "telegram" ? "chat" : "channel"} IDs<input name="allowedIds" autoComplete="off" maxLength={4096} placeholder="Comma-separated" /></label>}
         <p>{channelKey ? "Stores only this token. Turning the channel on and choosing who can use it are separate settings you review before saving." : card === "a2a" ? "Confirm Save stores the bearer and requires it on the prepared provider at the next start, unless an environment override controls that flag. It never enables or installs the provider." : titles[card] ? "Confirm Save replaces this credential and stores its environment reference. Provider selections, tool policy and memory roots are unchanged. No vendor calls are made." : <>Confirm Save to replace entered credentials and save eligible channel settings. Blank credential fields keep existing values.{hasAllowedIds && " Telegram and Slack require an allowlist or an existing explicit allow-all setting. Leave allowed IDs blank to keep the current allowlist."} Environment overrides are not changed. No vendor calls are made.</>}</p>
         <div className="settings-row-actions">
-          <button className="settings-button" disabled={disabled} type="submit">{busy || notice?.inFlight ? "Saving…" : "Confirm Save credentials"}</button>
+          <button className="settings-button" disabled={disabled} type="submit">{busy || notice?.inFlight ? "Saving…" : channelKey ? "Store token" : "Confirm Save credentials"}</button>
           {refreshButton}
         </div>
       </form>}
@@ -118,12 +121,12 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
   </div>;
   if (disclosureTitle === undefined) return content;
   const keyState = status?.fields.find(({ id }) => id === "credential")?.state;
-  const badge = channelKey !== undefined ? (channelKey.state === undefined ? undefined : { stored: "Stored", "not-set": "Not set", "this-run-only": "This run only", "set-elsewhere": "Set elsewhere" }[channelKey.state]) : readError || status === undefined ? undefined
+  const badge = channelKey !== undefined ? (channelKey.pending ? "Not confirmed" : channelKey.state === undefined ? undefined : { stored: "Stored", "not-set": "Not set", "this-run-only": "This run only", "set-elsewhere": "Set elsewhere" }[channelKey.state]) : readError || status === undefined ? undefined
     : status.available ? keyState === undefined ? undefined : keyState === "set" ? "Stored" : "Not set"
       : ["env-shadowed", "prerequisites"].includes(status.reason) ? "Set elsewhere" : "Unavailable";
   return <details className="cap-manual cap-editor-more cap-web-credential" onToggle={({ currentTarget }) => { if (!currentTarget.open) form.current?.reset(); }}>
-    <summary id={channelKey === undefined ? undefined : `channel-${card}-${channelKey.field}`}><Icon name="chevron" size={12} className="cap-tree-chevron" />{disclosureTitle}…
-      {badge !== undefined && <small>{badge}</small>}</summary>
-    <p className="settings-row-note">Separate write-only action. Stored keys are not part of Save or Undo.</p>{content}</details>;
+    <summary aria-disabled={channelKey?.pending || undefined} onClick={channelKey?.pending ? (event) => event.preventDefault() : undefined} id={channelKey === undefined ? undefined : `channel-${card}-${channelKey.field}`}><Icon name="chevron" size={12} className="cap-tree-chevron" />{disclosureTitle}…
+      {badge !== undefined && <small data-warning={badge === "Not confirmed" || badge === "Not set" && channelKey?.required || undefined}>{badge}</small>}</summary>
+    {!channelKey?.pending && <><p className="settings-row-note">Separate write-only action. Stored keys are not part of Save or Undo.</p>{content}</>}</details>;
 
 }

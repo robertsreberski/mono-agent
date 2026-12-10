@@ -206,7 +206,8 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
       const dirty = fields.filter(({ id }) => editor.expanded[id] !== undefined).length;
       const issues = editor.expandedIssues.filter(({ field }) => field !== undefined && fields.some(({ id }) => id === field)).length;
       const setupUnfinished = editor.groups.find(({ group }) => group === capability)?.channelSetup?.activation?.target === "credential-setup";
-      return { ...node, ...(setupUnfinished ? { next: "Review the unfinished token setup below." } : {}), state: setupUnfinished ? "attention" : fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state === "unreported" && (failedGroup === "web" || failedGroup === "providers") ? "configured" : node.state,
+      const { next: _, ...withoutNext } = node;
+      return { ...(capability === "telegram" || capability === "slack" ? withoutNext : node), state: setupUnfinished ? "attention" : fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state === "unreported" && (failedGroup === "web" || failedGroup === "providers") ? "configured" : node.state,
         ...((dirty || issues) ? { rollup: issues ? `${issues} to fix` : `${dirty} unsaved` } : {}),
         fields: [{ id: `${node.id}-expanded`, label: expandedTitles[capability], disposition: "expanded", value: capability },
           ...node.fields.filter((field) => field.disposition === "credential" && capability !== "telegram" && capability !== "slack"),

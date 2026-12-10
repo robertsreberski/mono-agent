@@ -34,7 +34,7 @@ export function createCredentialSetupService(input: {
   readonly writeConfig?: typeof writeSettingsJson;
   /** Informational runtime provenance; defaults to the process-lifetime memo, never a per-validation closure re-hash. */
   readonly runtimeProvenanceDetail?: RuntimeProvenanceSource;
-} = {}): CredentialSetupService {
+} = {}): CredentialSetupService & { readonly readStartupShadow: () => Promise<(name: string) => boolean> } {
   const dotenvPath = input.dotenvPath === undefined ? undefined : resolve(input.cwd, input.dotenvPath);
   const identity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
   const pending = new Map<CredentialCardId, Pending>();
@@ -75,6 +75,9 @@ export function createCredentialSetupService(input: {
     if (issued?.signature !== signature) issued = { signature, fence: randomUUID() };
     return { config, bytes, env, fence: issued.fence };
   };
+  // Capture before the Console can rotate a key. Later reads update durable
+  // presence without mistaking that rotation for a new shell override.
+  const startup = readSource().then(() => undefined, () => undefined);
   const reason = async (id: CredentialCardId, json: SettingsJson, env: Record<string, string | undefined>) => {
     if (input.dotenvPath === undefined) return "no-reloadable-source" as const;
     const d = definition(id, json);
@@ -173,6 +176,7 @@ export function createCredentialSetupService(input: {
     try { return await work(); } finally { busy = false; }
   });
   return {
+    readStartupShadow: async () => { await startup; return (name) => shadowed.get(name) === true; },
     read: () => safe(async () => {
       const source = await readSource();
       const outstanding = await credentialPendingByChannel(input.configPath);

@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import type { SettingsV2Channel } from "@mono-agent/channel-operator";
-import { readSettingsJson, writeSettingsJson, type SettingsJson } from "@mono-agent/contracts";
+import { readSettingsJson, withSettingsJsonLock, writeSettingsJson, type SettingsJson } from "@mono-agent/contracts";
 import { clearCredentialPublication, readCredentialFence, withCredentialPublication } from "./channel-credential-fence.js";
-import { channelEnvNames, channelSettingsPolicy, channelSetup } from "./settings-channel-policy.js";
+import { channelEnvNames, channelSettingsPolicy, channelSetup, channelHasDurableTokens } from "./settings-channel-policy.js";
 import { settingsDurableEnvironment } from "./settings-durable-environment.js";
 import { configCandidateValidator, withConfigCandidate } from "./config-candidate-validation.js";
 import { processRuntimeProvenanceDetail } from "../provenance/process-runtime-provenance.js";
 import { record } from "./agent-settings-registry.js";
 
-type CredentialReconciliationChoice = "finish" | "keep-disabled";
+type CredentialReconciliationChoice = "finish" | "keep-disabled" | "confirm-stored-tokens";
 interface CredentialReconciliationInput {
   readonly configPath: string;
   readonly cwd: string;
@@ -29,7 +29,15 @@ export async function inspectCredentialReconciliation(input: CredentialReconcili
   const durable = await read();
   const old = record(config.json[input.card]);
   const enabled = input.choice === "finish";
-  if (durable.env[channelEnvNames.get(`${input.card}.enabled`)!]?.trim()) throw new Error("Channel activation is owned by the environment.");
+  const environmentOwnsActivation = Boolean(durable.env[channelEnvNames.get(`${input.card}.enabled`)!]?.trim());
+  if (input.choice === "confirm-stored-tokens") {
+    if (!environmentOwnsActivation || !channelHasDurableTokens(input.card, durable.env)) throw new Error("Confirm both the token destination and durable token presence first.");
+    const evidence = createHash("sha256").update(JSON.stringify([fence, config.version, durable.fingerprint, input.choice])).digest("hex");
+    return { fence, version: config.version, candidate: config.json, patch: undefined,
+      setup: channelSetup(input.card, config.json, durable.env, input.env), enabled: old?.enabled === true, wasEnabled: old?.enabled === true,
+      environmentFingerprint: durable.fingerprint, effects: [], evidence, assertCurrent: durable.assertCurrent, validate: undefined };
+  }
+  if (environmentOwnsActivation) throw new Error("Channel activation is owned by the environment.");
   const patch = { [input.card]: { enabled } };
   const candidate: SettingsJson = { ...config.json, [input.card]: { ...old, enabled } };
   const setup = channelSetup(input.card, candidate, durable.env, input.env);
@@ -52,11 +60,20 @@ export async function reconcileChannelCredential(input: CredentialReconciliation
       return value;
     };
     const plan = await attest();
+    if (plan.patch === undefined) {
+      return await withSettingsJsonLock(input.configPath, async () => {
+        const latest = await attest();
+        await clearCredentialPublication(latest.fence, latest.assertCurrent);
+        return { version: latest.version };
+      });
+    }
+    const validate = plan.validate;
+    if (validate === undefined) throw new Error("Credential setup cannot be verified.");
     const after = await writeSettingsJson({ path: input.configPath, patch: plan.patch, guarded: { expectedVersion: plan.version,
       assertBeforePublish: () => plan.assertCurrent?.(),
       validate: async (candidate, candidatePath) => {
         await attest();
-        await plan.validate(candidate, candidatePath);
+        await validate(candidate, candidatePath);
         await attest();
       },
     } });
@@ -64,7 +81,7 @@ export async function reconcileChannelCredential(input: CredentialReconciliation
     // publication the fence stays and no restart is admitted.
     const verified = await inspectCredentialReconciliation(input);
     if (verified.version !== after.version || verified.environmentFingerprint !== plan.environmentFingerprint || verified.fence.id !== plan.fence.id || verified.wasEnabled !== plan.enabled) throw new Error("Credential setup was not confirmed.");
-    await clearCredentialPublication(plan.fence);
+    await clearCredentialPublication(plan.fence, verified.assertCurrent);
     return after;
   });
 }

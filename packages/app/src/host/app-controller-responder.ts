@@ -297,10 +297,11 @@ export async function buildResponder(
   const adapterSendToolsExtension = adapterSendTools.createExtension?.(requestSuppressesInteractionTools);
   const observabilityContext = await controller.observabilityContext();
   const datedConversationSearch = coreConfig.memory?.mode === "bujo" && coreConfig.memory.backend === "bujo" && coreConfig.tools.conversationSearch?.datedSnippets === true;
+  const loadedChannels = controller.loadedChannelConfigs;
   const consoleProjectsExtension = observabilityContext.sourceId === undefined ? undefined : createConsoleProjectsRuntimeExtension({
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
-    channelProjects: controller.loadedChannelConfigs === undefined ? await telegramProjectsConfigured(controller.configReadPath)
-      : messagingConfig(controller.loadedChannelConfigs).telegram?.projects?.enabled === true,
+    channelProjects: loadedChannels === undefined ? await telegramProjectsConfigured(controller.configReadPath)
+      : () => messagingConfig(loadedChannels).telegram?.projects?.enabled === true,
     datedSnippets: datedConversationSearch,
     readConversation: coreConfig.tools.conversationRead?.enabled === true,
     onUnavailable: () => { controller.logger?.warn?.(datedConversationSearch ? "conversation_search_unavailable" : "Console project tools could not authenticate the active turn; tools are unavailable."); },

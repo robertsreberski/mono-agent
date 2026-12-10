@@ -6,7 +6,14 @@
   and which commands, topics, shortcuts, and Home buttons are available.
   Review access changes before saving. Save only leaves the loaded audiences
   unchanged. Store tokens separately; unconfirmed token writes block restart
-  until reviewed in the console or with `mono-agent reconcile-credentials`.
+  until confirmed in the console or with `mono-agent reconcile-credentials`.
+
+- Recover unconfirmed Telegram and Slack token writes without changing config
+  when the environment owns activation, and show owner-terminal repair steps
+  when setup cannot be verified.
+
+- Keep Telegram and Slack send tools tied to the loaded adapter. They are
+  unavailable when the adapter is not running.
 
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 

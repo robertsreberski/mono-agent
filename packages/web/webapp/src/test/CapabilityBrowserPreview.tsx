@@ -21,7 +21,7 @@ export function CapabilityBrowserPreview({ width, older = false, degraded = fals
   // screen as the console. Only store/API display data are synthetic.
   return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
     <div className="dashboard-panel" aria-hidden={width <= 900 || undefined} inert={width <= 900}><Dashboard /></div>
-    {synthetic && <small style={{ position: "fixed", zIndex: 300, inset: "auto auto 4px 12px", pointerEvents: "none", color: "var(--text-muted)" }}>Synthetic settings fixture</small>}
+    {synthetic && <small style={{ position: "fixed", zIndex: 300, inset: "4px 6px auto auto", fontSize: "10px", background: "var(--surface)", pointerEvents: "none", color: "var(--text-muted)" }}>Synthetic settings fixture</small>}
     <div className="chat-region" aria-hidden="true" inert />
     <div className="settings-region"><AgentSettingsScreen section={leaf} sourceId={sourceId} onSelectAgent={setSourceId} onNavigate={setLeaf} onBack={() => setLeaf(null)} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
   </div></NotificationsProvider></AssistantRuntimeProvider>;

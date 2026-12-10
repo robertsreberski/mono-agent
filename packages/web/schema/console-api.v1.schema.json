@@ -6962,7 +6962,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2334-2360-1344545-2308-2361-1344545-2195-2361-1344545-2159-2362-1344545-0-3592>": {
+    "Extract<SettingsRecovery,structure-1344545-2365-2391-1344545-2339-2392-1344545-2226-2392-1344545-2190-2393-1344545-0-3623>": {
       "type": "object",
       "properties": {
         "status": {
@@ -6985,6 +6985,7 @@
             "backup_invalid",
             "backup_changed",
             "prior_invalid",
+            "credential_setup_unfinished",
             "hold_expired",
             "review_expired",
             "already_used",
@@ -6999,7 +7000,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<SettingsRecovery,structure-1344545-2559-2585-1344545-2533-2586-1344545-2401-2586-1344545-2362-2587-1344545-0-3592>": {
+    "Extract<SettingsRecovery,structure-1344545-2590-2616-1344545-2564-2617-1344545-2432-2617-1344545-2393-2618-1344545-0-3623>": {
       "type": "object",
       "properties": {
         "status": {
@@ -7022,6 +7023,7 @@
             "backup_invalid",
             "backup_changed",
             "prior_invalid",
+            "credential_setup_unfinished",
             "hold_expired",
             "review_expired",
             "already_used",
@@ -9396,6 +9398,7 @@
                 "backup_invalid",
                 "backup_changed",
                 "prior_invalid",
+                "credential_setup_unfinished",
                 "hold_expired",
                 "review_expired",
                 "already_used",
@@ -9449,7 +9452,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2334-2360-1344545-2308-2361-1344545-2195-2361-1344545-2159-2362-1344545-0-3592%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2365-2391-1344545-2339-2392-1344545-2226-2392-1344545-2190-2393-1344545-0-3623%3E"
         }
       ]
     },
@@ -9494,7 +9497,9 @@
         "needs-both-tokens",
         "needs-audience",
         "setup-unfinished",
-        "save-not-confirmed"
+        "save-not-confirmed",
+        "credential-fence-unreadable",
+        "durable-env-unavailable"
       ]
     },
     "SettingsV2Change": {
@@ -9530,6 +9535,9 @@
         "bot": {
           "$ref": "#/definitions/SettingsV2KeyState"
         },
+        "confirmStoredTokens": {
+          "type": "boolean"
+        },
         "app": {
           "$ref": "#/definitions/SettingsV2KeyState"
         },
@@ -9545,7 +9553,8 @@
                 "bot",
                 "app",
                 "audience",
-                "credential-setup"
+                "credential-setup",
+                "environment"
               ]
             }
           },
@@ -9875,7 +9884,8 @@
               "type": "string",
               "enum": [
                 "finish",
-                "keep-disabled"
+                "keep-disabled",
+                "confirm-stored-tokens"
               ]
             }
           },
@@ -9955,7 +9965,9 @@
             "needs-both-tokens",
             "needs-audience",
             "setup-unfinished",
-            "save-not-confirmed"
+            "save-not-confirmed",
+            "credential-fence-unreadable",
+            "durable-env-unavailable"
           ]
         },
         "field": {
@@ -10079,6 +10091,9 @@
             "sandbox": {
               "$ref": "#/definitions/SettingsV2Sandbox"
             },
+            "restartChannel": {
+              "$ref": "#/definitions/SettingsV2Channel"
+            },
             "restartUnavailable": {
               "type": "string",
               "enum": [
@@ -10167,6 +10182,9 @@
             },
             "sandbox": {
               "$ref": "#/definitions/SettingsV2Sandbox"
+            },
+            "restartChannel": {
+              "$ref": "#/definitions/SettingsV2Channel"
             },
             "restartUnavailable": {
               "type": "string",
@@ -10316,7 +10334,7 @@
           ]
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2559-2585-1344545-2533-2586-1344545-2401-2586-1344545-2362-2587-1344545-0-3592%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2590-2616-1344545-2564-2617-1344545-2432-2617-1344545-2393-2618-1344545-0-3623%3E"
         }
       ]
     },
@@ -10684,7 +10702,9 @@
             "needs-both-tokens",
             "needs-audience",
             "setup-unfinished",
-            "save-not-confirmed"
+            "save-not-confirmed",
+            "credential-fence-unreadable",
+            "durable-env-unavailable"
           ]
         },
         "target": {

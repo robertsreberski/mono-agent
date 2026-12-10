@@ -53,6 +53,10 @@ it("exposes strict B3 channel effects, rows and credential reconciliation at the
   const { parseSettingsV2Effects, parseSettingsV2Edit, parseCredentialSaveRequest } = await import("../index.js");
   const effect = { code: "channel-audience-changed", channel: "slack", label: "default channel", before: "CGROVE01", after: "CHARBOR02", names: ["CHARBOR02"], count: 2 };
   expect(parseSettingsV2Effects([effect])).toEqual([effect]);
+  const fromNone = { ...effect, before: "None" };
+  expect(parseSettingsV2Effects([fromNone])).toEqual([fromNone]);
+  expect(() => parseSettingsV2Effects([{ ...effect, before: "arbitrary text" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effect, after: "not-an-id" }])).toThrow();
   expect(() => parseSettingsV2Effects([{ ...effect, names: ["CGROVE01", "CHARBOR02", "CREST03", "CATLAS04"] }])).toThrow();
   expect(() => parseSettingsV2Effects([{ ...effect, code: "send-scope" }])).toThrow();
   expect(() => parseSettingsV2Edit({ kind: "rows", field: "telegram.commands", rows: [{ cells: { botToken: "fictional" } }] })).toThrow();

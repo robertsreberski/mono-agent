@@ -77,6 +77,7 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly loaded: MonoAgentConfig;
   readonly dotenvPath?: string | undefined;
   readonly readDurableEnvironment?: () => Promise<SettingsDurableEnvironment>;
+  readonly readCredentialShadow?: () => Promise<(name: string) => boolean>;
   readonly readCredentialPending?: () => Promise<SettingsPolicyInput["channelPending"]>;
   readonly routeInputsKnown: boolean;
   readonly catalog: Pick<ProviderModelCatalog, "lookup" | "isEmbeddingOnly" | "listProviders">;
@@ -109,13 +110,17 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   const revision = (digest: string) => token("revision", digest);
   const handles = (digest: string) => (index: number) => token("row", `${digest}:${index}`);
   const now = input.now ?? Date.now;
+  const readDurable = async (): Promise<SettingsDurableEnvironment | null | undefined> =>
+    await input.readDurableEnvironment?.().catch(() => null);
   const validate = async (json: SettingsJson, candidatePath: string, routes: ReturnType<typeof catalogScope>["hasDiscoveredRoute"],
-    files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"]) => {
-    const durable = await input.readDurableEnvironment?.();
-    const env = durable?.env ?? input.env;
+    files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"],
+    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean }) => {
+    const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
+    const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
+    const env = channelInputs?.touchesChannels ? durable?.env ?? input.env : input.env;
     const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained);
-    if (durable?.fingerprint !== (await input.readDurableEnvironment?.())?.fingerprint) return conflict();
-    return { evidence: hash(JSON.stringify([dependency, durable?.fingerprint])), assertCurrent: durable?.assertCurrent };
+    if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
+    return { evidence: hash(JSON.stringify([dependency, durable === null ? "env-unknown" : durable?.fingerprint])), assertCurrent: durable?.assertCurrent };
   };
   const receipts = new Map<string, Reviewed>();
   const receiptsV2 = new Map<string, ReviewedV2>();
@@ -410,16 +415,18 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     if (!equal(plugins(base.json), plugins(candidate))) return blocked();
     const state = loadedSandbox();
     const options = state === undefined ? {} : { loadedSandbox: state };
-    const durableEnvironment = await input.readDurableEnvironment?.();
+    const touchesChannels = !equal(base.json.telegram, candidate.telegram) || !equal(base.json.slack, candidate.slack);
     const channelPending = await input.readCredentialPending?.();
+    const durableEnvironment = touchesChannels || channelPending !== undefined ? await readDurable() : undefined;
+    const channelInputs = { durableEnvironment, touchesChannels };
     const context: SettingsPolicyInput = { ...policyInput, ...(durableEnvironment === undefined ? {} : { durableEnvironment }),
       ...(channelPending === undefined ? {} : { channelPending }) };
     if (undo) {
       const inverse = await evaluateSettingsInverse(base.json, candidate, context, options);
       if (inverse.kind !== "reviewed") return blocked();
-      return inverse;
+      return { ...inverse, channelInputs };
     }
-    return await evaluateSettingsPolicy(base.json, candidate, context, options);
+    return { ...await evaluateSettingsPolicy(base.json, candidate, context, options), channelInputs };
   }
   function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[]) {
     const ids = new Set(changed.map(({ field }) => field));
@@ -447,9 +454,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     read: (group: SettingsV2Group) => sanitized("read", async () => {
       const base = await source();
       const channel = group === "telegram" || group === "slack" ? group : undefined;
-      const durable = channel === undefined ? undefined : await input.readDurableEnvironment?.();
-      const effectiveEnv = durable?.env ?? input.env;
-      const setup = channel === undefined ? undefined : channelSetup(channel, base.json, effectiveEnv, input.env, (await input.readCredentialPending?.())?.(channel));
+      const durable = channel === undefined ? undefined : await readDurable();
+      const effectiveEnv = durable === null ? {} : durable?.env ?? input.env;
+      const setup = channel === undefined ? undefined : channelSetup(channel, base.json, durable === null ? null : effectiveEnv, input.env, (await input.readCredentialPending?.())?.(channel), await input.readCredentialShadow?.());
       const backup = await undoBase(base, 2);
       const mcpPath = lookup(base.json, "tools.mcpConfigPath");
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
@@ -462,7 +469,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             return { ...field, saved, environment: name, unavailable: { code: saved.state === "oversized" ? "collection-too-large" as const : "environment" as const } };
           }
           if (setup?.activation !== undefined && id === `${channel}.enabled`
-              && (field.saved.state !== "value" || field.saved.value !== true || setup.activation.target === "credential-setup")) {
+              && (field.saved.state !== "value" || field.saved.value !== true || (setup.activation.target === "credential-setup" || setup.activation.target === "environment"))) {
             return { ...field, unavailable: { code: setup.activation.code } };
           }
           if (field.unavailable === undefined && mcpPath !== undefined && mcp === undefined
@@ -521,7 +528,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           const { card, choice } = request.intent;
           if (!canShow(card)) return fail("agent_settings_unsupported");
           const plan = await inspectCredentialReconciliation({ ...input, card, choice }).catch(() => undefined);
-          if (plan === undefined) return refuse("candidate-invalid");
+          if (plan === undefined) {
+            const pending = (await input.readCredentialPending?.())?.(card);
+            return refuse(pending === "credential-fence-unreadable" ? pending : "candidate-invalid");
+          }
           if (plan.version !== base.digest) return conflict();
           const field = `${card}.enabled` as const;
           const before = expanded.value(field, base.json, base.digest);
@@ -534,7 +544,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
           receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies: plan.evidence, result: hash(serialized(plan.candidate)),
             expires, policy: "", groups, effects: [], inverseEffects: effects, changeCount: changes.length, restartUnavailable: true });
-          return { ...header, kind: "ready", changes, effects, restartUnavailable: "credential-setup-unfinished", receipt, expiresAt: new Date(expires).toISOString() };
+          return { ...header, kind: "ready", changes, effects, restartUnavailable: "credential-setup-unfinished", restartChannel: card, receipt, expiresAt: new Date(expires).toISOString() };
         }
         const draft = request.intent.kind === "undo" ? undefined : await v2Candidate(base, request.intent);
         const summary = draft === undefined ? header : { ...header, changes: draft.changes, basicChanges: draft.basicChanges, warnings: draft.warnings, basicIssues: draft.basicIssues, issues: draft.issues };
@@ -552,7 +562,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           const issues = [...policy.issues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [])];
           if (issues.length) return { ...header, kind: "blocked", issues: issues.map((issue) => issue.field !== undefined && !canShow(SETTINGS_V2_FIELDS[issue.field][0]) ? { code: "candidate-invalid" as const } : issue) };
           bytes = undo?.bytes ?? serialized(candidate);
-          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained)).then(({ evidence }) => evidence);
+          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs)).then(({ evidence }) => evidence);
           const checked = await v2Policy(base, candidate, undo !== undefined);
           if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
         } catch (error) {
@@ -580,9 +590,11 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const other = visibleEffects.length !== policy.effects.length || undo && (["telegram", "slack"] as const).some((channel) => !canShow(channel) && !equal(candidate[channel], base.json[channel]));
         if (other && !visibleEffects.some(({ code }) => code === "other-config-restored")) visibleEffects.push({ code: "other-config-restored" });
         const pending = (await input.readCredentialPending?.());
-        const hasPending = (["telegram", "slack"] as const).some((channel) => pending?.(channel) !== undefined);
+        const pendingChannels = (["telegram", "slack"] as const).filter((channel) => pending?.(channel) !== undefined);
+        const hasPending = pendingChannels.length > 0;
+        const restartChannel = pendingChannels.length === 1 && canShow(pendingChannels[0]!) ? pendingChannels[0] : undefined;
         const result = { ...summary, changes, basicChanges, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: visibleEffects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
-          ...(hasPending && groups.some((group) => group === "telegram" || group === "slack") ? { restartUnavailable: "credential-setup-unfinished" as const } : policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : policy.browserBindingChanged ? { restartUnavailable: "browser-binding-changed" as const } : {}) } as const;
+          ...(hasPending ? { restartUnavailable: "credential-setup-unfinished" as const, ...(restartChannel === undefined ? {} : { restartChannel }) } : policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : policy.browserBindingChanged ? { restartUnavailable: "browser-binding-changed" as const } : {}) } as const;
         if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return refuse("response-too-large");
         if ((await source()).digest !== base.digest) return conflict();
         // Receipts retain only the reviewed draft in memory, never in the browser's storage or a durable record.
@@ -649,7 +661,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const policy = await attest();
       if (policy.issues.length) return conflict();
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
-      const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained).catch(blocked);
+      const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
       await attest();
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       checkInputs = evidence.assertCurrent;

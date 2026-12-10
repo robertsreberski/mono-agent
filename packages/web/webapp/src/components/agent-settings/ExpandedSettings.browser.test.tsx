@@ -91,7 +91,12 @@ const shot = async (label: string, width: number, color: string, anchor?: Elemen
   // Finish any scheduled focus restoration before positioning the evidence frame.
   if (anchor) {
     await new Promise<void>((done) => requestAnimationFrame(() => done()));
-    anchor.scrollIntoView({ block: "start", behavior: "instant" });
+    // scrollIntoView during setup can programmatically scroll overflow:hidden ancestors.
+    const screen = anchor.closest(".settings-screen");
+    if (screen) screen.scrollTop = 0;
+    const scrollport = anchor.closest(".settings-content");
+    if (scrollport) scrollport.scrollTop += anchor.getBoundingClientRect().top - scrollport.getBoundingClientRect().top - 8;
+    else anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   if (width === 390 && matchMedia("(pointer: coarse)").matches) expectTouchControls();
@@ -172,12 +177,17 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   expect(prompt).toHaveValue("");
   const picker = helpers.getAllByRole("button", { name: "Model" })[0]!;
   expect(picker).toHaveTextContent("Atlas Fast");
-  fireEvent.click(picker);
-  fireEvent.click(await screen.findByText("Atlas Mini"));
+  await userEvent.click(picker);
+  await userEvent.click(await screen.findByText("Atlas Mini"));
   await waitFor(() => expect(picker).toHaveTextContent("Atlas Mini"));
-  fireEvent.click(await screen.findByText("Atlas Fast", { selector: ".model-selector__item-name" }));
+  await userEvent.click(await screen.findByText("Atlas Fast", { selector: ".model-selector__item-name" }));
   await waitFor(() => expect(picker).toHaveTextContent("Atlas Fast"));
-  fireEvent.keyDown(document.activeElement ?? picker, { key: "Escape" });
+  // The portal's initial-focus handoff is asynchronous. Dispatch Escape from
+  // inside it, not from whichever element happened to be focused this frame.
+  const search = await screen.findByRole("combobox", { name: "Search models" });
+  search.focus();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "false"));
   expect(helpers.getAllByRole("button", { name: "Model" })[1]).toHaveTextContent("grove:fast");
   expect(helpers.getByRole("checkbox", { name: /Delegation/ })).toBeChecked();
   const limits = helpers.getByText("Limits");
@@ -567,6 +577,13 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   await commands.emulateReducedMotion("reduce");
   const value = (value: Extract<SettingsV2Projection["saved"], { state: "value" }>["value"]): SettingsV2Projection["saved"] => ({ state: "value", value });
   let pending = false;
+  let unreadable = false;
+  let verified = false;
+  let envOwned = false;
+  let special: "empty" | "all" | undefined;
+  let tokenState: readonly ["stored" | "not-set" | "this-run-only" | "set-elsewhere", "stored" | "not-set" | "this-run-only" | "set-elsewhere"] = ["stored", "not-set"];
+  let effectsReview = false;
+  let blockedReview = false;
   const settings: Partial<Record<SettingsV2Field, SettingsV2Projection["saved"]>> = {
     "telegram.enabled": value(true), "telegram.allowedChatIds": value(["-100101", "101"]), "telegram.groupMode": value("mention"),
     "telegram.topics": value([{ handle: "1".repeat(64), cells: { chatId: "-100101", topicId: 12, groupMode: "any" } }]),
@@ -581,10 +598,11 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   };
   vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
-    saved: settings[field.id] ?? field.saved,
-    ...(field.id === "slack.enabled" ? { unavailable: { code: pending ? "save-not-confirmed" as const : "needs-both-tokens" as const } } : {}),
+    saved: field.id === "telegram.allowedChatIds" && special === "empty" ? value([]) : field.id === "telegram.allowAllChats" && special === "all" ? value(true) : settings[field.id] ?? field.saved,
+    ...(field.id === "slack.enabled" && (pending || tokenState[1] !== "stored") ? { unavailable: { code: pending ? unreadable ? "credential-fence-unreadable" as const : verified ? "setup-unfinished" as const : "save-not-confirmed" as const : "needs-both-tokens" as const } } : {}),
     ...(field.id === "telegram.groupMode" ? { environment: "MONO_AGENT_TELEGRAM_GROUP_MODE", unavailable: { code: "environment" as const } } : {}),
-  })), channelSetup: group === "slack" ? { bot: "stored", app: "not-set", activation: pending ? { code: "save-not-confirmed", target: "credential-setup" } : { code: "needs-both-tokens", target: "app" } } : { bot: "stored" } }));
+  })), channelSetup: group === "slack" ? { bot: tokenState[0], app: envOwned ? "stored" : tokenState[1], ...(envOwned ? { confirmStoredTokens: true as const } : {}),
+    ...(pending ? { activation: { code: unreadable ? "credential-fence-unreadable" as const : verified ? "setup-unfinished" as const : "save-not-confirmed" as const, target: "credential-setup" as const } } : tokenState[1] !== "stored" ? { activation: { code: "needs-both-tokens" as const, target: "app" as const } } : {}) } : { bot: "stored" } }));
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
   vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
@@ -597,25 +615,44 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
     const request = parseSettingsV2PreviewInput(raw);
     expect(request.groups).toEqual(["telegram", "slack"]);
+    if (request.intent.kind === "credential-reconcile") return { version: 2, process: request.process, revision: request.revision, intent: "credential-reconcile", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [], restartUnavailable: "credential-setup-unfinished", restartChannel: "slack" };
     if (request.intent.kind !== "edit") throw new Error("Expected fictional channel edits");
+    if (blockedReview) return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "needs-audience", field: "telegram.allowedChatIds" }] };
+    if (effectsReview) return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(), warnings: [], basicIssues: [], issues: [], basicChanges: [],
+      changes: [
+        { field: "slack.enabled", before: value(false), after: value(true) },
+        { field: "slack.threadContext.maxMessages", before: value(10), after: value(20) },
+        { field: "telegram.commands", before: settings["telegram.commands"]!, after: value([{ handle: "7".repeat(64), cells: { command: "garden", description: "Check the garden log" } }]) },
+        { field: "telegram.attachments.maxUploadBytes", before: value(50_000_000), after: value(60_000_000) },
+        { field: "telegram.quietHours.start", before: value("22:00"), after: value("23:00") },
+        { field: "telegram.groupMode", before: value("mention"), after: value("any") },
+        { field: "telegram.sendTools.scope", before: { state: "unset" }, after: value("producing-conversation") },
+      ], effects: [{ code: "channel-activation", channel: "slack", before: "Off", after: "On", count: 2 },
+        { code: "channel-context-changed", channel: "slack", before: "10", after: "20" },
+        { code: "interaction-starts-run", channel: "telegram", names: ["/garden"], count: 1 },
+        { code: "group-trigger-changed", channel: "telegram" }, { code: "send-scope", channel: "telegram" },
+        { code: "attachment-budget-changed", channel: "telegram", before: "20 MB / 50 MB", after: "20 MB / 60 MB" }],
+    };
     return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
       warnings: [], basicIssues: [], issues: [], basicChanges: [],
       changes: [{ field: "telegram.allowAllChats", before: { state: "unset" }, after: value(true) }, { field: "slack.allowedChannelIds", before: settings["slack.allowedChannelIds"]!, after: value(["CHARBOR02", "CGROVE01"]) }],
       effects: [{ code: "channel-allow-all", channel: "telegram", count: 2 }, { code: "channel-audience-changed", channel: "slack", label: "default channel", before: "CGROVE01", after: "CHARBOR02" }],
-      ...(pending ? { restartUnavailable: "credential-setup-unfinished" } : {}),
+      ...(pending ? { restartUnavailable: "credential-setup-unfinished", restartChannel: "slack" } : {}),
     };
   });
   render(<CapabilityBrowserPreview width={width} editable credentials managed synthetic settingsGroups={["telegram", "slack"]} />);
   await screen.findByText("What Atlas can do and how it is configured.");
   const parent = "channels-automation";
-  const telegram = show("telegram", parent);
+  let telegram = show("telegram", parent);
   await telegram.findByRole("combobox", { name: "Allowed chats" });
   const bot = telegram.getByText("Bot token…", { selector: "summary" });
   expect(bot).toHaveTextContent("Stored");
   fireEvent.click(bot);
-  const password = await telegram.findByLabelText("Bot credential", { selector: "input" });
+  const password = await telegram.findByLabelText("Bot token", { selector: "input" });
   expect(password).toHaveAttribute("type", "password");
   expect(telegram.queryByText("Allowed chat IDs", { selector: "label" })).toBeNull();
+  await shot("01d-open-key-row", width, color, bot);
   fireEvent.click(bot);
   fireEvent.click(telegram.getByRole("button", { name: "/harvest" }));
   expect(telegram.getByLabelText("Prompt")).toHaveValue("");
@@ -628,26 +665,28 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   await shot("01c-telegram-disclosures", width, color, telegram.getByText("Reactions and quiet hours", { selector: "summary", exact: false }));
   expect(telegram.getByRole("combobox", { name: "In groups, answer" })).toBeDisabled();
   await shot("07-terminal-and-environment", width, color, telegram.getByText("API server"));
-  const slack = show("slack", parent);
+  let slack = show("slack", parent);
   await slack.findByRole("combobox", { name: "Allowed channels" });
   expect(document.getElementById("agent-setting-slack.enabled-input")).toBeDisabled();
   expect(slack.getByText("Needs both tokens.", { selector: "strong" })).toBeVisible();
   expect(slack.getByText("App token…", { selector: "summary" })).toHaveTextContent("Not set");
   await shot("02-slack", width, color, document.getElementById("capability-slack"));
-  if (width === 390) await shot("p-a-phone", width, color, document.getElementById("capability-slack"));
   fireEvent.change(slack.getByRole("combobox", { name: "Default channel" }), { target: { value: "CHARBOR02" } });
   fireEvent.click(slack.getByRole("button", { name: "summarize" }));
   fireEvent.click(slack.getByText("Advanced", { selector: "summary", exact: false }));
   await shot("02c-slack-shortcuts-and-home", width, color, document.getElementById("agent-setting-slack.shortcuts"));
   await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   let sheet = await screen.findByRole("dialog");
-  expect(await within(sheet).findByText(/default channel: CGROVE01 → CHARBOR02/u)).toBeVisible();
+  expect(await within(sheet).findByText("Slack shortcuts post to a different default channel.")).toBeVisible();
+  expect(within(sheet).getByText("Default channel", { selector: ".cap-change > div" })).toBeVisible();
+  expect(within(sheet).getByText("All chats", { selector: "strong" })).toBeVisible();
+  expect(within(sheet).getByText("Listed chats (2)")).toBeVisible();
   await shot("06-review", width, color);
   fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
   pending = true;
   await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   sheet = await screen.findByRole("dialog");
-  expect(await within(sheet).findByText(/Restart isn’t offered while token setup is unfinished/u)).toBeVisible();
+  expect(await within(sheet).findByText(/Restart isn’t offered while Slack token setup is unfinished/u)).toBeVisible();
   expect(within(sheet).queryByRole("button", { name: "Save & restart" })).toBeNull();
   await shot("06c-pending-review", width, color);
   fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
@@ -655,9 +694,77 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard changes" }));
   fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
-  const reconcile = await slack.findByText("Credential change not confirmed · Review setup", { selector: "summary" });
-  fireEvent.click(reconcile);
-  expect(slack.getByRole("button", { name: "Finish setup" })).toBeVisible();
+  await slack.findByRole("button", { name: "Finish setup" });
+  expect(slack.getByText("App token…", { selector: "summary" })).toHaveTextContent("Not confirmed");
   await shot("02b-slack-token-state", width, color, document.getElementById("capability-slack"));
-  expect(preview).toHaveBeenCalledTimes(2);
+  fireEvent.click(slack.getByRole("button", { name: "Finish setup" }));
+  sheet = await screen.findByRole("dialog");
+  await within(sheet).findByRole("button", { name: "Confirm setup" });
+  await shot("06d-finish-token-setup", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  verified = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  expect(await slack.findByText("Token setup is unfinished.", { selector: "strong" })).toBeVisible();
+  await shot("02e-verified-token-setup", width, color, document.getElementById("capability-slack"));
+  verified = false;
+  envOwned = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  const confirmTokens = await slack.findByRole("button", { name: "Confirm stored tokens" });
+  await shot("02e-confirm-stored-token-card", width, color, document.getElementById("capability-slack"));
+  fireEvent.click(confirmTokens);
+  sheet = await screen.findByRole("dialog");
+  expect(await within(sheet).findByRole("button", { name: "Confirm tokens" })).toBeVisible();
+  expect(within(sheet).getByText(/leaves config and tokens unchanged/u)).toBeVisible();
+  await shot("06e-confirm-stored-tokens", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  expect(preview).toHaveBeenCalledTimes(4);
+  const restartLink = screen.queryByRole("button", { name: "Restart & status" });
+  if (restartLink) {
+    fireEvent.click(restartLink);
+    expect(await screen.findByText(/Restart isn’t offered while Slack token setup is unfinished/u)).toBeVisible();
+    await shot("07b-restart-refusal", width, color);
+    fireEvent.click(screen.getByRole("button", { name: /^Capabilities\b/u }));
+    telegram = show("telegram", parent);
+    slack = show("slack", parent);
+  }
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  unreadable = true; envOwned = false;
+  refresh();
+  expect(await slack.findByText(/Run mono-agent reconcile-credentials in the owner terminal/u)).toBeVisible();
+  for (const name of ["Finish setup", "Keep disabled", "Confirm stored tokens"]) expect(slack.queryByRole("button", { name })).toBeNull();
+  await shot("02f-unreadable-fence", width, color, document.getElementById("capability-slack"));
+  pending = false;
+  for (const [variant, states, badge] of [
+    ["neither-stored", ["not-set", "not-set"], "Not set"],
+    ["both-stored", ["stored", "stored"], "Stored"],
+    ["terminal-managed", ["set-elsewhere", "this-run-only"], "This run only"],
+  ] as const) {
+    tokenState = states;
+    refresh();
+    await waitFor(() => expect(slack.getByText("App token…", { selector: "summary" })).toHaveTextContent(badge));
+    await shot(`02d-slack-${variant}`, width, color, document.getElementById("capability-slack"));
+  }
+  for (const audience of ["empty", "all"] as const) {
+    special = audience;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+    await telegram.findByText(audience === "empty" ? "An empty list lets no one in; it never means everyone." : "Anyone who finds the bot can talk to Atlas.");
+    await shot(`01e-saved-${audience}`, width, color, document.getElementById("capability-telegram"));
+  }
+  fireEvent.change(telegram.getByRole("combobox", { name: "Allowed chats" }), { target: { value: "listed" } });
+  effectsReview = true;
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  sheet = await screen.findByRole("dialog");
+  await within(sheet).findByText("60 MB", { selector: "strong" });
+  expect(within(sheet).getByText("23:00")).toBeVisible();
+  expect(within(sheet).getByRole("heading", { name: "Review 7 changes" })).toBeVisible();
+  expect(within(sheet).getByText("Larger Telegram uploads are accepted.")).toBeVisible();
+  expect(within(sheet).getByText("Atlas answers every Telegram group message.")).toBeVisible();
+  expect(within(sheet).getByText("Only to the conversation that asked", { selector: "strong" })).toBeVisible();
+  await shot("06f-channel-effects", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  blockedReview = true;
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  sheet = await screen.findByRole("dialog");
+  expect(await within(sheet).findByText(/Choose who can talk to the agent/u)).toBeVisible();
+  await shot("06g-blocked-review", width, color);
 });

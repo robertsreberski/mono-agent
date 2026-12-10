@@ -977,8 +977,19 @@ token write. The command uses the dotenv destination recorded during the write,
 reports only key presence and saved activation, and asks for explicit confirmation.
 **Finish setup** enables the channel only when the stored tokens and explicit
 audience are valid; **Keep disabled** leaves the tokens as they are and saves the
-channel off. Neither option rewrites tokens or starts the agent. An unreadable
-owner-private fence remains blocked for owner repair; there is no force option.
+channel off. Neither option rewrites tokens or starts the agent. If the environment owns
+activation, **Confirm stored tokens** checks the durable tokens without changing
+config. Run this command from the same directory used to start the agent, even
+when `--config` points elsewhere.
+
+For an unreadable fence, the command prints the exact path under
+`.mono-agent/credential-setup/`. Stop the agent and any credential writes. In the
+owner terminal, inspect the selected dotenv without printing its tokens. Verify
+that it contains the intended tokens, or disable the channel in the source that
+owns activation if you cannot verify them. Back up the unreadable fence for
+inspection, then remove only that `.pending.json` file. Do not remove the dotenv
+or change its tokens as part of this repair. Run `mono-agent validate` before
+starting again. There is no force option.
 
 ## `restart`
 

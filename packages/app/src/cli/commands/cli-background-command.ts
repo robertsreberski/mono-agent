@@ -1,4 +1,4 @@
-import { CREDENTIAL_RESTART_REFUSAL, hasCredentialFence } from "../../setup/channel-credential-fence.js";
+import { credentialStartupRefusal, hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
@@ -401,7 +401,7 @@ async function runForeground(
   const cwd = process.cwd();
   const configPath = await canonicalBackgroundConfigPath(cwd, args.configPath);
   if (hasCredentialFence(configPath)) {
-    process.stderr.write(ui.errorLine(CREDENTIAL_RESTART_REFUSAL));
+    process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
     return managedBackgroundWorker || systemdBackgroundWorker ? 0 : 1;
   }
 
@@ -649,9 +649,12 @@ export async function runBackgroundCommand(
   env: Record<string, string | undefined> = process.env,
   dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
-  if ((command === "start" || command === "restart") && hasCredentialFence(await canonicalBackgroundConfigPath(process.cwd(), args.configPath))) {
-    process.stderr.write(ui.errorLine(CREDENTIAL_RESTART_REFUSAL));
-    return 1;
+  if (command === "start" || command === "restart") {
+    const configPath = await canonicalBackgroundConfigPath(process.cwd(), args.configPath);
+    if (hasCredentialFence(configPath)) {
+      process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
+      return 1;
+    }
   }
   if (dispatchPlatform === "linux") {
     const { runSystemdAgentCommand } = await import("../../service/systemd/systemd-command.js");

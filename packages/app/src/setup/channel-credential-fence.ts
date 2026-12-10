@@ -3,17 +3,18 @@ import { lstatSync } from "node:fs";
 import { lstat, mkdir, realpath, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { SettingsV2Channel } from "@mono-agent/channel-operator";
+import { shellQuote } from "../service/web/presentation.js";
 import { withSettingsJsonLock } from "@mono-agent/contracts";
 import { readBoundedOwnerOnlyFile, syncDirectory, writeJsonAtomic } from "../durable-state/private-files.js";
 
-export const CREDENTIAL_RESTART_REFUSAL = "Restart isn’t offered while token setup is unfinished. Review setup under Telegram or Slack first.";
+export const CREDENTIAL_RESTART_REFUSAL = "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal.";
 const root = (path: string) => join(dirname(resolve(path)), ".mono-agent", "credential-setup");
-const file = (configPath: string) => join(root(configPath), `${createHash("sha256").update(resolve(configPath)).digest("hex")}.pending.json`);
+export const credentialFencePath = (configPath: string) => join(root(configPath), `${createHash("sha256").update(resolve(configPath)).digest("hex")}.pending.json`);
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
 /** Fail closed even when the file is unreadable or is not a regular file. */
 export function hasCredentialFence(configPath: string): boolean {
-  try { lstatSync(file(configPath)); return true; } catch (error) { return !absent(error); }
+  try { lstatSync(credentialFencePath(configPath)); return true; } catch (error) { return !absent(error); }
 }
 
 export interface Fence {
@@ -44,7 +45,7 @@ async function prepareRoot(configPath: string) {
 export async function readCredentialFence(configPath: string): Promise<Fence | undefined> {
   if (!hasCredentialFence(configPath)) return undefined;
   await attestDirectory(root(configPath), true);
-  const path = file(configPath);
+  const path = credentialFencePath(configPath);
   const value = JSON.parse(await readBoundedOwnerOnlyFile(path, 8192, "Credential setup fence")) as Partial<Fence>;
   if (value.version !== 1 || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/u.test(value.id)
     || value.card !== "telegram" && value.card !== "slack" || value.configPath !== resolve(configPath)
@@ -58,7 +59,7 @@ export async function readCredentialFence(configPath: string): Promise<Fence | u
  * can take their own lock under it without re-entering the same lock. */
 export async function withCredentialPublication<T>(configPath: string, operation: () => Promise<T>): Promise<T> {
   await prepareRoot(configPath);
-  return await withSettingsJsonLock(`${file(configPath)}.transaction`, operation);
+  return await withSettingsJsonLock(`${credentialFencePath(configPath)}.transaction`, operation);
 }
 
 export async function beginCredentialPublication(configPath: string, dotenvPath: string, card: SettingsV2Channel, canWrite?: () => boolean): Promise<Fence> {
@@ -69,19 +70,24 @@ export async function beginCredentialPublication(configPath: string, dotenvPath:
   // marker at acceptance; a restart admitted during the write wins and no
   // credentials may be merged after it has committed.
   if (canWrite?.() === false) throw new Error("A restart already owns the worker.");
-  await writeJsonAtomic(file(configPath), value, true, 8192);
-  if (canWrite?.() === false) throw new Error("A restart already owns the worker.");
+  await writeJsonAtomic(credentialFencePath(configPath), value, true, 8192);
+  if (canWrite?.() === false) {
+    // This transaction still owns the lease and has not attempted the merge.
+    await clearCredentialPublication(value);
+    throw new Error("A restart already owns the worker.");
+  }
   return value;
 }
 
 export async function verifyCredentialPublication(fence: Fence): Promise<void> {
   if ((await readCredentialFence(fence.configPath))?.id !== fence.id) throw new Error("Credential setup changed.");
-  await writeJsonAtomic(file(fence.configPath), { ...fence, phase: "verified" }, true, 8192);
+  await writeJsonAtomic(credentialFencePath(fence.configPath), { ...fence, phase: "verified" }, true, 8192);
 }
 
-export async function clearCredentialPublication(fence: Fence): Promise<void> {
+export async function clearCredentialPublication(fence: Fence, assertCurrent?: () => void): Promise<void> {
   if ((await readCredentialFence(fence.configPath))?.id !== fence.id) throw new Error("Credential setup changed.");
-  await unlink(file(fence.configPath));
+  assertCurrent?.();
+  await unlink(credentialFencePath(fence.configPath));
   await syncDirectory(root(fence.configPath));
 }
 
@@ -91,5 +97,18 @@ export async function credentialPendingByChannel(configPath: string) {
     if (fence !== undefined) return (channel: SettingsV2Channel) => channel !== fence.card ? undefined
       : fence.phase === "verified" ? "setup-unfinished" as const : "save-not-confirmed" as const;
     return undefined;
-  } catch { return () => "save-not-confirmed" as const; }
+  } catch { return () => "credential-fence-unreadable" as const; }
+}
+
+export const credentialReconcileCommand = (configPath: string, card: SettingsV2Channel) =>
+  `mono-agent reconcile-credentials --config ${shellQuote(configPath)} --card ${card}`;
+
+export function credentialFenceRepairInstructions(configPath: string): string {
+  return `Token setup fence: ${credentialFencePath(configPath)}\nStop the agent and any credential writes. In the owner terminal, verify the selected dotenv has the intended tokens, then disable the channel in the source that owns activation if you cannot verify them. Back up the unreadable fence and remove only that file. Do not remove any token or configuration file. Validate the folder before starting again.`;
+}
+
+export async function credentialStartupRefusal(configPath: string): Promise<string> {
+  const fence = await readCredentialFence(configPath).catch(() => undefined);
+  return fence === undefined ? `Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}`
+    : `Token setup is unfinished. In the owner terminal (from the agent's start directory), run: ${credentialReconcileCommand(configPath, fence.card)}`;
 }

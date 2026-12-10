@@ -298,6 +298,11 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     }) : undefined;
     // Console validations never re-verify the runtime closure per call.
     const runtimeProvenanceDetail = consoleRuntimeProvenanceSource(controller.verifiedRuntimeProvenanceDetail);
+    const credentialSetup = driver.id === "tui" ? createCredentialSetupService({
+        cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
+        ...(controller.canWriteCredentials === undefined ? {} : { canWrite: controller.canWriteCredentials }),
+        ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
+      }, { runtimeProvenanceDetail }) : undefined;
     const appOwnedTuiStart = startAppOwnedTuiChannel(
       driver,
       channelStartInput,
@@ -325,16 +330,13 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         },
         runtimeProvenanceDetail,
       }) : undefined,
-      driver.id === "tui" ? createCredentialSetupService({
-        cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
-        ...(controller.canWriteCredentials === undefined ? {} : { canWrite: controller.canWriteCredentials }),
-        ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
-      }, { runtimeProvenanceDetail }) : undefined,
+      credentialSetup,
       controller.buildIdentity,
       driver.id === "tui" ? (catalog) => createAgentSettingsService({
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
         dotenvPath: controller.dotenvPath,
         readDurableEnvironment: settingsDurableEnvironment(controller),
+        ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {

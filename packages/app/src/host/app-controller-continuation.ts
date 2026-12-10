@@ -71,6 +71,9 @@ export function ensureInteractionBridge(controller: ContinuationControllerPort, 
       allowedTools: coreConfig.tools.allowedTools,
       disallowedTools: coreConfig.tools.disallowedTools,
     });
+    // The bridge is bootstrapped before any adapter can publish loaded state:
+    // transports need its sink in start(). Config here only provisions the
+    // bridge; each send request separately requires the loaded adapter.
     const adapterSendSettings = await resolveAdapterSendToolsSettings({
       env: controller.env,
       cwd: controller.cwd,

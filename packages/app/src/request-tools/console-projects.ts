@@ -113,13 +113,11 @@ export function createConsoleProjectsRuntimeExtension(options: {
   readonly createClient?: typeof createWebConsoleToolClient;
   readonly onUnavailable?: () => void;
   /** `telegram.projects` is enabled: channel listing arguments and descriptions. */
-  readonly channelProjects?: boolean;
+  readonly channelProjects?: boolean | (() => boolean);
   /** App-validated BuJo opt-in. Metadata or model arguments cannot enable it. */
   readonly datedSnippets?: boolean;
   readonly readConversation?: boolean;
 }): RuntimeOptionsExtension {
-  const schemaFor = (tool: ToolName) => tool === "ListProjects" && options.channelProjects === true ? CHANNEL_LIST_PROJECTS : CONSOLE_PROJECT_SCHEMAS[tool];
-  const describe = (tool: ToolName) => (options.channelProjects === true ? channelDescriptions[tool] : undefined) ?? descriptions[tool];
   return async (input) => {
     const none = { runtimeOptions: {}, cleanup: async () => {} };
     const metadata = input.request.metadata;
@@ -185,6 +183,9 @@ export function createConsoleProjectsRuntimeExtension(options: {
     input: Parameters<RuntimeOptionsExtension>[0],
     richSearch = false,
   ): Promise<{ runtimeOptions: Record<string, unknown>; cleanup: () => Promise<void>; settleCleanup?: () => void | Promise<void> }> {
+    const channelProjects = typeof options.channelProjects === "function" ? options.channelProjects() : options.channelProjects === true;
+    const schemaFor = (tool: ToolName) => tool === "ListProjects" && channelProjects ? CHANNEL_LIST_PROJECTS : CONSOLE_PROJECT_SCHEMAS[tool];
+    const describe = (tool: ToolName) => (channelProjects ? channelDescriptions[tool] : undefined) ?? descriptions[tool];
     let closed = false;
     const extension = createRequestScopedMcpRuntimeExtension({
       serverName: SERVER, startingMessage: "Console tools are starting",

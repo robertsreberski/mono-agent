@@ -20,19 +20,29 @@ const audienceFields = {
 } as const;
 const truth = (raw: string | undefined, otherwise: boolean) => readBoolean(raw, "channel setting", otherwise, () => new Error("Invalid channel setting"));
 const textPresent = (value: unknown) => typeof value === "string" && Boolean(value.trim());
-export function channelSetup(channel: SettingsV2Channel, json: SettingsJson, durable: Env, live: Env, pending?: "setup-unfinished" | "save-not-confirmed"): SettingsV2ChannelSetup {
+type Pending = "setup-unfinished" | "save-not-confirmed" | "credential-fence-unreadable";
+export const channelHasDurableTokens = (channel: SettingsV2Channel, durable: Env) => channelKeys(channel).every(([, name]) => textPresent(durable[name]));
+export function channelSetup(channel: SettingsV2Channel, json: SettingsJson, durable: Env | null, live: Env, pending?: Pending,
+  shadowed?: (name: string) => boolean): SettingsV2ChannelSetup {
   const keys = channelKeys(channel);
-  const states = keys.map(([, env, path]) => textPresent(lookup(json, path)) ? "set-elsewhere" as const
-    : textPresent(durable[env]) ? "stored" as const : textPresent(live[env]) ? "this-run-only" as const : "not-set" as const);
-  const missing = states.findIndex((value) => value === "not-set" || value === "this-run-only");
+  const inline = (path: string) => textPresent(lookup(json, path));
+  const stored = (name: string) => textPresent(durable?.[name]);
+  const states = keys.map(([, name, path]) => inline(path) || stored(name) && shadowed?.(name) ? "set-elsewhere" as const
+    : stored(name) ? "stored" as const : textPresent(live[name]) ? "this-run-only" as const : "not-set" as const);
+  // Ownership and durability are separate facts: a process-only shadow cannot enable the channel.
+  const missing = keys.findIndex(([, name, path]) => !inline(path) && !stored(name));
   const [idsField, allField] = audienceFields[channel];
-  const ids = durable[channelEnvNames.get(idsField)!]?.split(",") ?? lookup(json, idsField);
+  const ids = durable?.[channelEnvNames.get(idsField)!]?.split(",") ?? lookup(json, idsField);
   let all = false;
-  try { all = truth(durable[channelEnvNames.get(allField)!], lookup(json, allField) === true); } catch { /* Invalid authored policy cannot enable. */ }
+  try { all = truth(durable?.[channelEnvNames.get(allField)!], lookup(json, allField) === true); } catch { /* Invalid authored policy cannot enable. */ }
   const activation: SettingsV2ChannelSetup["activation"] = pending !== undefined ? { code: pending, target: "credential-setup" }
+    : durable === null ? { code: "durable-env-unavailable", target: "environment" }
     : missing !== -1 ? { code: channel === "telegram" ? "needs-token" : "needs-both-tokens", target: keys[missing]![0] }
     : !all && !(Array.isArray(ids) && ids.some(textPresent)) ? { code: "needs-audience", target: "audience" } : undefined;
-  return { bot: states[0]!, ...(channel === "slack" ? { app: states[1]! } : {}), ...(activation === undefined ? {} : { activation }) };
+  const confirmationOnly = (pending === "setup-unfinished" || pending === "save-not-confirmed")
+    && (durable === null || textPresent(durable[channelEnvNames.get(`${channel}.enabled`)!]));
+  return { bot: states[0]!, ...(channel === "slack" ? { app: states[1]! } : {}), ...(activation === undefined ? {} : { activation }),
+    ...(confirmationOnly ? { confirmStoredTokens: durable !== null && channelHasDurableTokens(channel, durable) } : {}) };
 }
 
 export function channelEnvironmentValue(field: SettingsV2Field, raw: string): SettingsV2Value {
@@ -48,7 +58,7 @@ export function channelEnvironmentValue(field: SettingsV2Field, raw: string): Se
 }
 
 /** Review applies exactly the adapter's nonsecret structure, even when disabled. */
-export function channelSettingsPolicy(old: SettingsJson, next: SettingsJson, durable: Env, live: Env, pending?: (channel: SettingsV2Channel) => "setup-unfinished" | "save-not-confirmed" | undefined) {
+export function channelSettingsPolicy(old: SettingsJson, next: SettingsJson, durable: Env | null, live: Env, pending?: (channel: SettingsV2Channel) => Pending | undefined) {
   const issues: SettingsV2Issue[] = [];
   const effects: SettingsV2Effect[] = [];
   for (const channel of settingsChannels) {
@@ -57,9 +67,15 @@ export function channelSettingsPolicy(old: SettingsJson, next: SettingsJson, dur
     const enabled = `${channel}.enabled` as const;
     const changed = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === channel && !equal(lookup(old, id), lookup(next, id)));
     const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel"> = {}) => effects.push({ code, channel, ...details });
+    if (durable === null) {
+      const field = changed.find((id) => channelEnvNames.has(id) || id === "telegram.topics" || id === "slack.shortcuts"
+        || id === "slack.homeTab.buttons" || id === "slack.homeTab.enabled");
+      if (field !== undefined) { issues.push({ code: "durable-env-unavailable", field }); continue; }
+    }
+    const effectiveEnv = durable ?? live;
     for (const field of changed) {
       const name = channelEnvNames.get(field);
-      if (name && textPresent(durable[name])) issues.push({ code: "environment", field });
+      if (name && textPresent(effectiveEnv[name])) issues.push({ code: "environment", field });
     }
     for (const [, , path] of channelKeys(channel)) {
       if (!equal(lookup(old, path), lookup(next, path))) issues.push({ code: "credential-bound", field: enabled });
@@ -70,8 +86,8 @@ export function channelSettingsPolicy(old: SettingsJson, next: SettingsJson, dur
     const parse = channel === "telegram" ? parseTelegramAdapterStructure : parseSlackAdapterStructure;
     let candidate: ReturnType<typeof parse>;
     let prior: ReturnType<typeof parse> | undefined;
-    try { prior = parse(old, { ...durable }); } catch { /* A terminal-authored invalid value can be repaired. */ }
-    try { candidate = parse(next, { ...durable }); } catch (error) {
+    try { prior = parse(old, { ...effectiveEnv }); } catch { /* A terminal-authored invalid value can be repaired. */ }
+    try { candidate = parse(next, { ...effectiveEnv }); } catch (error) {
       // A pure opt-out must remain possible through a retained invalid row.
       if (changed.length === 1 && changed[0] === enabled && lookup(next, enabled) !== true) {
         if (lookup(old, enabled) === true) emit("channel-activation", { before: "On", after: "Off" });
@@ -93,7 +109,7 @@ export function channelSettingsPolicy(old: SettingsJson, next: SettingsJson, dur
     const oldAll = prior !== undefined && ("allowAllChats" in prior ? prior.allowAllChats : prior.allowAllChannels);
     const audienceTouched = changed.includes(idsField) || changed.includes(allField);
     if (!all && !ids.length && audienceTouched) issues.push({ code: "needs-audience", field: idsField });
-    if (candidate.enabled) {
+    if (candidate.enabled && durable !== null) {
       const setup = channelSetup(channel, next, durable, live, pending?.(channel));
       if (setup.activation !== undefined) issues.push({ code: setup.activation.code, field: setup.activation.code === "needs-audience" ? idsField : enabled });
     } else if (changed.includes(enabled) && pending?.(channel) !== undefined) {

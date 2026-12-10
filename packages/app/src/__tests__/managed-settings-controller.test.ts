@@ -1,3 +1,4 @@
+import { beginCredentialPublication, credentialFencePath, withCredentialPublication } from "../setup/channel-credential-fence.js";
 import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -412,4 +413,37 @@ it.each([false, true])("names web audiences and provider retargeting on guarded 
   expect(result).toEqual({ status: "available" });
   expect(await readFile(f.path, "utf8")).toBe(f.original);
   expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(owner ? 0 : 1);
+});
+
+
+it("refuses an offline managed Undo preview and stale restore when token setup is unfinished", async () => {
+  const f = await setup(); f.observe(undefined);
+  const review = await f.controller.previewRestore(f.sourceId, f.id);
+  if (review.status !== "ready") throw new Error("Expected a reviewed restore.");
+  const active = await readFile(f.path, "utf8");
+  await withCredentialPublication(f.path, () => beginCredentialPublication(f.path, join(f.home, ".env"), "slack"));
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toEqual({ status: "unavailable", reason: "credential_setup_unfinished" });
+  expect(await f.controller.restore(f.sourceId, f.id, "token-fence-refusal", review.receipt)).toEqual({ status: "unavailable", reason: "credential_setup_unfinished" });
+  expect(await readFile(f.path, "utf8")).toBe(active);
+  await rm(credentialFencePath(f.path));
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toMatchObject({ status: "ready" });
+});
+
+
+it("rechecks the token fence at the last publication boundary after restore intent is checkpointed", async () => {
+  const f = await setup(); f.observe(undefined);
+  const review = await f.controller.previewRestore(f.sourceId, f.id);
+  if (review.status !== "ready") throw new Error("Expected a reviewed restore.");
+  const active = await readFile(f.path, "utf8");
+  const checkpoint = managedSettingsOperationWriter.checkpointRestore;
+  const inject = vi.spyOn(managedSettingsOperationWriter, "checkpointRestore").mockImplementation(async (...args) => {
+    const result = await checkpoint(...args);
+    if (args[2].phase === "restoring") await withCredentialPublication(f.path, () => beginCredentialPublication(f.path, join(f.home, ".env"), "slack"));
+    return result;
+  });
+  try {
+    expect(await f.controller.restore(f.sourceId, f.id, "late-token-fence", review.receipt)).toEqual({ status: "unavailable", reason: "credential_setup_unfinished" });
+    expect(await readFile(f.path, "utf8")).toBe(active);
+    expect(await f.read()).toMatchObject({ restore: { phase: "restore_not_done" } });
+  } finally { inject.mockRestore(); }
 });

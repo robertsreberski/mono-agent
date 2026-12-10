@@ -1,4 +1,4 @@
-import { SETTINGS_V2_FIELDS, type SettingsV2Issue } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { SETTINGS_V2_FIELDS, type SettingsV2Issue, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { ExpandedDiff, SandboxSummary, SettingsEffects, expandedLabels, expandedTitles, expandedIssueText } from "./ExpandedSettings";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
@@ -119,10 +119,11 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   if (review === undefined) return null;
   const undo = (result?.intent ?? ("intent" in review ? review.intent : undefined)) === "undo";
   const saving = review.mode === "saving";
-  const changeCount = extended?.intent === "subagents-enable" ? extended.changes.length : editor.count;
+  const changeCount = extended?.kind === "ready" ? extended.changes.length + extended.basicChanges.length : editor.count;
   const issueCount = (result?.issues.length ?? 0) + editor.expandedIssues.length;
   const reconcileSetup = extended?.intent === "credential-reconcile";
-  const title = reconcileSetup ? "Review credential setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
+  const confirmsStored = reconcileSetup && editor.groups.some(({ group, channelSetup }) => group === extended.restartChannel && channelSetup?.confirmStoredTokens);
+  const title = reconcileSetup ? confirmsStored ? "Confirm stored tokens" : "Finish token setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
   const back = () => {
     editor.closeReview();
     const first = result?.issues.find((issue) => issue.field !== undefined);
@@ -137,7 +138,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
       <Dialog.Popup className="sheet cap-review" initialFocus={titleRef}>
         <div aria-hidden="true" className="sheet-handle" />
         <header className="cap-review-head"><Dialog.Title ref={titleRef} tabIndex={-1}>{title}</Dialog.Title>
-          <Dialog.Description>{result?.kind === "no-op" ? label : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>
+          <Dialog.Description>{result?.kind === "no-op" ? label : reconcileSetup ? `${label} · ${confirmsStored ? "leaves config and tokens unchanged" : "never rewrites tokens"} · no restart` : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>
         <div className="cap-review-body">
           {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : `${editor.count} changes`} against {label}’s config…</p>}
           {review.mode === "stale" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review is out of date.</strong> Nothing was saved. Refresh and compare your edits with the current file.</div>}
@@ -149,22 +150,38 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
               {issueLabel(issue.field, issue.row)}</button>} <span>{issueText(issue, issue.field === undefined ? undefined : ref(issue.field))}</span></li>)}{editor.expandedIssues.map((issue, i) => <li key={`expanded-${i}`}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onExpandedIssue?.(issue); }}>{expandedLabels[issue.field]}</button>} {expandedIssueText[issue.code]}</li>)}</ul></div>}
           {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}. {undo ? "" : canRestart ? "Save only or Save and restart." : "Save only. Applies on next start."}</p>}
           {result?.kind === "ready" && extended && <>
-            <SettingsEffects label={label} effects={extended.effects} undo={undo} basic={{ model: result.warnings.map((warning) => {
+            <SettingsEffects label={label} effects={extended.effects} changes={extended.changes} undo={undo} basic={{ model: result.warnings.map((warning) => {
               const change = result.changes.find(({ field }) => field === warning.field);
               return change === undefined ? null : labelReviewWarning(warning.row, warningText(warning, change, catalog));
             }).filter(Boolean) }} />
             {extended.sandbox && extended.changes.some((change) => change.field.startsWith("sandbox.")) && <SandboxSummary label={label} value={extended.sandbox} preview />}
             {Object.entries(expandedTitles).map(([capability, title]) => {
               const scoped = extended.changes.filter(({ field }) => SETTINGS_V2_FIELDS[field][1] === capability);
-              return scoped.length === 0 ? null : <section key={capability} className="cap-review-group"><h3>{title}</h3>{scoped.map((change) =>
-                <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} /></div>)}</section>;
+              const channel = capability === "telegram" || capability === "slack" ? capability : undefined;
+              const listField = channel === "telegram" ? "telegram.allowedChatIds" : "slack.allowedChannelIds";
+              const modeField = channel === "telegram" ? "telegram.allowAllChats" : "slack.allowAllChannels";
+              const mode = channel && scoped.find(({ field }) => field === modeField);
+              const list = channel && scoped.find(({ field }) => field === listField);
+              const ids = (value?: SettingsV2Value) => value?.state === "value" && Array.isArray(value.value) ? value.value : [];
+              const saved = ids(editor.groups.find(({ group }) => group === channel)?.fields.find(({ id }) => id === listField)?.saved);
+              const before = list ? ids(list.before) : saved;
+              const after = list ? ids(list.after) : saved;
+              const modeText = (value: SettingsV2Value, count: number) => value.state === "value" && value.value === true ? `All ${channel === "telegram" ? "chats" : "channels"}` : `Listed ${channel === "telegram" ? "chats" : "channels"} (${count})`;
+              const modeChanged = mode && modeText(mode.before, before.length) !== modeText(mode.after, after.length);
+              const defaultChanged = channel === "slack" && list && before.length === after.length && before[0] !== after[0] && before.every((id) => after.includes(id));
+              return scoped.length === 0 ? null : <section key={capability} className="cap-review-group"><h3>{title}</h3>{mode && modeChanged && <div className="cap-change"><div>{expandedLabels[listField]}</div><div className="cap-diff-line"><span className="cap-before">{modeText(mode.before, before.length)}</span><span aria-hidden="true">→</span><strong>{modeText(mode.after, after.length)}</strong></div></div>}
+                {scoped.filter(({ field }) => channel === undefined || field !== modeField).map((change) => defaultChanged && change.field === listField
+                  ? <div className="cap-change" key={change.field}><div>Default channel</div><div className="cap-diff-line"><span className="cap-before">{String(before[0])}</span><span aria-hidden="true">→</span><strong>{String(after[0])}</strong></div></div>
+                  : <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} /></div>)}</section>;
             })}
           </>}
           {result?.kind === "ready" && (undo ? <>
             <p>{label}’s config file will be restored exactly as it was before the last console save, including its formatting.</p>
             <dl className="cap-undo-facts"><dt>Restored</dt><dd>Every setting that save changed</dd><dt>Not changed</dt><dd>Credentials and environment files</dd><dt>Afterwards</dt><dd>Undo is used up until the next console save</dd></dl>
             <p className="sheet-footnote">Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. If the file has changed since that save, Undo is refused and nothing is written.</p>
-          </> : <>
+          </> : reconcileSetup ? <p className="sheet-footnote">{confirmsStored
+            ? "Activation is set by the environment. Confirming clears the setup hold without changing config or tokens."
+            : "Confirming saves the activation shown above and clears the setup hold. It never writes tokens."} Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved. Nothing is sent or started.</p> : <>
             {editorGroups.map((group) => {
               const ids: readonly FieldIdV1[] = [...group.fields, ...("advanced" in group ? group.advanced.fields : [])];
               const scoped = ids.flatMap((id) => result.changes.filter(({ field }) => field === id));
@@ -182,14 +199,14 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
           {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
-            : <><strong>Applies on next start.</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? "Restart isn’t offered while token setup is unfinished. Review setup under Telegram or Slack first." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
+            : <><strong>{reconcileSetup ? "No restart requested." : "Applies on next start."}</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? extended.restartChannel ? `Restart isn’t offered while ${expandedTitles[extended.restartChannel]} token setup is unfinished.` : "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
             : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(undo ? "undo" : "edit")}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
             : <><button className={`settings-button${canRestart ? "" : " is-primary"}`} type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit}
-                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? "Confirm setup" : "Save only"}</button>
+                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? confirmsStored ? "Confirm tokens" : "Confirm setup" : "Save only"}</button>
               {canRestart && <button className="settings-button is-primary cap-save-restart" type="button" aria-describedby="cap-restart-cost"
                 disabled={saving || review.mode !== "review" || result?.kind !== "ready" || !editor.canSubmit} onClick={() => { setSelected("restart"); void editor.save(compound); }}>
                 {saving && selected === "restart" ? "Saving…" : "Save & restart"}</button>}</>}

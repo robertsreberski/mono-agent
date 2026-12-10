@@ -270,6 +270,27 @@ describe("console project tools on Telegram turns", () => {
     expect(bound.runtimeOptions?.hostCapabilities).toMatchObject({ ListProjects: { available: true } });
   });
 
+  it("updates project arguments per request when the Telegram adapter loads or stops", async () => {
+    let loaded = false;
+    const extension = createConsoleProjectsRuntimeExtension({ sourceId: "agent-one", channelProjects: () => loaded,
+      policy: { allowedTools: ["ListProjects"] } });
+    const { service } = fakeService({ call: vi.fn().mockResolvedValue({ projects: [], truncated: false }) });
+    for (const active of [false, true, false]) {
+      loaded = active;
+      const input = telegramRequest();
+      bindTelegramProjectTurn(input.request.metadata!, { service, conversationId: "telegram:-1001:77", human: true });
+      const bound = await extension(input);
+      const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)["mono-agent-console-projects"]!;
+      const client = new Client({ name: "project-input-fixture", version: "1" });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
+        const [tool] = (await client.listTools()).tools;
+        expect(tool?.name).toBe("ListProjects");
+        expect(Object.hasOwn(tool?.inputSchema.properties ?? {}, "channel")).toBe(active);
+      } finally { await client.close(); await bound.cleanup?.(); }
+    }
+  });
+
   it.each([false, true])("keeps Telegram legacy search and refuses dated requests with opt-in=%s", async (enabled) => {
     const call = vi.fn().mockResolvedValue({ conversations: [{ id: "fictional-thread", title: "Pottery", snippet: "Pottery class", messageMatches: 1, titleMatch: true }], truncated: false });
     const { service, revoke } = fakeService({ call });

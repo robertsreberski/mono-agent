@@ -1,13 +1,15 @@
+import { probes } from "./settings-probe-recorder.js";
 import * as net from "node:net";
 import dns from "node:dns";
 import dnsPromises from "node:dns/promises";
 import { resolveConfiguredChannelPlugins } from "../channels/channel-plugins.js";
 import { deliverWebNotification } from "@mono-agent/web";
+import { beginCredentialPublication, credentialFencePath, credentialPendingByChannel, hasCredentialFence, withCredentialPublication } from "../setup/channel-credential-fence.js";
 import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
@@ -20,70 +22,15 @@ import { buildProviderModelCatalog } from "../providers/provider-model-catalog.j
 import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
+import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { attestChangedSettingsPaths, evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
 import { cuaDriverCandidates, resolveCuaDriverCommand } from "../host/computer-use.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
 
 const roots: string[] = [];
-const probes = vi.hoisted(() => [] as string[]);
-vi.mock("node:child_process", async (original) => {
-  const actual = await original<typeof import("node:child_process")>();
-  const { promisify } = await import("node:util");
-  const { basename } = await import("node:path");
-  type ProcessFn = (...args: unknown[]) => unknown;
-  const forbidden = /(?:^|[\s/])(?:launchctl|ps|sysctl|codesign|cua-driver|srt|bwrap|sandbox-exec|chromium|agent-browser)(?:$|\s)/u;
-  const invoke = (target: ProcessFn, owner: unknown, args: unknown[]) => {
-    const command = String(args[0]);
-    if (forbidden.test(command)) {
-      probes.push(basename(command)); throw new Error("An actual host probe is forbidden in a settings review.");
-    }
-    return Reflect.apply(target, owner, args);
-  };
-  const guard = <T>(method: T) => {
-    const target = method as ProcessFn & { [promisify.custom]?: ProcessFn };
-    function wrapped(this: unknown, ...args: unknown[]) { return invoke(target, this, args); }
-    const custom = target[promisify.custom];
-    if (custom !== undefined) Object.defineProperty(wrapped, promisify.custom, { value: (...args: unknown[]) => {
-      // Stub only the lock's own processStartId evidence, including PID/boot
-      // evidence for its actual lock owner. No other caller bypasses the guard.
-      const stack = new Error().stack ?? "";
-      if (stack.includes("settings-json-lock.") && stack.includes("processStartId")) {
-        const [file, argv] = args;
-        if (file === "/usr/sbin/sysctl" && JSON.stringify(argv) === '["-n","kern.bootsessionuuid"]') {
-          return Promise.resolve({ stdout: "11111111-2222-4333-8444-555555555555\n", stderr: "" });
-        }
-        if (file === "/bin/ps" && JSON.stringify(argv) === JSON.stringify(["-p", String(process.pid), "-o", "lstart="])) {
-          return Promise.resolve({ stdout: "Sat Jan 1 01:00:00 2000\n", stderr: "" });
-        }
-      }
-      return invoke(custom, undefined, args);
-    } });
-    return wrapped as T;
-  };
-  return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync),
-    exec: guard(actual.exec), execSync: guard(actual.execSync) };
-});
-const uncalled = (surface: string) => () => { probes.push(surface); throw new Error("An actual host probe is forbidden in a settings review."); };
-vi.mock("../channels/channel-plugins.js", async (original) => ({
-  ...await original<typeof import("../channels/channel-plugins.js")>(),
-  resolveConfiguredChannelPlugins: () => { probes.push("plugin"); throw new Error("plugin import forbidden"); },
-}));
-vi.mock("@mono-agent/web", async (original) => ({
-  ...await original<typeof import("@mono-agent/web")>(),
-  deliverWebNotification: () => { probes.push("notify"); throw new Error("notification forbidden"); },
-}));
-beforeEach(() => {
-  vi.spyOn(net.Server.prototype, "listen").mockImplementation(uncalled("listen"));
-  vi.spyOn(net.Socket.prototype, "connect").mockImplementation(uncalled("connect"));
-  vi.spyOn(dns, "lookup").mockImplementation(uncalled("dns"));
-  vi.spyOn(dnsPromises, "lookup").mockImplementation(uncalled("dns"));
-  vi.stubGlobal("fetch", uncalled("fetch"));
-});
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
-  vi.restoreAllMocks(); vi.unstubAllGlobals();
-  expect(probes.splice(0)).toEqual([]);
 });
 it("cannot bypass the probe guard through a promisified child process", async () => {
   const { execFile } = await import("node:child_process");
@@ -91,7 +38,8 @@ it("cannot bypass the probe guard through a promisified child process", async ()
   expect(probes.splice(0)).toEqual(["ps"]);
 });
 const model = "openai-codex:gpt-6.1-terra";
-async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; durable?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
+async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; durable?: boolean; live?: Record<string, string>; startupShadow?: boolean;
+  policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
   const parent = await realpath(process.cwd());
   const cwd = await mkdtemp(join(parent, ".worklab-b2a-")); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
@@ -103,9 +51,14 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(loaded.runtime), providers: resolveConfiguredProviders(loaded).entries });
   let retained = options.retained ? [join(cwd, ".mono-agent", "process-jobs")] : [];
   const loadPeers = vi.fn(async () => ["grove", "harbor", "unrepresentable-source!", ...Array.from({ length: 140 }, (_, i) => `peer-${i}`)]);
-  const env = { HOME: cwd, PATH: cwd };
+  const env = { HOME: cwd, PATH: cwd, ...options.live };
+  const dotenvPath = join(cwd, "channel-test.env");
+  if (options.startupShadow) await writeFile(dotenvPath, "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-stored-value\n", { mode: 0o600 });
+  const shadow = options.startupShadow ? createCredentialSetupService({ cwd, configPath, env, dotenvPath }) : undefined;
+  const readDurableEnvironment = vi.fn(settingsDurableEnvironment({ cwd, env, dotenvPath }));
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
-    ...(options.durable ? { readDurableEnvironment: settingsDurableEnvironment({ cwd, env, dotenvPath: join(cwd, "channel-test.env") }) } : {}),
+    ...(options.durable ? { readCredentialPending: () => credentialPendingByChannel(configPath), readDurableEnvironment } : {}),
+    ...(shadow === undefined ? {} : { readCredentialShadow: shadow.readStartupShadow }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
       sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained, registeredRootCount: retained.length }),
       ...options.policy,
@@ -119,7 +72,7 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
     return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
   };
-  return { service, review, edit, save, bytes, cwd, configPath, config, env, loadPeers, retain: () => { retained = [join(cwd, "retained")]; } };
+  return { service, review, edit, save, bytes, cwd, configPath, config, env, loadPeers, readDurableEnvironment, retain: () => { retained = [join(cwd, "retained")]; } };
 }
 
 it("combines the two generations of fields in one review; binds v2 receipts and reviews exact inverse effects", async () => {
@@ -989,4 +942,57 @@ it.each([[true, false, "pricing-probe-unavailable"], [false, true, "pricing-prob
   const plan = await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: atlas!.models![0]!.handle, cells: {} },
     { cells: { name: "large", ...(newPriced ? { "pricing.input_per_million": 0.4, "pricing.output_per_million": 0.4 } : {}) } }] }])]);
   expect(plan).toMatchObject({ kind: "ready", effects: effect === undefined ? [] : [{ code: effect }] });
+});
+
+it("reviews and confirms env-owned activation through the settings service without writing config or tokens", async () => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await writeFile(dotenv, "MONO_AGENT_TELEGRAM_ENABLED=true\nMONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n", { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("telegram"))).toMatchObject({ channelSetup: { bot: "stored", confirmStoredTokens: true } });
+  const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "confirm-stored-tokens" }, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", changes: [], restartChannel: "telegram" });
+  const secrets = await readFile(dotenv, "utf8");
+  await f.save(plan);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await readFile(dotenv, "utf8")).toBe(secrets);
+  expect(hasCredentialFence(f.configPath)).toBe(false);
+});
+
+it("reports unreadable fences distinctly and leaves unrelated reviews available when dotenv is unsafe", async () => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  const target = join(f.cwd, "terminal-managed.env");
+  await writeFile(target, "# Fixture\n", { mode: 0o600 });
+  await symlink(target, dotenv);
+  expect(await f.edit([{ kind: "set", field: "subagents.maxConcurrent", value: 2 }])).toMatchObject({ kind: "ready" });
+  expect(f.readDurableEnvironment).not.toHaveBeenCalled();
+  const reviewChannel = (field: "telegram.enabled" | "telegram.projects.enabled") =>
+    f.review({ kind: "edit", basic: [], edits: [{ kind: "set", field, value: true }] }, ["telegram"]);
+  expect(await reviewChannel("telegram.enabled")).toMatchObject({ kind: "blocked", issues: [{ code: "durable-env-unavailable" }] });
+  expect(await reviewChannel("telegram.projects.enabled")).toMatchObject({ kind: "ready" });
+  const fence = await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  await writeFile(credentialFencePath(fence.configPath), "{", { mode: 0o600 });
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("telegram"))).toMatchObject({ channelSetup: { activation: { code: "credential-fence-unreadable" } } });
+  const edit = { kind: "edit", basic: [], edits: [{ kind: "set", field: "subagents.maxConcurrent", value: 2 }] } as const;
+  for (const groups of [undefined, ["telegram"]] as const) {
+    const unrelated = await f.review(edit, groups);
+    expect(unrelated).toMatchObject({ kind: "ready", restartUnavailable: "credential-setup-unfinished" });
+    expect(unrelated).not.toHaveProperty("restartChannel");
+  }
+  expect(await f.review({ kind: "credential-reconcile", card: "telegram", choice: "keep-disabled" }, ["telegram"]))
+    .toMatchObject({ kind: "blocked", issues: [{ code: "credential-fence-unreadable" }] });
+  const { process, revision } = await f.service.read();
+  expect(await f.service.preview({ version: 1, process, revision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas" }] } }))
+    .toMatchObject({ kind: "ready" });
+});
+
+
+it("uses the credential service's startup shadow in the public channel snapshot", async () => {
+  const name = "MONO_AGENT_TELEGRAM_BOT_TOKEN";
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } },
+    { durable: true, startupShadow: true, live: { [name]: "fictional-shell-value" } });
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("telegram"));
+  expect(snapshot.channelSetup).toEqual({ bot: "set-elsewhere" });
+  expect(JSON.stringify(snapshot)).not.toContain("fictional-shell-value");
 });

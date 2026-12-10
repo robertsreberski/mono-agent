@@ -1,5 +1,6 @@
+import "./settings-probe-recorder.js";
 import { resolveCredentialEnvironmentName } from "../setup/credential-names.js";
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -205,10 +206,106 @@ it.each(["before-merge", "after-merge"] as const)("persists a content-free fence
   await expect(runReconcileCredentials(f.configPath, "slack", { interactive: false, print: output, ask: async () => "finish" })).resolves.toBe(1);
   expect(hasCredentialFence(f.configPath)).toBe(true);
   const existing = await readFile(f.dotenvPath, "utf8").catch(() => undefined);
-  await expect(runReconcileCredentials(f.configPath, "slack", { interactive: true, print: output, ask: async () => wedge === "after-merge" ? "finish" : "keep-disabled" })).resolves.toBe(0);
+  await expect(runReconcileCredentials(f.configPath, "slack", { interactive: true, print: output, ask: async () => wedge === "after-merge" ? "finish" : "keep-disabled" }, f.cwd)).resolves.toBe(0);
   expect(await readFile(f.dotenvPath, "utf8").catch(() => undefined)).toBe(existing);
   expect(JSON.parse(await readFile(f.configPath, "utf8")).slack.enabled).toBe(wedge === "after-merge");
   expect(hasCredentialFence(f.configPath)).toBe(false);
   expect(merge).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(output.mock.calls)).not.toContain(plantedValue);
+});
+
+it("rolls back the newly written fence if restart wins before the token merge", async () => {
+  const { hasCredentialFence } = await import("../setup/channel-credential-fence.js");
+  const f = await fixture();
+  const merge = vi.fn(mergeSecretEnvFile);
+  const service = createCredentialSetupService({ ...f, canWrite: () => !hasCredentialFence(f.configPath) }, { merge });
+  const { process, fence } = await service.read();
+  await expect(service.save({ card: "telegram", process, fence, confirmed: true, mode: "tokens-only", fields: { bot: plantedValue } })).rejects.toMatchObject({ code: "credential_unavailable" });
+  expect(merge).toHaveBeenCalledTimes(1);
+  expect(merge.mock.calls[0]?.[2]?.dryRun).toBe(true);
+  expect(hasCredentialFence(f.configPath)).toBe(false);
+  await expect(stat(f.dotenvPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("retains the verified fence if the worker stops before clearing it, then confirms without rewriting", async () => {
+  const f = await fixture();
+  const { beginCredentialPublication, verifyCredentialPublication, readCredentialFence, withCredentialPublication } = await import("../setup/channel-credential-fence.js");
+  const { runReconcileCredentials } = await import("../cli/commands/cli-reconcile-credentials-command.js");
+  const before = await readFile(f.configPath, "utf8");
+  await withCredentialPublication(f.configPath, async () => {
+    const fence = await beginCredentialPublication(f.configPath, f.dotenvPath, "telegram");
+    await mergeSecretEnvFile(f.dotenvPath, { MONO_AGENT_TELEGRAM_ENABLED: "false", MONO_AGENT_TELEGRAM_BOT_TOKEN: plantedValue });
+    await verifyCredentialPublication(fence);
+  });
+  expect(await readCredentialFence(f.configPath)).toMatchObject({ phase: "verified" });
+  const stored = await readFile(f.dotenvPath, "utf8");
+  const output = vi.fn();
+  expect(await runReconcileCredentials(f.configPath, "telegram", { interactive: true, print: output, ask: async () => "confirm-stored-tokens" }, f.cwd)).toBe(0);
+  expect(await readCredentialFence(f.configPath)).toBeUndefined();
+  expect(await readFile(f.configPath, "utf8")).toBe(before);
+  expect(await readFile(f.dotenvPath, "utf8")).toBe(stored);
+  expect(JSON.stringify(output.mock.calls)).not.toContain(plantedValue);
+});
+
+it("reports a startup shadow without misclassifying a later durable rotation", async () => {
+  const f = await fixture();
+  const name = "MONO_AGENT_TELEGRAM_BOT_TOKEN";
+  await mergeSecretEnvFile(f.dotenvPath, { [name]: plantedValue });
+  const shadowed = createCredentialSetupService({ ...f, env: { [name]: `${plantedValue}-shell` } });
+  const loaded = createCredentialSetupService({ ...f, env: { [name]: plantedValue } });
+  expect((await shadowed.readStartupShadow())(name)).toBe(true);
+  expect((await loaded.readStartupShadow())(name)).toBe(false);
+  await mergeSecretEnvFile(f.dotenvPath, { [name]: `${plantedValue}-rotated` }, { replaceKeys: [name] });
+  await loaded.read();
+  expect((await loaded.readStartupShadow())(name)).toBe(false);
+});
+
+it("prints terminal recovery before foreground or background start/restart dispatch, and a repair path for an unreadable fence", async () => {
+  const { beginCredentialPublication, credentialFencePath, withCredentialPublication } = await import("../setup/channel-credential-fence.js");
+  const { runBackgroundCommand, runStart } = await import("../cli/commands/cli-background-command.js");
+  const { runReconcileCredentials } = await import("../cli/commands/cli-reconcile-credentials-command.js");
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const f = await fixture();
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, f.dotenvPath, "telegram"));
+  const output = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    const foreground = parseCliArgs(["start", "--foreground", "--config", f.configPath]);
+    const background = parseCliArgs(["start", "--config", f.configPath]);
+    expect(await runStart(foreground, {}, false, false, "darwin")).toBe(1);
+    expect(await runStart(foreground, {}, true, false, "darwin")).toBe(0);
+    expect(await runStart(foreground, {}, false, true, "linux")).toBe(0);
+    expect(await runBackgroundCommand(background, "start", {}, "darwin")).toBe(1);
+    expect(await runBackgroundCommand(background, "restart", {}, "linux")).toBe(1);
+    const hints = output.mock.calls.map(([text]) => String(text));
+    expect(hints).toHaveLength(5);
+    for (const hint of hints) expect(hint).toMatch(/mono-agent reconcile-credentials --config .* --card telegram/u);
+    const path = credentialFencePath(f.configPath);
+    await writeFile(path, "{");
+    const print = vi.fn(), ask = vi.fn();
+    expect(await runReconcileCredentials(f.configPath, "telegram", { interactive: true, print, ask }, f.cwd)).toBe(1);
+    expect(print).toHaveBeenCalledWith(expect.stringContaining(path));
+    expect(ask).not.toHaveBeenCalled();
+    expect(await readFile(path, "utf8")).toBe("{");
+  } finally { output.mockRestore(); }
+});
+
+it("attests relative files from the original start directory when config lives elsewhere", async () => {
+  const { beginCredentialPublication, hasCredentialFence, withCredentialPublication } = await import("../setup/channel-credential-fence.js");
+  const { runReconcileCredentials } = await import("../cli/commands/cli-reconcile-credentials-command.js");
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } });
+  await mkdir(join(f.cwd, "configs"));
+  const relativePath = join("configs", "fixture.json");
+  const configPath = join(f.cwd, relativePath);
+  await rename(f.configPath, configPath);
+  await mergeSecretEnvFile(f.dotenvPath, { MONO_AGENT_TELEGRAM_BOT_TOKEN: plantedValue });
+  await withCredentialPublication(configPath, () => beginCredentialPublication(configPath, f.dotenvPath, "telegram"));
+  const ask = vi.fn(async () => {
+    await writeFile(join(f.cwd, "IDENTITY.md"), "# Changed during confirmation\n");
+    return "finish";
+  });
+  expect(await runReconcileCredentials(relativePath, "telegram", { interactive: true, print: vi.fn(), ask }, f.cwd)).toBe(1);
+  expect(ask).toHaveBeenCalledOnce();
+  expect(hasCredentialFence(configPath)).toBe(true);
+  expect(await runReconcileCredentials(relativePath, "telegram", { interactive: true, print: vi.fn(), ask: async () => "finish" }, f.cwd)).toBe(0);
+  expect(hasCredentialFence(configPath)).toBe(false);
 });

@@ -1,6 +1,6 @@
-import { realpath } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
-import { dirname, resolve } from "node:path";
+import { canonicalBackgroundConfigPath } from "../../service/background/target.js";
+import { credentialFenceRepairInstructions, readCredentialFence } from "../../setup/channel-credential-fence.js";
 import type { SettingsV2Channel } from "@mono-agent/channel-operator";
 import { inspectCredentialReconciliation, reconcileChannelCredential } from "../../setup/channel-credential-reconciliation.js";
 
@@ -18,24 +18,31 @@ const defaultTerminal = (): ReconciliationTerminal => ({
   },
 });
 
-export async function runReconcileCredentials(path: string, card: SettingsV2Channel, terminal = defaultTerminal()): Promise<number> {
-  if (!terminal.interactive) { terminal.print("Credential reconciliation requires the owner terminal. Nothing was changed.\n"); return 1; }
+export async function runReconcileCredentials(path: string, card: SettingsV2Channel, terminal = defaultTerminal(), cwd = process.cwd()): Promise<number> {
+  if (!terminal.interactive) { terminal.print("Token reconciliation requires the owner terminal. Nothing was changed.\n"); return 1; }
   try {
-    const configPath = await realpath(resolve(path));
-    const common = { configPath, cwd: dirname(configPath), env: process.env, card };
-    const retained = await inspectCredentialReconciliation({ ...common, choice: "keep-disabled" });
-    terminal.print(`Unconfirmed ${card} credential change. Saved activation: ${retained.wasEnabled ? "On" : "Off"}.\n`);
-    terminal.print(`Bot token: ${retained.setup.bot}${retained.setup.app === undefined ? "" : ` · App token: ${retained.setup.app}`}\n`);
+    const configPath = await canonicalBackgroundConfigPath(cwd, path);
+    const common = { configPath, cwd, env: process.env, card };
+    let fence;
+    try { fence = await readCredentialFence(configPath); }
+    catch { terminal.print(`Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}\n`); return 1; }
+    if (fence?.card !== card) { terminal.print("No unfinished token setup for this card. Nothing was changed.\n"); return 1; }
+    const options = ["confirm-stored-tokens", "keep-disabled", "finish"] as const;
+    const candidates = await Promise.all(options.map(async (choice) => [choice, await inspectCredentialReconciliation({ ...common, choice }).catch(() => undefined)] as const));
+    const review = candidates.find(([, candidate]) => candidate !== undefined)?.[1];
+    if (review === undefined) { terminal.print("Check the selected dotenv and configuration. No reconciliation can be confirmed yet; the fence remains.\n"); return 1; }
+    terminal.print(`Unfinished ${card} token setup. ${review.patch === undefined ? "Activation is set by the environment." : `Saved activation: ${review.wasEnabled ? "On" : "Off"}.`}\n`);
+    terminal.print(`Bot token: ${review.setup.bot}${review.setup.app === undefined ? "" : ` · App token: ${review.setup.app}`}\n`);
     terminal.print("Presence does not identify which value was written. Verify it in the agent folder before finishing. Nothing is sent or started.\n");
-    const ready = await inspectCredentialReconciliation({ ...common, choice: "finish" }).catch(() => undefined);
-    const answer = (await terminal.ask(ready === undefined ? "Type keep-disabled, or press Enter to cancel: " : "Type finish to enable, keep-disabled to disable, or press Enter to cancel: ")).trim();
-    if (answer !== "keep-disabled" && (answer !== "finish" || ready === undefined)) return 1;
-    const evidence = answer === "finish" ? ready!.evidence : retained.evidence;
-    await reconcileChannelCredential({ ...common, choice: answer }, evidence);
-    terminal.print("Setup reconciled. Tokens were not rewritten and no restart was requested.\n");
+    const available = candidates.filter(([, candidate]) => candidate !== undefined);
+    const answer = (await terminal.ask(`Type ${available.map(([choice]) => choice).join(" or ")}, or press Enter to cancel: `)).trim();
+    const match = available.find(([choice]) => choice === answer);
+    if (!match?.[1]) return 1;
+    await reconcileChannelCredential({ ...common, choice: match[0] }, match[1].evidence);
+    terminal.print("Setup finished. Tokens were not rewritten and no restart was requested.\n");
     return 0;
   } catch {
-    terminal.print("Credential setup could not be verified and remains blocked. Inspect the configuration and dotenv in the owner terminal.\n");
+    terminal.print("Token setup could not be verified and remains blocked. Inspect the configuration and dotenv in the owner terminal.\n");
     return 1;
   }
 }
