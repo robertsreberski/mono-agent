@@ -9,7 +9,8 @@
 - Edit web search and fetch order, browser rendering, provider definitions,
   model metadata, and Pi request options in Capabilities. Review data
   destinations and model effects before saving or undoing. Keep keys in their
-  existing sign-in, masked credential, or terminal flows. Preparing hosted
+  existing sign-in, masked credential, or terminal flows. Restart after adding
+  a provider before selecting its models in Model routes. Preparing hosted
   Ollama without a key leaves the other search backends usable.
 
 - Add the managed clone: a private, built checkout you prepare at

@@ -35,6 +35,9 @@ describe("operator-adapter public API", () => {
     const edit: SettingsV2ModelRowEdit = { handle: model.handle, cells: { "pricing.input_per_million": 0.1 } };
     expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers"] });
     expect(client.SETTINGS_V2_CLAIM).toBe(operatorAdapter.SETTINGS_V2_CLAIM);
+    expect(client.settingsV2WebBackendLabel).toBe(operatorAdapter.settingsV2WebBackendLabel);
+    expect(["parallel", "searxng", "duckduckgo", "fictional"].map(client.settingsV2WebBackendLabel))
+      .toEqual(["Parallel", "SearXNG", "DuckDuckGo", "fictional"]);
     expect(client.parseSettingsV2Edit({ kind: "rows", field: "providers", rows: [{ cells: { id: "grove", type: "lmstudio" }, models: [edit] }] }))
       .toMatchObject({ rows: [{ models: [edit] }] });
   });

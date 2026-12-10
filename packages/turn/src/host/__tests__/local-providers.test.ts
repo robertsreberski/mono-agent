@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { discoverLocalProviderModels } from "@mono-agent/turn/host";
-import { parseMonoRuntimeModelReference, resolveModelEffortLevels, runtimeOptionsForLocalProvider } from "@mono-agent/turn/host/config";
+import { parseMonoRuntimeModelReference, resolveModelEffortLevels, runtimeOptionsForLocalProvider, validateProviderIdentityEdit } from "@mono-agent/turn/host/config";
 import { type LocalProviderDefinition } from "@mono-agent/turn/host/types";
 
 function jsonResponse(body: unknown, ok = true): Response {
@@ -365,4 +365,14 @@ describe("runtimeOptionsForLocalProvider apiKeyEnv resolution", () => {
   function modelRef() {
     return ref;
   }
+});
+
+
+it("requires an address on OpenAI-compatible provider edits but keeps intrinsic local defaults", () => {
+  for (const address of [undefined, null, "", "  "]) {
+    expect(() => validateProviderIdentityEdit("grove", "openai_compat", address)).toThrow("Invalid provider edit.");
+  }
+  expect(() => validateProviderIdentityEdit("grove", "openai_compat", "http://127.0.0.1:8080/v1")).not.toThrow();
+  expect(() => validateProviderIdentityEdit("ollama", undefined, undefined)).not.toThrow();
+  expect(() => validateProviderIdentityEdit("lmstudio", "lmstudio", undefined)).not.toThrow();
 });

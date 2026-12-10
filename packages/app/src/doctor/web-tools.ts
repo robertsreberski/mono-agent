@@ -28,7 +28,9 @@ export async function webToolsSection(
     `Web coordination: ${web?.coordination ?? "process"}.`,
   ];
   let status: ValidationStatus = "ok";
-  if (web?.coordination === "host" && input.subprocessProbes === false) {
+  // Inspection of existing state takes the real mutation gate. It may
+  // create lock artifacts and read process identity even when no quota changes.
+  if (web?.coordination === "host" && (input.allowFilesystemWrites === false || input.subprocessProbes === false)) {
     details.push("Host web control state was not inspected.");
   } else if (web?.coordination === "host") {
     try {

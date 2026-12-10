@@ -1,4 +1,4 @@
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { basename, delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-ag
 import { readSettingsJson } from "@mono-agent/contracts";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
 import { webToolsSection } from "../doctor/web-tools.js";
+import * as webControl from "../host/web-request-coordinator.js";
 import { contextSection } from "../doctor/context.js";
 import { ADAPTER_SEND_TOOL_NAMES } from "../tools/known-tools.js";
 import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
@@ -855,4 +856,32 @@ it("distinguishes a pricing edit that stops Check access from one that changes i
   expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "pricing-probe-unavailable" }] });
   await f.save(plan);
   expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "pricing-probe-changed" }] });
+});
+
+
+it("refuses an OpenAI-compatible provider without an address before candidate loading or publication", async () => {
+  const f = await fixture({ providers: { atlas: atlasProvider } });
+  const [atlas] = await providerRows(f);
+  for (const rows of [[{ handle: atlas!.handle, cells: {} }, { cells: { id: "grove", type: "openai_compat" } }],
+    [{ handle: atlas!.handle, cells: { baseUrl: null } }]]) {
+    const plan = await f.edit([providerEdit(rows)]);
+    expect(plan).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "providers" }] });
+    expect(plan).not.toHaveProperty("receipt");
+    expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  }
+});
+
+it("does not run the web-control transaction during settings Preview", async () => {
+  const f = await fixture();
+  const directory = join(f.cwd, "fictional-web-control");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(join(directory, "state.json"), '{"schema":"mono-agent.web-control.v1","buckets":{}}', { mode: 0o600 });
+  const actual = webControl.inspectWebControl;
+  const inspect = vi.spyOn(webControl, "inspectWebControl").mockImplementation(() => actual(directory));
+  try {
+    expect(await f.edit([{ kind: "set", field: "tools.web.coordination", value: "host" }])).toMatchObject({ kind: "ready" });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual(["state.json"]);
+    expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  } finally { inspect.mockRestore(); }
 });

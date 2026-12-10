@@ -373,20 +373,22 @@ and restarted.
 The browser's Agent settings → Capabilities shows readiness from agent-side
 validation and manual CLI/config steps for memory tiers, built-in channels,
 sandbox, MCP/tools and already-enabled tracing. Status reads never write
-configuration. Separately, supporting agents offer previewed, confirmed saves
-for exactly three actions: Memory Lite (`memory` block, only when memory is
-unconfigured), cron operator controls (`cron.operatorActions.enabled`, only with
-valid existing jobs) and subagent delegation (`subagents.enabled`, plus `Agent`
-only in a restrictive explicit allowlist). Write-only credential fields store
+configuration. Supporting agents offer previewed, confirmed saves for the
+listed settings and guided actions for Memory Lite (`memory` block, only when
+memory is unconfigured), cron operator controls (`cron.operatorActions.enabled`,
+only with valid existing jobs) and subagent delegation (`subagents.enabled`,
+plus `Agent` only in a restrictive explicit allowlist). Write-only credential fields store
 Telegram, Slack, OpenAI-compatible client-bearer, A2A bearer, Journal/BuJo
 embeddings, Parallel and hosted Ollama search secrets in the agent's dotenv;
 the Telegram/Slack/OpenAI-compatible saves also set that channel's `enabled`
-and, for Telegram/Slack, the entered allowlist. A one-level Undo restores the exact previous config file. Every
-save applies only at the next start. Everything else, and every agent that does
-not report capabilities, stays config-first: there is no terminal Enable
-command. Successful guided init offers a consent-first console handoff
-(default Not now); flag/non-TTY scaffolding remains unchanged. Agent-qualified
-handoff links wait for exact discovery instead of selecting another agent.
+and, for Telegram/Slack, the entered allowlist. A one-level Undo restores the
+exact previous settings file but does not undo credential changes. Saved
+settings apply on the next start. Use the config file or CLI for settings the
+Console does not edit or when an agent does not report capabilities. There is
+no terminal Enable command. Successful guided init offers a consent-first
+console handoff (default Not now); flag/non-TTY scaffolding remains unchanged.
+Agent-qualified handoff links wait for exact discovery rather than selecting
+another agent.
 
 ## Console usage analytics
 

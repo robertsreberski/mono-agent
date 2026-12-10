@@ -481,9 +481,12 @@ immediate migration is required. Prefer `tools.web.search.searxng.endpoint` or
 are present they must normalize to the same URL.
 
 Ollama Web Search is additive and explicit-only: select `backend: "ollama"`.
-It never joins `auto`. Local mode defaults to `http://127.0.0.1:11434`; hosted
-`https://ollama.com` additionally requires `ollama.apiKeyEnv`. A hosted key is
-never sent to a local or custom origin.
+It never joins `auto`. Local mode defaults to `http://127.0.0.1:11434`. With
+current loaders, the hosted `https://ollama.com` origin can be configured
+before assigning `ollama.apiKeyEnv`. At use it returns `auth_missing` until
+a key is bound: strict hosted search is unavailable and ordered chains can
+continue to the next backend. A hosted key is never sent to a local or custom
+origin.
 
 ### Model reference grammar
 

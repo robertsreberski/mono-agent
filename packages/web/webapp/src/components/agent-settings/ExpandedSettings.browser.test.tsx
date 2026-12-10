@@ -441,7 +441,10 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits web c
   await waitFor(() => expect(fetchPanel.getByRole("button", { name: "Move Local up" })).toHaveFocus());
   expect(fetchPanel.getByRole("textbox", { name: "Browser command" })).toBeDisabled();
   expect(fetchPanel.getByText(/can’t verify path ownership/)).toBeVisible();
-  expect(fetchPanel.getByRole("combobox", { name: "Render pages" })).toBeEnabled();
+  const renderMode = fetchPanel.getByRole("combobox", { name: "Render pages" });
+  expect(renderMode).toBeEnabled();
+  expect(renderMode).toHaveAccessibleDescription(/Automatic rendering is unavailable on Windows/u);
+  expect(fetchPanel.getByText("Automatic rendering is unavailable on Windows.")).toBeVisible();
   expect(fetchPanel.getByRole("option", { name: "When a page needs it" })).toBeDisabled();
   expect(await within(fetchPanel.getByText("Parallel fetch key…", { selector: "summary" })).findByText("Not set")).toBeVisible();
   await shot("04b-web-fetch-unavailable", width, color, document.getElementById("capability-web-fetch"));

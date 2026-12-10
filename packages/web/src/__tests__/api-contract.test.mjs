@@ -138,6 +138,7 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
 
 it("pins the web/provider v2 group contract and guards against schema self-references", () => {
   const provider = byName("settings-v2-providers").value;
+  expect(provider.fields.find(({ id }) => id === "providers").saved.value[0]).toMatchObject({ opaque: true, models: [{ opaque: true }] });
   expect(validate("ApiSettingsV2Snapshot", { ...provider, group: "fictional" })).toBe(false);
   expect(validate("ApiSettingsV2Snapshot", { ...provider, fields: provider.fields.map((field) => field.id === "providers"
     ? { ...field, saved: { state: "value", value: [{ ...field.saved.value[0], apiKey: "fictional" }] } } : field) })).toBe(false);

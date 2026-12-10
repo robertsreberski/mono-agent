@@ -507,7 +507,10 @@ export function validateProviderIdentityEdit(id: string, type: unknown, baseUrl:
   } else if (isPiBuiltinProvider(id)) {
     if (type !== undefined || baseUrl !== undefined) invalidEdit();
   } else if (typeof type !== "string") invalidEdit();
-  if (typeof type === "string") normalizeProviderType(type);
+  if (typeof type === "string") {
+    const normalized = normalizeProviderType(type);
+    if (defaultBaseUrlForType(normalized) === undefined && (typeof baseUrl !== "string" || !baseUrl.trim())) invalidEdit();
+  }
 }
 
 function validateProviderBaseUrl(

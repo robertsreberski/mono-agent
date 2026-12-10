@@ -1,6 +1,6 @@
 import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
 import { useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
-import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, parseSettingsV2Edit, settingsV2Rows,
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
   type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
 } from "../../../../../channel-operator/src/agent-settings-v2.js";
@@ -286,8 +286,6 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
   </section>;
 }
 
-const webNames: Readonly<Record<string, string>> = { local: "Local", parallel: "Parallel", searxng: "SearXNG", ollama: "Ollama", codex: "Codex",
-  keyless: "Keyless", duckduckgo: "DuckDuckGo", startpage: "Startpage" };
 const webDestinations: Readonly<Record<string, string>> = { local: "This machine · no key", parallel: "Parallel’s hosted service", searxng: "This machine · no key",
   ollama: "Your Ollama address", codex: "ChatGPT subscription", keyless: "Public search engines · no key", duckduckgo: "duckduckgo.com · no key", startpage: "startpage.com · no key" };
 const moveFocus = (id: string) => requestAnimationFrame(() => document.getElementById(id)?.focus());
@@ -305,23 +303,23 @@ function WebChain({ id, allowed, selected, disabled, isDefault, dirty, set, reve
   return <section className="cap-list cap-web-chain" aria-label={expandedLabels[id]} data-dirty={dirty || undefined}>
     <header><strong>{expandedLabels[id]} <small>{selected.length}</small></strong><span className="settings-row-note">Tried in this order. {search ? "Queries go to the first backend that answers." : "Fetch URLs go to the first provider that can return a page."}</span></header>
     <ol className="cap-list-items">{selected.map((name, index) => <li className="cap-item" key={name}><div className="cap-item-row">
-      <span className="cap-item-id"><small>{index + 1}.</small> {webNames[name]}</span><span className="cap-item-summary">{webDestinations[name]}</span>
+      <span className="cap-item-id"><small>{index + 1}.</small> {settingsV2WebBackendLabel(name)}</span><span className="cap-item-summary">{webDestinations[name]}</span>
       <div className="cap-item-actions cap-route-actions">{([-1, 1] as const).map((delta) => {
         const direction = delta < 0 ? "up" : "down", to = index + delta;
-        return <ActionIcon key={direction} id={`${prefix}-${name}-${direction}`} action={direction} label={`Move ${webNames[name]} ${direction}`} disabled={disabled || to < 0 || to >= selected.length} onClick={() => {
+        return <ActionIcon key={direction} id={`${prefix}-${name}-${direction}`} action={direction} label={`Move ${settingsV2WebBackendLabel(name)} ${direction}`} disabled={disabled || to < 0 || to >= selected.length} onClick={() => {
           const next = [...selected]; next.splice(to, 0, next.splice(index, 1)[0]!); set(next);
-          announce(`${webNames[name]} moved to position ${to + 1} of ${next.length}.`);
+          announce(`${settingsV2WebBackendLabel(name)} moved to position ${to + 1} of ${next.length}.`);
           moveFocus(`${prefix}-${name}-${to + delta < 0 || to + delta >= next.length ? delta < 0 ? "down" : "up" : direction}`);
         }} />;
-      })}<ActionIcon action="close" label={`Remove ${webNames[name]}`} disabled={disabled || selected.length <= 1} onClick={() => {
-        set(selected.filter((id) => id !== name)); announce(`${webNames[name]} removed.`); moveFocus(`${prefix}-add`);
+      })}<ActionIcon action="close" label={`Remove ${settingsV2WebBackendLabel(name)}`} disabled={disabled || selected.length <= 1} onClick={() => {
+        set(selected.filter((id) => id !== name)); announce(`${settingsV2WebBackendLabel(name)} removed.`); moveFocus(`${prefix}-add`);
       }} /></div>
     </div></li>)}</ol>
     <div className="cap-web-chain-actions"><Select id={`${prefix}-add`} className="is-add" aria-label={`Add a ${noun}`} disabled={disabled || options.length === 0} value="" onChange={({ currentTarget }) => {
       if (!currentTarget.value) return;
-      set([...selected, currentTarget.value]); announce(`${webNames[currentTarget.value]} added.`);
+      set([...selected, currentTarget.value]); announce(`${settingsV2WebBackendLabel(currentTarget.value)} added.`);
       if (options.length === 1) moveFocus(`${prefix}-${currentTarget.value}-up`);
-    }}><option value="">Add a {noun}…</option>{options.map((name) => <option key={name} value={name}>{webNames[name]}</option>)}</Select>
+    }}><option value="">Add a {noun}…</option>{options.map((name) => <option key={name} value={name}>{settingsV2WebBackendLabel(name)}</option>)}</Select>
     {isDefault ? <span className="cap-v2-aside">Default</span> : <button className="settings-button is-ghost cap-drawn" type="button" disabled={disabled} onClick={() => set(undefined)}>Use default order</button>}
     {dirty && <button className="cap-revert" type="button" disabled={disabled} onClick={revert}>Revert</button>}</div>
     <span className="sr-only" role="status">{announcement}</span>
@@ -507,8 +505,8 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     const unavailable = protectedControl ? protectedOff ? { code: "protection-off" as const } : field.unavailable?.code === "protection-off" ? undefined : field.unavailable : field.unavailable;
     const renderUnsupported = id === "tools.web.fetch.render" && unavailable?.code === "path-platform-unsupported";
     const disabled = locked || unavailable !== undefined && !renderUnsupported;
-    const repeated = unavailable !== undefined && ((unavailable.code === "protection-off" && id !== "sandbox.network.mode") || renderUnsupported || (unavailable.code === "desktop-unavailable" && id !== "tools.computerUse.backend"));
-    const reason = unavailable === undefined || repeated ? undefined : <p id={helpId} className="settings-row-note cap-v2-reason"><Reason text={reasons[unavailable.code]} />
+    const repeated = unavailable !== undefined && ((unavailable.code === "protection-off" && id !== "sandbox.network.mode") || (unavailable.code === "desktop-unavailable" && id !== "tools.computerUse.backend"));
+    const reason = unavailable === undefined || repeated ? undefined : <p id={helpId} className="settings-row-note cap-v2-reason"><Reason text={renderUnsupported ? "Automatic rendering is unavailable on Windows. The console can’t verify the browser command on this host." : reasons[unavailable.code]} />
       {unavailable.code === "needs-bujo" && memoryMode && ` Memory is set to ${memoryMode}.`}
       {field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}
       {"target" in unavailable && unavailable.target !== undefined && <button className="cap-revert" type="button" onClick={() => jump(unavailable.target!)}>Go to {unavailable.target === "memory" ? "Memory" : expandedTitles[unavailable.target]}</button>}</p>;
@@ -634,8 +632,8 @@ export function SettingsEffects({ effects, label, undo = false, basic }: { reado
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
-          : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${webNames[first] ?? first}${order!.length > 1 ? " first" : ""}.`;
-        return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map((id) => webNames[id] ?? id).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" ? "Config file" : expandedTitles[capability]}</small></li>;
+          : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
+        return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" ? "Config file" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;
     })}</section>;
 }
@@ -662,7 +660,7 @@ function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly
 function ExpandedValues({ value, order = false }: { readonly value: SettingsV2Value; readonly order?: boolean }) {
   if (value.state !== "value") return <>{value.state === "unset" ? "Default" : value.state === "oversized" ? `${value.count} retained entries` : "Not representable"}</>;
   const raw = scalar(value);
-  if (order && Array.isArray(raw) && raw.length) return <>{raw.map((name) => webNames[String(name)] ?? String(name)).join(", ")}</>;
+  if (order && Array.isArray(raw) && raw.length) return <>{raw.map((name) => settingsV2WebBackendLabel(String(name))).join(", ")}</>;
   return <>{Array.isArray(raw) ? <code>{raw.length ? raw.join(", ") : "[empty]"}</code> : typeof raw === "boolean" ? raw ? "On" : "Off" : choices[String(raw)] ?? String(raw)}</>;
 }
 

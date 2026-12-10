@@ -1,4 +1,4 @@
-import { SETTINGS_V2_EFFECT_TEXT } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_EFFECT_TEXT, settingsV2WebBackendLabel } from "@mono-agent/channel-operator";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import type { SettingsRecovery } from "@mono-agent/web";
@@ -70,7 +70,7 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
     for (const effect of review.effects) {
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      terminal.output(`- ${message}${effect.order ? ` Order: ${effect.order.join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
+      terminal.output(`- ${message}${effect.order ? ` Order: ${effect.order.map(settingsV2WebBackendLabel).join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
     }
   }
   let confirmed = false;

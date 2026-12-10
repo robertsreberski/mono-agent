@@ -155,6 +155,15 @@ export const SETTINGS_V2_EFFECTS = {
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
 type SettingsV2WebDestination = "searxng" | "ollama" | "codex" | "keyless" | "duckduckgo" | "startpage" | "parallel" | "local";
+const webBackendLabels: Readonly<Record<SettingsV2WebDestination, string>> = {
+  searxng: "SearXNG", ollama: "Ollama", codex: "Codex", keyless: "Keyless", duckduckgo: "DuckDuckGo", startpage: "Startpage",
+  parallel: "Parallel", local: "Local",
+};
+
+/** Display an ordered web settings backend consistently across review surfaces. */
+export function settingsV2WebBackendLabel(id: string): string {
+  return Object.hasOwn(webBackendLabels, id) ? webBackendLabels[id as SettingsV2WebDestination] : id;
+}
 export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[]; readonly strict?: boolean }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
 const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row"] as const;

@@ -984,6 +984,7 @@
                     "trustPublicUrl": true
                   },
                   "credentialBound": true,
+                  "opaque": true,
                   "models": [
                     {
                       "handle": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",

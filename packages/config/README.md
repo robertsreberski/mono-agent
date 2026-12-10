@@ -229,9 +229,11 @@ endpoints are deliberately limited to unauthenticated loopback HTTP URLs. Local 
 migration error. Former core environment names are silently ignored. The
 legacy `search.endpoint` spelling remains a compatibility alias for
 `search.searxng.endpoint`. Ollama defaults to the loopback host; the exact
-official `https://ollama.com` origin requires an API key named by `apiKeyEnv`,
-while other public origins require HTTPS plus `trustPublicUrl` and cannot
-receive that credential.
+official `https://ollama.com` origin may be saved without a key. At use,
+keyless hosted Ollama returns `auth_missing`: an ordered chain advances to
+other backends, while strict hosted search stays unavailable until a key
+is bound through `apiKeyEnv`. Other public origins require HTTPS plus
+`trustPublicUrl` and cannot receive that credential.
 `fetch.provider` is `"local"` by default; `"parallel"` or an ordered
 array selects explicit extraction providers. Parallel is remote and cannot
 serve raw bodies, custom headers, or browser rendering. Local is HTTP-only

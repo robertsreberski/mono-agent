@@ -558,6 +558,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
 settingsV2Rows
+settingsV2WebBackendLabel
 startTuiAdapter
 ```
 
@@ -706,6 +707,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
 settingsV2Rows
+settingsV2WebBackendLabel
 ```
 
 <!-- public-api-inventory:end -->

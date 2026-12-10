@@ -147,7 +147,7 @@ export const FIXTURES = [
     sandbox: { configured: "omitted", effective: "off", fallback: "fail-closed", network: "all", retainedJobs: 0 } }),
   ...(["web", "providers"] as const).map((group) => fixture(`settings-v2-${group}`, "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group, revision: settingsRevision,
     fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: id === "providers" ? { state: "value", value: [
-      { handle: "e".repeat(64), cells: { id: "grove", type: "openai_compat", baseUrl: "https://example.com/v1", trustPublicUrl: true }, credentialBound: true,
+      { handle: "e".repeat(64), cells: { id: "grove", type: "openai_compat", baseUrl: "https://example.com/v1", trustPublicUrl: true }, credentialBound: true, opaque: true,
         models: [{ handle: "f".repeat(64), cells: { name: "small", "pricing.input_per_million": 0.2 }, opaque: true }] },
     ] } : { state: "unset" } })), undo: "requires-v2-review", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [] })),
   fixture("settings-v2-web-and-provider-edit", "ApiSettingsV2PreviewInput", { version: 2, process: settingsProcess, revision: settingsRevision,
