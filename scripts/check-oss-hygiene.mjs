@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
+import { LineCounter, parseDocument, visit } from "yaml";
 
 const execFileAsync = promisify(execFile);
 
@@ -31,6 +33,9 @@ export function scanOssHygieneRecords(records) {
     if (record.text !== undefined) {
       findings.push(...scanTextForDisallowedConsumerNames(record.text, safeFile, disallowedConsumerNames));
       findings.push(...scanTextForHomePaths(record.text, safeFile));
+      if (posix.basename(record.path) === "pnpm-lock.yaml") {
+        findings.push(...scanLockfileForNpmRegistryTarballs(record.text, safeFile));
+      }
     }
   }
 
@@ -141,6 +146,20 @@ function scanTextForHomePaths(text, file) {
       label: "non-example-home-path",
     });
   }
+  return findings;
+}
+
+function scanLockfileForNpmRegistryTarballs(text, file) {
+  const findings = [];
+  const lineCounter = new LineCounter();
+  visit(parseDocument(text, { lineCounter }), {
+    Pair(_, { key, value }) {
+      if (key?.value !== "tarball" || typeof value?.value !== "string") return;
+      if (URL.parse(value.value)?.hostname !== "registry.npmjs.org") return;
+      const { line, col } = lineCounter.linePos(key.range[0]);
+      findings.push({ file, line, column: col, label: "npm-registry-tarball-in-lockfile" });
+    },
+  });
   return findings;
 }
 

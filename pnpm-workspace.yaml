@@ -2,6 +2,9 @@ packages:
   - "packages/*"
   - "extras/*"
 
+# Keep registry dependencies portable across npm registry configurations.
+lockfileIncludeTarballUrl: false
+
 allowBuilds:
   '@google/genai': true
   '@whiskeysockets/baileys': true

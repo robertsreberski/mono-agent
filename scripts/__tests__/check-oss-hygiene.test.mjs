@@ -88,6 +88,26 @@ describe("check-oss-hygiene", () => {
     expect(scanOssHygieneRecords(records)).toEqual([]);
   });
 
+  it("reports registry tarballs in both root and nested pnpm lockfiles", () => {
+    const tarball = "https://registry.npmjs.org/example/-/example-1.0.0.tgz";
+    const findings = scanOssHygieneRecords([
+      { path: "pnpm-lock.yaml", text: `resolution: {tarball: ${tarball}}\n` },
+      { path: "site/pnpm-lock.yaml", text: `resolution:\n  'tarball': '${tarball}'\n` },
+      { path: "docs/example.md", text: `tarball: ${tarball}\n` },
+      {
+        path: "tools/pnpm-lock.yaml",
+        text: "description: https://registry.npmjs.org/\n"
+          + "resolution: {tarball: https://registry.npmjs.org.example.com/example.tgz}\n",
+      },
+    ]);
+
+    expect(findings).toEqual([
+      { column: 14, file: "pnpm-lock.yaml", label: "npm-registry-tarball-in-lockfile", line: 1 },
+      { column: 3, file: "site/pnpm-lock.yaml", label: "npm-registry-tarball-in-lockfile", line: 2 },
+    ]);
+    expect(renderOssHygieneReport(findings)).not.toContain(tarball);
+  });
+
   it("scans git-tracked files and returns non-zero on findings", async () => {
     const cwd = await tempDir();
     const privateHomePath = ["", "home", "localdev", "project"].join("/");
