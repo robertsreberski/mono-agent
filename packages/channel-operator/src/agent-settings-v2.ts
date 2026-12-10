@@ -241,6 +241,7 @@ interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly issues: readonly SettingsV2Issue[];
   readonly sandbox?: SettingsV2Sandbox;
   readonly restartChannel?: SettingsV2Channel;
+  readonly clearWithoutConfig?: true;
   readonly restartUnavailable?: "mcp-binding-changed" | "prompt-binding-changed" | "browser-binding-changed" | "credential-setup-unfinished";
 }
 export type SettingsV2Preview = SettingsV2ReviewBody & ({ readonly kind: "ready"; readonly receipt: string; readonly expiresAt: string } | { readonly kind: "no-op" | "blocked" });
@@ -290,6 +291,7 @@ export type SettingsV2KeyState = "stored" | "not-set" | "this-run-only" | "set-e
 export interface SettingsV2ChannelSetup {
   readonly bot: SettingsV2KeyState;
   readonly confirmStoredTokens?: boolean;
+  readonly clearWithoutConfig?: true;
   readonly app?: SettingsV2KeyState;
   readonly activation?: { readonly code: SettingsV2ActivationCode; readonly target: "bot" | "app" | "audience" | "credential-setup" | "environment" };
 }
@@ -486,12 +488,15 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2ChannelSetup {
-  const r = object(raw, ["bot", "app", "activation", "confirmStoredTokens"]);
+  const r = object(raw, ["bot", "app", "activation", "confirmStoredTokens", "clearWithoutConfig"]);
   if ((group === "slack") !== (r.app !== undefined)) return invalid();
   const states = ["stored", "not-set", "this-run-only", "set-elsewhere"] as const;
   const a = r.activation === undefined ? undefined : object(r.activation, ["code", "target"]);
-  if (r.confirmStoredTokens !== undefined && (typeof r.confirmStoredTokens !== "boolean" || (a?.code !== "save-not-confirmed" && a?.code !== "setup-unfinished"))) return invalid();
-  return { bot: choice(r.bot, states), ...(typeof r.confirmStoredTokens === "boolean" ? { confirmStoredTokens: r.confirmStoredTokens } : {}), ...(r.app === undefined ? {} : { app: choice(r.app, states) }),
+  if (r.confirmStoredTokens !== undefined && (typeof r.confirmStoredTokens !== "boolean" || a?.target !== "credential-setup"
+    || (a.code !== "save-not-confirmed" && a.code !== "setup-unfinished"))) return invalid();
+  if (r.clearWithoutConfig !== undefined && (r.clearWithoutConfig !== true || r.confirmStoredTokens === undefined)) return invalid();
+  return { bot: choice(r.bot, states), ...(typeof r.confirmStoredTokens === "boolean" ? { confirmStoredTokens: r.confirmStoredTokens } : {}),
+    ...(r.clearWithoutConfig === true ? { clearWithoutConfig: true } : {}), ...(r.app === undefined ? {} : { app: choice(r.app, states) }),
     ...(a === undefined ? {} : { activation: { code: choice(a.code, activationCodes), target: choice(a.target, ["bot", "app", "audience", "credential-setup", "environment"]) } }) };
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
@@ -530,7 +535,7 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   return effects;
 }
 export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
-  const r = object(raw, ["version", "process", "revision", "intent", "kind", "changes", "basicChanges", "effects", "warnings", "basicIssues", "issues", "receipt", "expiresAt", "sandbox", "restartUnavailable", "restartChannel"]);
+  const r = object(raw, ["version", "process", "revision", "intent", "kind", "changes", "basicChanges", "effects", "warnings", "basicIssues", "issues", "receipt", "expiresAt", "sandbox", "restartUnavailable", "restartChannel", "clearWithoutConfig"]);
   const process = processOf(r);
   // Reuse the strict B1 codecs; the v2 envelope controls the overall disposition.
   const basic = parseAgentSettingsPreview({ version: 1, process, revision: r.revision, intent: "edit", kind: "blocked", changes: r.basicChanges,
@@ -549,8 +554,11 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);
   const kind = choice(r.kind, ["ready", "blocked", "no-op"]);
   if (r.restartChannel !== undefined && r.restartUnavailable !== "credential-setup-unfinished") return invalid();
+  if (r.clearWithoutConfig !== undefined && (r.clearWithoutConfig !== true || intent !== "credential-reconcile" || kind !== "ready"
+    || r.restartChannel === undefined || changes.length !== 0 || basic.changes.length !== 0 || effects.length !== 0)) return invalid();
   const base = { version: 2 as const, process, revision: basic.revision, intent, changes, basicChanges: basic.changes, warnings: basic.warnings, basicIssues: basic.issues.slice(1), effects, issues,
     ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
+    ...(r.clearWithoutConfig === true ? { clearWithoutConfig: true as const } : {}),
     ...(r.restartChannel === undefined ? {} : { restartChannel: choice(r.restartChannel, ["telegram", "slack"] as const) }),
     ...(r.restartUnavailable === undefined ? {} : { restartUnavailable: choice(r.restartUnavailable, ["mcp-binding-changed", "prompt-binding-changed", "browser-binding-changed", "credential-setup-unfinished"]) }) };
   const issueCount = issues.length + base.basicIssues.length;

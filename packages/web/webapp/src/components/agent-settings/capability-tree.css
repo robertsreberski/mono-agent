@@ -496,7 +496,11 @@
 .cap-composed-controls .cap-text-wrap:has(.cap-zone) { width: 132px; }
 .cap-channel-id { font-family: var(--font-mono, monospace); }
 @media (max-width: 1050px) { .cap-token-setup { padding-inline-start: 0; } }
-@media (max-width: 700px) {
+@media (width < 700px) {
+  .cap-topic-list .cap-item-summary .cap-v2-cell { border: 0; padding-block: 0; }
+  .cap-topic-list .cap-item-summary .cap-v2-cell > label:not(.cap-tap) {
+    position: static; width: auto; height: auto; clip-path: none; white-space: normal;
+  }
   .cap-topic-list [data-cell="chatId"] { width: 108px; }
   .cap-topic-list [data-cell="topicId"] { width: 56px; }
   .cap-topic-list [data-cell="groupMode"] { flex: 1 1 0; }

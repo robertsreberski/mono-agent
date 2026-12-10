@@ -21,7 +21,18 @@ const audienceFields = {
 const truth = (raw: string | undefined, otherwise: boolean) => readBoolean(raw, "channel setting", otherwise, () => new Error("Invalid channel setting"));
 const textPresent = (value: unknown) => typeof value === "string" && Boolean(value.trim());
 type Pending = "setup-unfinished" | "save-not-confirmed" | "credential-fence-unreadable";
-export const channelHasDurableTokens = (channel: SettingsV2Channel, durable: Env) => channelKeys(channel).every(([, name]) => textPresent(durable[name]));
+/** Only offer no-config recovery when the saved activation and token inputs can be verified. */
+export function channelEnvironmentRecovery(channel: SettingsV2Channel, json: SettingsJson, durable: Env) {
+  const rawEnabled = durable[channelEnvNames.get(`${channel}.enabled`)!];
+  if (!textPresent(rawEnabled)) return undefined;
+  let enabled: boolean | undefined;
+  try { enabled = truth(rawEnabled, false); } catch { /* Invalid authored activation still belongs to the environment. */ }
+  const keys = channelKeys(channel);
+  const confirmStoredTokens = enabled !== undefined && keys.every(([, name]) => textPresent(durable[name]));
+  // In Slack a single saved token is evidence of a partial setup, not an empty one.
+  const noDurableToken = keys.every(([, name, path]) => !textPresent(durable[name]) && !textPresent(lookup(json, path)));
+  return { enabled, confirmStoredTokens, clearWithoutConfig: enabled === false || (enabled === true && noDurableToken) };
+}
 export function channelSetup(channel: SettingsV2Channel, json: SettingsJson, durable: Env | null, live: Env, pending?: Pending,
   shadowed?: (name: string) => boolean): SettingsV2ChannelSetup {
   const keys = channelKeys(channel);
@@ -39,10 +50,11 @@ export function channelSetup(channel: SettingsV2Channel, json: SettingsJson, dur
     : durable === null ? { code: "durable-env-unavailable", target: "environment" }
     : missing !== -1 ? { code: channel === "telegram" ? "needs-token" : "needs-both-tokens", target: keys[missing]![0] }
     : !all && !(Array.isArray(ids) && ids.some(textPresent)) ? { code: "needs-audience", target: "audience" } : undefined;
-  const confirmationOnly = (pending === "setup-unfinished" || pending === "save-not-confirmed")
-    && (durable === null || textPresent(durable[channelEnvNames.get(`${channel}.enabled`)!]));
+  const recoverable = pending === "setup-unfinished" || pending === "save-not-confirmed";
+  const recovery = recoverable && durable !== null ? channelEnvironmentRecovery(channel, json, durable) : undefined;
   return { bot: states[0]!, ...(channel === "slack" ? { app: states[1]! } : {}), ...(activation === undefined ? {} : { activation }),
-    ...(confirmationOnly ? { confirmStoredTokens: durable !== null && channelHasDurableTokens(channel, durable) } : {}) };
+    ...(recovery !== undefined ? { confirmStoredTokens: recovery.confirmStoredTokens, ...(recovery.clearWithoutConfig ? { clearWithoutConfig: true as const } : {}) }
+      : recoverable && durable === null ? { confirmStoredTokens: false } : {}) };
 }
 
 export function channelEnvironmentValue(field: SettingsV2Field, raw: string): SettingsV2Value {

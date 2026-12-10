@@ -63,3 +63,15 @@ it("exposes strict B3 channel effects, rows and credential reconciliation at the
   expect(() => parseCredentialSaveRequest({ card: "telegram", mode: "tokens-only", fence: "12345678-1234-4234-8234-123456789012", confirmed: true,
     process: { pid: 42, startedAt: "2030-01-01T00:00:00.000Z" }, fields: { bot: "fictional", allowedIds: "101" } })).toThrow();
 });
+
+it("attests clear-only reconciliation in the negotiated public Preview", async () => {
+  const { parseSettingsV2Preview } = await import("../index.js");
+  const packet = { version: 2, process: { pid: 42, startedAt: "2030-01-01T00:00:00.000Z" }, revision: "a".repeat(64),
+    intent: "credential-reconcile", kind: "ready", receipt: "b".repeat(64), expiresAt: "2030-01-01T00:05:00.000Z",
+    changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [],
+    restartUnavailable: "credential-setup-unfinished", restartChannel: "telegram", clearWithoutConfig: true };
+  expect(parseSettingsV2Preview(packet)).toEqual(packet);
+  expect(() => parseSettingsV2Preview({ ...packet, intent: "edit" })).toThrow();
+  expect(() => parseSettingsV2Preview({ ...packet, changes: [{ field: "telegram.enabled", before: { state: "value", value: true },
+    after: { state: "value", value: false } }] })).toThrow();
+});

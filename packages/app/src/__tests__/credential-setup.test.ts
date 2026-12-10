@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { mergeSecretEnvFile } from "../setup/secret-env.js";
+import * as fences from "../setup/channel-credential-fence.js";
+import { runReconcileCredentials } from "../cli/commands/cli-reconcile-credentials-command.js";
 const roots: string[] = [];
 const plantedValue = ["fictional", "credential", "alpha"].join("-");
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -308,4 +310,67 @@ it("attests relative files from the original start directory when config lives e
   expect(hasCredentialFence(configPath)).toBe(true);
   expect(await runReconcileCredentials(relativePath, "telegram", { interactive: true, print: vi.fn(), ask: async () => "finish" }, f.cwd)).toBe(0);
   expect(hasCredentialFence(configPath)).toBe(false);
+});
+
+
+it.each(["true", "false"] as const)("clears the hold without touching config or dotenv with ENABLED=%s and no durable token", async (enabled) => {
+  const f = await fixture({ telegram: { enabled: true, allowedChatIds: ["101"] } });
+  const config = await readFile(f.configPath, "utf8");
+  const dotenv = `MONO_AGENT_TELEGRAM_ENABLED=${enabled}\n`;
+  await writeFile(f.dotenvPath, dotenv, { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, "telegram"));
+  const print = vi.fn();
+  const ask = vi.fn(async () => "keep-disabled");
+  expect(await runReconcileCredentials(f.configPath, "telegram", { interactive: true, print, ask }, f.cwd)).toBe(0);
+  expect(ask).toHaveBeenCalledWith(expect.stringContaining("keep-disabled"));
+  expect(print).toHaveBeenCalledWith(expect.stringContaining("does not change activation or save tokens"));
+  if (enabled === "true") expect(print).toHaveBeenCalledWith(expect.stringContaining("MONO_AGENT_TELEGRAM_ENABLED=false"));
+  expect(fences.hasCredentialFence(f.configPath)).toBe(false);
+  expect(await readFile(f.configPath, "utf8")).toBe(config);
+  expect(await readFile(f.dotenvPath, "utf8")).toBe(dotenv);
+});
+
+it.each([
+  ["activation is config-owned", "telegram", "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n"],
+  ["no Telegram token is stored", "telegram", "MONO_AGENT_TELEGRAM_ENABLED=true\n"],
+  ["only one Slack token is stored", "slack", "MONO_AGENT_SLACK_ENABLED=true\nMONO_AGENT_SLACK_BOT_TOKEN=fictional-value\n"],
+] as const)("rejects the CLI confirmation when %s", async (_label, card, original) => {
+  const f = await fixture({ [card]: card === "slack" ? { enabled: false, allowedChannelIds: ["CGROVE01"] } : { enabled: false, allowedChatIds: ["101"] } });
+  const config = await readFile(f.configPath, "utf8");
+  await writeFile(f.dotenvPath, original, { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, card));
+  const print = vi.fn();
+  const ask = vi.fn(async () => "confirm-stored-tokens");
+  expect(await runReconcileCredentials(f.configPath, card, { interactive: true, print, ask }, f.cwd)).toBe(1);
+  if (card === "slack") {
+    expect(ask).not.toHaveBeenCalled();
+    expect(print).toHaveBeenCalledWith(expect.stringMatching(/MONO_AGENT_SLACK_ENABLED=false.*MONO_AGENT_SLACK_BOT_TOKEN and MONO_AGENT_SLACK_APP_TOKEN.*--card slack/u));
+  } else {
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("keep-disabled"));
+    expect(ask).not.toHaveBeenCalledWith(expect.stringContaining("confirm-stored-tokens"));
+  }
+  expect(fences.hasCredentialFence(f.configPath)).toBe(true);
+  expect(await readFile(f.configPath, "utf8")).toBe(config);
+  expect(await readFile(f.dotenvPath, "utf8")).toBe(original);
+});
+
+it("keeps the fence when dotenv changes after CLI re-attestation and before clear", async () => {
+  const f = await fixture();
+  const original = "MONO_AGENT_TELEGRAM_ENABLED=true\nMONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n";
+  const changed = original + "# Owner edited the file\n";
+  const config = await readFile(f.configPath, "utf8");
+  await writeFile(f.dotenvPath, original, { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, "telegram"));
+  const clear = fences.clearCredentialPublication;
+  const inject = vi.spyOn(fences, "clearCredentialPublication").mockImplementation(async (...args) => {
+    await writeFile(f.dotenvPath, changed);
+    return clear(...args);
+  });
+  try {
+    expect(await runReconcileCredentials(f.configPath, "telegram", { interactive: true, print: vi.fn(), ask: async () => "confirm-stored-tokens" }, f.cwd)).toBe(1);
+    expect(inject).toHaveBeenCalledOnce();
+    expect(fences.hasCredentialFence(f.configPath)).toBe(true);
+    expect(await readFile(f.dotenvPath, "utf8")).toBe(changed);
+    expect(await readFile(f.configPath, "utf8")).toBe(config);
+  } finally { inject.mockRestore(); }
 });

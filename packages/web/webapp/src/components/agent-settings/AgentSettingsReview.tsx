@@ -102,7 +102,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const [selected, setSelected] = useState<"save" | "restart">("save");
   const result = review && "result" in review ? review.result : undefined;
   const extended = review && "expanded" in review ? review.expanded : undefined;
-  const receipt = result?.kind === "ready" && result.intent === "edit" ? result.receipt : undefined;
+  const receipt = result?.kind === "ready" && result.intent === "edit" && review?.reconciliation === undefined ? result.receipt : undefined;
   const [eligibility, setEligibility] = useState<{ receipt: string; value: SettingsEligibility }>();
   useEffect(() => {
     if (compound === undefined || editor.source === undefined || receipt === undefined) return;
@@ -121,9 +121,11 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const saving = review.mode === "saving";
   const changeCount = extended?.kind === "ready" ? extended.changes.length + extended.basicChanges.length : editor.count;
   const issueCount = (result?.issues.length ?? 0) + editor.expandedIssues.length;
-  const reconcileSetup = extended?.intent === "credential-reconcile";
-  const confirmsStored = reconcileSetup && editor.groups.some(({ group, channelSetup }) => group === extended.restartChannel && channelSetup?.confirmStoredTokens);
-  const title = reconcileSetup ? confirmsStored ? "Confirm stored tokens" : "Finish token setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
+  const reconciliation = review.reconciliation;
+  const reconcileSetup = reconciliation !== undefined;
+  const confirmsStored = reconciliation?.choice === "confirm-stored-tokens";
+  const clearsHoldOnly = reconciliation?.choice === "keep-disabled" && extended?.clearWithoutConfig === true;
+  const title = reconcileSetup ? confirmsStored ? "Confirm stored tokens" : clearsHoldOnly ? "Clear token setup hold" : "Finish token setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
   const back = () => {
     editor.closeReview();
     const first = result?.issues.find((issue) => issue.field !== undefined);
@@ -138,9 +140,9 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
       <Dialog.Popup className="sheet cap-review" initialFocus={titleRef}>
         <div aria-hidden="true" className="sheet-handle" />
         <header className="cap-review-head"><Dialog.Title ref={titleRef} tabIndex={-1}>{title}</Dialog.Title>
-          <Dialog.Description>{result?.kind === "no-op" ? label : reconcileSetup ? `${label} · ${confirmsStored ? "leaves config and tokens unchanged" : "never rewrites tokens"} · no restart` : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>
+          <Dialog.Description>{result?.kind === "no-op" ? label : reconcileSetup ? `${label} · ${confirmsStored || clearsHoldOnly ? "leaves config and tokens unchanged" : "never rewrites tokens"} · no restart` : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>
         <div className="cap-review-body">
-          {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : `${editor.count} changes`} against {label}’s config…</p>}
+          {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : reconcileSetup ? "token setup" : `${editor.count} changes`} against {label}’s config…</p>}
           {review.mode === "stale" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review is out of date.</strong> Nothing was saved. Refresh and compare your edits with the current file.</div>}
           {review.mode === "expired" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review expired.</strong> A review is valid for five minutes. Nothing was saved.</div>}
           {review.mode === "refused" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>Nothing was saved.</strong> {label} refused the operation. Your edits are kept.</div>}
@@ -179,9 +181,10 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
             <p>{label}’s config file will be restored exactly as it was before the last console save, including its formatting.</p>
             <dl className="cap-undo-facts"><dt>Restored</dt><dd>Every setting that save changed</dd><dt>Not changed</dt><dd>Credentials and environment files</dd><dt>Afterwards</dt><dd>Undo is used up until the next console save</dd></dl>
             <p className="sheet-footnote">Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. If the file has changed since that save, Undo is refused and nothing is written.</p>
-          </> : reconcileSetup ? <p className="sheet-footnote">{confirmsStored
-            ? "Activation is set by the environment. Confirming clears the setup hold without changing config or tokens."
-            : "Confirming saves the activation shown above and clears the setup hold. It never writes tokens."} Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved. Nothing is sent or started.</p> : <>
+          </> : reconcileSetup ? <p className="sheet-footnote">{clearsHoldOnly
+            ? "This clears the setup hold only. Activation is set by the environment and will not change. No tokens are saved."
+            : <>{confirmsStored ? "Activation is set by the environment. Confirming clears the setup hold without changing config or tokens."
+              : "Confirming saves the activation shown above and clears the setup hold. It never writes tokens."} Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved.</>} Nothing is sent or started.</p> : <>
             {editorGroups.map((group) => {
               const ids: readonly FieldIdV1[] = [...group.fields, ...("advanced" in group ? group.advanced.fields : [])];
               const scoped = ids.flatMap((id) => result.changes.filter(({ field }) => field === id));
@@ -199,14 +202,14 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
           {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
-            : <><strong>{reconcileSetup ? "No restart requested." : "Applies on next start."}</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? extended.restartChannel ? `Restart isn’t offered while ${expandedTitles[extended.restartChannel]} token setup is unfinished.` : "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
+            : <><strong>Applies on next start.</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? extended.restartChannel ? `Restart isn’t offered while ${expandedTitles[extended.restartChannel]} token setup is unfinished.` : "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
-            : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(undo ? "undo" : "edit")}>Review again</button>
+            : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(reconciliation ?? (undo ? "undo" : "edit"))}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
             : <><button className={`settings-button${canRestart ? "" : " is-primary"}`} type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit}
-                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? confirmsStored ? "Confirm tokens" : "Confirm setup" : "Save only"}</button>
+                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? confirmsStored ? "Confirm tokens" : clearsHoldOnly ? "Clear hold" : "Confirm setup" : "Save only"}</button>
               {canRestart && <button className="settings-button is-primary cap-save-restart" type="button" aria-describedby="cap-restart-cost"
                 disabled={saving || review.mode !== "review" || result?.kind !== "ready" || !editor.canSubmit} onClick={() => { setSelected("restart"); void editor.save(compound); }}>
                 {saving && selected === "restart" ? "Saving…" : "Save & restart"}</button>}</>}

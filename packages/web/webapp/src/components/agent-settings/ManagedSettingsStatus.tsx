@@ -10,6 +10,7 @@ export function eligibilityCopy(reason: Extract<SettingsEligibility, { available
     not_managed: `${label} was not started as a background service on this Mac, so the console can't restart it.`,
     protocol_unavailable: `${label}'s version can't save and restart in one step. Update ${label} to use it.`,
     target_unverified: `The console couldn't confirm how ${label} was started.`,
+    credential_setup_unfinished: "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal.",
     pending_settings: "An earlier save is waiting for a restart. Restart from Restart & status first.",
     controller_unavailable: `The console couldn't confirm it can bring ${label} back if a restart fails.`,
     busy: "A settings change or restart is already in progress.",

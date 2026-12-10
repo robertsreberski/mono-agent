@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { canonicalBackgroundConfigPath } from "../../service/background/target.js";
-import { credentialFenceRepairInstructions, readCredentialFence } from "../../setup/channel-credential-fence.js";
+import { credentialFenceRepairInstructions, credentialReconcileCommand, readCredentialFence } from "../../setup/channel-credential-fence.js";
 import type { SettingsV2Channel } from "@mono-agent/channel-operator";
 import { inspectCredentialReconciliation, reconcileChannelCredential } from "../../setup/channel-credential-reconciliation.js";
 
@@ -23,6 +23,9 @@ export async function runReconcileCredentials(path: string, card: SettingsV2Chan
   try {
     const configPath = await canonicalBackgroundConfigPath(cwd, path);
     const common = { configPath, cwd, env: process.env, card };
+    const prefix = `MONO_AGENT_${card.toUpperCase()}`;
+    const keys = card === "slack" ? `${prefix}_BOT_TOKEN and ${prefix}_APP_TOKEN` : `${prefix}_BOT_TOKEN`;
+    const repair = `In the selected dotenv, set ${prefix}_ENABLED=false to keep the channel off, or store the intended ${keys} to confirm the tokens. Then run: ${credentialReconcileCommand(configPath, card)}`;
     let fence;
     try { fence = await readCredentialFence(configPath); }
     catch { terminal.print(`Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}\n`); return 1; }
@@ -30,11 +33,16 @@ export async function runReconcileCredentials(path: string, card: SettingsV2Chan
     const options = ["confirm-stored-tokens", "keep-disabled", "finish"] as const;
     const candidates = await Promise.all(options.map(async (choice) => [choice, await inspectCredentialReconciliation({ ...common, choice }).catch(() => undefined)] as const));
     const review = candidates.find(([, candidate]) => candidate !== undefined)?.[1];
-    if (review === undefined) { terminal.print("Check the selected dotenv and configuration. No reconciliation can be confirmed yet; the fence remains.\n"); return 1; }
-    terminal.print(`Unfinished ${card} token setup. ${review.patch === undefined ? "Activation is set by the environment." : `Saved activation: ${review.wasEnabled ? "On" : "Off"}.`}\n`);
+    if (review === undefined) { terminal.print(`Check the selected dotenv and configuration. No reconciliation can be confirmed yet; the fence remains. ${repair}\n`); return 1; }
+    terminal.print(`Unfinished ${card} token setup. ${review.patch === undefined ? `Activation is set by the environment: ${review.environmentEnabled ? "On" : "Off"}.` : `Saved activation: ${review.wasEnabled ? "On" : "Off"}.`}\n`);
     terminal.print(`Bot token: ${review.setup.bot}${review.setup.app === undefined ? "" : ` · App token: ${review.setup.app}`}\n`);
     terminal.print("Presence does not identify which value was written. Verify it in the agent folder before finishing. Nothing is sent or started.\n");
     const available = candidates.filter(([, candidate]) => candidate !== undefined);
+    if (available.some(([choice, candidate]) => choice === "keep-disabled" && candidate !== undefined && candidate.patch === undefined)) {
+      terminal.print("For environment-owned activation, keep-disabled clears only the hold; it does not change activation or save tokens.\n");
+      if (review.environmentEnabled === true) terminal.print(`Before starting, repair activation or tokens. ${repair}\n`);
+      else if (!available.some(([choice]) => choice === "confirm-stored-tokens")) terminal.print(`${repair}\n`);
+    }
     const answer = (await terminal.ask(`Type ${available.map(([choice]) => choice).join(" or ")}, or press Enter to cancel: `)).trim();
     const match = available.find(([choice]) => choice === answer);
     if (!match?.[1]) return 1;

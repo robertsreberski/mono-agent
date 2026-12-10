@@ -975,12 +975,27 @@ mono-agent reconcile-credentials --config ./mono-agent.config.json --card slack
 Use the interactive owner terminal to resolve an unconfirmed Telegram or Slack
 token write. The command uses the dotenv destination recorded during the write,
 reports only key presence and saved activation, and asks for explicit confirmation.
-**Finish setup** enables the channel only when the stored tokens and explicit
-audience are valid; **Keep disabled** leaves the tokens as they are and saves the
-channel off. Neither option rewrites tokens or starts the agent. If the environment owns
-activation, **Confirm stored tokens** checks the durable tokens without changing
-config. Run this command from the same directory used to start the agent, even
-when `--config` points elsewhere.
+When config owns activation, **Finish setup** enables the channel only when the
+stored tokens and explicit audience are valid; **Keep disabled** saves the channel
+off. Neither option rewrites tokens or starts the agent. Run this command from
+the same directory used to start the agent, even when `--config` points elsewhere.
+
+When the selected dotenv owns activation:
+
+- **Confirm stored tokens** (`confirm-stored-tokens`) requires every token and
+  clears the hold without changing config or dotenv.
+- **Keep disabled** (`keep-disabled`, shown as **Clear setup hold** in the console
+  if activation is still On) clears only the hold when activation is `false` or no
+  token is durable. It never changes `ENABLED`. If it was `true` and no token was
+  saved, repair activation or tokens before starting. One durable Slack token is
+  a partial setup, not an empty one.
+- To repair an incomplete setup, set `MONO_AGENT_TELEGRAM_ENABLED=false` or
+  `MONO_AGENT_SLACK_ENABLED=false` in the selected dotenv and rerun the command
+  with `keep-disabled`. To leave activation in the environment and confirm the
+  intended tokens, store `MONO_AGENT_TELEGRAM_BOT_TOKEN` for Telegram or both
+  `MONO_AGENT_SLACK_BOT_TOKEN` and `MONO_AGENT_SLACK_APP_TOKEN` for Slack in the
+  selected dotenv, then rerun the command with `confirm-stored-tokens`. Use a
+  valid `true` or `false` for `ENABLED`. Do not paste token values into the command.
 
 For an unreadable fence, the command prints the exact path under
 `.mono-agent/credential-setup/`. Stop the agent and any credential writes. In the

@@ -112,7 +112,7 @@ const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "needs-both-tokens": "Needs both tokens. Store a bot token and an app token before turning Slack on.",
   "needs-audience": "Choose who can talk to the agent. An empty list lets no one in; it never means everyone.",
   "setup-unfinished": "Token setup is unfinished. Check the stored tokens before continuing.",
-  "credential-fence-unreadable": "Token setup can’t be verified. Run mono-agent reconcile-credentials in the owner terminal to identify the file that needs repair.",
+  "credential-fence-unreadable": "Token setup can’t be verified. Use the owner terminal to identify the file that needs repair.",
   "durable-env-unavailable": "The saved environment could not be verified. Check the selected dotenv in the owner terminal.",
   "save-not-confirmed": "Token save not confirmed. Don’t enter the token again yet. Nothing restarts until this is settled.",
 };
@@ -136,6 +136,9 @@ const Text = ({ className, ...props }: ComponentProps<"input">) => <label classN
 const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
   <summary id={summaryId}><Icon name="chevron" size={12} className="cap-tree-chevron" />{title} <small>{count}</small></summary>{children}</details>;
 const Reason = ({ text }: { readonly text: string }) => { const cut = text.indexOf(". "); return cut < 0 ? <strong>{text}</strong> : <><strong>{text.slice(0, cut + 1)}</strong>{" "}{text.slice(cut + 2)}</>; };
+function ChannelTerminalRow({ id, label, children }: { readonly id?: string; readonly label: string; readonly children: ReactNode }) {
+  return <div id={id} className="cap-v2-cell cap-channel-terminal"><strong>{label}</strong><p className="settings-row-note">{children}</p><Terminal /></div>;
+}
 function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
   readonly describe?: string; readonly defaultOn?: boolean; readonly action?: string | undefined; readonly set: (value: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -324,7 +327,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
               const next = textDraft(event.currentTarget);
               if (next !== undefined || (!event.currentTarget.value && !event.currentTarget.validity.badInput)) handleCell(index, name, next ?? null);
             }} />;
-          return <div className="cap-v2-cell" key={name} data-cell={name}><label className={flatTopic ? "sr-only" : undefined} htmlFor={immutable || keyType === "model" ? undefined : controlId}>{rowLabels[name] ?? name}</label>
+          return <div className="cap-v2-cell" key={name} data-cell={name}><label htmlFor={immutable || keyType === "model" ? undefined : controlId}>{flatTopic && name === "topicId" ? "Topic" : flatTopic && name === "groupMode" ? "Answer mode" : rowLabels[name] ?? name}</label>
             <div className={profile ? "cap-row-control" : "cap-flat-control"}>{control}
               {keyType === "id" && !saved && <p className="settings-row-note">Lowercase letters, digits and hyphens. It can’t be changed after the first save.</p>}
               {profile && keyType === "model" && typeof item === "string" && <button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} onClick={() => handleCell(index, name, null)}>Use {label}’s model</button>}</div></div>;
@@ -606,7 +609,13 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const [reactionSelection, setReactionSelection] = useState(false);
   const quietFields = ["telegram.quietHours.start", "telegram.quietHours.end", "telegram.quietHours.timezone"] as const;
   const quiet = quietFields.some((id) => resolved(id) !== undefined);
-  const activation = snapshot.channelSetup?.activation;
+  const setup = snapshot.channelSetup;
+  const activation = setup?.activation;
+  const activationOwner = fields.find(({ id }) => id === `${channel}.enabled`)?.environment;
+  const tokenPrefix = channel === "slack" ? "MONO_AGENT_SLACK" : "MONO_AGENT_TELEGRAM";
+  const recoveryChoices = setup?.confirmStoredTokens === undefined ? [["finish", "Finish setup"], ["keep-disabled", "Keep disabled"]] as const
+    : [...(setup.confirmStoredTokens ? [["confirm-stored-tokens", "Confirm stored tokens"]] as const : []),
+        ...(setup.clearWithoutConfig && channel !== undefined ? [["keep-disabled", resolved(`${channel}.enabled`) === false ? "Keep disabled" : "Clear setup hold"]] as const : [])];
   const savedAudience = strings(scalar(fields.find(({ id }) => id === audienceField)?.saved ?? { state: "unset" }));
   const onlyDefaultChanged = channel === "slack" && savedAudience.length === audience.length && savedAudience[0] !== audience[0] && savedAudience.every((id) => audience.includes(id));
   const dirtyAudience = editor.expanded[allField] !== undefined || (!onlyDefaultChanged && editor.expanded[audienceField] !== undefined);
@@ -724,16 +733,19 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   return <div className="cap-v2" key={`${snapshot.revision}:${capability}`}>
     {capability === "sandbox" && snapshot.sandbox && <SandboxSummary value={snapshot.sandbox} label={label} />}
     {channel ? <>{byId(`${channel}.enabled`)}{channelKeys}
-      {activation?.target === "credential-setup" && <div className="cap-token-setup" id={`channel-${channel}-credential-setup`}>
-        <p className="settings-row-note"><Reason text={reasons[activation.code]} /></p>
-        {snapshot.channelSetup?.confirmStoredTokens === false && <p className="settings-row-note">Check the selected dotenv in the owner terminal. Confirming requires the stored tokens to be present.</p>}
-        {activation.code !== "credential-fence-unreadable" && <div className="settings-row-actions">
-          {(snapshot.channelSetup?.confirmStoredTokens === false ? [] : snapshot.channelSetup?.confirmStoredTokens ? [["confirm-stored-tokens", "Confirm stored tokens"]] as const
-            : [["finish", "Finish setup"], ["keep-disabled", "Keep disabled"]] as const).map(([choice, text]) => <button key={choice} className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0}
-              onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: channel, choice })}>{text}</button>)}
-          <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked} onClick={editor.refresh}>Check again</button>
-        </div>}
-      </div>}{byId(audienceField)}
+      {activation?.target === "credential-setup" && (activation.code === "credential-fence-unreadable"
+        ? <ChannelTerminalRow id={`channel-${channel}-credential-setup`} label="Token setup"><Reason text={reasons[activation.code]} /> From the agent’s start directory, run <code>{`mono-agent reconcile-credentials --config <path-to-config> --card ${channel}`}</code>. Replace <code>{"<path-to-config>"}</code> with the config path.</ChannelTerminalRow>
+        : <div className="cap-token-setup" id={`channel-${channel}-credential-setup`}>
+          <p className="settings-row-note"><Reason text={reasons[activation.code]} /></p>
+          {setup?.confirmStoredTokens === false && (activationOwner
+            ? <p className="settings-row-note">In the owner terminal, set <code>{activationOwner}=false</code> in the selected dotenv to leave the channel off, or store the intended <code>{tokenPrefix}_BOT_TOKEN</code>{channel === "slack" && <> and <code>{tokenPrefix}_APP_TOKEN</code></>} there to confirm. Check again after editing.</p>
+            : <p className="settings-row-note">Check the selected dotenv in the owner terminal. Confirming requires the stored tokens to be present.</p>)}
+          <div className="settings-row-actions">
+            {recoveryChoices.map(([choice, text]) => <button key={choice} className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0}
+                onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: channel, choice })}>{text}</button>)}
+            <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked} onClick={editor.refresh}>Check again</button>
+          </div>
+        </div>)}{byId(audienceField)}
       {channel === "telegram" ? <>{byId("telegram.groupMode")}{byId("telegram.topics")}{byId("telegram.commands")}
         <More title="Reactions and quiet hours" count="3 settings">{byId("telegram.reactions")}
           <div className="cap-v2-cell" data-dirty={quietFields.some((id) => editor.expanded[id]) || undefined}><label htmlFor="telegram-quiet-mode">Quiet hours</label><div>
@@ -756,8 +768,8 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
           })}</div><div className="cap-v2-aside">{(editor.expanded["telegram.sendTools.scope"] || editor.expanded["telegram.sendTools.pathScope"]) && <button className="cap-revert" type="button" disabled={locked}
             onClick={() => { editor.changeExpanded("telegram.sendTools.scope"); editor.changeExpanded("telegram.sendTools.pathScope"); }}>Revert</button>}</div></div>{byId("telegram.projects.enabled")}</More>
         <More title="Advanced" count="5 settings">{tAdvance.map(byId)}</More>
-        <div className="cap-v2-cell cap-channel-terminal"><strong>API server</strong><p className="settings-row-note"><Reason text="Set in the agent folder. It decides where the bot token is sent, so it is not a field here." /></p><Terminal /></div>
-        <div className="cap-v2-cell cap-channel-terminal"><strong>Voice transcription</strong><p className="settings-row-note"><Reason text="Set in the agent folder. It decides where voice messages are sent, so it is not a field here." /></p><Terminal /></div></>
+        <ChannelTerminalRow label="API server"><Reason text="Set in the agent folder. It decides where the bot token is sent, so it is not a field here." /></ChannelTerminalRow>
+        <ChannelTerminalRow label="Voice transcription"><Reason text="Set in the agent folder. It decides where voice messages are sent, so it is not a field here." /></ChannelTerminalRow></>
       : <><div className="cap-v2-cell" data-dirty={onlyDefaultChanged || undefined}><label htmlFor="slack-default-channel">Default channel</label><div><Select id="slack-default-channel" className="cap-channel-id" value={audience[0] ?? ""}
         disabled={locked || audience.length === 0 || fields.some(({ id, unavailable }) => id === audienceField && unavailable !== undefined)}
         onChange={(event) => { const choice = event.currentTarget.value; editor.changeExpanded(audienceField, { kind: "set", field: audienceField, value: [choice, ...audience.filter((id) => id !== choice)] }); }}>
@@ -905,7 +917,7 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "needs-both-tokens": "Needs both tokens. Store a bot token and an app token before turning Slack on.",
   "needs-audience": "Choose who can talk to the agent. An empty list lets no one in; it never means everyone.",
   "setup-unfinished": "Token setup is unfinished. Check the stored tokens before continuing.",
-  "credential-fence-unreadable": "Token setup can’t be verified. Run mono-agent reconcile-credentials in the owner terminal to identify the file that needs repair.",
+  "credential-fence-unreadable": "Token setup can’t be verified. Use the owner terminal to identify the file that needs repair.",
   "durable-env-unavailable": "The saved environment could not be verified. Check the selected dotenv in the owner terminal.",
   "save-not-confirmed": "Token save not confirmed. Check the stored tokens before continuing.",
   "topic-chat": "Enter a valid chat ID. In Listed chats, the chat must be on the allowed list.",

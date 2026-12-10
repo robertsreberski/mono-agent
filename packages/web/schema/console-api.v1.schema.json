@@ -6962,7 +6962,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2365-2391-1344545-2339-2392-1344545-2226-2392-1344545-2190-2393-1344545-0-3623>": {
+    "Extract<SettingsRecovery,structure-1344545-2396-2422-1344545-2370-2423-1344545-2257-2423-1344545-2221-2424-1344545-0-3654>": {
       "type": "object",
       "properties": {
         "status": {
@@ -7000,7 +7000,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<SettingsRecovery,structure-1344545-2590-2616-1344545-2564-2617-1344545-2432-2617-1344545-2393-2618-1344545-0-3623>": {
+    "Extract<SettingsRecovery,structure-1344545-2621-2647-1344545-2595-2648-1344545-2463-2648-1344545-2424-2649-1344545-0-3654>": {
       "type": "object",
       "properties": {
         "status": {
@@ -9338,6 +9338,7 @@
                 "protocol_unavailable",
                 "target_unverified",
                 "pending_settings",
+                "credential_setup_unfinished",
                 "controller_unavailable",
                 "busy"
               ]
@@ -9452,7 +9453,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2365-2391-1344545-2339-2392-1344545-2226-2392-1344545-2190-2393-1344545-0-3623%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2396-2422-1344545-2370-2423-1344545-2257-2423-1344545-2221-2424-1344545-0-3654%3E"
         }
       ]
     },
@@ -9537,6 +9538,10 @@
         },
         "confirmStoredTokens": {
           "type": "boolean"
+        },
+        "clearWithoutConfig": {
+          "type": "boolean",
+          "const": true
         },
         "app": {
           "$ref": "#/definitions/SettingsV2KeyState"
@@ -10094,6 +10099,10 @@
             "restartChannel": {
               "$ref": "#/definitions/SettingsV2Channel"
             },
+            "clearWithoutConfig": {
+              "type": "boolean",
+              "const": true
+            },
             "restartUnavailable": {
               "type": "string",
               "enum": [
@@ -10185,6 +10194,10 @@
             },
             "restartChannel": {
               "$ref": "#/definitions/SettingsV2Channel"
+            },
+            "clearWithoutConfig": {
+              "type": "boolean",
+              "const": true
             },
             "restartUnavailable": {
               "type": "string",
@@ -10334,7 +10347,7 @@
           ]
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2590-2616-1344545-2564-2617-1344545-2432-2617-1344545-2393-2618-1344545-0-3623%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2621-2647-1344545-2595-2648-1344545-2463-2648-1344545-2424-2649-1344545-0-3654%3E"
         }
       ]
     },

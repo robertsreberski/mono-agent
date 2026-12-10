@@ -210,9 +210,27 @@ it("reads, edits and saves a V2-only group without consulting the legacy endpoin
   await waitFor(() => expect(result.current.groups).toHaveLength(1));
   act(() => result.current.changeExpanded("tools.disallowedTools", { kind: "set", field: "tools.disallowedTools", value: ["Exec"] }));
   await act(() => result.current.reviewChanges());
-  expect(preview).toHaveBeenCalledWith("atlas", { version: 2, process: base.process, revision: base.revision,
+  expect(preview).toHaveBeenCalledWith("atlas", { version: 2, process: base.process, revision: base.revision, groups: ["tools"],
     intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }] } });
   await act(() => result.current.save());
   expect(save).toHaveBeenCalledWith("atlas", { version: 2, process: base.process, receipt: "a".repeat(64), confirmed: true });
   expect(read).not.toHaveBeenCalled();
+});
+
+
+it("negotiates advertised channel groups even while the channel read is unavailable", async () => {
+  const base = fixtureSettings();
+  vi.spyOn(api, "agentSettings").mockResolvedValue(base);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
+    if (group !== "tools") throw new ApiError("Unavailable", 503, "agent_settings_unavailable");
+    return { version: 2, group, process: base.process, revision: base.revision, undo: "eligible",
+      fields: [{ id: "tools.disallowedTools", saved: { state: "unset" } }], knownTools: [], callableTools: [], toolEvidence: "policy", mcpServers: [], peers: [] };
+  });
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockResolvedValue({ version: 2, process: base.process, revision: base.revision,
+    intent: "edit", kind: "blocked", effects: [], basicIssues: [], issues: [{ code: "candidate-invalid" }], warnings: [], basicChanges: [], changes: [] });
+  const { result } = renderHook(() => useAgentSettingsEditor({ ...atlas, agentSettingsV2Groups: ["tools", "telegram", "slack"] }, true));
+  await waitFor(() => expect(result.current.groupFailures).toEqual({ telegram: "unavailable", slack: "unavailable" }));
+  act(() => result.current.changeExpanded("tools.disallowedTools", { kind: "set", field: "tools.disallowedTools", value: ["Exec"] }));
+  await act(() => result.current.reviewChanges());
+  expect(preview).toHaveBeenCalledWith("atlas", expect.objectContaining({ groups: ["tools", "telegram", "slack"] }));
 });

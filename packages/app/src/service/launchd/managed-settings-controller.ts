@@ -136,7 +136,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       || !sameProcess(source, identity)) return { result: ineligible("target_unverified") };
     const configPath = await realpath(source.configPath);
     if (configPath !== source.configPath) return { result: ineligible("target_unverified") };
-    if (hasCredentialFence(configPath)) return { result: ineligible("busy") };
+    if (hasCredentialFence(configPath)) return { result: ineligible("credential_setup_unfinished") };
     const label = deriveLaunchdLabel(configPath);
     let observed: Awaited<ReturnType<typeof observe>>;
     try { observed = await observe(label); } catch { return { result: ineligible("protocol_unavailable") }; }

@@ -544,7 +544,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
           receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies: plan.evidence, result: hash(serialized(plan.candidate)),
             expires, policy: "", groups, effects: [], inverseEffects: effects, changeCount: changes.length, restartUnavailable: true });
-          return { ...header, kind: "ready", changes, effects, restartUnavailable: "credential-setup-unfinished", restartChannel: card, receipt, expiresAt: new Date(expires).toISOString() };
+          return { ...header, kind: "ready", changes, effects, restartUnavailable: "credential-setup-unfinished", restartChannel: card,
+            ...(plan.patch === undefined ? { clearWithoutConfig: true as const } : {}), receipt, expiresAt: new Date(expires).toISOString() };
         }
         const draft = request.intent.kind === "undo" ? undefined : await v2Candidate(base, request.intent);
         const summary = draft === undefined ? header : { ...header, changes: draft.changes, basicChanges: draft.basicChanges, warnings: draft.warnings, basicIssues: draft.basicIssues, issues: draft.issues };
@@ -594,7 +595,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const hasPending = pendingChannels.length > 0;
         const restartChannel = pendingChannels.length === 1 && canShow(pendingChannels[0]!) ? pendingChannels[0] : undefined;
         const result = { ...summary, changes, basicChanges, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: visibleEffects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
-          ...(hasPending ? { restartUnavailable: "credential-setup-unfinished" as const, ...(restartChannel === undefined ? {} : { restartChannel }) } : policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : policy.browserBindingChanged ? { restartUnavailable: "browser-binding-changed" as const } : {}) } as const;
+          ...(hasPending && request.groups !== undefined ? { restartUnavailable: "credential-setup-unfinished" as const, ...(restartChannel === undefined ? {} : { restartChannel }) } : policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : policy.browserBindingChanged ? { restartUnavailable: "browser-binding-changed" as const } : {}) } as const;
         if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return refuse("response-too-large");
         if ((await source()).digest !== base.digest) return conflict();
         // Receipts retain only the reviewed draft in memory, never in the browser's storage or a durable record.

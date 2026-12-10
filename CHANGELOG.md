@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Clear an unfinished Telegram or Slack token setup without changing
+  environment-owned activation when the channel is off or no token was saved.
+  Keep settings Review usable from older consoles while restart is blocked.
+
 - Edit Telegram and Slack in Capabilities, including who can talk to the agent
   and which commands, topics, shortcuts, and Home buttons are available.
   Review access changes before saving. Save only leaves the loaded audiences

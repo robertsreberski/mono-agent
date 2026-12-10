@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { SettingsV2Channel } from "@mono-agent/channel-operator";
 import { readSettingsJson, withSettingsJsonLock, writeSettingsJson, type SettingsJson } from "@mono-agent/contracts";
 import { clearCredentialPublication, readCredentialFence, withCredentialPublication } from "./channel-credential-fence.js";
-import { channelEnvNames, channelSettingsPolicy, channelSetup, channelHasDurableTokens } from "./settings-channel-policy.js";
+import { channelEnvironmentRecovery, channelSettingsPolicy, channelSetup } from "./settings-channel-policy.js";
 import { settingsDurableEnvironment } from "./settings-durable-environment.js";
 import { configCandidateValidator, withConfigCandidate } from "./config-candidate-validation.js";
 import { processRuntimeProvenanceDetail } from "../provenance/process-runtime-provenance.js";
@@ -29,15 +29,16 @@ export async function inspectCredentialReconciliation(input: CredentialReconcili
   const durable = await read();
   const old = record(config.json[input.card]);
   const enabled = input.choice === "finish";
-  const environmentOwnsActivation = Boolean(durable.env[channelEnvNames.get(`${input.card}.enabled`)!]?.trim());
-  if (input.choice === "confirm-stored-tokens") {
-    if (!environmentOwnsActivation || !channelHasDurableTokens(input.card, durable.env)) throw new Error("Confirm both the token destination and durable token presence first.");
+  const recovery = channelEnvironmentRecovery(input.card, config.json, durable.env);
+  if (recovery !== undefined) {
+    if (!(input.choice === "confirm-stored-tokens" && recovery.confirmStoredTokens)
+      && !(input.choice === "keep-disabled" && recovery.clearWithoutConfig)) throw new Error("This choice cannot reconcile environment-owned activation.");
     const evidence = createHash("sha256").update(JSON.stringify([fence, config.version, durable.fingerprint, input.choice])).digest("hex");
     return { fence, version: config.version, candidate: config.json, patch: undefined,
       setup: channelSetup(input.card, config.json, durable.env, input.env), enabled: old?.enabled === true, wasEnabled: old?.enabled === true,
-      environmentFingerprint: durable.fingerprint, effects: [], evidence, assertCurrent: durable.assertCurrent, validate: undefined };
+      environmentEnabled: recovery.enabled, environmentFingerprint: durable.fingerprint, effects: [], evidence, assertCurrent: durable.assertCurrent, validate: undefined };
   }
-  if (environmentOwnsActivation) throw new Error("Channel activation is owned by the environment.");
+  if (input.choice === "confirm-stored-tokens") throw new Error("Channel activation is owned by the config file.");
   const patch = { [input.card]: { enabled } };
   const candidate: SettingsJson = { ...config.json, [input.card]: { ...old, enabled } };
   const setup = channelSetup(input.card, candidate, durable.env, input.env);
