@@ -24,7 +24,7 @@ import { MANAGED_CLONE_COMMAND } from "../../service/update/managed-clone.js";
 import type { AdmissionResult } from "../../service/update/apply-updater.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
 import { runnerSourceRefusal } from "../../service/update/install.js";
-import { readUpdatePolicy, updatePaths } from "../../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
 import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
 
@@ -353,21 +353,36 @@ async function runMove(
   return ok ? 0 : 1;
 }
 
-/** The first runner and every resume come from the original npm install's packaged runner, never the fetched checkout. */
+/**
+ * The first runner is the npm install's packaged runner (never the fetched
+ * checkout); a resume relaunches that same recorded, re-verified closure.
+ * Admission takes the policy lock, then the operation lock, and re-proves
+ * the npm enrollment, nightly and the pinned endpoint under them.
+ */
 async function submitMove(env: HostUpdateEnvironment, move: MoveAdmission): Promise<AdmissionResult> {
-  const [{ admitUpdaterJob }, { materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
+  const [{ admitUpdaterJob }, { materializeRunnerLaunch, verifyRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
     import("../../service/update/apply-updater.js"),
     import("../../service/update/apply-runner-launch.js"),
     import("../../service/managed-runtime/background-runtime.js"),
     import("../../service/launchd/launchd.js"),
   ]);
-  const launch = await materializeRunnerLaunch({
+  const launch = move.kind === "new" ? await materializeRunnerLaunch({
     ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: move.plan.npm.cliPath, nodePath: process.execPath }),
-  });
-  const base = { paths: updatePaths(env.homeDir), runner: makeLaunchctlRunner(), uid: env.uid, now: env.now, checkoutPath: move.plan.clone.repo, launch };
-  return move.kind === "new"
-    ? await admitUpdaterJob({ ...base, operationId: move.plan.operationId, handoff: move.plan })
-    : await admitUpdaterJob({ ...base, operationId: move.operationId, resume: { revision: move.revision } });
+  }) : undefined;
+  const paths = updatePaths(env.homeDir);
+  const base = { paths, runner: makeLaunchctlRunner(), uid: env.uid, now: env.now, checkoutPath: move.plan.clone.repo, policyLocked: true };
+  await ensurePrivateUpdatesDirectory(paths);
+  try {
+    return await withUpdateLock(paths.policyLockPath, "The update policy", async () => (move.kind === "new"
+      ? await admitUpdaterJob({ ...base, launch: launch!, operationId: move.plan.operationId, handoff: move.plan })
+      : await admitUpdaterJob({
+        ...base, operationId: move.operationId, resume: { revision: move.revision },
+        verifyRunner: async (runner) => { await verifyRunnerLaunch({ currentEntrypointPath: runner.entryPath, launchProof: runner.launchProof }); },
+      })));
+  } catch (error) {
+    if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };
+    throw error;
+  }
 }
 
 /** Materialize the runner closure from this install's attested build and admit the one-shot updater job. */

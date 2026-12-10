@@ -236,8 +236,8 @@ async function moveFromConsole(
     if (journal.kind !== "valid" || journal.journal.handoff === undefined || journal.journal.operationId !== resume.operationId) return CHANGED;
     move = { plan: journal.journal.handoff.plan, kind: "resume" };
   }
-  // The runner is always the original npm install's packaged runner.
-  const launch = await (seams.materializeMove ?? materializeMove)(env, move.plan);
+  // A first move's runner is the npm install's packaged runner; a resume relaunches the move's recorded, re-verified one.
+  const launch = move.kind === "new" ? await (seams.materializeMove ?? materializeMove)(env, move.plan) : undefined;
   let decision: WebHostUpdateApplyDecision | undefined;
   try {
     return await (seams.policyLock ?? withUpdateLock)(paths.policyLockPath, "The update policy", async () => {
@@ -251,6 +251,7 @@ async function moveFromConsole(
         const result = await (seams.admitMove ?? admitMove)(env, move, launch, resume?.revision);
         if (result.kind === "submitted" || result.kind === "ambiguous") decision = { result: "accepted", operationId: move.plan.operationId };
         else if (result.reason === "resume-stale") decision = CHANGED;
+        else if (result.reason === "policy-changed") decision = POLICY_UNAVAILABLE;
         else if (result.reason === "pending-operation" || result.reason === "live-job" || result.reason === "busy" || result.reason === "handoff-recovery-required") {
           decision = APPLY_IN_PROGRESS;
         } else decision = refused("update_preflight_refused", "The host could not admit the updater. Check update progress or run mono-agent update status on the host.");
@@ -279,15 +280,20 @@ async function materializeMove(env: HostUpdateEnvironment, plan: HandoffPlan) {
 async function admitMove(
   env: HostUpdateEnvironment,
   move: { readonly plan: HandoffPlan; readonly kind: "new" | "resume" },
-  launch: Awaited<ReturnType<typeof materializeMove>>,
+  launch: Awaited<ReturnType<typeof materializeMove>> | undefined,
   revision: string | undefined,
 ) {
-  const [{ admitUpdaterJob }, { makeLaunchctlRunner }] = await Promise.all([import("./apply-updater.js"), import("../launchd/launchd.js")]);
+  const [{ admitUpdaterJob }, { makeLaunchctlRunner }, { verifyRunnerLaunch }] = await Promise.all([
+    import("./apply-updater.js"), import("../launchd/launchd.js"), import("./apply-runner-launch.js"),
+  ]);
   const base = {
     paths: updatePaths(env.homeDir), runner: makeLaunchctlRunner(), uid: env.uid, now: env.now,
-    operationId: move.plan.operationId, checkoutPath: move.plan.clone.repo, launch, policyLocked: true,
+    operationId: move.plan.operationId, checkoutPath: move.plan.clone.repo, policyLocked: true,
   };
-  return move.kind === "new" ? await admitUpdaterJob({ ...base, handoff: move.plan }) : await admitUpdaterJob({ ...base, resume: { revision: revision! } });
+  return move.kind === "new" ? await admitUpdaterJob({ ...base, launch: launch!, handoff: move.plan }) : await admitUpdaterJob({
+    ...base, resume: { revision: revision! },
+    verifyRunner: async (runner) => { await verifyRunnerLaunch({ currentEntrypointPath: runner.entryPath, launchProof: runner.launchProof, homeDir: env.homeDir }); },
+  });
 }
 
 async function reconcile(env: HostUpdateEnvironment) {

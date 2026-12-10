@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -29,6 +29,8 @@ const OP = "op-0123456789abcdef";
 const AT = "2026-12-10T10:00:00.000Z";
 const AGENT = { id: "svc_atlas", kind: "agent" as const, label: "com.mono-agent.atlas-0123abcd", helperSourceGuard: null };
 const WEB = { id: "svc_web", kind: "web-console" as const, label: "com.mono-agent-web", helperSourceGuard: null };
+/** The verified runner closure the first attempt launched (recorded in the move). */
+const RUNNER = { nodePath: "/opt/example/node", entryPath: "/opt/example/runtimes/npm/dist/update-apply-runner-entry.js", launchProof: "proof" };
 
 interface Host {
   readonly f: UpdateFixture;
@@ -69,7 +71,7 @@ async function host(): Promise<Host> {
 function journalFor(plan: HandoffPlan, progress: HandoffProgress, state: ApplyJournal["state"] = "running"): ApplyJournal {
   return {
     schema: APPLY_JOURNAL_SCHEMA, operationId: OP, checkoutPath: plan.clone.repo,
-    target: { channel: "nightly", commit: plan.pins.mainCommit }, handoff: { plan, progress },
+    target: { channel: "nightly", commit: plan.pins.mainCommit }, handoff: { plan, progress, runner: RUNNER },
     state, createdAt: AT, updatedAt: AT, phases: [{ name: "submitting", at: AT }, ...(state === "running" ? [{ name: "running" as const, at: AT }] : [])],
     services: [], updater: state === "running" ? { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" } : { label: UPDATER_LAUNCHD_LABEL },
     outcome: null,
@@ -266,22 +268,28 @@ describe("first move — failures after a stop leave it resumable, and a resume 
     const other = await admitUpdaterJob({
       paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: "op-fedcba9876543210", checkoutPath: h.plan.clone.repo,
       launch: { nodePath: "/opt/example/node", entryPath: "/opt/example/runner.js", launchProof: "proof" },
-      handoff: { ...h.plan, operationId: "op-fedcba9876543210" }, writePrivateFile: async () => undefined,
+      handoff: { ...h.plan, operationId: "op-fedcba9876543210" }, writePrivateFile: async () => undefined, policyLocked: true,
     });
     expect(other).toMatchObject({ kind: "refused", reason: "handoff-recovery-required" });
 
     // A stale or replayed confirmation is refused.
-    const launch = { nodePath: "/opt/example/node", entryPath: "/opt/example/runner.js", launchProof: "proof" };
-    const stale = await admitUpdaterJob({ paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
-      launch, resume: { revision: "2026-01-01T00:00:00.000Z" }, writePrivateFile: async () => undefined });
+    const verified: unknown[] = [];
+    const plists: string[] = [];
+    const resumeInput = {
+      paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo, policyLocked: true,
+      verifyRunner: async (runner: unknown) => { verified.push(runner); }, writePrivateFile: async (_path: string, contents: string) => { plists.push(contents); },
+    };
+    const stale = await admitUpdaterJob({ ...resumeInput, resume: { revision: "2026-01-01T00:00:00.000Z" } });
     expect(stale).toMatchObject({ kind: "refused", reason: "resume-stale" });
-    const resumed = await admitUpdaterJob({ paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
-      launch, resume: { revision: handoffRevision(failed) }, writePrivateFile: async () => undefined });
+    // The npm install is gone (uninstalled or upgraded mid-move): the resume still relaunches the recorded, re-verified runner.
+    rmSync(h.npmRoot, { recursive: true });
+    const resumed = await admitUpdaterJob({ ...resumeInput, resume: { revision: handoffRevision(failed) } });
     expect(resumed).toMatchObject({ kind: "submitted" });
+    expect(verified).toEqual([RUNNER]);
+    expect(plists.at(-1)).toContain(RUNNER.entryPath);
     const submitted = await readApplyJournal(paths);
     expect(submitted).toMatchObject({ kind: "valid", journal: { state: "submitting", handoff: { progress: { attempt: 2, stage: "transferring" } } } });
-    const replay = await admitUpdaterJob({ paths, runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
-      launch, resume: { revision: handoffRevision(failed) }, writePrivateFile: async () => undefined });
+    const replay = await admitUpdaterJob({ ...resumeInput, resume: { revision: handoffRevision(failed) } });
     expect(replay).toMatchObject({ kind: "refused" });
 
     // The resumed attempt (authenticated: running) transfers again from the recorded clone.
@@ -299,6 +307,50 @@ describe("first move — failures after a stop leave it resumable, and a resume 
     // No second fetch or build on resume.
     expect(calls).toEqual([]);
     expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "updater-managed-clone" } });
+  });
+});
+
+describe("first move — admission under the policy lock and the retained runner", () => {
+  const launch = { nodePath: "/opt/example/node", entryPath: "/opt/example/runner.js", launchProof: "proof" };
+  const base = (h: Host) => ({
+    paths: updatePaths(h.f.home), runner: launchd, uid: 501, now: () => new Date(AT), operationId: OP, checkoutPath: h.plan.clone.repo,
+    writePrivateFile: async () => undefined, policyLocked: true,
+  });
+
+  it("is refused outside the policy lock, and records the first runner in the move", async () => {
+    const h = await host();
+    await expect(admitUpdaterJob({ ...base(h), policyLocked: false, launch, handoff: h.plan })).rejects.toThrow(/under the policy lock/u);
+    expect(await admitUpdaterJob({ ...base(h), launch, handoff: h.plan })).toMatchObject({ kind: "submitted" });
+    expect(await readApplyJournal(updatePaths(h.f.home))).toMatchObject({ kind: "valid", journal: { handoff: { runner: launch } } });
+  });
+
+  it.each([
+    ["the policy moved to stable", { channel: "stable" }, /no longer on nightly/u],
+    ["the policy enrolls another install", { packageRoot: "/opt/example/other/node_modules/@mono-agent/app" }, /no longer enrolls this npm installation/u],
+    ["the pinned endpoint is no longer trusted first", { trustedUpstreams: ["https://github.com/example/fork.git"] }, /no longer trusts the upstream/u],
+  ])("re-proves the enrollment under the locks: refused when %s", async (_name, change, detail) => {
+    const h = await host();
+    h.f.writePolicy({
+      schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: h.npmRoot, checkoutPath: undefined,
+      channel: "nightly", trustedUpstreams: [h.f.upstream], ...change,
+    });
+    expect(await admitUpdaterJob({ ...base(h), launch, handoff: h.plan })).toMatchObject({ kind: "refused", reason: "policy-changed", detail: expect.stringMatching(detail) });
+    expect(await readApplyJournal(updatePaths(h.f.home))).toMatchObject({ kind: "absent" });
+  });
+
+  it("refuses a resume whose recorded runner no longer verifies, and resumes an attempt this admission proves ended", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    const ended = { ...journalFor(h.plan, { stage: "published", attempt: 1, reservation: { source: "1:1", repo: "1:2", gitDir: "1:3" } }),
+      services: [{ id: AGENT.label, kind: "agent" as const, label: AGENT.label, state: "failed" as const, updatedAt: AT, stoppedDefinition: "d".repeat(64) }] };
+    await writeApplyJournal(paths, ended);
+    // The owner confirmed the revision status showed for the ended (still `running`) attempt.
+    const revision = handoffRevision(ended);
+    const broken = await admitUpdaterJob({ ...base(h), resume: { revision }, verifyRunner: async () => { throw new Error("marker digest mismatch"); } });
+    expect(broken).toMatchObject({ kind: "refused", reason: "submission-failed", detail: expect.stringMatching(/runner closure is no longer intact/u) });
+    // Reconciliation recorded it resumable meanwhile; the confirmed revision of the ended attempt still resumes it once.
+    await writeApplyJournal(paths, ended);
+    expect(await admitUpdaterJob({ ...base(h), resume: { revision }, verifyRunner: async () => undefined })).toMatchObject({ kind: "submitted" });
   });
 });
 

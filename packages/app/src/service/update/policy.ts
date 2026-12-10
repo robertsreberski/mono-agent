@@ -248,12 +248,12 @@ export async function withUpdateLock<T>(
 /** Read-modify-write of the policy under the shared policy lock. */
 export async function mutateUpdatePolicy(
   paths: UpdatePaths,
-  change: (current: UpdatePolicyRead) => UpdatePolicy,
+  change: (current: UpdatePolicyRead) => UpdatePolicy | Promise<UpdatePolicy>,
 ): Promise<UpdatePolicy> {
   await ensurePrivateUpdatesDirectory(paths);
   return await withUpdateLock(paths.policyLockPath, "The update policy", async () => {
     const current = await readUpdatePolicy(paths);
-    return await writeUpdatePolicyLocked(paths, change(current));
+    return await writeUpdatePolicyLocked(paths, await change(current));
   });
 }
 

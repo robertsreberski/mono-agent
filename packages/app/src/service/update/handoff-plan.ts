@@ -63,9 +63,25 @@ export interface HandoffProgress {
   readonly build?: HandoffBuildInputs;
 }
 
+/**
+ * The verified runner closure the first attempt launched (materialized from
+ * the npm install's packaged CLI). Every resume relaunches exactly it, after
+ * re-verifying it, so removing or upgrading npm mid-move neither strands the
+ * recovery nor swaps the runner. Same shape as the updater's runner launch.
+ */
+export interface HandoffRunner {
+  readonly nodePath: string;
+  /** `dist/update-apply-runner-entry.js` inside the immutable closure. */
+  readonly entryPath: string;
+  /** Path-free runner launch proof. */
+  readonly launchProof: string;
+}
+
 export interface HandoffRecord {
   readonly plan: HandoffPlan;
   readonly progress: HandoffProgress;
+  /** Absent only before the first launch was admitted. */
+  readonly runner?: HandoffRunner;
 }
 
 /** Checkout + fetch (2.5 GiB) and state + one runtime closure (1.5 GiB): all under the account home. */
@@ -157,12 +173,18 @@ export function parseHandoffProgress(value: unknown): HandoffProgress | string {
 }
 
 export function parseHandoffRecord(value: unknown): HandoffRecord | string {
-  if (!isObject(value) || !exactKeys(value, ["plan", "progress"])) return "the handoff record has unexpected fields";
+  if (!isObject(value) || !exactKeys(value, ["plan", "progress"], ["runner"])) return "the handoff record has unexpected fields";
   const plan = parseHandoffPlan(value.plan);
   if (typeof plan === "string") return plan;
   const progress = parseHandoffProgress(value.progress);
   if (typeof progress === "string") return progress;
-  return { plan, progress };
+  const runner = value.runner;
+  if (runner === undefined) return { plan, progress };
+  if (!isObject(runner) || !exactKeys(runner, ["nodePath", "entryPath", "launchProof"]) || !isCanonicalPath(runner.nodePath)
+    || !isCanonicalPath(runner.entryPath) || typeof runner.launchProof !== "string" || !/^[0-9A-Za-z_-]{1,2048}$/u.test(runner.launchProof)) {
+    return "the handoff runner is invalid";
+  }
+  return { plan, progress, runner: { nodePath: runner.nodePath, entryPath: runner.entryPath, launchProof: runner.launchProof } };
 }
 
 /**

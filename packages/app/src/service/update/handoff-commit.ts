@@ -73,7 +73,7 @@ export async function commitHandoffLocked(input: {
   if (record.progress.stage !== "transferring" && record.progress.stage !== "commit-intent") return "the move has not transferred its services";
   const at = input.now().toISOString();
   if (record.progress.stage !== "commit-intent") {
-    journal = withApplyPhase({ ...journal, handoff: { plan: record.plan, progress: { ...record.progress, stage: "commit-intent" } } }, "handoff:commit-intent", at);
+    journal = withApplyPhase({ ...journal, handoff: { ...record, progress: { ...record.progress, stage: "commit-intent" } } }, "handoff:commit-intent", at);
     await writeApplyJournal(input.paths, journal);
   }
   const plan = record.plan;

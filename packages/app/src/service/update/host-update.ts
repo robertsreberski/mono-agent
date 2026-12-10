@@ -760,10 +760,14 @@ export async function changeUpdatePolicy(
   }
   let previousChannel: UpdateChannel | null = null;
   let enrolled = false;
-  const journal = await readApplyJournal(paths);
-  const pendingMove = journal.kind === "valid" && journal.journal.handoff !== undefined && journal.journal.state !== "terminal"
-    ? journal.journal.operationId : undefined;
-  const policy = await mutateUpdatePolicy(paths, (current) => {
+  const policy = await mutateUpdatePolicy(paths, async (current) => {
+    // Read under the policy lock, which every move admission also holds: a
+    // move admitted after this read cannot interleave with this write.
+    const journal = await readApplyJournal(paths);
+    const pendingMove = journal.kind === "valid" && journal.journal.handoff !== undefined && journal.journal.state !== "terminal"
+      ? journal.journal.operationId : undefined;
+    // A move only ever starts from an npm enrollment: there, an unreadable journal may hide one.
+    const hiddenMove = journal.kind === "invalid" && current.kind === "valid" && current.policy.sourceKind === "npm-install";
     if (options.onlyIfAbsent === true && current.kind !== "absent") throw new Error("An update policy already exists.");
     if (current.kind === "invalid") {
       throw new Error(`The update policy is invalid (${current.detail}); repair or remove it first.`);
@@ -808,8 +812,12 @@ export async function changeUpdatePolicy(
       updatedAt: env.now().toISOString(),
     };
     // While a move to the managed clone is unresolved, its policy is not changed (an unchanged write is allowed).
-    if (pendingMove !== undefined && JSON.stringify({ ...next, updatedAt: "" }) !== JSON.stringify(prior === undefined ? undefined : { ...prior, updatedAt: "" })) {
+    const changes = JSON.stringify({ ...next, updatedAt: "" }) !== JSON.stringify(prior === undefined ? undefined : { ...prior, updatedAt: "" });
+    if (pendingMove !== undefined && changes) {
       throw new Error(`The move ${pendingMove} to the managed clone has not finished; run \`mono-agent update\` to resume it before changing the update policy.`);
+    }
+    if (hiddenMove && changes) {
+      throw new Error("The update apply journal is unreadable, so a move to the managed clone may be unfinished; check `mono-agent update status` before changing the update policy.");
     }
     return next;
   });

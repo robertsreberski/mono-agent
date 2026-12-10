@@ -82,7 +82,7 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
     progress = next;
     const stamp = at();
     journal = await deps.mutate((current) => {
-      const updated: ApplyJournal = { ...current, handoff: { plan, progress: next }, updatedAt: stamp };
+      const updated: ApplyJournal = { ...current, handoff: { ...current.handoff, plan, progress: next }, updatedAt: stamp };
       return phase === undefined ? updated : withApplyPhase(updated, phase, stamp, {}, detail);
     });
   };

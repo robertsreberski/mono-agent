@@ -18,7 +18,8 @@ import { clearUpdateHold, readUpdateHoldRecord } from "./apply-hold.js";
 import type { ApplyPlan } from "./apply-plan.js";
 import { HANDOFF_MAX_ATTEMPTS, handoffRevision } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
-import { ensurePrivateUpdatesDirectory, isErrno, UpdateLockBusyError, withUpdateLock } from "./policy.js";
+import { handoffEndpoint } from "./handoff-tips.js";
+import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
 /**
@@ -150,7 +151,14 @@ export interface AdmissionInput {
   readonly now: () => Date;
   readonly operationId: string;
   readonly checkoutPath: string;
-  readonly launch: UpdaterRunnerLaunch;
+  /** The runner to launch: required for an update and a first move; a resume relaunches the move's recorded runner instead. */
+  readonly launch?: UpdaterRunnerLaunch;
+  /**
+   * A resume re-verifies the move's recorded runner closure with this
+   * (`verifyRunnerLaunch`, injected to keep the launch proof out of this
+   * module's imports). Required for a resume.
+   */
+  readonly verifyRunner?: (launch: UpdaterRunnerLaunch) => Promise<void>;
   readonly writePrivateFile?: (path: string, contents: string) => Promise<void>;
   readonly lockWaitMs?: number;
   /**
@@ -161,13 +169,18 @@ export interface AdmissionInput {
   readonly plan?: ApplyPlan;
   readonly handoff?: HandoffPlan;
   readonly resume?: { readonly revision: string };
-  /** The caller holds the policy lock (console), so an interrupted move's commit can be finished here. */
+  /**
+   * The caller holds the policy lock, so an interrupted move's commit can be
+   * finished here. Required for a move or a resume: the policy must still
+   * enroll the move's npm install on nightly, trusting its pinned endpoint,
+   * and it cannot change until the journal is written.
+   */
   readonly policyLocked?: boolean;
 }
 
 export type AdmissionResult =
   | { readonly kind: "submitted"; readonly reconciled: boolean }
-  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign" | "handoff-recovery-required" | "resume-stale"; readonly detail: string }
+  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign" | "handoff-recovery-required" | "resume-stale" | "policy-changed"; readonly detail: string }
   | { readonly kind: "ambiguous"; readonly detail: string };
 
 /**
@@ -185,10 +198,18 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
     || (input.handoff !== undefined && (input.handoff.operationId !== input.operationId || input.handoff.clone.repo !== input.checkoutPath))) {
     throw new Error("The apply plan does not belong to this admission.");
   }
+  if ((input.handoff !== undefined || input.resume !== undefined) && input.policyLocked !== true) {
+    throw new Error("A move to the managed clone is admitted under the policy lock.");
+  }
+  if (input.resume === undefined && input.launch === undefined) throw new Error("An update or a first move needs its runner launch.");
+  if (input.resume !== undefined && input.verifyRunner === undefined) throw new Error("A resume re-verifies the move's recorded runner.");
   const apply = applyPaths(paths);
   await ensurePrivateUpdatesDirectory(paths);
   try {
     return await withUpdateLock(apply.operationLockPath, "The update apply operation", async () => {
+      // Before reconciliation: a resume confirmed from an ended attempt (journal
+      // still `running`) names that revision; reconciliation re-proves it ended.
+      const before = await readApplyJournal(paths);
       const reconciled = await reconcileEndedUpdaterLocked(input);
       if (reconciled.kind === "refused") return reconciled;
       const { probe } = reconciled;
@@ -198,23 +219,46 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
       const current = await readApplyJournal(paths);
       const resumable = current.kind === "valid" && current.journal.state === "resumable" ? current.journal : undefined;
       let journal: ApplyJournal;
+      let launch = input.launch;
       if (input.resume !== undefined) {
-        // Exactly the move the owner confirmed: same operation, same journal revision.
-        if (resumable === undefined || resumable.operationId !== input.operationId || handoffRevision(resumable) !== input.resume.revision
-          || resumable.checkoutPath !== input.checkoutPath) {
-          return { kind: "refused", reason: "resume-stale", detail: "the interrupted move changed or is no longer resumable; check its status and confirm again" };
+        // Exactly the move the owner confirmed: same operation, and the journal
+        // revision it saw (or that of the attempt this reconciliation just ended).
+        const endedHere = before.kind === "valid" && (before.journal.state === "running" || before.journal.state === "submitting")
+          && before.journal.operationId === input.operationId && handoffRevision(before.journal) === input.resume.revision;
+        if (resumable === undefined || resumable.operationId !== input.operationId || resumable.checkoutPath !== input.checkoutPath
+          || (handoffRevision(resumable) !== input.resume.revision && !endedHere)) {
+          const finished = current.kind === "valid" && current.journal.operationId === input.operationId && current.journal.outcome?.result === "succeeded";
+          return { kind: "refused", reason: "resume-stale", detail: finished ? "the move already finished"
+            : "the interrupted move changed or is no longer resumable; check its status and confirm again" };
         }
         const record = resumable.handoff!;
         if (record.progress.attempt >= HANDOFF_MAX_ATTEMPTS) {
           return { kind: "refused", reason: "submission-failed", detail: "the move was resumed too many times; inspect `mono-agent update status`" };
         }
+        const policy = await handoffPolicyRefusal(paths, record.plan);
+        if (policy !== undefined) return policy;
+        // The first attempt's verified runner closure, re-verified: never the npm install as it is now.
+        if (record.runner === undefined) {
+          return { kind: "refused", reason: "submission-failed", detail: "the move recorded no runner to resume it with; inspect `mono-agent update status`" };
+        }
+        try {
+          await input.verifyRunner!(record.runner);
+        } catch (error) {
+          return { kind: "refused", reason: "submission-failed",
+            detail: boundedDetail(`the move's runner closure is no longer intact (${error instanceof Error ? error.message : String(error)})`) };
+        }
+        launch = record.runner;
         journal = withApplyPhase({
           ...resumable,
-          handoff: { plan: record.plan, progress: { ...record.progress, attempt: record.progress.attempt + 1 } },
+          handoff: { ...record, progress: { ...record.progress, attempt: record.progress.attempt + 1 } },
           state: "submitting",
           updater: { label: UPDATER_LAUNCHD_LABEL },
         }, "handoff:resumed", at);
       } else {
+        if (input.handoff !== undefined) {
+          const policy = await handoffPolicyRefusal(paths, input.handoff);
+          if (policy !== undefined) return policy;
+        }
         if (resumable !== undefined) {
           return { kind: "refused", reason: "handoff-recovery-required", detail: `the move ${resumable.operationId} to the managed clone must be resumed first` };
         }
@@ -227,7 +271,7 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
           checkoutPath: input.checkoutPath,
           target,
           ...(input.plan === undefined ? {} : { plan: input.plan }),
-          ...(input.handoff === undefined ? {} : { handoff: { plan: input.handoff, progress: { stage: "admitted" as const, attempt: 1 } } }),
+          ...(input.handoff === undefined ? {} : { handoff: { plan: input.handoff, progress: { stage: "admitted" as const, attempt: 1 }, runner: input.launch! } }),
           state: "submitting",
           createdAt: at,
           updatedAt: at,
@@ -239,7 +283,7 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
       }
       await writeApplyJournal(paths, journal);
       try {
-        const plist = buildUpdaterPlistXml(updaterPlistInput(paths, input.operationId, input.launch));
+        const plist = buildUpdaterPlistXml(updaterPlistInput(paths, input.operationId, launch!));
         await (input.writePrivateFile ?? writeOwnerPrivateLaunchdFile)(apply.updaterPlistPath, plist);
       } catch (error) {
         // Bootstrap was never attempted, so nothing can be running: the
@@ -271,6 +315,22 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
     if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };
     throw error;
   }
+}
+
+/**
+ * Under the policy lock (held by the caller): the policy must still enroll
+ * the move's npm install on nightly with the pinned endpoint first in its
+ * trusted set. Otherwise the move is not admitted.
+ */
+async function handoffPolicyRefusal(paths: UpdatePaths, plan: HandoffPlan): Promise<Extract<AdmissionResult, { kind: "refused" }> | undefined> {
+  const read = await readUpdatePolicy(paths);
+  const refused = (detail: string): Extract<AdmissionResult, { kind: "refused" }> => ({ kind: "refused", reason: "policy-changed", detail });
+  if (read.kind !== "valid") return refused("the update policy no longer enrolls this npm installation");
+  const policy = read.policy;
+  if (policy.sourceKind !== "npm-install" || policy.packageRoot !== plan.npm.packageRoot) return refused("the update policy no longer enrolls this npm installation");
+  if (policy.channel !== "nightly") return refused("the update policy is no longer on nightly");
+  if (handoffEndpoint(policy.trustedUpstreams)?.url !== plan.pins.endpoint) return refused("the update policy no longer trusts the upstream the move pinned");
+  return undefined;
 }
 
 /**

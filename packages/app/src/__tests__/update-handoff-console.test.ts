@@ -120,7 +120,18 @@ describe("console — resuming an interrupted move", () => {
     expect(await applyFromConsole(async () => env, { ...resume, resume: { ...resume.resume, revision: `${at}#99` } }, seams))
       .toMatchObject({ result: "refused", code: "update_target_changed" });
     expect(await applyFromConsole(async () => env, resume, seams)).toEqual({ result: "accepted", operationId: OP });
-    expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "resume" }, expect.anything(), handoffRevision(journal));
+    // A resume materializes nothing: the move's recorded runner is relaunched.
+    expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "resume" }, undefined, handoffRevision(journal));
+    expect(seams.materializeMove).not.toHaveBeenCalled();
+  });
+
+  it("reads the move journal under the policy lock: an unreadable one on an npm host refuses a policy change", async () => {
+    const { env } = await npmHost();
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(join(updatePaths(env.homeDir).directory, "apply-journal.json"), "{ not json", { mode: 0o600 });
+    await expect(changeUpdatePolicy(env, { channel: "stable" })).rejects.toThrow(/journal is unreadable, so a move to the managed clone may be unfinished/u);
+    // An unchanged write is still allowed.
+    await expect(changeUpdatePolicy(env, {})).resolves.toMatchObject({ policy: { channel: "nightly" } });
   });
 
   it("lets either console participant read the move's progress", async () => {
