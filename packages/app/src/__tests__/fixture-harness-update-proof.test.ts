@@ -1,5 +1,6 @@
 import { request } from "node:http";
 
+import type { WebHostUpdateCheckResult, WebHostUpdateView } from "@mono-agent/web";
 import { describe, expect, it } from "vitest";
 
 interface HeldRecord { readonly closedAt?: string; readonly closedBy?: string; readonly held?: boolean; readonly chunks?: number; readonly authorized: boolean; readonly path: string }
@@ -26,6 +27,9 @@ interface EvidenceModule {
   evaluateManagedCloneBranch(input: Record<string, unknown>): Problems;
   evaluateCloneLifecycleRefusal(input: Record<string, unknown>): Problems;
   evaluateMoveOffer(input: Record<string, unknown>): Problems;
+  parseConsoleUpdateView(reply: { status?: number; error?: string; body?: unknown }): {
+    state: "ready" | "unsupported" | "http" | "malformed"; status?: Record<string, unknown>; reason?: string; detail?: string; checking?: boolean; checkError?: unknown;
+  };
   evaluateHandoff(input: Record<string, unknown>): Problems;
   evaluateConsoleMove(input: Record<string, unknown>): Problems;
 }
@@ -210,6 +214,39 @@ describe("phase-5 update proofs", () => {
     expect(evaluateMoveOffer({ offer: { ...offer, checkError: { code: "check_unavailable" } }, candidate: CANDIDATE })).toEqual([expect.stringMatching(/check failed/u)]);
     expect(evaluateMoveOffer({ offer: { ...offer, status: { ...offer.status, apply: { available: true, mode: "update" } } }, candidate: CANDIDATE }))
       .toEqual([expect.stringMatching(/does not offer the first move/u)]);
+  });
+
+  it("reads the console's check reply exactly as the web contract shapes it, and says why it has no status", async () => {
+    const { evaluateMoveOffer, parseConsoleUpdateView } = await evidence();
+    // Typed against the real contract: a drift in the reply's shape fails typecheck here.
+    const ready: WebHostUpdateCheckResult = {
+      checking: false, checkError: null,
+      update: { state: "ready", status: {
+        channel: "nightly", channelSource: "policy", enrollment: "enrolled",
+        install: { sourceKind: "npm-install", packageVersion: "0.29.1", build: { state: "not-applicable" } },
+        target: { channel: "nightly", ref: "main", commit: CANDIDATE.commit },
+        relation: null, availability: { state: "unknown", reason: "handoff_candidate", message: "Verified when the move runs." }, changes: null,
+        rollout: { targetBuilt: null, restart: { state: "unknown", ownedRunning: 2, onTarget: 0, needsRestart: 0, unknown: 2 } },
+        inventory: "launchd", services: [], lastCheckedAt: "2026-01-01T00:00:00.000Z", lastAttemptAt: "2026-01-01T00:00:00.000Z",
+        stale: false, staleReason: null, error: null, autoCheck: true, allowConsoleApply: true,
+        apply: { available: true, reasons: [], mode: "first-move" },
+      } },
+    };
+    const view = parseConsoleUpdateView({ status: 200, body: ready });
+    expect(view).toMatchObject({ state: "ready", checking: false, checkError: null });
+    expect(evaluateMoveOffer({ offer: { view, checkError: null, status: view.status }, candidate: CANDIDATE })).toEqual([]);
+    // A 200 reply without a status is the console's definite "unsupported" view: one problem naming its reason.
+    const unsupported: WebHostUpdateCheckResult = { update: { state: "unsupported", reason: "controller_unverified" }, checking: false, checkError: null };
+    const refused = parseConsoleUpdateView({ status: 200, body: unsupported });
+    expect(refused).toEqual({ state: "unsupported", reason: "controller_unverified", checking: false, checkError: null });
+    expect(evaluateMoveOffer({ offer: { view: refused, checkError: null }, candidate: CANDIDATE }))
+      .toEqual(["the console reports its host update view unsupported (controller_unverified), so it offers nothing"]);
+    // The status read (no checkError) parses the same way; a 503 and a foreign body are named, never "undefined".
+    const read: WebHostUpdateView = { update: ready.update, checking: true };
+    expect(parseConsoleUpdateView({ status: 200, body: read })).toMatchObject({ state: "ready", checking: true, checkError: null });
+    expect(parseConsoleUpdateView({ status: 503, body: { code: "host_update_not_ready" } })).toEqual({ state: "http", detail: "HTTP 503 host_update_not_ready" });
+    expect(parseConsoleUpdateView({ error: "ECONNRESET" })).toEqual({ state: "http", detail: "HTTP ECONNRESET" });
+    expect(parseConsoleUpdateView({ status: 200, body: { status: ready.update } })).toMatchObject({ state: "malformed", detail: expect.stringContaining('["status"]') });
   });
 
   it("checks what the move proved beyond the first update", async () => {

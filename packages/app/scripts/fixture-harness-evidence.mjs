@@ -360,6 +360,25 @@ export function evaluateCloneLifecycleRefusal(input) {
 }
 
 /**
+ * The console's host-update reply (`GET /api/v1/host/update` or `POST
+ * /api/v1/host/update/check`, `WebHostUpdateView`/`WebHostUpdateCheckResult`):
+ * `{ update: { state: "ready", status } | { state: "unsupported", reason },
+ * checking, checkError? }`. Returns what the console said, including why it
+ * has no status, so a transcript never reduces it to "undefined".
+ */
+export function parseConsoleUpdateView(reply) {
+  if (reply?.status !== 200) return { state: "http", detail: `HTTP ${String(reply?.status ?? reply?.error)}${typeof reply?.body?.code === "string" ? ` ${reply.body.code}` : ""}` };
+  const body = reply.body;
+  const update = body?.update;
+  const checkError = body?.checkError ?? null;
+  if (update?.state === "ready" && update.status !== null && typeof update.status === "object") {
+    return { state: "ready", status: update.status, checking: body.checking === true, checkError };
+  }
+  if (update?.state === "unsupported") return { state: "unsupported", reason: String(update.reason), checking: body.checking === true, checkError };
+  return { state: "malformed", detail: `top-level keys ${JSON.stringify(Object.keys(body ?? {}))}, update.state ${String(update?.state)}` };
+}
+
+/**
  * npm-handoff scenarios, before the move: the npm install's status offers
  * the first move (nightly, Update all) against the candidate on `main`.
  * `offer` is `{ checkError, status }` from `update status --json` or the
@@ -368,6 +387,13 @@ export function evaluateCloneLifecycleRefusal(input) {
 export function evaluateMoveOffer(input) {
   const problems = [];
   const { offer, candidate } = input;
+  // From the console: a reply that carries no status says why, as one problem.
+  const view = offer?.view;
+  if (view !== undefined && view.state !== "ready") {
+    return [view.state === "unsupported"
+      ? `the console reports its host update view unsupported (${view.reason}), so it offers nothing`
+      : `the console's host update reply is not a status (${view.detail})`];
+  }
   if (offer?.checkError !== null && offer?.checkError !== undefined) problems.push(`the npm install's check failed (${String(offer.checkError.code)})`);
   const status = offer?.status;
   if (status?.install?.sourceKind !== "npm-install") problems.push(`the status reports a ${String(status?.install?.sourceKind)} install, not npm-install`);

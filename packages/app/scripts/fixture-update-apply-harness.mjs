@@ -69,6 +69,7 @@ import { fileURLToPath } from "node:url";
 import {
   boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff,
   evaluateManagedCloneBranch, evaluateManagedCloneEnrollment, evaluateMoveOffer, evaluateNothingToDo, evaluateSubsetUpdate, labelEvidence,
+  parseConsoleUpdateView,
   outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
 } from "./fixture-harness-evidence.mjs";
 import { startLoopbackProvider } from "./fixture-harness-loopback.mjs";
@@ -1071,9 +1072,13 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     assertAllowed(allow, steps.consoleMove);
     const result = { polls: [] };
     const check = await consoleCall("POST", "/api/v1/host/update/check", {});
-    const status = check.body?.update?.state === "ready" ? check.body.update.status : undefined;
-    const offer = { checkError: check.status === 200 ? check.body?.checkError ?? null : { code: `http ${String(check.status ?? check.error)}` }, status };
-    result.check = { status: check.status, error: check.error, checkError: offer.checkError, apply: status?.apply, target: status?.target, lastCheckedAt: status?.lastCheckedAt };
+    const view = parseConsoleUpdateView(check);
+    const status = view.status;
+    const offer = { view, checkError: view.state === "http" ? { code: view.detail } : view.checkError ?? null, status };
+    result.check = {
+      status: check.status, error: check.error, view: { state: view.state, reason: view.reason, detail: view.detail, checking: view.checking },
+      checkError: offer.checkError, install: status?.install?.sourceKind, apply: status?.apply, target: status?.target, lastCheckedAt: status?.lastCheckedAt,
+    };
     result.offerProblems = evaluateMoveOffer({ offer, candidate });
     if (result.offerProblems.length > 0) return result;
     const apply = await consoleCall("POST", "/api/v1/host/update/apply", {
@@ -1102,7 +1107,8 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
     }
     const after = await consoleCall("GET", "/api/v1/host/update");
-    result.sourceKindAfter = after.body?.update?.status?.install?.sourceKind;
+    const afterView = parseConsoleUpdateView(after);
+    result.sourceKindAfter = afterView.status?.install?.sourceKind ?? `${afterView.state}${afterView.reason === undefined ? "" : ` (${afterView.reason})`}`;
     return result;
   };
 

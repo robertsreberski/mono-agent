@@ -177,11 +177,13 @@ export type {
   WebHostUpdateAdapter,
   WebHostUpdateApplyDecision,
   WebHostUpdateApplyRequest,
+  WebHostUpdateCheckResult,
   WebHostUpdateResumeTarget,
   WebHostUpdateOperation,
   WebHostUpdateServiceProgress,
   WebHostUpdateError,
   WebHostUpdateStatus,
+  WebHostUpdateView,
 } from "./contracts.js";
 
 export {
