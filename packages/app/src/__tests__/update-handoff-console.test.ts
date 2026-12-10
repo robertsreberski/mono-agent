@@ -6,13 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WebHostUpdateApplyRequest } from "@mono-agent/web";
 
+import { renderUpdateReport } from "../cli/commands/update-command.js";
 import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../service/update/handoff-plan.js";
-import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
+import { changeUpdatePolicy, MOVE_LOCATION_OCCUPIED_MESSAGE, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { managedClonePaths } from "../service/update/managed-clone.js";
 import { ensurePrivateUpdatesDirectory, updatePaths, withUpdateLock } from "../service/update/policy.js";
 import type { HostUpdateReport } from "../service/update/types.js";
@@ -176,6 +177,20 @@ describe("console — resuming an interrupted move", () => {
     // Ended before any stop: nothing to resume (the next admission ends it).
     await writeApplyJournal(updatePaths(env.homeDir), { ...running, services: [] });
     expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
+  });
+
+  it("shows the manual cleanup a leftover checkout location needs instead of offering a move that cannot start", async () => {
+    const { env } = await npmHost();
+    const before = (await readHostUpdateStatus(env)).status.apply;
+    expect(before.reasons.map((reason) => reason.code)).not.toContain("move_location_occupied");
+    // An earlier attempt failed before any stop and left source/ (its checkout set aside inside it).
+    mkdirSync(join(managedClonePaths(env.homeDir).container, "discarded-op-0123456789abcdef"), { recursive: true, mode: 0o700 });
+    const report = await readHostUpdateStatus(env);
+    expect(report.status.apply).toEqual({ available: false, reasons: [{ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE }] });
+    // The console's DTO carries fixed text only; the CLI's detail names the path.
+    expect(JSON.stringify(report.status)).not.toContain(env.homeDir);
+    expect(report.detail.moveBlockedBy).toBe(managedClonePaths(realpathSync(env.homeDir)).container);
+    expect(renderUpdateReport(report)).toContain(`Move blocked: ${managedClonePaths(realpathSync(env.homeDir)).container} was left by an earlier move attempt`);
   });
 
   it("names a member that needs manual repair in status and progress, and offers no resume until it is repaired", async () => {

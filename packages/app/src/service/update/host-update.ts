@@ -261,7 +261,11 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
   return age >= 0 && age <= APPLY_TARGET_MAX_AGE_MS;
 }
 
-function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined): UpdateApplyAvailability {
+/** Fixed console text: a first move cannot start while an earlier attempt's checkout location remains. */
+export const MOVE_LOCATION_OCCUPIED_MESSAGE = "An earlier move attempt left its managed checkout location on the host, so a move cannot start. "
+  + "Remove it there (mono-agent update status on the host names it), then check again.";
+
+function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined, moveBlocked = false): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
   const npm = status.install.sourceKind === "npm-install";
   // An interrupted move is resumed before anything else, from its journal's
@@ -283,6 +287,7 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, p
   if (npm && status.channel === "stable") {
     return unavailable("npm_stable_check_only", "Use npm to install stable updates for this installation.");
   }
+  if (npm && moveBlocked) return unavailable("move_location_occupied", MOVE_LOCATION_OCCUPIED_MESSAGE);
   if (status.inventory !== "launchd" || (!isSourceCheckoutKind(status.install.sourceKind) && !npm)) {
     return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
   }
@@ -419,9 +424,14 @@ export async function readHostUpdateStatus(
     allowConsoleApply,
     autoCheck: autoCheckEnabled(enrollment),
   };
+  const pendingMove = await pendingMoveFor(env, paths, install, policyRead);
+  // An npm host on nightly with no unfinished move: a leftover `source/` (an earlier failed attempt) blocks every move.
+  const moveBlockedBy = pendingMove === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
+    && await managedCloneContainerExists(env.homeDir) ? managedClonePaths(await realpath(env.homeDir).catch(() => env.homeDir)).container : undefined;
   return {
-    status: { ...status, apply: applyAvailability(status, now, await pendingMoveFor(env, paths, install, policyRead)) },
+    status: { ...status, apply: applyAvailability(status, now, pendingMove, moveBlockedBy !== undefined) },
     detail: {
+      ...(moveBlockedBy === undefined ? {} : { moveBlockedBy }),
       packageRoot: install.packageRoot,
       cliPath: install.cliPath,
       ...(install.checkoutRoot === undefined ? {} : { checkoutRoot: install.checkoutRoot }),

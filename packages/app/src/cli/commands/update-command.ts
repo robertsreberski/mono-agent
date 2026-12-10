@@ -460,6 +460,9 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   const channelNote = status.channelSource === "policy" ? "" : " (default for this install)";
   lines.push(`Channel: ${status.channel}${channelNote}`);
   if (detail.enrollmentDetail !== undefined) lines.push(`Policy: ${detail.enrollmentDetail}`);
+  if (detail.moveBlockedBy !== undefined) {
+    lines.push(`Move blocked: ${detail.moveBlockedBy} was left by an earlier move attempt. Check its contents and remove it before moving again.`);
+  }
   if (detail.controller !== undefined) {
     lines.push(detail.controller.thisCli
       ? `Controller: the managed clone (this CLI). Run it as \`${detail.controller.command}\` followed by the command; other mono-agent CLIs are refused for the services it controls.`
