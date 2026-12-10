@@ -495,17 +495,17 @@ describe("update check — transport and history hardening", () => {
     f.git(f.work, "tag", `v${STARTING_VERSION}`);
     f.git(f.work, "push", "-q", "origin", `v${STARTING_VERSION}`);
     expect((await runHostUpdateCheck(env)).error?.code).not.toBe("recently_checked");
-    // Nightly on an npm install makes no upstream request, so it never starts a cooldown.
+    // Nightly on an npm install without git makes no upstream request, so it never starts a cooldown.
     const npmRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
     mkdirSync(join(npmRoot, "dist"), { recursive: true });
     writeFileSync(join(npmRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`);
     writeFileSync(join(npmRoot, "dist", "cli.js"), "");
     const npmHome = join(f.root, "home", "npm");
     mkdirSync(npmHome, { recursive: true });
-    const npmEnv = f.env({ homeDir: npmHome, packageRoot: npmRoot, minCheckIntervalMs: 60_000 });
+    const npmEnv = f.env({ homeDir: npmHome, packageRoot: npmRoot, minCheckIntervalMs: 60_000, git: undefined });
     await changeUpdatePolicy(npmEnv, { channel: "nightly" });
-    expect((await runHostUpdateCheck(npmEnv)).error).toBeNull();
-    expect((await runHostUpdateCheck(npmEnv)).error).toBeNull();
+    expect((await runHostUpdateCheck(npmEnv)).error?.code).toBe("git_unavailable");
+    expect((await runHostUpdateCheck(npmEnv)).error?.code).toBe("git_unavailable");
   });
 });
 
@@ -785,19 +785,49 @@ describe("update check — npm installation", () => {
     expect(missing.availability).toEqual({ state: "available" });
   });
 
-  it("reports nightly as requiring a source checkout", async () => {
-    const f = fixture();
-    const packageRoot = npmInstall(f);
+  function npmNightlyPolicy(f: UpdateFixture, packageRoot: string): void {
     const directory = join(f.home, ".mono-agent", "updates");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeFileSync(join(directory, "policy.json"), `${JSON.stringify({
-      schema: "mono-agent.update-policy.v1", sourceKind: "npm-install", packageRoot, channel: "nightly", allowConsoleApply: false,
-      updatedAt: "2026-11-28T09:00:00.000Z",
+      schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot, channel: "nightly", allowConsoleApply: true,
+      trustedUpstreams: [f.upstream], updatedAt: "2026-11-28T09:00:00.000Z",
     })}\n`, { mode: 0o600 });
-    const status = (await runHostUpdateCheck(f.env({ packageRoot, metadata: fakeMetadata({ latest: "0.28.0" }) }))).report.status;
-    expect(status.channel).toBe("nightly");
-    expect(status.availability).toMatchObject({ state: "not-available", reason: "requires_source_checkout" });
-    expect(status.target).toBeNull();
+  }
+
+  it("resolves nightly main and the installed release tag by ls-remote only, as a move candidate", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    npmNightlyPolicy(f, packageRoot);
+    const release = f.git(f.work, "rev-parse", "HEAD");
+    f.git(f.work, "tag", "-a", "-m", "release", `v${STARTING_VERSION}`);
+    f.git(f.work, "push", "-q", "origin", `v${STARTING_VERSION}`);
+    const tagObject = f.git(f.upstream, "rev-parse", `refs/tags/v${STARTING_VERSION}`);
+    const main = f.publish("feat: after the release");
+    const calls: string[][] = [];
+    const env = f.env({ packageRoot, git: recordingGit(f.env().git!, calls), metadata: fakeMetadata({ latest: "0.28.0" }) });
+    const outcome = await runHostUpdateCheck(env);
+    expect(outcome.error).toBeNull();
+    const status = outcome.report.status;
+    expect(status).toMatchObject({ channel: "nightly", install: { sourceKind: "npm-install" } });
+    expect(status.target).toEqual({ channel: "nightly", ref: "main", commit: main });
+    expect(status.availability).toMatchObject({ state: "unknown", reason: "handoff_candidate" });
+    // One ls-remote for exactly main and the installed tag; no fetch, no clone, no registry.
+    expect(calls).toEqual([["ls-remote", "--end-of-options", f.upstream, "refs/heads/main", `refs/tags/v${STARTING_VERSION}`, `refs/tags/v${STARTING_VERSION}^{}`]]);
+    const cache = JSON.parse(readFileSync(join(f.home, ".mono-agent", "updates", "status.json"), "utf8")) as { entries: { nightly: { result: { handoff: unknown } } } };
+    expect(cache.entries.nightly.result.handoff).toEqual({ endpoint: f.upstream, installedVersion: STARTING_VERSION, tagObject, tagCommit: release, mainCommit: main });
+    // The pins never reach the public status.
+    expect(JSON.stringify(status)).not.toContain(tagObject);
+    expect(JSON.stringify(status)).not.toContain(f.upstream);
+  });
+
+  it("reports an npm release missing from the trusted upstream as unproved, and needs git", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    npmNightlyPolicy(f, packageRoot);
+    const missing = await runHostUpdateCheck(f.env({ packageRoot }));
+    expect(missing.error).toMatchObject({ code: "npm_baseline_unproved", message: "The installed npm release could not be verified on trusted main." });
+    const noGit = await runHostUpdateCheck(f.env({ packageRoot, git: undefined }));
+    expect(noGit.error).toMatchObject({ code: "git_unavailable" });
   });
 
   it("keeps the last good result, marked stale, when the registry fails", async () => {

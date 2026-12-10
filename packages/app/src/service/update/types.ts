@@ -1,3 +1,5 @@
+import type { HandoffPins } from "./handoff-tips.js";
+
 /**
  * Read-only host update model. Everything in {@link HostUpdateStatus} is safe
  * for an owner-facing HTTP surface: it carries no absolute paths, credentials,
@@ -48,7 +50,13 @@ export type UpdateUnavailableReason =
   | "build_commit_unknown"
   /** Shallow history or missing objects: ancestry cannot be decided. */
   | "history_incomplete"
-  | "requires_source_checkout";
+  | "requires_source_checkout"
+  /**
+   * npm host, nightly: trusted `main` is a candidate for the move to the
+   * managed clone. Its history and the installed release's place on it are
+   * verified only when the move runs (status never fetches history).
+   */
+  | "handoff_candidate";
 
 export type UpdateAvailability =
   | { readonly state: "up-to-date" }
@@ -116,6 +124,11 @@ export interface UpdateCheckResult {
   readonly changes: UpdateChanges;
   /** True when this install's build already is the target (no rebuild needed). */
   readonly targetBuilt: boolean;
+  /**
+   * npm host, nightly only: the pins the move to the managed clone is bound
+   * to (owner-private cache; never projected onto `.status`).
+   */
+  readonly handoff?: HandoffPins;
 }
 
 export type UpdateCheckErrorCode =
@@ -131,6 +144,7 @@ export type UpdateCheckErrorCode =
   | "stable_tag_missing"
   | "stable_tag_not_on_main"
   | "stable_tag_mismatch"
+  | "npm_baseline_unproved"
   | "state_unavailable"
   | "busy"
   | "recently_checked"

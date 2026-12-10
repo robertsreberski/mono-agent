@@ -12,6 +12,7 @@ import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from 
 import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
+import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
 import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, isSourceCheckoutKind } from "./install.js";
@@ -231,7 +232,10 @@ async function trustInputs(env: HostUpdateEnvironment, install: DetectedInstall,
   const upstream = isSourceCheckoutKind(install.kind) && env.git !== undefined
     ? await resolveApprovedUpstream(env.git, install.checkoutRoot!, trustedUpstreams)
     : undefined;
-  const endpoint = upstream === undefined ? "" : upstream.kind === "approved" ? upstream.endpoint.url : "refused";
+  // npm nightly asks exactly one endpoint (the first trusted entry) for its tips.
+  const npmNightly = install.kind === "npm-install" && enrollment.channel === "nightly"
+    ? handoffEndpoint(enrollment.policy?.trustedUpstreams)?.url ?? "refused" : "";
+  const endpoint = upstream === undefined ? npmNightly : upstream.kind === "approved" ? upstream.endpoint.url : "refused";
   return {
     key: digest([enrollment.channel, installKey(install), endpoint, registry, ...[...trustedUpstreams].sort()]),
     trustedUpstreams,
@@ -539,7 +543,7 @@ const ATTEMPT_CLOCK_SKEW_MS = 5_000;
 /** True when this check will contact an upstream (git fetch, registry or release metadata). */
 function contactsUpstream(env: HostUpdateEnvironment, install: DetectedInstall, channel: UpdateChannel, trust: TrustInputs): boolean {
   if (isSourceCheckoutKind(install.kind)) return env.git !== undefined && trust.upstream?.kind === "approved";
-  if (install.kind === "npm-install") return channel === "stable";
+  if (install.kind === "npm-install") return channel === "stable" || env.git !== undefined;
   return false;
 }
 
@@ -618,6 +622,7 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
           registry: trust.registry,
           git: env.git,
           metadata: env.metadata,
+          workDir: paths.directory,
           ...(trust.upstream === undefined ? {} : { upstream: trust.upstream }),
         });
         const checkedAt = env.now().toISOString();

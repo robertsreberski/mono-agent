@@ -8,6 +8,7 @@ import type { GitRunner, GitRunResult } from "./git.js";
 import type { DetectedInstall } from "./install.js";
 import { installSummary, isSourceCheckoutKind } from "./install.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
+import { resolveHandoffTips } from "./handoff-tips.js";
 import { availabilityMessage, changesUnavailableMessage } from "./public-messages.js";
 import { compareSemver, isExactSemver } from "./semver.js";
 import type {
@@ -105,6 +106,8 @@ export interface UpdateCheckContext {
   readonly metadata: UpdateMetadataFetcher;
   /** Precomputed origin resolution, so the cached trust key matches what was fetched. */
   readonly upstream?: UpstreamResolution;
+  /** npm nightly: the private directory `git ls-remote` runs in (no repository is read). */
+  readonly workDir?: string;
 }
 
 export async function computeUpdateCheck(context: UpdateCheckContext): Promise<UpdateCheckResult> {
@@ -177,10 +180,7 @@ async function checkCheckout(context: UpdateCheckContext, root: string): Promise
  * SemVer comparison still never offers a downgrade.
  */
 async function checkNpmInstall(context: UpdateCheckContext): Promise<UpdateCheckResult> {
-  if (context.channel === "nightly") {
-    const availability = notOffered("not-available", "requires_source_checkout", null);
-    return result(context, null, "unknown", availability, unavailableChanges(availability));
-  }
+  if (context.channel === "nightly") return await checkNpmNightly(context);
   const installed = context.install.packageVersion;
   if (installed === null) {
     throw new UpdateCheckFailure("unsupported_install", "The installed @mono-agent/app version is unreadable.");
@@ -194,6 +194,28 @@ async function checkNpmInstall(context: UpdateCheckContext): Promise<UpdateCheck
   if (availability.state === "available") changes = await githubNotes(context, version, tag);
   else changes = relation === "equal" ? { kind: "none" } : unavailableChanges(availability);
   return result(context, { channel: "stable", ref: tag, version }, relation, availability, changes);
+}
+
+/**
+ * npm host, nightly: trusted `main` (and the installed release's tag) by
+ * `ls-remote` only. The result is a candidate for the move to the managed
+ * clone, never a proven upgrade: no history exists to compare until the
+ * move fetches it.
+ */
+async function checkNpmNightly(context: UpdateCheckContext): Promise<UpdateCheckResult> {
+  if (context.git === undefined) throw new UpdateCheckFailure("git_unavailable", "No trusted git executable was found.");
+  if (context.workDir === undefined) throw new UpdateCheckFailure("state_unavailable", "No private directory is available for the upstream query.");
+  const pins = await resolveHandoffTips({
+    git: context.git, cwd: context.workDir, trustedUpstreams: context.trustedUpstreams, installedVersion: context.install.packageVersion,
+  });
+  if ("code" in pins) {
+    throw new UpdateCheckFailure(
+      pins.code === "upstream-untrusted" ? "upstream_untrusted" : pins.code === "npm-baseline-unproved" ? "npm_baseline_unproved" : "fetch_failed",
+      `${pins.detail}.`,
+    );
+  }
+  const availability = notOffered("unknown", "handoff_candidate", "main");
+  return { ...result(context, { channel: "nightly", ref: "main", commit: pins.mainCommit }, "unknown", availability, unavailableChanges(availability)), handoff: pins };
 }
 
 function result(
