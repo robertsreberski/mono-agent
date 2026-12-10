@@ -92,6 +92,8 @@ export interface RunWebCommandDeps {
   /** Host-update adapter for the managed console; tests inject or disable it. */
   readonly createHostUpdate?: (input: {
     readonly managed: boolean;
+    /** The internal fixture account home is active: only a fixture-local npm nightly install exposes the view. */
+    readonly fixture?: boolean;
     readonly homeDir?: string | undefined;
     readonly build: BuildIdentity | undefined;
   }) => import("../update/console-adapter.js").ConsoleHostUpdate | undefined;

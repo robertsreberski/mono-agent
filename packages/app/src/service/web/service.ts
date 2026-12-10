@@ -135,10 +135,9 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     // standalone consoles answer `unsupported`. Construction does no I/O: the
     // listener binds first and `start()` below does the update work.
     hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
-      // A fixture console never runs host update checks (they fetch into the checkout).
-      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1"
-        && (deps.platform ?? process.platform) === "darwin"
-        && activeFixtureAccountScope() === undefined,
+      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
+      // Under the fixture the adapter decides once it knows the install (see console-adapter).
+      fixture: activeFixtureAccountScope() !== undefined,
       homeDir: deps.homeDir,
       build,
     });
@@ -1091,12 +1090,14 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
 
 function defaultCreateHostUpdate(input: {
   readonly managed: boolean;
+  readonly fixture?: boolean;
   readonly homeDir?: string | undefined;
   readonly build: BuildIdentity | undefined;
 }): ConsoleHostUpdate | undefined {
   if (!input.managed) return undefined;
   return createConsoleHostUpdate({
     ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
+    ...(input.fixture === true ? { fixture: true } : {}),
     consoleProcess: { pid: process.pid, build: input.build },
   });
 }

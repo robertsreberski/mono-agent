@@ -8,6 +8,7 @@ import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateError, WebHostUp
 import { APPLY_IN_PROGRESS, applyFromConsole, CONSOLE_APPLY_UNSUPPORTED, createCachedUpdaterProbe, readConsoleApplyOperation, UPDATE_NOT_READY } from "./console-apply.js";
 import {
   defaultHostUpdateEnvironment,
+  fixtureConsoleHostUpdateAllowed,
   hostUpdateAutoCheckEnabled,
   readHostUpdateStatus,
   readWebRecordBinding,
@@ -59,7 +60,7 @@ export interface ConsoleHostUpdate extends WebHostUpdateAdapter {
   stop(): void;
 }
 
-type UnsupportedReason = "controller_unrecorded" | "controller_unverified";
+type UnsupportedReason = "controller_unrecorded" | "controller_unverified" | "not_managed";
 
 export type ConsoleHostUpdateEnvironment =
   | { readonly kind: "ready"; readonly env: HostUpdateEnvironment }
@@ -70,6 +71,14 @@ export type ConsoleHostUpdateEnvironment =
 
 export interface ConsoleHostUpdateOptions {
   readonly homeDir?: string;
+  /**
+   * The internal fixture account home is active. The view then exists only
+   * for a fixture-local npm nightly install; any other install is
+   * `not_managed` (decided once the install is known, at initialize).
+   */
+  readonly fixture?: boolean;
+  /** Tests: the fixture decision (default: `fixtureConsoleHostUpdateAllowed`). */
+  readonly fixtureAllowed?: (env: HostUpdateEnvironment) => Promise<boolean>;
   readonly consoleProcess: { readonly pid: number; readonly build: BuildIdentity | undefined };
   /** Test seam: the resolved environment (given the adapter's abort signal), or an unsupported reason. */
   readonly environment?: (signal: AbortSignal) => Promise<ConsoleHostUpdateEnvironment>;
@@ -296,6 +305,10 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       }
       if (resolved.kind === "retry") {
         retry = true;
+      } else if (options.fixture === true && !await (options.fixtureAllowed ?? fixtureConsoleHostUpdateAllowed)(resolved.env)) {
+        if (closed) return;
+        unsupported = { state: "unsupported", reason: "not_managed" };
+        return;
       } else {
         env = { ...resolved.env, signal: controller.signal };
         retry = !(await refresh());

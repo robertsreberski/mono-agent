@@ -150,6 +150,33 @@ describe("console host-update adapter", () => {
     }
   });
 
+  it("under the fixture account home, exposes the view for a fixture-local npm nightly install and stays not_managed otherwise", async () => {
+    const f = fixture();
+    const npmRoot = npmInstall(f);
+    const enroll = (channel: "nightly" | "stable") => {
+      f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined, channel, trustedUpstreams: [f.upstream] });
+    };
+    // The npm console the npm CLI started (the npm-handoff scenarios): the view and the first-move offer exist.
+    enroll("nightly");
+    const clock = timers();
+    const npm = await started({ fixture: true, environment: ready(f.env({ packageRoot: npmRoot })), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
+    expect(await npm.status()).toMatchObject({ state: "ready", status: { install: { sourceKind: "npm-install" }, channel: "nightly" } });
+    npm.stop();
+    // Any other fixture console never gets a view (its check would fetch into the checkout), and never schedules one.
+    for (const [packageRoot, channel] of [[f.packageRoot, "nightly"], [npmRoot, "stable"]] as const) {
+      enroll(channel);
+      const other = timers();
+      const adapter = await started({ fixture: true, environment: ready(f.env({ packageRoot })), consoleProcess: { pid: 1, build: undefined }, setTimer: other.setTimer });
+      expect(await adapter.status()).toEqual({ state: "unsupported", reason: "not_managed" });
+      expect(await adapter.check()).toEqual({ update: { state: "unsupported", reason: "not_managed" }, checkError: null });
+      expect(other.scheduled).toEqual([]);
+    }
+    // Outside the fixture nothing changes: the same checkout console has its view.
+    const plain = await started({ environment: ready(f.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer });
+    expect(await plain.status()).toMatchObject({ state: "ready" });
+    plain.stop();
+  });
+
   it("serves cold and expired reads from memory with zero spawns in the request path", async () => {
     const f = fixture();
     const spy = spied(f.env({ packageRoot: npmInstall(f) }));

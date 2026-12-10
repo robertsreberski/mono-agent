@@ -627,6 +627,17 @@ function underFixture(env: HostUpdateEnvironment): boolean {
   return env.fixtureScope?.() ?? activeFixtureAccountScope() !== undefined;
 }
 
+/**
+ * Under the fixture account home, the console's host-update view exists only
+ * for what the fixture may check: an npm install enrolled on nightly with a
+ * fixture-local upstream (the npm-handoff scenarios). Every other fixture
+ * console stays `not_managed`, so it never runs a check (a check would
+ * fetch into the checkout).
+ */
+export async function fixtureConsoleHostUpdateAllowed(env: HostUpdateEnvironment): Promise<boolean> {
+  return await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)));
+}
+
 async function fixtureLocalNpmNightly(env: HostUpdateEnvironment, read: UpdatePolicyRead): Promise<boolean> {
   if (read.kind !== "valid" || read.policy.sourceKind !== "npm-install" || read.policy.channel !== "nightly") return false;
   const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
