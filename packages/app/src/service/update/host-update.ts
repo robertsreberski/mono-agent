@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -23,12 +24,13 @@ import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, is
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
 import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
-import { MANAGED_CLONE_COMMAND, managedCloneBinding } from "./managed-clone.js";
+import { MANAGED_CLONE_COMMAND, managedCloneBinding, managedClonePaths } from "./managed-clone.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
 import {
   ensurePrivateUpdatesDirectory,
+  isErrno,
   mutateUpdatePolicy,
   readUpdatePolicy,
   UPDATE_POLICY_SCHEMA,
@@ -792,8 +794,10 @@ export async function changeUpdatePolicy(
     const journal = await readApplyJournal(paths);
     const pendingMove = journal.kind === "valid" && journal.journal.handoff !== undefined && journal.journal.state !== "terminal"
       ? journal.journal.operationId : undefined;
-    // A move only ever starts from an npm enrollment: there, an unreadable journal may hide one.
-    const hiddenMove = journal.kind === "invalid" && current.kind === "valid" && current.policy.sourceKind === "npm-install";
+    // A move only ever starts from an npm enrollment and always creates the
+    // managed checkout location first: only then can an unreadable journal hide one.
+    const hiddenMove = journal.kind === "invalid" && current.kind === "valid" && current.policy.sourceKind === "npm-install"
+      && await managedCloneContainerExists(env.homeDir);
     if (options.onlyIfAbsent === true && current.kind !== "absent") throw new Error("An update policy already exists.");
     if (current.kind === "invalid") {
       throw new Error(`The update policy is invalid (${current.detail}); repair or remove it first.`);
@@ -848,4 +852,16 @@ export async function changeUpdatePolicy(
     return next;
   });
   return { policy, previousChannel, enrolled };
+}
+
+/** Whether `~/.mono-agent/updates/source` exists (any entry, or unreadable): a move may have begun. */
+async function managedCloneContainerExists(homeDir: string): Promise<boolean> {
+  let container: string;
+  try { container = managedClonePaths(await realpath(homeDir)).container; } catch { return false; }
+  try {
+    await lstat(container);
+    return true;
+  } catch (error) {
+    return !(isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR"));
+  }
 }

@@ -129,6 +129,11 @@ describe("console — resuming an interrupted move", () => {
     const { env } = await npmHost();
     const { writeFileSync } = await import("node:fs");
     writeFileSync(join(updatePaths(env.homeDir).directory, "apply-journal.json"), "{ not json", { mode: 0o600 });
+    // No managed checkout location: no move can have begun, so the corrupt (older) journal blocks nothing.
+    await expect(changeUpdatePolicy(env, { autoCheck: false })).resolves.toMatchObject({ policy: { autoCheck: false } });
+    // Once the location exists a move may be unfinished: a changing write is refused.
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(managedClonePaths(env.homeDir).container, { mode: 0o700 });
     await expect(changeUpdatePolicy(env, { channel: "stable" })).rejects.toThrow(/journal is unreadable, so a move to the managed clone may be unfinished/u);
     // An unchanged write is still allowed.
     await expect(changeUpdatePolicy(env, {})).resolves.toMatchObject({ policy: { channel: "nightly" } });
