@@ -12,6 +12,7 @@ type ProgressRead = "loading" | "ready" | "offline" | "unavailable" | "unreadabl
 // journal observation may end an unconfirmed wait with "did not start".
 const OBSERVATION_LIMIT_MS = 150_000;
 
+/** An interrupted update the host must reconcile; an interrupted move is resumed from here instead (status `apply.mode`). */
 export const needsUpdateRecovery = (operation: DisplayUpdateOperation | null): boolean =>
   operation?.result === "interrupted" && operation.recoveryRequired !== false;
 
@@ -111,7 +112,7 @@ export function useHostUpdateApply(enabled: boolean) {
     } catch (error) {
       if (error instanceof ApiError && (error.code === "update_not_started" || [400, 403, 409, 413, 415, 421].includes(error.status))) {
         setWatch(undefined);
-        if (error.code === "update_target_changed") setRequiresCheck(input.expectedTarget.checkedAt);
+        if (error.code === "update_target_changed" && "expectedTarget" in input) setRequiresCheck(input.expectedTarget.checkedAt);
         setFeedback({ tone: "warning", text: error.message });
         setPollVersion((value) => value + 1);
         void loadHostUpdate({ force: true });

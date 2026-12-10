@@ -106,3 +106,36 @@ export const applyFailed: import("../types").HostUpdateOperation = {
   services: applyRestarting.services.map((row) => row.displayName === "atlas" ? { ...row, state: "failed" }
     : row.kind === "web-console" ? { ...row, state: "pending" } : row.displayName === "orchard" ? { ...row, state: "skipped-changed" } : row),
 };
+
+/** An npm host on nightly: main is a candidate for the first move to the managed clone. */
+export const firstMove: HostUpdateStatus = {
+  ...availableNightly, channel: "nightly", channelSource: "policy", enrollment: "enrolled",
+  install: { sourceKind: "npm-install", packageVersion: "0.27.1", build: { state: "not-applicable" } },
+  relation: "unknown",
+  availability: { state: "unknown", reason: "handoff_candidate", message: "origin/main is the candidate for moving this npm installation to the managed clone; its history is verified when the move runs." },
+  changes: { kind: "unavailable", code: "not_offered", reason: "origin/main is the candidate for moving this npm installation to the managed clone; its history is verified when the move runs." },
+  rollout: { targetBuilt: null, restart: { state: "no_target", ownedRunning: 2, onTarget: 0, needsRestart: 0, unknown: 2 } },
+  allowConsoleApply: true,
+  apply: { available: true, reasons: [], mode: "first-move" },
+};
+
+export const npmStable: HostUpdateStatus = {
+  ...firstMove, channel: "stable", target: null, availability: null, changes: null,
+  apply: { available: false, reasons: [{ code: "npm_stable_check_only", message: "Use npm to install stable updates for this installation." }] },
+};
+
+export const resumeMove: HostUpdateStatus = {
+  ...firstMove,
+  apply: { available: true, reasons: [], mode: "resume", resumeTarget: { operationId: "op-0123456789abcdef", commit: B, revision: `${at}#14` } },
+};
+
+export const moveInterrupted: import("../types").HostUpdateOperation = {
+  operationId: "op-0123456789abcdef", kind: "move", target: { channel: "nightly", commit: B }, updatedAt: at,
+  stage: "restarting-services", result: "interrupted", recoveryRequired: true,
+  services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "atlas", state: "failed" }, { id: "svc_0000000000000002", kind: "web-console", displayName: "Web console", state: "pending" }],
+};
+
+export const moveSucceeded: import("../types").HostUpdateOperation = {
+  operationId: moveInterrupted.operationId, kind: "move", target: moveInterrupted.target, updatedAt: at, stage: "restarting-console", result: "succeeded",
+  services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "atlas", state: "new" }, { id: "svc_0000000000000002", kind: "web-console", displayName: "Web console", state: "new" }],
+};

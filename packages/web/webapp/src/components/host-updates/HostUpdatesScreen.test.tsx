@@ -10,7 +10,8 @@ import { ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import { parseHostUpdateOperation, parseHostUpdateView } from "../../host-update-validate";
 import {
-  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, neverChecked, notOffered, restartPending, stableNotes, upToDate, view,
+  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, moveInterrupted, moveSucceeded,
+  neverChecked, notOffered, npmStable, restartPending, resumeMove, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateView } from "../../types";
 import { HostUpdateIndicator } from "./HostUpdateIndicator";
@@ -612,5 +613,55 @@ describe("apply from Console Updates", () => {
     expect(parseHostUpdateOperation({ operation: { ...applySucceeded, result: "new-result" } })?.result).toBe("unknown");
     expect(parseHostUpdateOperation({ operation: { ...applySucceeded, updatedAt: "yesterday" } })).toBeUndefined();
     expect(parseHostUpdateOperation({ operation: { ...applySucceeded, services: [{}] } })).toBeUndefined();
+  });
+});
+
+describe("console Updates screen — moving an npm host to the managed clone", () => {
+  it("offers the first move as Update all only, with the disk, time and interruption warning", async () => {
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: "op-0123456789abcdef" });
+    await renderWith(view(firstMove));
+    expect(await screen.findByRole("heading", { name: "Nightly available through the managed clone" })).toBeVisible();
+    // No per-service updates for a move.
+    expect(screen.queryByRole("button", { name: /^Update atlas$/u })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move to managed clone" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Move to managed clone" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Move to the managed clone?" });
+    expect(within(dialog).getByText(/about 4 GB of free disk space and can take 10–30 minutes; nothing stops before it is built/u)).toBeVisible();
+    expect(within(dialog).getByText(/busy agents are interrupted, and the web console restarts last/u)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm move" }));
+    await waitFor(() => expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1));
+    expect(apiMock.applyHostUpdate.mock.calls[0]![0]).toEqual({
+      confirmed: true, selection: { all: true }, expectedTarget: { channel: "nightly", commit: "b".repeat(40), checkedAt: firstMove.lastCheckedAt },
+    });
+  });
+
+  it("shows npm stable as check-only with the npm command", async () => {
+    await renderWith(view(npmStable));
+    expect(await screen.findByText("Use npm to install stable updates for this installation.")).toBeVisible();
+    expect(screen.getByText("npm install -g @mono-agent/app@latest")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
+  });
+
+  it("resumes an interrupted move explicitly, bound to its frozen target and revision", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: "op-0123456789abcdef" });
+    await renderWith(view(resumeMove));
+    expect(await screen.findByRole("heading", { name: "Move not finished" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Move interrupted" })).toBeVisible();
+    expect(await screen.findByText(/Resume it to finish; services already moved keep running on the managed clone/u)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Resume move" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Resume the interrupted move?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm resume" }));
+    await waitFor(() => expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1));
+    expect(apiMock.applyHostUpdate.mock.calls[0]![0]).toEqual({
+      confirmed: true, selection: { all: true }, resume: resumeMove.apply.resumeTarget,
+    });
+  });
+
+  it("names the managed clone's CLI after a successful move", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveSucceeded });
+    await renderWith(view({ ...upToDate, install: { ...upToDate.install, sourceKind: "updater-managed-clone" } }));
+    expect(await screen.findByText('node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"')).toBeVisible();
   });
 });

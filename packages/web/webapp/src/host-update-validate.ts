@@ -180,13 +180,31 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
       ? { code: error.code, message: error.message, at: error.at } : null,
     autoCheck: bool(value.autoCheck, false),
     allowConsoleApply: bool(value.allowConsoleApply, false),
-    apply: {
-      available: value.allowConsoleApply === true && isObject(value.apply) && value.apply.available === true,
-      reasons: isObject(value.apply) && Array.isArray(value.apply.reasons)
-        ? value.apply.reasons.filter((reason): reason is { code: string; message: string } =>
-          isObject(reason) && isString(reason.code) && isString(reason.message)).map((reason) => ({ code: reason.code, message: reason.message }))
-        : [],
-    },
+    apply: applyState(value),
+  };
+}
+
+/**
+ * Apply availability. A resume needs no console opt-in check here (the host
+ * decides); an unknown mode degrades to "not available".
+ */
+function applyState(value: Json): DisplayUpdateStatus["apply"] {
+  const apply = isObject(value.apply) ? value.apply : undefined;
+  const reasons = apply !== undefined && Array.isArray(apply.reasons)
+    ? apply.reasons.filter((reason): reason is { code: string; message: string } =>
+      isObject(reason) && isString(reason.code) && isString(reason.message)).map((reason) => ({ code: reason.code, message: reason.message }))
+    : [];
+  const mode = apply?.mode === undefined ? undefined : pick(["update", "first-move", "resume", "unknown"], apply.mode, "unknown");
+  const resume = apply?.resumeTarget;
+  const resumeTarget = isObject(resume) && operationId(resume.operationId) && commitSha(resume.commit) && isString(resume.revision)
+    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z#\d{1,4}$/u.test(resume.revision)
+    ? { operationId: resume.operationId, commit: resume.commit, revision: resume.revision } : undefined;
+  const optedIn = value.allowConsoleApply === true || mode === "resume";
+  const available = optedIn && apply?.available === true && mode !== "unknown" && (mode !== "resume" || resumeTarget !== undefined);
+  return {
+    available, reasons,
+    ...(mode === undefined || mode === "unknown" ? {} : { mode }),
+    ...(mode === "resume" && resumeTarget !== undefined ? { resumeTarget } : {}),
   };
 }
 
@@ -215,9 +233,13 @@ export function parseCheckError(value: unknown): { readonly code: string; readon
 const commitSha = (value: unknown): value is string => isString(value) && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
 const operationId = (value: unknown): value is string => isString(value) && /^[A-Za-z0-9_-]{8,128}$/u.test(value);
 
-export function expectedApplyTarget(status: DisplayUpdateStatus): HostUpdateApplyRequest["expectedTarget"] | undefined {
+export type ExpectedApplyTarget = Extract<HostUpdateApplyRequest, { expectedTarget: unknown }>["expectedTarget"];
+
+export function expectedApplyTarget(status: DisplayUpdateStatus): ExpectedApplyTarget | undefined {
   const { target, lastCheckedAt } = status;
-  if (!status.apply.available || target === null || !commitSha(target.commit) || lastCheckedAt === null) return undefined;
+  if (!status.apply.available || status.apply.mode === "resume" || target === null || !commitSha(target.commit) || lastCheckedAt === null) return undefined;
+  // A first move is nightly only (the host decides the channel).
+  if (status.apply.mode === "first-move" && target.channel !== "nightly") return undefined;
   const common = { commit: target.commit, checkedAt: lastCheckedAt };
   if (target.channel === "nightly") return { ...common, channel: "nightly" };
   if (target.channel === "stable" && target.version !== undefined) return { ...common, channel: "stable", version: target.version };
@@ -248,7 +270,7 @@ export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation
     || !isString(op.stage) || !isString(op.result) || !isObject(op.target) || !commitSha(op.target.commit)
     || (op.target.channel !== "stable" && op.target.channel !== "nightly") || (op.target.channel === "stable" && !isString(op.target.version))
     || !Array.isArray(op.services) || op.services.length > 257) return undefined;
-  const stage = pick(["preparing", "building", "restarting-services", "restarting-console", "unknown"], op.stage, "unknown");
+  const stage = pick(["preparing", "creating-clone", "building", "restarting-services", "restarting-console", "unknown"], op.stage, "unknown");
   const result = pick(["active", "succeeded", "failed", "interrupted", "unknown"], op.result, "unknown");
   const services = [];
   for (const row of op.services as readonly unknown[]) {
@@ -260,6 +282,7 @@ export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation
     .filter((id): id is string => isString(id) && /^svc_[0-9a-f]{16}$/u.test(id)) : [];
   return {
     operationId: op.operationId, result, stage, updatedAt: op.updatedAt, services,
+    ...(op.kind === "move" ? { kind: "move" as const } : {}),
     ...(retries.length === 0 ? {} : { retryServiceIds: retries }),
     ...(typeof op.recoveryRequired === "boolean" ? { recoveryRequired: op.recoveryRequired } : {}),
     target: { channel: op.target.channel, commit: op.target.commit, ...(isString(op.target.version) ? { version: op.target.version } : {}) },

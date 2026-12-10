@@ -12280,25 +12280,61 @@
       ]
     },
     "WebHostUpdateApplyRequest": {
-      "type": "object",
-      "properties": {
-        "confirmed": {
-          "type": "boolean",
-          "const": true
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "confirmed": {
+              "type": "boolean",
+              "const": true
+            },
+            "selection": {
+              "$ref": "#/definitions/WebHostUpdateSelection"
+            },
+            "expectedTarget": {
+              "$ref": "#/definitions/WebHostUpdateExpectedTarget"
+            }
+          },
+          "required": [
+            "confirmed",
+            "selection",
+            "expectedTarget"
+          ],
+          "additionalProperties": false
         },
-        "selection": {
-          "$ref": "#/definitions/WebHostUpdateSelection"
-        },
-        "expectedTarget": {
-          "$ref": "#/definitions/WebHostUpdateExpectedTarget"
+        {
+          "type": "object",
+          "properties": {
+            "confirmed": {
+              "type": "boolean",
+              "const": true
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "all": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "all"
+              ],
+              "additionalProperties": false
+            },
+            "resume": {
+              "$ref": "#/definitions/WebHostUpdateResumeTarget"
+            }
+          },
+          "required": [
+            "confirmed",
+            "selection",
+            "resume"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "confirmed",
-        "selection",
-        "expectedTarget"
       ],
-      "additionalProperties": false
+      "description": "Either a confirmed target (an update, or a first move with `{ all: true }`) or a confirmed resume of the host's interrupted move (`{ all: true }`). The browser never names a channel, path or upstream."
     },
     "WebHostUpdateApplyResult": {
       "anyOf": [
@@ -12692,6 +12728,14 @@
         "operationId": {
           "type": "string"
         },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "update",
+            "move"
+          ],
+          "description": "`move`: the first move of an npm host's services to the managed clone. Absent: an update."
+        },
         "target": {
           "type": "object",
           "properties": {
@@ -12718,10 +12762,12 @@
           "type": "string",
           "enum": [
             "preparing",
+            "creating-clone",
             "building",
             "restarting-services",
             "restarting-console"
-          ]
+          ],
+          "description": "`creating-clone`: a move fetches and publishes the managed clone (before `building`)."
         },
         "result": {
           "type": "string",
@@ -12734,7 +12780,7 @@
         },
         "recoveryRequired": {
           "type": "boolean",
-          "description": "Interrupted only: true until the host has reconciled the unfinished journal."
+          "description": "Interrupted only: true until the host has reconciled the unfinished journal (a move: until it is resumed)."
         },
         "retryServiceIds": {
           "type": "array",
@@ -12791,6 +12837,29 @@
         "unattested",
         "unknown"
       ]
+    },
+    "WebHostUpdateResumeTarget": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "description": "Frozen target commit (full SHA)."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Confirmation revision: changes on every host transition, so a stale or replayed confirmation is refused."
+        }
+      },
+      "required": [
+        "operationId",
+        "commit",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "description": "An interrupted move, as the host journal records it (never cached `main`)."
     },
     "WebHostUpdateRunningBuild": {
       "anyOf": [
@@ -13225,6 +13294,19 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "update",
+                "first-move",
+                "resume"
+              ],
+              "description": "`update`: build and restart in place (a source checkout). `first-move`: an npm host on nightly moves every owned running service to the host-chosen managed clone (Update all only). `resume`: finish an interrupted move. Absent: an older host (treat as `update`)."
+            },
+            "resumeTarget": {
+              "$ref": "#/definitions/WebHostUpdateResumeTarget",
+              "description": "`resume` only: the interrupted move from the host's journal; a resume confirms exactly this."
             }
           },
           "required": [

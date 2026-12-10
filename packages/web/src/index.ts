@@ -177,6 +177,7 @@ export type {
   WebHostUpdateAdapter,
   WebHostUpdateApplyDecision,
   WebHostUpdateApplyRequest,
+  WebHostUpdateResumeTarget,
   WebHostUpdateOperation,
   WebHostUpdateServiceProgress,
   WebHostUpdateError,
