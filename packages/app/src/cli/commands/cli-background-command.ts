@@ -8,7 +8,7 @@ import { publishWorkerActivity } from "../../durable-state/activity-snapshot.js"
 import { readLaunchdMaintenanceActivityStatus } from "../../service/launchd/launchd-maintenance-activity.js";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { inspectMaintenanceSource } from "../../service/update/maintenance-source.js";
-import { managedCloneLifecycleGuard, recordManagedCloneLifecycle } from "../../service/update/managed-clone-guard.js";
+import { managedCloneLifecycleGuard, releaseManagedCloneStop, retainManagedCloneStop } from "../../service/update/managed-clone-guard.js";
 import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -742,6 +742,17 @@ export async function runBackgroundCommand(
       process.stderr.write(ui.hint("No LaunchAgent changes were made."));
       return 1;
     }
+    if (command === "stop") {
+      // Stop removes the definitions that prove the clone controls this agent:
+      // retain it durably first, under this same lifecycle lock, or do not stop.
+      try {
+        await retainManagedCloneStop(home, target.label, cloneGuard);
+      } catch (error) {
+        process.stderr.write(ui.errorLine(error instanceof Error ? error.message : String(error)));
+        process.stderr.write(ui.hint("No LaunchAgent changes were made."));
+        return 1;
+      }
+    }
     const owned: BackgroundDeps = { ...deps, acquireLifecycleLock: async (candidate, options) => {
       if (candidate.label !== target.label || options?.purpose === "shared-launchd-logs") return await deps.acquireLifecycleLock(candidate, options);
       assertManagedSettingsLifecycle(held, candidate);
@@ -749,9 +760,9 @@ export async function runBackgroundCommand(
     } };
     const code = command === "start" ? await startBackground(target, owned) : command === "stop" ? await stopBackground(target, owned)
       : args.clearSessions === true ? await runForceRestart(target, owned, controllerEnvironment) : await restartBackground(target, owned);
-    if (code === 0) {
-      await recordManagedCloneLifecycle(home, target.label, command, cloneGuard).catch((error: unknown) => {
-        process.stderr.write(ui.hint(`The managed clone's stopped-service record could not be updated: ${error instanceof Error ? error.message : String(error)}`));
+    if (code === 0 && command !== "stop") {
+      await releaseManagedCloneStop(home, target.label, cloneGuard).catch((error: unknown) => {
+        process.stderr.write(ui.hint(`The managed clone still reserves ${target.label} for itself: ${error instanceof Error ? error.message : String(error)}`));
       });
     }
     if (code === 0 && record !== undefined) {

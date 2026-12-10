@@ -12,7 +12,7 @@ import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { createConsoleHostUpdate } from "../update/console-adapter.js";
-import { managedCloneLifecycleGuard, recordManagedCloneLifecycle } from "../update/managed-clone-guard.js";
+import { managedCloneLifecycleGuard, releaseManagedCloneStop, retainManagedCloneStop } from "../update/managed-clone-guard.js";
 import type { ManagedCloneLifecycleCommand, ManagedCloneLifecycleDecision } from "../update/managed-clone-guard.js";
 import type { ConsoleHostUpdate } from "../update/console-adapter.js";
 import { webHealthcheck } from "./health.js";
@@ -719,8 +719,8 @@ export async function startWebBackground(
       return await fail("mono-agent web did not become healthy before the startup timeout");
     }
     step("ready");
-    await recordManagedCloneLifecycle(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, restart ? "restart" : "start", cloneGuard)
-      .catch((error: unknown) => stderr.write(ui.hint(`The managed clone's stopped-service record could not be updated: ${errorMessage(error)}`)));
+    await releaseManagedCloneStop(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, cloneGuard)
+      .catch((error: unknown) => stderr.write(ui.hint(`The managed clone still reserves mono-agent web for itself: ${errorMessage(error)}`)));
     if (pendingMaintenanceIntent !== undefined) {
       try {
         await inspectInstalledWebMaintenanceHelper(paths, undefined, deps.verifyMaintenanceEntrypoint);
@@ -919,6 +919,13 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
       stderr.write(ui.errorLine(cloneGuard.message));
       return 1;
     }
+    // Retain the console for the clone before its definitions are removed, or do not stop.
+    try {
+      await retainManagedCloneStop(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, cloneGuard);
+    } catch (error) {
+      stderr.write(ui.errorLine(`${errorMessage(error)} mono-agent web was not stopped.`));
+      return 1;
+    }
     await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
       .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const helper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
@@ -978,8 +985,6 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
       stderr.write(ui.style.yellow(`⚠ Web stopped, but the owned Tailscale handler was preserved: ${tailscaleResult.detail}\n`));
       return 1;
     }
-    await recordManagedCloneLifecycle(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, "stop", cloneGuard)
-      .catch((error: unknown) => stderr.write(ui.hint(`The managed clone's stopped-service record could not be updated: ${errorMessage(error)}`)));
     stdout.write(service.loaded || helper.loaded
       ? `${ui.badge("ok")}${ui.style.bold("Stopped mono-agent web")} and removed its LaunchAgent.\n`
       : "mono-agent web was already stopped; removed its LaunchAgent if present.\n");
