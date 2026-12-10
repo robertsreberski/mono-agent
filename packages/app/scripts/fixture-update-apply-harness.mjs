@@ -660,7 +660,7 @@ function stepsFor(allow, uid, inputs) {
       ...(viaConsole ? {
         consoleMove: {
           kind: "http", port: allow.ports.console,
-          detail: `the move through the console's API, as the browser sends it (Origin and x-mono-agent-web-origin http://127.0.0.1:${String(allow.ports.console)}, redirects refused): POST /api/v1/host/update/check {} must offer the first move to the candidate; POST /api/v1/host/update/apply {confirmed, selection: {all}, expectedTarget: {nightly, candidate, checkedAt}} must answer 202; GET /api/v1/host/update/operation every ~500 ms until the same operation is terminal (transport errors during the console's replacement are recorded, not retried as a new apply); then GET /api/v1/host/update`,
+          detail: `the move through the console's API, as the browser sends it (Origin and x-mono-agent-web-origin http://127.0.0.1:${String(allow.ports.console)}, redirects refused): POST /api/v1/host/update/check {} must offer the first move to the candidate; POST /api/v1/host/update/apply {confirmed, selection: {all}, expectedTarget: {nightly, candidate, checkedAt}} must answer 202; GET /api/v1/host/update/operation every ~500 ms until the same operation is terminal (transport errors during the console's replacement are recorded, not retried as a new apply); then GET /api/v1/host/update (its retryable 503 while the replacement console builds its first status is retried each second for at most 60 s) must report the managed clone`,
           childEffects: [],
         },
       } : {
@@ -1107,9 +1107,22 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       if (endedOnDiskAt !== undefined && Date.now() - endedOnDiskAt > 60_000) break;
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
     }
-    const after = await consoleCall("GET", "/api/v1/host/update");
-    const afterView = parseConsoleUpdateView(after);
-    result.sourceKindAfter = afterView.status?.install?.sourceKind ?? `${afterView.state}${afterView.reason === undefined ? "" : ` (${afterView.reason})`}`;
+    // The replacement console may still be building its first status snapshot when the
+    // move's end is read: its documented, retryable 503 (or a transport error) is retried
+    // the way the browser does, for at most a minute; every read is recorded.
+    result.afterReads = [];
+    let afterView;
+    const afterUntil = Date.now() + 60_000;
+    for (;;) {
+      const after = await consoleCall("GET", "/api/v1/host/update");
+      afterView = parseConsoleUpdateView(after);
+      result.afterReads.push({ at: new Date().toISOString(), ...(after.error === undefined ? { status: after.status } : { error: after.error }),
+        ...(typeof after.body?.code === "string" ? { code: after.body.code } : {}) });
+      if ((after.status !== 503 && after.error === undefined) || Date.now() >= afterUntil || stopping) break;
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 1_000); });
+    }
+    result.sourceKindAfter = afterView.status?.install?.sourceKind
+      ?? `${afterView.state}${afterView.reason === undefined ? "" : ` (${afterView.reason})`}${afterView.detail === undefined ? "" : ` ${afterView.detail}`}`;
     return result;
   };
 
