@@ -172,8 +172,17 @@ describe("first move to the managed clone — happy path and commit", () => {
   });
 });
 
+/** A pre-stop failure renames the recorded checkout aside inside source/ (nothing deleted) and tells the owner to remove source/. */
+function expectSetAside(h: { readonly f: { readonly home: string }; readonly plan: HandoffPlan }, journal: ApplyJournal): void {
+  const source = join(h.f.home, ".mono-agent", "updates", "source");
+  expect(existsSync(h.plan.clone.repo)).toBe(false);
+  expect(existsSync(join(source, `discarded-${h.plan.operationId}`))).toBe(true);
+  expect(journal.outcome?.detail).toContain("moved aside");
+  expect(journal.outcome?.detail).toContain(`Remove ${source}`);
+}
+
 describe("first move — failures before any stop end it with nothing changed", () => {
-  it("removes exactly its own clone when the build fails, keeping the npm policy", async () => {
+  it("sets its own clone aside (deleting nothing) when the build fails, keeping the npm policy", async () => {
     const h = await host();
     const paths = updatePaths(h.f.home);
     await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
@@ -182,7 +191,7 @@ describe("first move — failures before any stop end it with nothing changed", 
     expect(transferred).toBe(false);
     expect(final).toMatchObject({ state: "terminal", outcome: { result: "failed", detail: expect.stringContaining("before any service was stopped") } });
     expect(final.phases.some((phase) => phase.name === "handoff:failed" && phase.detail?.startsWith("build-failed:"))).toBe(true);
-    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    expectSetAside(h, final);
     expect(await readUpdatePolicy(paths)).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
   });
 
@@ -198,7 +207,7 @@ describe("first move — failures before any stop end it with nothing changed", 
     expect(readFileSync(join(source, "owner-notes.txt"), "utf8")).toBe("mine\n");
   });
 
-  it("refuses a tip that moved since the confirmation and a wrong floor, removing the partial clone", async () => {
+  it("refuses a tip that moved since the confirmation, setting the partial clone aside", async () => {
     const h = await host();
     const paths = updatePaths(h.f.home);
     await writeApplyJournal(paths, journalFor({ ...h.plan, pins: { ...h.plan.pins, mainCommit: h.plan.pins.tagCommit } }, { stage: "admitted", attempt: 1 }));
@@ -206,7 +215,7 @@ describe("first move — failures before any stop end it with nothing changed", 
       record: { plan: { ...h.plan, pins: { ...h.plan.pins, mainCommit: h.plan.pins.tagCommit } }, progress: { stage: "admitted", attempt: 1 } },
     }));
     expect(moved.phases.find((phase) => phase.name === "handoff:failed")?.detail).toMatch(/^target-moved:/u);
-    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    expectSetAside(h, moved);
   });
 });
 
@@ -377,13 +386,16 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(true);
   });
 
-  it.each(["source", "claimed", "published"] as const)("removes exactly its recorded reservation after a crash before any stop (%s)", async (stage) => {
+  it.each(["source", "claimed", "published"] as const)("retires exactly its recorded reservation after a crash before any stop (%s)", async (stage) => {
     const h = await host();
     const paths = updatePaths(h.f.home);
     await writeApplyJournal(paths, journalFor(h.plan, await crashedAt(h, stage)));
     expect(await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
-    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "abandoned" } } });
-    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    const read = await readApplyJournal(paths);
+    expect(read).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "abandoned" } } });
+    // Only an empty recorded container is removed; a recorded checkout is set aside, never deleted.
+    if (stage === "source") expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    else expectSetAside(h, (read as { journal: ApplyJournal }).journal);
     expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "npm-install" } });
   });
 
@@ -398,7 +410,7 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     expect(existsSync(h.plan.clone.repo)).toBe(true);
   });
 
-  it("treats a restart that never got its lifecycle lock (no stop evidence) as nothing stopped: it ends and removes its clone", async () => {
+  it("treats a restart that never got its lifecycle lock (no stop evidence) as nothing stopped: it ends and sets its clone aside", async () => {
     const h = await host();
     const paths = updatePaths(h.f.home);
     const progress = await crashedAt(h, "published");
@@ -406,8 +418,9 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     // `restarting` and `wasRunning` are written before the lock; without stop evidence nothing was stopped.
     await touch(h, "restarting", false);
     await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) });
-    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "abandoned" } } });
-    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+    const read = await readApplyJournal(paths);
+    expect(read).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "abandoned" } } });
+    expectSetAside(h, (read as { journal: ApplyJournal }).journal);
   });
 
   it.each([false, true])("finishes an interrupted commit on either side of the policy write (policy already written: %s)", async (written) => {

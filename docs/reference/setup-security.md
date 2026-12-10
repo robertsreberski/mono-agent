@@ -349,9 +349,12 @@ trust model:
   `~/.mono-agent/updates/source` itself (owner only) and refuses to start
   when anything already exists there. It then creates `source/repo` the
   same way (an exclusive `mkdir`, which never replaces anything) and clones
-  into it in place. Each directory's inode is journaled; cleanup removes
-  only those directories, re-proved immediately before, and a directory the
-  updater created but could not record is left in place and reported.
+  into it in place. Each directory's inode is journaled. Cleanup never
+  deletes recursively: the recorded checkout, re-proved immediately before,
+  is renamed aside to `source/discarded-<operation>`, and only a recorded
+  `source` that is still empty is removed (a non-recursive `rmdir`). A
+  directory the updater created but could not record is left in place and
+  reported.
 - **Runner versus candidate.** The updater that performs the move is the
   npm installation's own packaged runner, launched from a verified closure
   exactly as an in-place update's runner is; the fetched checkout is only
@@ -373,8 +376,9 @@ trust model:
   move ends, any CLI but the clone's (including npm's `mono-agent`) is
   refused on a member the move already moved or is moving, under that
   member's lifecycle lock, so it cannot be taken back before the commit.
-- **Recovery.** A failure before any stop removes the partial clone and
-  keeps the policy. After a stop, the move stays interrupted until the owner
+- **Recovery.** A failure before any stop sets the partial clone aside and
+  keeps the policy; the owner removes `~/.mono-agent/updates/source` before
+  the next move. After a stop, the move stays interrupted until the owner
   resumes it (same target and services); nothing else may start, and the
   policy cannot change, meanwhile. The policy is bound to the clone only
   after every member moved, under the policy lock; an interrupted commit is

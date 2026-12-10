@@ -16,7 +16,7 @@ import type { HandoffStepCode } from "./handoff-clone.js";
 import { MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan, HandoffProgress, HandoffRecord } from "./handoff-plan.js";
 import { handoffReservationPaths, handoffRetryLabels, handoffTouchedServices } from "./handoff-commit.js";
-import { claimRepo, claimSourceContainer, identityOf, removeReservation, verifyReservation } from "./handoff-reservation.js";
+import { claimRepo, claimSourceContainer, identityOf, retireReservation, verifyReservation } from "./handoff-reservation.js";
 import type { ReservationPaths } from "./handoff-reservation.js";
 import { packageVersionAt } from "./check.js";
 import { managedCloneLayoutRefusal } from "./managed-clone.js";
@@ -37,8 +37,9 @@ import type { UpdatePaths } from "./policy.js";
  *    candidate and the new controller (helper plists and the web record);
  * 4. commit: journal the intent, bind the policy to the clone, end.
  *
- * A failure that the journal proves precedes every stop removes exactly the
- * reservation it records and ends the move without changing the policy. A
+ * A failure that the journal proves precedes every stop sets the recorded
+ * checkout aside (renamed, never deleted) and ends the move without changing
+ * the policy; the owner removes `source/` before the next move. A
  * failure after a stop leaves the move `resumable`: only an explicit resume
  * (same pin, cohort and evidence) continues it. A durable commit intent is
  * never undone (reconciliation finishes it), and an unreadable journal never
@@ -163,8 +164,8 @@ function isReservationError(error: unknown): boolean {
  * Decided from the durable journal only (never from this attempt's memory):
  * a durable commit intent is left for reconciliation to finish; a move that
  * may have stopped a service (or whose commit failed) becomes `resumable`;
- * otherwise nothing was stopped, so exactly the recorded reservation is
- * removed and the move ends with the policy untouched. An unreadable journal
+ * otherwise nothing was stopped, so the recorded checkout is set aside
+ * (never deleted) and the move ends with the policy untouched. An unreadable journal
  * authorizes nothing: the error propagates and reconciliation decides later.
  */
 async function afterFailure(
@@ -191,12 +192,13 @@ async function afterFailure(
       "handoff:resumable", at, {}, detail,
     ));
   }
-  const removed = await removeReservation(reservation, durable.reservation)
+  const retired = await retireReservation(reservation, durable.reservation, deps.record.plan.operationId)
     .catch((error: unknown) => ({ kind: "left" as const, detail: errorText(error) }));
-  const cleanup = removed.kind === "left" ? ` ${removed.detail}.` : removed.kind === "removed" ? " The partial managed checkout was removed." : "";
+  const cleanup = retired.kind === "left" || retired.kind === "set-aside" ? ` ${retired.detail}.` : "";
   return await deps.mutate((journal) => withApplyPhase(withApplyPhase(journal, "handoff:failed", at, {}, detail), "terminal", at, {
     state: "terminal",
-    outcome: { result: "failed", at, detail: boundedDetail(`The move to the managed clone failed before any service was stopped (${detail}). Nothing was moved and the update policy is unchanged.${cleanup}`) },
+    // The owner's next step first: a long cause is what the bound truncates.
+    outcome: { result: "failed", at, detail: boundedDetail(`The move to the managed clone failed before any service was stopped. Nothing was moved and the update policy is unchanged.${cleanup} Cause: ${detail}`) },
   }));
 }
 

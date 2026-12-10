@@ -1,5 +1,6 @@
 import type { Stats } from "node:fs";
-import { lstat, mkdir, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, rename, rmdir } from "node:fs/promises";
+import { join } from "node:path";
 import process from "node:process";
 
 import { managedClonePaths } from "./managed-clone.js";
@@ -18,11 +19,16 @@ import { isErrno } from "./policy.js";
  * replaces an empty directory, so publishing a scratch checkout could
  * clobber one that appeared at `repo`.
  *
- * Cleanup removes only what the journal proves this operation created: the
- * recorded `repo` (re-proved by identity immediately before), then `source`
- * with a non-recursive `rmdir`, which fails, leaving everything in place,
- * if anything else is inside. A directory created but not yet recorded (the
- * updater stopped in between) is never removed: it is reported.
+ * Cleanup never deletes recursively through the fixed path (a directory
+ * can be swapped between any check and a recursive delete). A recorded
+ * `repo` (re-proved by identity immediately before) is only renamed aside,
+ * inside the recorded `source/`, to `discarded-<operation>`; nothing of it
+ * is deleted. `source/` then stays, so the next move refuses until the owner
+ * removes it. Only a recorded `source/` holding nothing (the move failed
+ * before creating `repo`) is removed, with a non-recursive `rmdir`, which
+ * cannot remove anything that has content. A directory created but not yet
+ * recorded (the updater stopped in between) is never touched: it is
+ * reported, with the same move-aside guidance.
  */
 
 export class HandoffReservationError extends Error {
@@ -99,44 +105,59 @@ async function verifyDirectory(path: string, expected: string, what: string): Pr
 /** What cleanup did with an operation's reservation. */
 export type ReservationCleanup =
   | { readonly kind: "absent" }
+  /** The recorded, still empty `source/` was removed (non-recursive). */
   | { readonly kind: "removed" }
+  /** The recorded checkout was renamed aside; `source/` stays until the owner removes it. */
+  | { readonly kind: "set-aside"; readonly detail: string }
   | { readonly kind: "left"; readonly detail: string };
 
 /**
- * Remove exactly what the journal proves this operation created; anything
- * else stays and is reported. `recorded` comes from the journal only.
+ * Retire exactly what the journal proves this operation created, deleting
+ * nothing that can hold content; anything else stays and is reported.
+ * `recorded` comes from the journal only.
  */
-export async function removeReservation(
+export async function retireReservation(
   paths: ReservationPaths,
   recorded: { readonly source?: string; readonly repo?: string } | undefined,
+  operationId: string,
 ): Promise<ReservationCleanup> {
   const exists = async (path: string): Promise<Stats | undefined | "unreadable"> => {
     try { return await lstat(path); } catch (error) { return isErrno(error, "ENOENT") ? undefined : "unreadable"; }
   };
+  const ownerRemoves = `Remove ${paths.source} (after checking its contents) before moving again`;
   const source = await exists(paths.source);
   if (recorded?.source === undefined) {
     return source === undefined ? { kind: "absent" } : {
       kind: "left",
-      detail: `${paths.source} exists but this move did not record creating it (the updater may have stopped right after creating it); it was left in place. Remove it if it is empty`,
+      detail: `${paths.source} exists but this move did not record creating it (the updater may have stopped right after creating it); it was left in place. ${ownerRemoves}`,
     };
   }
   if (source === undefined) return { kind: "absent" };
   if (source === "unreadable" || !source.isDirectory() || identityOf(source) !== recorded.source) {
-    return { kind: "left", detail: "the managed checkout location is not the one this move created; it was left in place" };
+    return { kind: "left", detail: `the managed checkout location is not the one this move created; it was left in place. ${ownerRemoves}` };
   }
   const repo = await exists(paths.repo);
-  if (repo !== undefined) {
-    if (recorded.repo === undefined || repo === "unreadable" || !repo.isDirectory() || identityOf(repo) !== recorded.repo) {
-      return { kind: "left", detail: `${paths.repo} is not the checkout this move recorded; it was left in place` };
+  if (repo === undefined) {
+    try {
+      await rmdir(paths.source);
+      return { kind: "removed" };
+    } catch (error) {
+      if (isErrno(error, "ENOENT")) return { kind: "removed" };
+      return { kind: "left", detail: `the managed checkout location holds something this move did not create; it was left in place. ${ownerRemoves}` };
     }
-    // Proved by identity immediately before: the checkout this move created.
-    await rm(paths.repo, { recursive: true, force: true });
   }
+  if (recorded.repo === undefined || repo === "unreadable" || !repo.isDirectory() || identityOf(repo) !== recorded.repo) {
+    return { kind: "left", detail: `${paths.repo} is not the checkout this move recorded; it was left in place. ${ownerRemoves}` };
+  }
+  const aside = join(paths.source, `discarded-${operationId}`);
+  if (await exists(aside) !== undefined) {
+    return { kind: "left", detail: `${aside} already exists, so the partial checkout was left at ${paths.repo}. ${ownerRemoves}` };
+  }
+  // Proved by identity immediately before: the checkout this move created. Renamed, never deleted.
   try {
-    await rmdir(paths.source);
+    await rename(paths.repo, aside);
   } catch (error) {
-    if (isErrno(error, "ENOENT")) return { kind: "removed" };
-    return { kind: "left", detail: "the managed checkout location holds something this move did not create; it was left in place" };
+    return { kind: "left", detail: `the partial checkout could not be moved aside (${(error as Error).message}); it was left at ${paths.repo}. ${ownerRemoves}` };
   }
-  return { kind: "removed" };
+  return { kind: "set-aside", detail: `The partial checkout was moved aside to ${aside}, and nothing was deleted. ${ownerRemoves}` };
 }

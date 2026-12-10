@@ -113,7 +113,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   interrupted), then the console, onto the clone, which becomes their
   controller; services keep their folders and configuration and from now on
   run on the updater's Node. Agents that are not running and services
-  another install controls are left alone. Last, it binds the update policy
+  another install controls are left alone. A failure before any restart
+  changes nothing and deletes nothing: the partial checkout is renamed to
+  `source/discarded-<operation>`; remove `~/.mono-agent/updates/source`
+  before the next move. Last, it binds the update policy
   to the clone (keeping your trusted upstreams, registry, `autoCheck` and
   `allowConsoleApply`). The npm installation, your `PATH` and npm's global
   packages are not changed: `mono-agent` on your `PATH` stays the npm CLI,

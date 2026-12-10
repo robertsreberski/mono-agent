@@ -391,7 +391,10 @@ changed, so `mono-agent` on your `PATH` stays the npm CLI; for the moved
 services use
 `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"` (later
 updates then run in the clone). If the move is interrupted after it began
-restarting services, run `mono-agent update` again to resume it.
+restarting services, run `mono-agent update` again to resume it. If it fails
+before restarting anything, nothing was moved; its partial clone is kept in
+`~/.mono-agent/updates/source` (nothing is deleted for you), so remove that
+folder before trying again.
 
 Source collaborators can review each version's notes in the repository
 `CHANGELOG.md` and match them to its immutable source tag. Public installers can

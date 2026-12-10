@@ -417,8 +417,8 @@ async function reconcileEndedUpdaterLocked(input: {
 /**
  * A move whose attempt launchd proves ended: finish an interrupted commit
  * (needs the policy lock), keep a move that may have stopped a service
- * `resumable`, and end one that provably stopped nothing after removing
- * exactly its own reservation. Returns a reason when it cannot decide.
+ * `resumable`, and end one that provably stopped nothing after setting its
+ * own recorded checkout aside (never deleting it). Returns a reason when it cannot decide.
  */
 async function reconcileEndedHandoffLocked(
   paths: UpdatePaths,
@@ -439,10 +439,10 @@ async function reconcileEndedHandoffLocked(
     await writeApplyJournal(paths, resumable);
     return resumable;
   }
-  const { removeReservation } = await import("./handoff-reservation.js");
-  const removed = await removeReservation(handoffReservationPaths(record.plan), record.progress.reservation)
+  const { retireReservation } = await import("./handoff-reservation.js");
+  const retired = await retireReservation(handoffReservationPaths(record.plan), record.progress.reservation, journal.operationId)
     .catch((error: unknown) => ({ kind: "left" as const, detail: error instanceof Error ? error.message : String(error) }));
-  const cleanup = removed.kind === "left" ? ` ${removed.detail}.` : removed.kind === "removed" ? " The partial managed checkout was removed." : "";
+  const cleanup = retired.kind === "left" || retired.kind === "set-aside" ? ` ${retired.detail}.` : "";
   const ended = withApplyPhase(journal, "terminal", at, {
     state: "terminal",
     outcome: { result: "abandoned", at, detail: boundedDetail(`The updater ended before the move stopped any service; nothing was moved and the update policy is unchanged.${cleanup}`) },
