@@ -11,7 +11,9 @@ import type { ApplyJournal } from "./apply-journal.js";
 import { defaultLiveBuildProbes } from "./apply-live-build-probes.js";
 import { selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyPlan } from "./apply-plan.js";
-import { applyHasNothingToDo, runApplyPreflight } from "./apply-preflight.js";
+import { applyHasNothingToDo, runApplyPreflight, runUpdatePreflight } from "./apply-preflight.js";
+import type { HandoffPlan } from "./handoff-plan.js";
+import { HANDOFF_REFUSAL_TEXT } from "./handoff-preflight.js";
 import type { ApplyRefusalCode } from "./apply-preflight.js";
 import { isProvenEnded, probeLaunchdLabelStrict, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
 import { changeUpdatePolicy, isFreshApplyCheck, readHostUpdateStatus } from "./host-update.js";
@@ -45,6 +47,7 @@ const REFUSALS: Partial<Record<ApplyRefusalCode, string>> = {
   "pnpm-version-mismatch": "The required version of pnpm is not installed on the host.",
   "tool-unavailable": "A required build tool is not available on the host.",
   "selection-invalid": "The selected services are no longer owned by this install. Refresh the service list.",
+  ...HANDOFF_REFUSAL_TEXT,
 };
 
 interface ConsoleApplyEngine {
@@ -55,6 +58,9 @@ interface ConsoleApplyEngine {
   readonly materialize?: typeof materialize;
   readonly admit?: typeof admit;
   readonly policyLock?: typeof withUpdateLock;
+  readonly preflightMove?: typeof runUpdatePreflight;
+  readonly materializeMove?: typeof materializeMove;
+  readonly admitMove?: typeof admitMove;
 }
 
 /** Console-specific authorization and confirmation around the same CLI preflight and updater. */
@@ -70,6 +76,8 @@ export async function applyFromConsole(
   if (policy.kind === "valid" && !policy.policy.allowConsoleApply) return DISABLED;
   if (policy.kind === "invalid") return POLICY_UNAVAILABLE;
   const { status, detail } = await (seams.read ?? readHostUpdateStatus)(env);
+  if (status.install.sourceKind === "npm-install" && status.inventory === "launchd") return await moveFromConsole(env, reverify, input, status, policy, seams);
+  if (!("expectedTarget" in input)) return CHANGED;
   if (!isSourceCheckoutKind(status.install.sourceKind) || status.inventory !== "launchd") return CONSOLE_APPLY_UNSUPPORTED;
   if (status.enrollment === "enrolled" && !status.allowConsoleApply) return DISABLED;
   if (status.enrollment === "invalid" || status.enrollment === "mismatch") return POLICY_UNAVAILABLE;
@@ -174,6 +182,114 @@ export async function applyFromConsole(
   }
 }
 
+const MOVE_REQUIRES_ALL = refused("update_preflight_refused", HANDOFF_REFUSAL_TEXT["handoff-requires-all"]!);
+const MOVE_STABLE = refused("update_preflight_refused", HANDOFF_REFUSAL_TEXT["npm-stable-check-only"]!);
+
+/**
+ * An npm host: the first move to the managed clone, or the resume of an
+ * interrupted one. Update all only; the host chooses the channel (nightly,
+ * from its policy), the path and the upstream; the browser only confirms.
+ */
+async function moveFromConsole(
+  env: HostUpdateEnvironment,
+  reverify: () => Promise<HostUpdateEnvironment | undefined>,
+  input: WebHostUpdateApplyRequest,
+  status: Awaited<ReturnType<typeof readHostUpdateStatus>>["status"],
+  policy: Awaited<ReturnType<typeof readUpdatePolicy>>,
+  seams: ConsoleApplyEngine,
+): Promise<WebHostUpdateApplyDecision> {
+  const paths = updatePaths(env.homeDir);
+  if (!("all" in input.selection)) return MOVE_REQUIRES_ALL;
+  const resume = "resume" in input ? input.resume : undefined;
+  if (resume === undefined) {
+    if (policy.kind !== "valid") return POLICY_UNAVAILABLE;
+    if (policy.policy.channel === "stable") return MOVE_STABLE;
+    if (status.apply.mode === "resume") return refused("update_in_progress", HANDOFF_REFUSAL_TEXT["handoff-recovery-required"]!);
+    const expected = (input as Extract<WebHostUpdateApplyRequest, { expectedTarget: unknown }>).expectedTarget;
+    if (expected.channel !== "nightly" || status.lastCheckedAt !== expected.checkedAt || !isFreshApplyCheck(expected.checkedAt, env.now())
+      || status.target?.channel !== "nightly" || status.target.commit !== expected.commit) return CHANGED;
+    if (!status.apply.available || status.apply.mode !== "first-move") {
+      return refused("update_preflight_refused", "The host cannot start the move. Check the update status and try again.");
+    }
+  } else if (status.apply.mode !== "resume" || !status.apply.available || status.apply.resumeTarget === undefined
+    || status.apply.resumeTarget.operationId !== resume.operationId || status.apply.resumeTarget.commit !== resume.commit
+    || status.apply.resumeTarget.revision !== resume.revision) {
+    // A stale or replayed confirmation never resumes anything.
+    return CHANGED;
+  }
+  env.signal?.throwIfAborted();
+  let move: { readonly plan: HandoffPlan; readonly kind: "new" | "resume" };
+  if (resume === undefined) {
+    const previous = await (seams.reconcile ?? reconcile)(env);
+    if (previous.kind === "refused") return APPLY_IN_PROGRESS;
+    const preflight = await (seams.preflightMove ?? runUpdatePreflight)({ env, operationId: `op-${randomBytes(8).toString("hex")}`, selection: { agents: "all", console: true } });
+    if (preflight.kind === "refused") {
+      if (preflight.refusals.some(({ code }) => code === "apply-operation-pending" || code === "handoff-recovery-required")) return APPLY_IN_PROGRESS;
+      const reasons = [...new Set(preflight.refusals.flatMap(({ code }) => REFUSALS[code] ?? []))];
+      return refused("update_preflight_refused", `The host did not pass the move's preflight. ${[...reasons, "Run mono-agent update status on the host for details."].join(" ")}`);
+    }
+    if (preflight.kind !== "handoff") return CONSOLE_APPLY_UNSUPPORTED;
+    if (preflight.plan.pins.mainCommit !== (input as Extract<WebHostUpdateApplyRequest, { expectedTarget: unknown }>).expectedTarget.commit) return CHANGED;
+    move = { plan: preflight.plan, kind: "new" };
+  } else {
+    const journal = await readApplyJournal(paths);
+    if (journal.kind !== "valid" || journal.journal.handoff === undefined || journal.journal.operationId !== resume.operationId) return CHANGED;
+    move = { plan: journal.journal.handoff.plan, kind: "resume" };
+  }
+  // The runner is always the original npm install's packaged runner.
+  const launch = await (seams.materializeMove ?? materializeMove)(env, move.plan);
+  let decision: WebHostUpdateApplyDecision | undefined;
+  try {
+    return await (seams.policyLock ?? withUpdateLock)(paths.policyLockPath, "The update policy", async () => {
+      const verified = await reverify();
+      if (verified?.packageRoot !== env.packageRoot || verified.homeDir !== env.homeDir) return CONSOLE_APPLY_UNSUPPORTED;
+      const current = await readUpdatePolicy(paths);
+      if (current.kind === "valid" && !current.policy.allowConsoleApply) return DISABLED;
+      if (JSON.stringify(current) !== JSON.stringify(policy)) return POLICY_UNAVAILABLE;
+      env.signal?.throwIfAborted();
+      try {
+        const result = await (seams.admitMove ?? admitMove)(env, move, launch, resume?.revision);
+        if (result.kind === "submitted" || result.kind === "ambiguous") decision = { result: "accepted", operationId: move.plan.operationId };
+        else if (result.reason === "resume-stale") decision = CHANGED;
+        else if (result.reason === "pending-operation" || result.reason === "live-job" || result.reason === "busy" || result.reason === "handoff-recovery-required") {
+          decision = APPLY_IN_PROGRESS;
+        } else decision = refused("update_preflight_refused", "The host could not admit the updater. Check update progress or run mono-agent update status on the host.");
+      } catch (diagnostic) {
+        decision = { result: "uncertain", diagnostic };
+      }
+      return decision;
+    }, undefined, env.signal);
+  } catch (error) {
+    if (decision !== undefined) return { ...decision, diagnostic: decision.diagnostic ?? error };
+    if (error instanceof UpdateLockBusyError) return POLICY_BUSY;
+    throw error;
+  }
+}
+
+async function materializeMove(env: HostUpdateEnvironment, plan: HandoffPlan) {
+  const [{ materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }] = await Promise.all([
+    import("./apply-runner-launch.js"), import("../managed-runtime/background-runtime.js"),
+  ]);
+  return await materializeRunnerLaunch({
+    homeDir: env.homeDir,
+    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: plan.npm.cliPath, nodePath: process.execPath, homeDir: env.homeDir }),
+  });
+}
+
+async function admitMove(
+  env: HostUpdateEnvironment,
+  move: { readonly plan: HandoffPlan; readonly kind: "new" | "resume" },
+  launch: Awaited<ReturnType<typeof materializeMove>>,
+  revision: string | undefined,
+) {
+  const [{ admitUpdaterJob }, { makeLaunchctlRunner }] = await Promise.all([import("./apply-updater.js"), import("../launchd/launchd.js")]);
+  const base = {
+    paths: updatePaths(env.homeDir), runner: makeLaunchctlRunner(), uid: env.uid, now: env.now,
+    operationId: move.plan.operationId, checkoutPath: move.plan.clone.repo, launch, policyLocked: true,
+  };
+  return move.kind === "new" ? await admitUpdaterJob({ ...base, handoff: move.plan }) : await admitUpdaterJob({ ...base, resume: { revision: revision! } });
+}
+
 async function reconcile(env: HostUpdateEnvironment) {
   const { makeLaunchctlRunner } = await import("../launchd/launchd.js");
   return await reconcileEndedUpdater({ paths: updatePaths(env.homeDir), runner: makeLaunchctlRunner(), uid: env.uid, now: env.now });
@@ -231,16 +347,21 @@ export async function readConsoleApplyOperation(
   updaterEnded: UpdaterEndedProbe = probeUpdaterEnded,
 ): Promise<WebHostUpdateOperation | "unreadable" | null> {
   const paths = updatePaths(env.homeDir);
+  const cli = join(env.packageRoot, "dist", "cli.js");
   const read = async (): Promise<ApplyJournal | "unreadable" | undefined> => {
     const journal = await readApplyJournal(paths);
     if (journal.kind === "invalid") return "unreadable";
-    return journal.kind === "valid" && journal.journal.plan?.controllerCli === join(env.packageRoot, "dist", "cli.js") ? journal.journal : undefined;
+    if (journal.kind !== "valid") return undefined;
+    // A move is read by either verified console participant: the npm console before its replacement, the clone's after.
+    const move = journal.journal.handoff?.plan;
+    if (move !== undefined) return move.npm.cliPath === cli || move.clone.cliPath === cli ? journal.journal : undefined;
+    return journal.journal.plan?.controllerCli === cli ? journal.journal : undefined;
   };
   const journal = await read();
   if (journal === undefined) return null;
   if (journal === "unreadable") return journal;
   const waitingForBootstrap = journal.state === "submitting" && env.now().getTime() - Date.parse(journal.updatedAt) < SUBMISSION_GRACE_MS;
-  if (journal.state !== "terminal" && !waitingForBootstrap && await updaterEnded(env, journal)) {
+  if (journal.state !== "terminal" && journal.state !== "resumable" && !waitingForBootstrap && await updaterEnded(env, journal)) {
     // Do not mistake a terminal write or replacement operation for a crash.
     const latest = await read();
     if (latest === undefined) return null;
@@ -251,7 +372,12 @@ export async function readConsoleApplyOperation(
 }
 
 function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateOperation | null {
-  const { target, plan } = journal;
+  const { target } = journal;
+  const move = journal.handoff?.plan;
+  // A move transfers its frozen cohort: every owned running service, the console last.
+  const plan = journal.plan ?? (move === undefined ? undefined : {
+    cohort: move.cohort, selection: { agents: "all" as const, console: true }, notRunning: move.notRunning, managedElsewhere: move.managedElsewhere,
+  });
   if (target === null || plan === undefined) return null;
   const services = new Map<string, WebHostUpdateServiceProgress>();
   const add = (label: string, kind: WebHostUpdateServiceProgress["kind"], state: WebHostUpdateServiceProgress["state"]): void => {
@@ -277,14 +403,17 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
   }
 
   const phase = journal.phases.at(-1)?.name;
+  const moveStage = move === undefined ? undefined : journal.handoff!.progress.stage;
   const stage = [...services.values()].some((row) => row.kind === "web-console" && row.state === "restarting") ? "restarting-console"
-    : phase?.startsWith("cutover:") || phase?.startsWith("web:") ? "restarting-services"
-      : phase?.startsWith("build:") ? "building" : "preparing";
-  const result = journal.outcome?.result === "abandoned" || (journal.outcome === null && ended) ? "interrupted"
+    : phase?.startsWith("cutover:") || phase?.startsWith("web:") || moveStage === "transferring" || moveStage === "commit-intent" ? "restarting-services"
+      : phase?.startsWith("build:") || moveStage === "published" || moveStage === "built" ? "building"
+        : moveStage === "reserved" || (moveStage === "admitted" && journal.state === "running") ? "creating-clone" : "preparing";
+  const result = journal.outcome?.result === "abandoned" || journal.state === "resumable" || (journal.outcome === null && ended) ? "interrupted"
     : journal.outcome?.result ?? "active";
   const retryServiceIds = journal.state === "terminal" ? applyRetryLabels({ kind: "valid", journal }).map(serviceId) : [];
   return {
     ...(retryServiceIds.length === 0 ? {} : { retryServiceIds }),
+    ...(move === undefined ? {} : { kind: "move" as const }),
     operationId: journal.operationId, updatedAt: journal.updatedAt, stage, result,
     ...(result === "interrupted" ? { recoveryRequired: journal.state !== "terminal" } : {}),
     services: [...services.values()],

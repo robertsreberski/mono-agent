@@ -1,0 +1,135 @@
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { WebHostUpdateApplyRequest } from "@mono-agent/web";
+
+import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
+import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
+import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
+import type { HandoffPlan } from "../service/update/handoff-plan.js";
+import { changeUpdatePolicy, readHostUpdateStatus } from "../service/update/host-update.js";
+import { managedClonePaths } from "../service/update/managed-clone.js";
+import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/policy.js";
+import type { HostUpdateReport } from "../service/update/types.js";
+import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
+
+const at = "2030-01-02T12:00:00.000Z";
+const main = "b".repeat(40);
+const OP = "op-0123456789abcdef";
+
+async function npmHost(channel: "nightly" | "stable" = "nightly") {
+  const f = createUpdateFixture();
+  cleanups.push(f.cleanup);
+  const npmRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+  mkdirSync(join(npmRoot, "dist"), { recursive: true });
+  writeFileSync(join(npmRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`);
+  writeFileSync(join(npmRoot, "dist", "cli.js"), "");
+  await ensurePrivateUpdatesDirectory(updatePaths(f.home));
+  f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined, channel, trustedUpstreams: [f.upstream], allowConsoleApply: true });
+  const now = new Date(Date.parse(at) + 60 * 60_000);
+  const env = { ...f.env({ now: () => now, packageRoot: npmRoot }), platform: "darwin" as const,
+    launchctl: vi.fn(async () => ({ code: 113, stdout: "", stderr: "Could not find service" })) };
+  const clone = managedClonePaths(f.home);
+  const plan: HandoffPlan = {
+    schema: HANDOFF_PLAN_SCHEMA, operationId: OP,
+    npm: { packageRoot: npmRoot, cliPath: join(npmRoot, "dist", "cli.js"), version: STARTING_VERSION },
+    clone: { repo: clone.repo, packageRoot: clone.packageRoot, cliPath: clone.cliPath },
+    pins: { endpoint: f.upstream, installedVersion: STARTING_VERSION, tagObject: "c".repeat(40), tagCommit: "a".repeat(40), mainCommit: main },
+    tools: { node: realpathSync(process.execPath), git: realpathSync("/usr/bin/git") },
+    cohort: [{ id: "svc_web", kind: "web-console", label: "com.mono-agent-web", helperSourceGuard: null }], managedElsewhere: [], notRunning: [],
+  };
+  const base = await readHostUpdateStatus({ ...env, platform: "linux" });
+  const report = (apply: HostUpdateReport["status"]["apply"]): HostUpdateReport => ({
+    status: {
+      ...base.status, channel, inventory: "launchd", enrollment: "enrolled", allowConsoleApply: true,
+      install: { sourceKind: "npm-install", packageVersion: STARTING_VERSION, build: { state: "not-applicable" } },
+      target: { channel: "nightly", ref: "main", commit: main }, lastCheckedAt: at, stale: false,
+      availability: { state: "unknown", reason: "handoff_candidate", message: "candidate" }, apply,
+    },
+    detail: base.detail,
+  });
+  const seams = {
+    read: vi.fn(async () => report({ available: true, reasons: [], mode: "first-move" })),
+    reconcile: vi.fn(async () => ({ kind: "ok" as const })),
+    preflightMove: vi.fn(async () => ({ kind: "handoff" as const, plan, restart: ["com.mono-agent-web"], onTarget: [] })),
+    materializeMove: vi.fn(async () => ({ nodePath: "/opt/example/node", entryPath: "/opt/example/runner.js", launchProof: "proof" })),
+    admitMove: vi.fn(async () => ({ kind: "submitted" as const, reconciled: false })),
+  };
+  return { f, env, plan, npmRoot, report, seams };
+}
+
+const firstMove: WebHostUpdateApplyRequest = { confirmed: true, selection: { all: true }, expectedTarget: { channel: "nightly", commit: main, checkedAt: at } };
+
+function resumable(plan: HandoffPlan): ApplyJournal {
+  return {
+    schema: APPLY_JOURNAL_SCHEMA, operationId: OP, checkoutPath: plan.clone.repo, target: { channel: "nightly", commit: main },
+    handoff: { plan, progress: { stage: "transferring", attempt: 1, reservation: { source: "1:1", scratch: "1:2", repo: "1:2", gitDir: "1:3" },
+      build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } } },
+    state: "resumable", createdAt: at, updatedAt: at,
+    phases: [{ name: "submitting", at }, { name: "running", at }, { name: "handoff:resumable", at }],
+    services: [{ id: "web", kind: "web", label: "com.mono-agent-web", state: "failed", updatedAt: at, wasRunning: true }],
+    updater: { label: UPDATER_LAUNCHD_LABEL }, outcome: null,
+  };
+}
+
+describe("console — the first move of an npm host to the managed clone", () => {
+  it("admits Update all against the confirmed nightly target from the npm runner", async () => {
+    const { env, plan, seams } = await npmHost();
+    expect(await applyFromConsole(async () => env, firstMove, seams)).toEqual({ result: "accepted", operationId: OP });
+    expect(seams.preflightMove).toHaveBeenCalledWith(expect.objectContaining({ selection: { agents: "all", console: true } }));
+    expect(seams.materializeMove).toHaveBeenCalledWith(env, plan);
+    expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "new" }, expect.anything(), undefined);
+  });
+
+  it("refuses a subset, a changed target, a moved pin and stable", async () => {
+    const { env, plan, seams } = await npmHost();
+    expect(await applyFromConsole(async () => env, { ...firstMove, selection: { agents: [], console: true } }, seams))
+      .toMatchObject({ result: "refused", message: "The first move must update all owned running services together." });
+    expect(await applyFromConsole(async () => env, { ...firstMove, expectedTarget: { ...firstMove.expectedTarget, commit: "d".repeat(40) } }, seams))
+      .toMatchObject({ result: "refused", code: "update_target_changed" });
+    seams.preflightMove.mockResolvedValueOnce({ kind: "handoff", plan: { ...plan, pins: { ...plan.pins, mainCommit: "d".repeat(40) } }, restart: [], onTarget: [] });
+    expect(await applyFromConsole(async () => env, firstMove, seams)).toMatchObject({ result: "refused", code: "update_target_changed" });
+    expect(seams.admitMove).not.toHaveBeenCalled();
+    const stable = await npmHost("stable");
+    expect(await applyFromConsole(async () => stable.env, firstMove, stable.seams))
+      .toMatchObject({ result: "refused", message: "Use npm to install stable updates for this installation." });
+  });
+});
+
+describe("console — resuming an interrupted move", () => {
+  it("reports the move as resumable from its journal and resumes exactly the confirmed revision", async () => {
+    const { env, plan, seams, report } = await npmHost();
+    const journal = resumable(plan);
+    await writeApplyJournal(updatePaths(env.homeDir), journal);
+    // Status: the journal's frozen target, not cached main.
+    const status = await readHostUpdateStatus(env);
+    expect(status.status.apply).toEqual({ available: true, reasons: [], mode: "resume", resumeTarget: { operationId: OP, commit: main, revision: handoffRevision(journal) } });
+    // Nothing but a resume may start; a policy change waits too.
+    seams.read.mockResolvedValue(report(status.status.apply));
+    expect(await applyFromConsole(async () => env, firstMove, seams)).toMatchObject({ result: "refused", code: "update_in_progress" });
+    await expect(changeUpdatePolicy(env, { channel: "stable" })).rejects.toThrow(/has not finished; run `mono-agent update` to resume it/u);
+    const resume = { confirmed: true, selection: { all: true }, resume: status.status.apply.resumeTarget! } as const;
+    expect(await applyFromConsole(async () => env, { ...resume, resume: { ...resume.resume, revision: `${at}#99` } }, seams))
+      .toMatchObject({ result: "refused", code: "update_target_changed" });
+    expect(await applyFromConsole(async () => env, resume, seams)).toEqual({ result: "accepted", operationId: OP });
+    expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "resume" }, expect.anything(), handoffRevision(journal));
+  });
+
+  it("lets either console participant read the move's progress", async () => {
+    const { env, plan } = await npmHost();
+    await writeApplyJournal(updatePaths(env.homeDir), resumable(plan));
+    const npm = await readConsoleApplyOperation(env, async () => true);
+    expect(npm).toMatchObject({ kind: "move", operationId: OP, result: "interrupted", recoveryRequired: true, stage: "restarting-services" });
+    const clone = await readConsoleApplyOperation({ ...env, packageRoot: plan.clone.packageRoot }, async () => true);
+    expect(clone).toMatchObject({ kind: "move", operationId: OP });
+    expect(await readConsoleApplyOperation({ ...env, packageRoot: "/opt/example/other" }, async () => true)).toBeNull();
+  });
+});

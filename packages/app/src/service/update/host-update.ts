@@ -13,6 +13,7 @@ import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from 
 import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
+import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
@@ -254,14 +255,24 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
   return age >= 0 && age <= APPLY_TARGET_MAX_AGE_MS;
 }
 
-function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date): UpdateApplyAvailability {
+function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
+  const npm = status.install.sourceKind === "npm-install";
+  // An interrupted move is resumed before anything else, from its journal's frozen target.
+  if (npm && pendingMove !== undefined) {
+    if (pendingMove.state !== "resumable") return { ...unavailable("update_in_progress", "The move to the managed clone is still running."), mode: "resume" };
+    if (status.inventory !== "launchd") return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
+    return { available: true, reasons: [], mode: "resume", resumeTarget: pendingMove.target };
+  }
   if (status.enrollment === "invalid" || status.enrollment === "mismatch") {
     return unavailable("policy_unusable", "Repair or re-enroll the update policy on the host before applying.");
   }
   if (!status.allowConsoleApply) return unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
-  if (status.inventory !== "launchd" || !isSourceCheckoutKind(status.install.sourceKind)) {
-    return unavailable("apply_unsupported", "Applying from the console requires a managed macOS source checkout.");
+  if (npm && status.channel === "stable") {
+    return unavailable("npm_stable_check_only", "Use npm to install stable updates for this installation.");
+  }
+  if (status.inventory !== "launchd" || (!isSourceCheckoutKind(status.install.sourceKind) && !npm)) {
+    return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
   }
   if (!status.services.some((service) => service.kind === "web-console" && service.ownership === "owned" && service.loaded === true)) {
     return unavailable("controller_unverified", "This console could not verify that it is managed by this install.");
@@ -269,10 +280,32 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date): 
   if (status.stale || !isFreshApplyCheck(status.lastCheckedAt, now) || status.target?.commit === undefined) {
     return unavailable("check_required", "Check now to confirm the current target before applying.");
   }
+  if (npm) {
+    // The candidate is verified (history, release floor, version) only when the move runs.
+    return status.availability?.state === "unknown" && status.availability.reason === "handoff_candidate"
+      ? { available: true, reasons: [], mode: "first-move" } : unavailable("no_target", "This install has no applicable target.");
+  }
   if (status.availability?.state !== "available" && status.availability?.state !== "up-to-date") {
     return unavailable("no_target", "This install has no applicable target.");
   }
-  return { available: true, reasons: [] };
+  return { available: true, reasons: [], mode: "update" };
+}
+
+interface PendingMove {
+  readonly state: "submitting" | "running" | "resumable";
+  readonly target: { readonly operationId: string; readonly commit: string; readonly revision: string };
+}
+
+/** The unfinished move to the managed clone this npm install started, if any (journal only). */
+async function pendingMoveFor(paths: UpdatePaths, install: DetectedInstall): Promise<PendingMove | undefined> {
+  if (install.kind !== "npm-install") return undefined;
+  const read = await readApplyJournal(paths);
+  if (read.kind !== "valid" || read.journal.handoff === undefined || read.journal.state === "terminal") return undefined;
+  if (read.journal.handoff.plan.npm.packageRoot !== install.packageRoot) return undefined;
+  return {
+    state: read.journal.state,
+    target: { operationId: read.journal.operationId, commit: read.journal.handoff.plan.pins.mainCommit, revision: handoffRevision(read.journal) },
+  };
 }
 
 /** Local-only snapshot: policy, install, cached check and launchd roster. */
@@ -349,7 +382,7 @@ export async function readHostUpdateStatus(
     autoCheck: autoCheckEnabled(enrollment),
   };
   return {
-    status: { ...status, apply: applyAvailability(status, now) },
+    status: { ...status, apply: applyAvailability(status, now, await pendingMoveFor(paths, install)) },
     detail: {
       packageRoot: install.packageRoot,
       cliPath: install.cliPath,

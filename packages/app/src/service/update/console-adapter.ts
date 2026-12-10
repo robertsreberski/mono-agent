@@ -459,6 +459,13 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
     error: status.error === null ? null : toWebError(status.error),
     autoCheck: status.autoCheck,
     allowConsoleApply: status.allowConsoleApply,
-    apply: { available: status.apply.available, reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })) },
+    apply: {
+      available: status.apply.available,
+      reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })),
+      ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
+      ...(status.apply.resumeTarget === undefined ? {} : { resumeTarget: {
+        operationId: status.apply.resumeTarget.operationId, commit: status.apply.resumeTarget.commit, revision: status.apply.resumeTarget.revision,
+      } }),
+    },
   };
 }

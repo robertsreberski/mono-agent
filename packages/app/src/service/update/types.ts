@@ -243,6 +243,17 @@ export interface UpdateRollout {
 export interface UpdateApplyAvailability {
   readonly available: boolean;
   readonly reasons: readonly { readonly code: string; readonly message: string }[];
+  /**
+   * What Apply does on this install: `update` in place (a checkout),
+   * `first-move` (an npm host on nightly: move every owned running service
+   * to the managed clone) or `resume` (finish an interrupted move).
+   */
+  readonly mode?: "update" | "first-move" | "resume";
+  /**
+   * `resume` only: the interrupted move, from its journal (never cached
+   * `main`). A resume confirms exactly this operation, SHA and revision.
+   */
+  readonly resumeTarget?: { readonly operationId: string; readonly commit: string; readonly revision: string };
 }
 
 export const HOST_UPDATE_STATUS_SCHEMA = "mono-agent.host-update-status.v1";
