@@ -95,7 +95,7 @@ import {
   thinkingLevelForEffort,
 } from "./turn-runner.js";
 import { runEmptyReplyRetry, shouldRetryEmptyReply } from "./empty-reply.js";
-import { finalReplyText, hasTerminalReplyPresentationBatch } from "./reply-text.js";
+import { finalReplyText, hasTerminalReplyPresentationBatch, replyChainText } from "./reply-text.js";
 import { resolvePiTransport } from "./transport.js";
 import { withOpenCodeSessionHeaders } from "./provider-attribution.js";
 import { appendStructuredOutputInstruction } from "./structured-output.js";
@@ -1189,6 +1189,8 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
     // Plain-text finalization is separate from structured-output and continuity
     // recovery. Only reply presentation and invalidated silence need text
     // after a terminal tool batch. This block executes at most once per run.
+    const terminalReplyPresentation = !initialRunFailed && state.stopReason === "toolUse"
+      && hasTerminalReplyPresentationBatch(state.runTranscript, harness.getActiveTools());
     if (!initialRunFailed && shouldRetryEmptyReply({
       finalText: state.finalText, stopReason: state.stopReason,
       outputSchema: options.outputSchema, runError,
@@ -1199,19 +1201,25 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
         aborted: runState.externalAbort || !!options.abortSignal?.aborted,
       }),
       invalidatedSilentCompletion: runState.silentTurn.completed,
-      terminalReplyPresentation: hasTerminalReplyPresentationBatch(state.runTranscript, harness.getActiveTools()),
+      terminalReplyPresentationText: terminalReplyPresentation ? replyChainText(state.assistantMessages) : undefined,
       pendingQuestion: runState.silentTurn.pendingQuestion,
     })) {
+      const originalFinalText = state.finalText;
       const retry = await runEmptyReplyRetry({ harness, runtimeWarnings, abortSignal: options.abortSignal, prompts: options.prompts } as Parameters<typeof runEmptyReplyRetry>[0]);
       if (retry.error) runError = retry.error;
       runState.externalAbort ||= !!options.abortSignal?.aborted;
       state = await captureState();
+      const retryText = terminalReplyPresentation ? replyChainText(state.assistantMessages) : state.finalText;
+      const outcome = runState.externalAbort ? "cancelled"
+        : runError || state.stopReason === "error" || state.stopReason === "aborted" ? "failed"
+        : retryText.trim() ? "text" : "empty";
+      // Do not mistake the original stream fallback for text from finalization,
+      // or replace it with a failed retry's partial text.
+      if (terminalReplyPresentation && (!retry.attempted || outcome !== "text")) state.finalText = originalFinalText;
       if (retry.attempted) runtimeWarnings.push({
         warning_kind: "empty_reply_retry", source: "pi", attempt: 1,
         reason: "empty_final_output",
-        outcome: runState.externalAbort ? "cancelled"
-          : runError || state.stopReason === "error" || state.stopReason === "aborted" ? "failed"
-          : state.finalText.trim() ? "text" : "empty",
+        outcome,
         message: "Pi same-session reply finalization settled.",
       });
     }

@@ -36,17 +36,17 @@ export function hasTerminalReplyPresentationBatch(transcript: readonly any[], to
     results.get(call.id) === call.name && trustedNames.has(call.name));
 }
 
+type ReplyMessage = { content?: unknown; stopReason?: string };
+
 /**
  * Keep the trailing answer, including prose attached to presentation-only tool
- * messages immediately before it. Ordinary tool narration stays out of replies,
- * and a terminal message that itself calls an ordinary tool (a stopped run) is
- * not extended with earlier presentation prose.
- * The whole-run stream remains the fallback only when this chain has no text.
+ * messages immediately before it. An ordinary tool message ends the chain.
+ * This excludes the whole-run stream fallback, which may contain only narration.
  */
-export function finalReplyText(allAssistantMessages: any, assistantTexts: any): any {
+export function replyChainText(allAssistantMessages: readonly ReplyMessage[]): string {
   // A failed partial before the terminal message was retried; never reply with it.
   const terminal = allAssistantMessages.at(-1);
-  const assistantMessages = allAssistantMessages.filter((message: any) => message === terminal || message?.stopReason !== "error");
+  const assistantMessages = allAssistantMessages.filter((message) => message === terminal || message?.stopReason !== "error");
   let first = assistantMessages.length - 1;
   const terminalIsAnswer = toolCalls(assistantMessages[first]).every((call: any) => isReplyPresentationTool(call.name));
   while (terminalIsAnswer && first > 0) {
@@ -55,7 +55,11 @@ export function finalReplyText(allAssistantMessages: any, assistantTexts: any): 
     first -= 1;
   }
   return assistantMessages.slice(Math.max(0, first))
-    .map((message: any) => textFromContent(message?.content))
+    .map((message) => textFromContent(message?.content))
     .filter(Boolean)
-    .join("\n\n") || assistantTexts.join("");
+    .join("\n\n");
+}
+
+export function finalReplyText(allAssistantMessages: readonly ReplyMessage[], assistantTexts: readonly string[]): string {
+  return replyChainText(allAssistantMessages) || assistantTexts.join("");
 }

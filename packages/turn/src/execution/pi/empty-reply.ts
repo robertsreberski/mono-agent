@@ -19,15 +19,17 @@ export function shouldRetryEmptyReply(state: {
     maxTurnsHit: boolean;
     silent: boolean;
     invalidatedSilentCompletion?: boolean;
-    terminalReplyPresentation?: boolean;
+    // Chain-only text for a trusted terminal presentation batch; undefined otherwise.
+    terminalReplyPresentationText: string | undefined;
     pendingQuestion: boolean;
 }): boolean {
-  return !state.finalText.trim()
+  const replyText = state.terminalReplyPresentationText ?? state.finalText;
+  return !replyText.trim()
     && (state.stopReason === "stop" || state.stopReason === "length"
       // A terminal silence tool is not a no-reply exemption if its admission
       // was invalidated before certification. Presentation tools also need
       // visible text; other terminal tools stay out.
-      || state.stopReason === "toolUse" && (state.invalidatedSilentCompletion === true || state.terminalReplyPresentation === true))
+      || state.stopReason === "toolUse" && (state.invalidatedSilentCompletion === true || state.terminalReplyPresentationText !== undefined))
     && !state.outputSchema && !state.runError && !state.externalAbort
     && !state.maxTurnsHit && !state.silent && !state.pendingQuestion;
 }
