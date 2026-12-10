@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createConsoleHostUpdate, HostUpdateNotReady, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
+import { createConsoleHostUpdate, FIXTURE_APPLY_REFUSED, HostUpdateNotReady, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
 import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor } from "../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
 import type { HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
@@ -184,6 +184,36 @@ describe("console host-update adapter", () => {
     const plain = await started({ environment: ready(f.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer });
     expect(await plain.status()).toMatchObject({ state: "ready" });
     plain.stop();
+  });
+
+  it("under the fixture account home, the console only starts or resumes a move: an ordinary update is refused before preflight", async () => {
+    const engine = () => {
+      const calls: string[] = [];
+      const spy = (name: string) => async () => { calls.push(name); throw new Error(`${name} reached`); };
+      return { calls, seams: { read: spy("read"), preflight: spy("preflight"), reconcile: spy("reconcile"), preflightMove: spy("preflightMove") } as never };
+    };
+    // The managed clone's console after the move: a cached ordinary target is never applied under the fixture.
+    const cloned = createUpdateFixture({ managedClone: true });
+    fixtures.push(cloned);
+    const clone = engine();
+    const adapter = await started({ fixture: true, environment: ready(cloned.env({ platform: "darwin" })), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, applyEngine: clone.seams });
+    expect(await adapter.status()).toMatchObject({ state: "ready" });
+    const ordinary = { confirmed: true, selection: { all: true }, expectedTarget: { channel: "nightly", commit: B, checkedAt: "2030-01-01T00:00:00.000Z" } } as const;
+    expect(await adapter.apply!(ordinary)).toEqual(FIXTURE_APPLY_REFUSED);
+    expect(clone.calls).toEqual([]);
+    // A resume is passed on to the console apply engine (which decides it).
+    await adapter.apply!({ confirmed: true, selection: { all: true }, resume: { operationId: "op-0123456789abcdef", commit: B, revision: "r#1" } }).catch(() => undefined);
+    expect(clone.calls.length).toBeGreaterThan(0);
+    adapter.stop();
+    // The npm console's first move is passed on too.
+    const f = fixture();
+    const npmRoot = npmInstall(f);
+    f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined, channel: "nightly", trustedUpstreams: [f.upstream], allowConsoleApply: true });
+    const npm = engine();
+    const first = await started({ fixture: true, environment: ready(f.env({ packageRoot: npmRoot, platform: "darwin" })), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, applyEngine: npm.seams });
+    await first.apply!(ordinary).catch(() => undefined);
+    expect(npm.calls.length).toBeGreaterThan(0);
+    first.stop();
   });
 
   it("serves cold and expired reads from memory with zero spawns in the request path", async () => {

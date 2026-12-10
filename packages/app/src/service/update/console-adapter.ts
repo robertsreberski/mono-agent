@@ -3,7 +3,7 @@ import { basename, dirname } from "node:path";
 import process from "node:process";
 
 import type { BuildIdentity } from "@mono-agent/contracts";
-import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateError, WebHostUpdateStatus } from "@mono-agent/web";
+import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateApplyDecision, WebHostUpdateError, WebHostUpdateStatus } from "@mono-agent/web";
 
 import { APPLY_IN_PROGRESS, applyFromConsole, CONSOLE_APPLY_UNSUPPORTED, createCachedUpdaterProbe, readConsoleApplyOperation, UPDATE_NOT_READY } from "./console-apply.js";
 import {
@@ -15,6 +15,7 @@ import {
   runHostUpdateCheck,
 } from "./host-update.js";
 import type { HostUpdateCheckTrigger, HostUpdateEnvironment } from "./host-update.js";
+import { detectInstall } from "./install.js";
 import { servingConsoleMatchesRecord } from "./inventory.js";
 import type {
   HostUpdateStatus,
@@ -59,6 +60,12 @@ export interface ConsoleHostUpdate extends WebHostUpdateAdapter {
   start(): void;
   stop(): void;
 }
+
+/** Under the fixture account home, the console never starts an ordinary (in-place) update. */
+export const FIXTURE_APPLY_REFUSED: WebHostUpdateApplyDecision = {
+  result: "refused", code: "console_apply_unsupported",
+  message: "Under the internal fixture account home, the console only starts or resumes a move to the managed clone.",
+};
 
 type UnsupportedReason = "controller_unrecorded" | "controller_unverified" | "not_managed";
 
@@ -339,6 +346,13 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       if (applying) return APPLY_IN_PROGRESS;
       applying = true;
       try {
+        // Under the fixture only a move may be started or resumed here: the
+        // npm install's first move, or a resume. An ordinary update (the
+        // managed clone's console after the move) is refused before preflight.
+        if (options.fixture === true && !("resume" in input)
+          && (await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir })).kind !== "npm-install") {
+          return FIXTURE_APPLY_REFUSED;
+        }
         return await applyFromConsole(async () => {
           controller.signal.throwIfAborted();
           const verified = await resolve(controller.signal);
