@@ -1,4 +1,4 @@
-import { readFile, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
 
 import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
@@ -44,8 +44,8 @@ export async function fixtureCheckoutRefusal(git: GitRunner | undefined, checkou
  * host's nightly check) may only ask and fetch a fixture-local upstream: a
  * plain absolute path (or `file://` URL) canonically inside the fixture
  * with no symlinked component, whose resolved git directory, common git
- * directory and object store are inside it too, with no alternates
- * outside. Undefined in production and for a fixture-local endpoint.
+ * directory and object store are inside it too, with no alternates at
+ * all. Undefined in production and for a fixture-local endpoint.
  */
 export async function fixtureEndpointRefusal(endpoint: string, git: GitRunner | undefined): Promise<string | undefined> {
   const scope = activeFixtureAccountScope();
@@ -75,16 +75,14 @@ export async function fixtureEndpointRefusal(endpoint: string, git: GitRunner | 
     if (absolute.length === 0 || !await inside(absolute)) return refusal;
     common = absolute;
   }
-  // The object store, and every alternate it borrows from, must be the fixture's too.
+  // The object store must be the fixture's, and it may borrow from nowhere:
+  // any alternates file refuses (an alternate could chain to another).
   if (!await inside(join(common, "objects"))) return refusal;
-  let alternates: string;
   try {
-    alternates = await readFile(join(common, "objects", "info", "alternates"), "utf8");
+    await lstat(join(common, "objects", "info", "alternates"));
+    return refusal;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : refusal;
-  }
-  for (const line of alternates.split("\n").map((entry) => entry.trim()).filter((entry) => entry.length > 0 && !entry.startsWith("#"))) {
-    if (!await inside(isAbsolute(line) ? line : join(common, "objects", line))) return refusal;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return refusal;
   }
   return undefined;
 }

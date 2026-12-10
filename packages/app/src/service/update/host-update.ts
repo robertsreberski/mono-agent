@@ -103,6 +103,8 @@ export interface HostUpdateEnvironment {
   readonly minCheckIntervalMs?: number;
   /** Cancels lock waits and result publication; the git runner and fetcher carry the same signal. */
   readonly signal?: AbortSignal;
+  /** Tests: whether the internal fixture account home is active (default: its process-start scope). */
+  readonly fixtureScope?: () => boolean;
 }
 
 export const MIN_CHECK_INTERVAL_MS = 60_000;
@@ -563,11 +565,9 @@ export async function runHostUpdateCheck(
   env: HostUpdateEnvironment,
   options: { readonly trigger?: HostUpdateCheckTrigger } = {},
 ): Promise<HostUpdateCheckOutcome> {
-  if (activeFixtureAccountScope() !== undefined && !await fixtureLocalNpmNightly(env)) {
-    // A check fetches into the source checkout's shared object store. Only an
-    // npm install on nightly (ls-remote, no object store) of a fixture-local
-    // upstream may check under the fixture.
-    throw new Error("Update checks are not available under the internal fixture account home.");
+  // Fast refusal before queueing; the check itself decides again under its lock.
+  if (underFixture(env) && !await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)))) {
+    throw new FixtureCheckRefused();
   }
   const paths = updatePaths(env.homeDir);
   const trigger = options.trigger ?? "manual";
@@ -594,8 +594,23 @@ export async function runHostUpdateCheck(
   }
 }
 
-async function fixtureLocalNpmNightly(env: HostUpdateEnvironment): Promise<boolean> {
-  const read = await readUpdatePolicy(updatePaths(env.homeDir));
+/**
+ * A check fetches into the source checkout's shared object store. Only an
+ * npm install on nightly (ls-remote, no object store) of a fixture-local
+ * upstream may check under the fixture.
+ */
+class FixtureCheckRefused extends Error {
+  constructor() {
+    super("Update checks are not available under the internal fixture account home.");
+    this.name = "FixtureCheckRefused";
+  }
+}
+
+function underFixture(env: HostUpdateEnvironment): boolean {
+  return env.fixtureScope?.() ?? activeFixtureAccountScope() !== undefined;
+}
+
+async function fixtureLocalNpmNightly(env: HostUpdateEnvironment, read: UpdatePolicyRead): Promise<boolean> {
   if (read.kind !== "valid" || read.policy.sourceKind !== "npm-install" || read.policy.channel !== "nightly") return false;
   const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
   const endpoint = handoffEndpoint(read.policy.trustedUpstreams)?.url;
@@ -632,6 +647,9 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
   try {
     return await withUpdateLock(paths.checkLockPath, "The update check", async () => {
       const read = await readUpdatePolicy(paths);
+      // Dispatch is gated on this locked snapshot: a policy switched while
+      // this check waited (to stable, say) never reaches its upstream.
+      if (underFixture(env) && !await fixtureLocalNpmNightly(env, read)) throw new FixtureCheckRefused();
       const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), read);
       const enrollment = enrollmentFor(read, install, paths.policyPath);
       const trust = await trustInputs(env, install, enrollment);
@@ -732,6 +750,7 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
       return failure;
     }, env.checkLockWaitMs ?? 180_000, env.signal);
   } catch (error) {
+    if (error instanceof FixtureCheckRefused) throw error;
     if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
     return error instanceof UpdateLockBusyError
       ? operationError("busy", "Another update check is still running.", env.now())

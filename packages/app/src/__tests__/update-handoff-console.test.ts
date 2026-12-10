@@ -12,9 +12,9 @@ import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../service/update/handoff-plan.js";
-import { changeUpdatePolicy, readHostUpdateStatus } from "../service/update/host-update.js";
+import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { managedClonePaths } from "../service/update/managed-clone.js";
-import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, updatePaths, withUpdateLock } from "../service/update/policy.js";
 import type { HostUpdateReport } from "../service/update/types.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 
@@ -137,6 +137,27 @@ describe("console — resuming an interrupted move", () => {
     await expect(changeUpdatePolicy(env, { channel: "stable" })).rejects.toThrow(/journal is unreadable, so a move to the managed clone may be unfinished/u);
     // An unchanged write is still allowed.
     await expect(changeUpdatePolicy(env, {})).resolves.toMatchObject({ policy: { channel: "nightly" } });
+  });
+
+  it("under the fixture, gates a check's dispatch on the policy read under the check lock", async () => {
+    const { f, env, npmRoot } = await npmHost();
+    const calls: string[] = [];
+    const metadata = {
+      latestVersion: async () => { calls.push("registry"); throw new Error("unexpected registry contact"); },
+      releaseNotes: async () => { calls.push("release"); return undefined; },
+    };
+    const fixtureEnv = { ...env, metadata, fixtureScope: () => true, minCheckIntervalMs: 0 };
+    const paths = updatePaths(f.home);
+    // The fast gate passes (npm, nightly, fixture-local upstream); while the check waits for
+    // its lock the owner switches to stable: the locked read refuses before any upstream.
+    let pending: Promise<unknown> | undefined;
+    await withUpdateLock(paths.checkLockPath, "test holder", async () => {
+      pending = runHostUpdateCheck(fixtureEnv).then(() => "ran", (error: unknown) => error);
+      await new Promise((resolve) => { setTimeout(resolve, 300); });
+      f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined, channel: "stable", trustedUpstreams: [f.upstream], allowConsoleApply: true });
+    });
+    expect(await pending).toMatchObject({ message: "Update checks are not available under the internal fixture account home." });
+    expect(calls).toEqual([]);
   });
 
   it("offers the resume of a killed runner's move once launchd proves the attempt ended, and only if it may have stopped something", async () => {

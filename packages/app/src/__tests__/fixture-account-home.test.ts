@@ -695,7 +695,7 @@ describe.runIf(process.platform === "darwin" && BUILT_GRAPH)(`fixture seam: upda
     expect(run(home, inside).direct).toBeNull();
   });
 
-  it("lets a move to the managed clone ask and fetch only a fixture-local, unsymlinked upstream whose git and object store are the fixture's", async () => {
+  it("lets a move to the managed clone ask and fetch only a fixture-local, unsymlinked upstream whose git and object store are the fixture's, with no alternates", async () => {
     const home = await validFixture();
     const inside = await checkoutAt(join(home, "upstream"));
     const outside = await checkoutAt(join(scratch!, "elsewhere-upstream"));
@@ -705,6 +705,10 @@ describe.runIf(process.platform === "darwin" && BUILT_GRAPH)(`fixture seam: upda
     const borrowing = await checkoutAt(join(home, "borrowing-upstream"));
     await mkdir(join(borrowing, ".git", "objects", "info"), { recursive: true });
     await writeFile(join(borrowing, ".git", "objects", "info", "alternates"), `${join(outside, ".git", "objects")}\n`);
+    // Borrowing from inside the fixture is refused too: that store could chain to one outside.
+    const chained = await checkoutAt(join(home, "chained-upstream"));
+    await mkdir(join(chained, ".git", "objects", "info"), { recursive: true });
+    await writeFile(join(chained, ".git", "objects", "info", "alternates"), `${join(inside, ".git", "objects")}\n`);
     const script = `
       const [{ fixtureEndpointRefusal }, { createGitRunner, gitChildEnvironment, resolveGitExecutable }] = await Promise.all([
         import(${JSON.stringify(distUrl("service/update/fixture-checkout.js"))}),
@@ -714,7 +718,7 @@ describe.runIf(process.platform === "darwin" && BUILT_GRAPH)(`fixture seam: upda
       const out = [];
       for (const endpoint of process.argv.slice(1)) out.push((await fixtureEndpointRefusal(endpoint, git)) ?? null);
       process.stdout.write(JSON.stringify(out));`;
-    const endpoints = [inside, `file://${inside}`, outside, join(home, "linked-upstream"), "https://github.com/example/mono-agent.git", "upstream", borrowing];
+    const endpoints = [inside, `file://${inside}`, outside, join(home, "linked-upstream"), "https://github.com/example/mono-agent.git", "upstream", borrowing, chained];
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, ...endpoints], {
       env: { PATH: "/usr/bin:/bin", ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }), HOME: home, [FIXTURE_ACCOUNT_HOME_ENV]: home },
       encoding: "utf8",
