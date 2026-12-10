@@ -16,7 +16,7 @@ import type { ApplyRefusalCode } from "./apply-preflight.js";
 import { isProvenEnded, probeLaunchdLabelStrict, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
 import { changeUpdatePolicy, isFreshApplyCheck, readHostUpdateStatus } from "./host-update.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
-import { runnerSourceRefusal } from "./install.js";
+import { isSourceCheckoutKind, runnerSourceRefusal } from "./install.js";
 import { serviceId } from "./inventory.js";
 import { readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 
@@ -70,7 +70,7 @@ export async function applyFromConsole(
   if (policy.kind === "valid" && !policy.policy.allowConsoleApply) return DISABLED;
   if (policy.kind === "invalid") return POLICY_UNAVAILABLE;
   const { status, detail } = await (seams.read ?? readHostUpdateStatus)(env);
-  if (status.install.sourceKind !== "existing-checkout" || status.inventory !== "launchd") return CONSOLE_APPLY_UNSUPPORTED;
+  if (!isSourceCheckoutKind(status.install.sourceKind) || status.inventory !== "launchd") return CONSOLE_APPLY_UNSUPPORTED;
   if (status.enrollment === "enrolled" && !status.allowConsoleApply) return DISABLED;
   if (status.enrollment === "invalid" || status.enrollment === "mismatch") return POLICY_UNAVAILABLE;
   const expected = input.expectedTarget;

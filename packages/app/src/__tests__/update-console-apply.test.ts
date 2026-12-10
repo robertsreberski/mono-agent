@@ -195,6 +195,22 @@ describe("console update admission", () => {
     expect(f.preflight).not.toHaveBeenCalled();
   });
 
+  it("admits a managed clone like a source checkout, including its same-SHA move onto main", async () => {
+    const f = await fixture();
+    const nightly = { channel: "nightly", commit: target.commit, checkedAt: at } as const;
+    f.read.mockResolvedValue({ ...f.report, status: {
+      ...f.report.status, channel: "nightly", target: { ...nightly, ref: "main" }, availability: { state: "up-to-date" },
+      install: { ...f.report.status.install, sourceKind: "updater-managed-clone" },
+    } });
+    const { targetVersion: _, ...stable } = f.plan;
+    f.preflight.mockResolvedValueOnce({
+      kind: "already-built", restart: [], onTarget: [label],
+      plan: { ...stable, channel: "nightly", sourceKind: "updater-managed-clone", currentBranch: null, alreadyBuilt: true, reattachMain: { from: "a".repeat(40) } },
+    });
+    expect(await applyFromConsole(f.reverify, { ...input, expectedTarget: nightly }, f)).toMatchObject({ result: "accepted" });
+    expect(f.admit).toHaveBeenCalledTimes(1);
+  });
+
   it("does not materialize for no-op and never exposes raw preflight diagnostics", async () => {
     const f = await fixture();
     f.preflight.mockResolvedValueOnce({ kind: "already-built", plan: { ...f.plan, alreadyBuilt: true }, restart: [], onTarget: [label] });

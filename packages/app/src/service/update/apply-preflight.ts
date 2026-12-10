@@ -23,8 +23,9 @@ import {
 import type { UpstreamResolution } from "./check.js";
 import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
-import { detectInstall, readBuildAttestation } from "./install.js";
+import { detectInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
+import { MANAGED_CLONE_COMMAND } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdateInventory } from "./types.js";
 import { compareSemver, isExactSemver } from "./semver.js";
@@ -95,7 +96,8 @@ export interface ApplyRestartForecast {
 
 /** `already-built` and nothing selected needs a restart: no updater job is submitted. */
 export function applyHasNothingToDo(result: ApplyPreflightResult): boolean {
-  return result.kind === "already-built" && result.restart.length === 0;
+  // A managed clone's branch-only move (detached release -> main at the same SHA) is still work.
+  return result.kind === "already-built" && result.restart.length === 0 && result.plan.reattachMain === undefined;
 }
 
 /** Agents by name as the owner types them: the exact label, `<folder>-<hash>` or the folder name. */
@@ -157,8 +159,8 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   }
   const git = env.git;
   if (git === undefined) refusals.push(refusal("git-unavailable", "No trusted git executable was found."));
-  const install = await detectInstall(env.packageRoot, git);
-  if (install.kind !== "existing-checkout" || install.checkoutRoot === undefined) {
+  const install = await detectInstall(env.packageRoot, git, { homeDir: env.homeDir });
+  if (!isSourceCheckoutKind(install.kind) || install.checkoutRoot === undefined) {
     refusals.push(refusal("not-a-source-checkout", install.kind === "npm-install"
       ? "This is an npm installation; applying updates in place requires a source checkout."
       : `This install cannot be updated in place: ${install.unsupportedReason ?? "unsupported layout"}.`));
@@ -178,9 +180,12 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     refusals.push(refusal("policy-not-enrolled", policyRead.kind === "invalid"
       ? `The update policy is invalid (${policyRead.detail}); fix it with \`mono-agent update status --channel <stable|nightly>\`.`
       : "This install is not enrolled; choose a channel with `mono-agent update status --channel <stable|nightly>` first."));
-  } else if (policy.sourceKind !== "existing-checkout" || policy.checkoutPath !== checkout
-    || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)) {
-    refusals.push(refusal("policy-mismatch", "The update policy names a different install; re-enroll with `mono-agent update status --channel <stable|nightly>`."));
+  } else if (policy.sourceKind !== install.kind || policy.checkoutPath !== checkout
+    || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)
+    || (install.kind === "updater-managed-clone" && policy.packageRoot !== install.packageRoot)) {
+    refusals.push(refusal("policy-mismatch", policy.sourceKind === "updater-managed-clone"
+      ? `The update policy enrolls the managed clone; update with \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`
+      : "The update policy names a different install; re-enroll with `mono-agent update status --channel <stable|nightly>`."));
   }
   const channel = policy?.channel ?? "stable";
 
@@ -251,7 +256,10 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const state = await inspectCheckout(git, checkout);
   refusals.push(...state.refusals);
   if (state.head === undefined || state.ref === undefined || state.identity === undefined) return { kind: "refused", refusals };
-  if (channel === "nightly" && !(state.ref.kind === "branch" && state.ref.ref === MAIN_REF)) {
+  // Only the managed clone may move from a detached release to nightly `main`
+  // (resolveTarget proves the release and both fast-forwards).
+  const reattach = channel === "nightly" && install.kind === "updater-managed-clone" && state.ref.kind === "detached";
+  if (channel === "nightly" && !reattach && !(state.ref.kind === "branch" && state.ref.ref === MAIN_REF)) {
     refusals.push(refusal("checkout-not-on-main", state.ref.kind === "branch"
       ? `Nightly applies fast-forward local \`main\`; the checkout is on \`${shortRef(state.ref.ref)}\`. Check out \`main\` first.`
       : "Nightly applies fast-forward local `main`; the checkout is detached. Check out `main` first."));
@@ -264,7 +272,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   try {
     await ensurePrivateUpdatesDirectory(paths);
     target = await withUpdateLock(paths.checkLockPath, "The update check", async () => await resolveTarget(input, git, checkout, channel,
-      policy?.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS, policy?.registry ?? DEFAULT_NPM_REGISTRY, state), input.lockWaitMs);
+      policy?.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS, policy?.registry ?? DEFAULT_NPM_REGISTRY, state, reattach), input.lockWaitMs);
   } catch (error) {
     if (!(error instanceof UpdateLockBusyError)) throw error;
     target = { refusals: [refusal("target-unresolved", "Another update check or apply preflight is running; retry shortly.")] };
@@ -313,6 +321,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const plan: ApplyPlan = {
     schema: "mono-agent.update-apply-plan.v1",
     operationId: input.operationId,
+    ...(install.kind === "updater-managed-clone" ? { sourceKind: install.kind } : {}),
     checkoutPath: checkout,
     checkoutIdentity: state.identity,
     controllerCli: install.cliPath,
@@ -322,6 +331,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     currentCommit: state.head,
     currentBranch: state.ref.kind === "branch" && state.ref.ref === MAIN_REF ? "main" : null,
     alreadyBuilt,
+    ...(target.reattachFrom === undefined ? {} : { reattachMain: { from: target.reattachFrom } }),
     tools,
     cohort: roster.cohort,
     managedElsewhere: roster.managedElsewhere,
@@ -611,7 +621,14 @@ function shortRef(ref: string): string {
   return ref.replace(/^refs\/heads\//u, "");
 }
 
-type TargetResult = { readonly commit: string; readonly version?: string } | { readonly refusals: ApplyRefusal[] };
+type TargetResult =
+  | {
+    readonly commit: string;
+    readonly version?: string;
+    /** Managed-clone reattach only: local `main` before the move (null: none). */
+    readonly reattachFrom?: string | null;
+  }
+  | { readonly refusals: ApplyRefusal[] };
 
 async function resolveTarget(
   input: ApplyPreflightInput,
@@ -621,6 +638,7 @@ async function resolveTarget(
   trusted: readonly string[],
   registry: string,
   state: CheckoutState,
+  reattach = false,
 ): Promise<TargetResult> {
   const head = state.head!;
   const upstream = input.upstream ?? await resolveApprovedUpstream(git, checkout, trusted);
@@ -628,6 +646,7 @@ async function resolveTarget(
   try {
     await fetchPrivateRef(git, checkout, upstream.endpoint, "refs/heads/main", APPLY_MAIN_REF, "origin/main");
     const mainCommit = await resolveCommit(git, checkout, APPLY_MAIN_REF, "origin/main");
+    if (channel === "nightly" && reattach) return await reattachTarget(git, checkout, upstream.endpoint, state, head, mainCommit);
     if (channel === "nightly") {
       const forward = head === mainCommit ? true : await isAncestor(git, checkout, head, mainCommit);
       if (forward !== true) {
@@ -673,6 +692,41 @@ async function resolveTarget(
     if (error instanceof UpdateCheckFailure) return { refusals: [refusal("target-unresolved", error.message)] };
     throw error;
   }
+}
+
+/**
+ * Managed clone only: nightly from a detached HEAD. HEAD must be the
+ * approved upstream's release for the version it declares (exactly the
+ * state a stable apply leaves), and both HEAD and local `main` (when it
+ * exists) must fast-forward to the pinned upstream `main`. The runner
+ * publishes `main` at the pin (compare-and-swap from `from`) and attaches
+ * HEAD to it, so no older tree is ever checked out.
+ */
+async function reattachTarget(
+  git: GitRunner,
+  checkout: string,
+  endpoint: Parameters<typeof fetchPrivateRef>[2],
+  state: CheckoutState,
+  head: string,
+  mainCommit: string,
+): Promise<TargetResult> {
+  const released = await stableStartingPoint(git, checkout, endpoint, state, head, await packageVersionAt(git, checkout, head));
+  if (released !== undefined) {
+    return { refusals: [refusal("checkout-not-on-main", "Nightly reattaches a detached managed clone only from a verified upstream release; check out `main` first.")] };
+  }
+  const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim()
+    : local.code === 1 && !local.timedOut ? null : undefined;
+  if (from === undefined) return { refusals: [refusal("target-unresolved", "The checkout's local `main` could not be read.")] };
+  for (const [commit, what] of [[head, "the detached release"], ...(from === null ? [] : [[from, "local `main`"]])] as const) {
+    const forward = commit === mainCommit ? true : await isAncestor(git, checkout, commit, mainCommit);
+    if (forward !== true) {
+      return { refusals: [refusal(forward === false ? "not-fast-forward" : "target-unresolved", forward === false
+        ? `Upstream \`main\` does not fast-forward ${what}; nightly applies only fast-forward.`
+        : `Could not prove that upstream \`main\` fast-forwards ${what}.`)] };
+    }
+  }
+  return { commit: mainCommit, reattachFrom: from };
 }
 
 /**

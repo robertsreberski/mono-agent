@@ -6,7 +6,8 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import type { GitRunner } from "./git.js";
-import type { BuildAttestation, InstallSummary } from "./types.js";
+import { classifyManagedCloneRoot } from "./managed-clone.js";
+import type { BuildAttestation, InstallSummary, UpdateSourceKind } from "./types.js";
 import { APP_PACKAGE_NAME } from "./upstream.js";
 import { isExactSemver } from "./semver.js";
 
@@ -17,7 +18,7 @@ import { isExactSemver } from "./semver.js";
  */
 
 export interface DetectedInstall {
-  readonly kind: "existing-checkout" | "npm-install" | "unsupported";
+  readonly kind: UpdateSourceKind | "unsupported";
   readonly packageRoot: string;
   /** Canonical `dist/cli.js` of this install (the controller CLI services record). */
   readonly cliPath: string;
@@ -26,6 +27,24 @@ export interface DetectedInstall {
   readonly checkoutRoot?: string;
   readonly build: BuildAttestation;
   readonly unsupportedReason?: string;
+}
+
+/**
+ * Both checkout kinds build, attest and update in place the same way; only
+ * the managed clone's fixed location and enrollment rules differ.
+ */
+export function isSourceCheckoutKind(kind: string): kind is "existing-checkout" | "updater-managed-clone" {
+  return kind === "existing-checkout" || kind === "updater-managed-clone";
+}
+
+export interface DetectInstallOptions {
+  /**
+   * The owner's account home. Only with it is a checkout at the fixed
+   * managed-clone path recognized as `updater-managed-clone` (and anything
+   * else inside that reservation refused); without it every checkout is an
+   * `existing-checkout`.
+   */
+  readonly homeDir?: string;
 }
 
 export function defaultPackageRoot(): string {
@@ -39,7 +58,11 @@ const BUILD_LOCK_FILENAME = ".mono-agent-build.lock";
 const MAX_BUILD_MARKER_BYTES = 4_096;
 const MAX_MANIFEST_BYTES = 256 * 1024;
 
-export async function detectInstall(packageRootInput: string, git: GitRunner | undefined): Promise<DetectedInstall> {
+export async function detectInstall(
+  packageRootInput: string,
+  git: GitRunner | undefined,
+  options: DetectInstallOptions = {},
+): Promise<DetectedInstall> {
   let packageRoot: string;
   try {
     packageRoot = await realpath(packageRootInput);
@@ -75,6 +98,13 @@ export async function detectInstall(packageRootInput: string, git: GitRunner | u
     const reported = topLevel.code === 0 ? topLevel.stdout.replace(/\n$/u, "") : "";
     if (reported.length === 0 || await canonicalOrLexical(reported) !== candidate) {
       return unsupported("the workspace containing the running CLI is not the root of a git repository");
+    }
+    if (options.homeDir !== undefined) {
+      const location = await classifyManagedCloneRoot(options.homeDir, candidate, git);
+      if (location.kind === "refused") return unsupported(`the managed checkout location cannot be verified: ${location.reason}`);
+      if (location.kind === "clone") {
+        return { ...base, kind: "updater-managed-clone", checkoutRoot: candidate, build: (await readBuildAttestation(candidate)).attestation };
+      }
     }
     return { ...base, kind: "existing-checkout", checkoutRoot: candidate, build: (await readBuildAttestation(candidate)).attestation };
   }

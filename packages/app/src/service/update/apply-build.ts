@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
@@ -17,6 +18,7 @@ import type { CutoverResult } from "./apply-cutover.js";
 import { isAncestor, packageVersionAt } from "./check.js";
 import type { GitRunner } from "./git.js";
 import { readBuildAttestation } from "./install.js";
+import { managedCloneLayoutRefusal, managedClonePaths } from "./managed-clone.js";
 import { readUpdatePolicy, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
@@ -166,6 +168,18 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     await phase("build:hold");
 
     if (plan.alreadyBuilt) {
+      if (plan.reattachMain !== undefined) {
+        // Branch-only move at the same SHA (managed clone): the tree and the
+        // attested build stay exactly as they are; only `main` and HEAD move.
+        step("lock");
+        lock = acquireBuildLock(checkout);
+        const exact = await reproveCheckoutUnderLock(deps.git, plan);
+        if (exact !== undefined) throw new StepFailure("verify-plan", exact);
+        step("checkout");
+        await reattachMainAtTarget(deps.git, plan, gitOptions);
+        await phase("build:checkout", "main published at the target");
+        releaseBuildLock(checkout, lock);
+      }
       step("attest");
       const attested = await attestTarget(deps.git, checkout, plan.targetCommit) ?? candidateStampRefusal(plan);
       if (attested !== undefined) throw new StepFailure("attest", attested);
@@ -184,11 +198,15 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     //    never reset, clean or stash, and never overwrite an ignored file.
     step("checkout");
     invalidateBuildMarker(checkout);
-    const moved = plan.channel === "nightly"
-      ? await deps.git([...MUTATION_CONFIG, "merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", "--quiet", "--end-of-options", plan.targetCommit], gitOptions)
-      : await deps.git([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", plan.targetCommit], gitOptions);
-    if (moved.timedOut) throw new StepFailure("checkout", "git timed out moving the checkout");
-    if (moved.code !== 0) throw new StepFailure("checkout", `git exited ${String(moved.code)}${lastLine(moved.stderr)}`);
+    if (plan.reattachMain !== undefined) {
+      await reattachMainAtTarget(deps.git, plan, gitOptions);
+    } else {
+      const moved = plan.channel === "nightly"
+        ? await deps.git([...MUTATION_CONFIG, "merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", "--quiet", "--end-of-options", plan.targetCommit], gitOptions)
+        : await deps.git([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", plan.targetCommit], gitOptions);
+      if (moved.timedOut) throw new StepFailure("checkout", "git timed out moving the checkout");
+      if (moved.code !== 0) throw new StepFailure("checkout", `git exited ${String(moved.code)}${lastLine(moved.stderr)}`);
+    }
     const landed = await checkoutAt(deps.git, checkout, plan.targetCommit, plan.channel === "nightly" ? MAIN_REF : "detached");
     if (landed !== undefined) throw new StepFailure("checkout", landed);
     await phase("build:checkout");
@@ -285,12 +303,44 @@ function rosterChange(plan: ApplyPlan, roster: ApplyRoster): string | undefined 
   return undefined;
 }
 
+/**
+ * Managed clone, detached release -> nightly: publish local `main` at the
+ * pinned target (compare-and-swap from the proven value, so a `main` moved
+ * meanwhile is never overwritten), then attach HEAD to it. The worktree
+ * moves straight from the release tree to the target tree.
+ */
+async function reattachMainAtTarget(
+  git: GitRunner,
+  plan: ApplyPlan,
+  gitOptions: { readonly cwd: string; readonly timeoutMs: number; readonly maxOutputBytes: number },
+): Promise<void> {
+  const from = plan.reattachMain!.from;
+  const published = await git(["update-ref", "-m", "mono-agent update: publish main at the nightly target", MAIN_REF, plan.targetCommit, from ?? ""], gitOptions);
+  if (published.timedOut) throw new StepFailure("checkout", "git timed out publishing local main");
+  if (published.code !== 0) throw new StepFailure("checkout", `local main moved since the preflight; git update-ref exited ${String(published.code)}${lastLine(published.stderr)}`);
+  const attached = await git([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "main"], gitOptions);
+  if (attached.timedOut) throw new StepFailure("checkout", "git timed out attaching the checkout to main");
+  if (attached.code !== 0) throw new StepFailure("checkout", `git exited ${String(attached.code)}${lastLine(attached.stderr)}`);
+  const landed = await checkoutAt(git, plan.checkoutPath, plan.targetCommit, MAIN_REF);
+  if (landed !== undefined) throw new StepFailure("checkout", landed);
+}
+
 /** Re-prove policy, checkout state and target before the hold. Returns a reason or undefined. */
 export async function reproveApplyPlan(git: GitRunner, paths: UpdatePaths, plan: ApplyPlan): Promise<string | undefined> {
   const policy = await readUpdatePolicy(paths);
-  if (policy.kind !== "valid" || policy.policy.sourceKind !== "existing-checkout"
-    || policy.policy.checkoutPath !== plan.checkoutPath || policy.policy.channel !== plan.channel) {
+  const kind = plan.sourceKind ?? "existing-checkout";
+  if (policy.kind !== "valid" || policy.policy.sourceKind !== kind
+    || policy.policy.checkoutPath !== plan.checkoutPath || policy.policy.channel !== plan.channel
+    || (kind === "updater-managed-clone" && policy.policy.packageRoot !== dirname(dirname(plan.controllerCli)))) {
     return "the update policy changed since the preflight";
+  }
+  if (kind === "updater-managed-clone") {
+    // The fixed, private clone layout is re-proven, not trusted from the plan.
+    let home: string;
+    try { home = await realpath(paths.home); } catch { return "the account home could not be resolved"; }
+    if (managedClonePaths(home).repo !== plan.checkoutPath) return "the plan's checkout is not the managed clone";
+    const layout = await managedCloneLayoutRefusal(home, git);
+    if (layout !== undefined) return `the managed checkout location cannot be verified: ${layout}`;
   }
   const checkout = await reproveCheckoutUnderLock(git, plan);
   if (checkout !== undefined) return checkout;
@@ -326,6 +376,11 @@ async function reproveCheckoutUnderLock(git: GitRunner, plan: ApplyPlan): Promis
   const expected = plan.currentBranch === "main" ? MAIN_REF : "detached";
   const actual = state.ref === undefined ? "unknown" : state.ref.kind === "branch" ? state.ref.ref : "detached";
   if (actual !== expected) return "the checkout's branch changed since the preflight";
+  if (plan.reattachMain !== undefined) {
+    const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: plan.checkoutPath, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 1_024 });
+    const now = local.code === 0 ? local.stdout.trim() : local.code === 1 && !local.timedOut ? null : undefined;
+    if (now !== plan.reattachMain.from) return "local main moved since the preflight";
+  }
   return undefined;
 }
 

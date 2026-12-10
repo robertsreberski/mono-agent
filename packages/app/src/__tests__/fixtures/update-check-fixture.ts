@@ -44,13 +44,28 @@ const CHANGELOG = `# Changelog
 - Baseline release used by the update-check fixture.
 `;
 
-export function createUpdateFixture(): UpdateFixture {
+export interface UpdateFixtureOptions {
+  /**
+   * Place the checkout at the fixed managed-clone path
+   * `<home>/.mono-agent/updates/source/repo` (owner-only parents), as an
+   * owner would prepare it by hand.
+   */
+  readonly managedClone?: boolean;
+}
+
+export function createUpdateFixture(options: UpdateFixtureOptions = {}): UpdateFixture {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-update-")));
   const home = join(root, "home", "morgan");
   mkdirSync(home, { recursive: true });
   const upstream = join(root, "upstream.git");
   const work = join(root, "work");
-  const checkout = join(root, "checkout");
+  const checkout = options.managedClone === true ? join(home, ".mono-agent", "updates", "source", "repo") : join(root, "checkout");
+  if (options.managedClone === true) {
+    for (const directory of [join(home, ".mono-agent"), join(home, ".mono-agent", "updates"), join(home, ".mono-agent", "updates", "source")]) {
+      mkdirSync(directory, { mode: 0o700 });
+      chmodSync(directory, 0o700);
+    }
+  }
   const env = {
     HOME: home,
     PATH: "/usr/bin:/bin",

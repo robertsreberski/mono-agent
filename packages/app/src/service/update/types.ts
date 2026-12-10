@@ -8,7 +8,10 @@
 export const UPDATE_CHANNELS = ["stable", "nightly"] as const;
 export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 
-/** Policy source kinds. Detection produces only checkout and npm installs today. */
+/**
+ * Policy source kinds. `updater-managed-clone` is the private checkout at the
+ * fixed path `~/.mono-agent/updates/source/repo`, detected from that layout.
+ */
 export const UPDATE_SOURCE_KINDS = ["existing-checkout", "updater-managed-clone", "npm-install"] as const;
 export type UpdateSourceKind = (typeof UPDATE_SOURCE_KINDS)[number];
 
@@ -278,6 +281,17 @@ export interface HostUpdateDetail {
   readonly updateHold?: UpdateHoldState;
   readonly unsupportedReason?: string;
   readonly enrollmentDetail?: string;
+  /**
+   * Present under a managed-clone policy: the clone's CLI controls updates
+   * and its services; `command` is the fixed way to run it. `thisCli` says
+   * whether this CLI is that clone.
+   */
+  readonly controller?: {
+    readonly sourceKind: "updater-managed-clone";
+    readonly cliPath: string;
+    readonly command: string;
+    readonly thisCli: boolean;
+  };
   /** Diagnostic text of the cached error (may name paths or git output). */
   readonly lastErrorDetail?: string;
   readonly services: readonly UpdateServiceDetail[];
