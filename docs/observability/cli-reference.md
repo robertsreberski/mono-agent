@@ -109,18 +109,24 @@ mono-agent update --agent personal --console  # build the target, restart only t
   another install's enrollment (remove `~/.mono-agent/updates/policy.json`
   first to move updates to it), and no other CLI re-enrolls over it. A
   checkout at that path that is already enrolled as an ordinary checkout
-  stays one. Services you start with the clone's CLI are then updated in
+  (including an older enrollment that does not name its package yet) stays
+  one. Services you start with the clone's CLI are then updated in
   place on either channel, from the clone's CLI or **Settings → Console →
   Updates**, exactly like an ordinary checkout; every update re-checks the
-  layout right before it changes the checkout. Only the clone may move from
-  a detached stable release to nightly: the update proves the detached commit
-  is that upstream release (or exactly local `main`, after an interrupted
-  move), that local `main` is a plain branch, that both fast-forward to the
-  nightly target and that the target's app version is not lower. It then
-  publishes local `main` at the target, checks out exactly the target commit
-  and attaches the checkout to `main` (also when the target is the same
-  commit). If another command moves `main` in between, the checkout stays
-  detached at the target and the next update finishes the move. An ordinary
+  layout right before it changes the checkout. The clone belongs to the
+  updater: running your own git commands in it, or adding worktrees to it,
+  is not supported. Only the clone may move from a detached stable release
+  to nightly: the update proves the detached commit is that upstream
+  release, that local `main` is absent or a plain branch, that the clone has
+  no other worktree, that both fast-forward to the nightly target and that
+  the target's app version is not lower. Right before the change it checks
+  that local `main` has not moved, then attaches the checkout to `main` at
+  exactly the target commit in one step (also when the target is the same
+  commit). If the update stops after that step, the clone is simply on
+  `main` at the target, like any nightly checkout; when its build was not
+  finished, updates refuse until you run
+  `pnpm install --frozen-lockfile && pnpm run build` in the clone, then
+  `update` again with the clone's CLI. An ordinary
   checkout must be on `main` for nightly. While the policy enrolls the clone,
   `update status` (and `detail.controller` in JSON) names the clone as the
   controller and the command to run it with; nothing runs it for you.
@@ -131,10 +137,13 @@ mono-agent update --agent personal --console  # build the target, restart only t
   the managed clone. Use
   `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`
   followed by the same command." There is no override. When the service's
-  definitions cannot be read at all, it refuses and asks you to retry. Before
+  definitions cannot be read, or what launchd has loaded contradicts the
+  definitions on disk, it refuses and asks you to retry. Before
   the clone's CLI stops a service it controls, it reserves the service in
   `~/.mono-agent/updates/managed-clone-stopped.json` (it does not stop it
-  when that cannot be saved) until the clone starts it again. If that file
+  when that cannot be saved) until the clone starts it again. When it cannot
+  tell who controls the service, the clone's `stop` refuses, reserves
+  nothing and asks you to retry. If that file
   becomes unreadable, other CLIs and the clone's stops are refused until you
   repair it or, once every service it reserved runs again under the clone,
   remove it. A service proven controlled by another install, or with no
