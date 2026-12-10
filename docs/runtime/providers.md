@@ -15,6 +15,17 @@ Declaring a provider widens selection to that provider's **whole advertised cata
 
 Coverage: **config**. Configure the map in `mono-agent.config.json` under `providers`.
 
+In **Settings → Agent → Advanced → Capabilities → Provider definitions**, edit
+canonical `providers.<id>` rows, model metadata, and Pi request options. Save
+and restart before adding a route to a newly declared provider. The editor
+keeps opaque model metadata and will not remove a row that contains it. For
+Pi built-ins, the editor narrows the catalog but cannot replace the endpoint.
+Custom keys remain in the owner terminal. A bound key locks the provider type,
+address and removal until it is detached and the agent restarts. Auth store
+paths and `providers.local[]` stay terminal-owned. Console-authored endpoints
+cannot include user information, a query string, or a fragment; incompatible
+saved addresses are masked rather than echoed.
+
 ## Reserved keys
 
 Three keys inside `providers` are reserved for Pi runtime configuration; every other key is a provider id:

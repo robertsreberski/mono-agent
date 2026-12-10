@@ -360,3 +360,118 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   });
   expect(document.getElementById("capability-files-history")).toHaveTextContent("Editing is unavailable for this group. Refresh settings or use manual setup.");
 });
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits web chains and provider metadata in the real shell at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  const provider: SettingsV2Row = { handle: "e".repeat(64), cells: { id: "harbor", type: "openai_compat", baseUrl: "https://example.com/v1", trustPublicUrl: true }, credentialBound: true,
+    models: [{ handle: "f".repeat(64), cells: { name: "small", "pricing.input_per_million": 0.1, "pricing.output_per_million": 0.1 } },
+      { handle: "2".repeat(64), cells: { name: "medium", "pricing.input_per_million": 0.2, "pricing.output_per_million": 0.2 } }] };
+  const definitions = [provider, { handle: "9".repeat(64), cells: { id: "grove", type: "lmstudio" }, afterRestart: true }] as const;
+  const webOrder = ["searxng", "parallel", "duckduckgo"];
+  const b2b: Partial<Record<SettingsV2Field, SettingsV2Projection["saved"]>> = {
+    providers: { state: "value", value: definitions },
+    "tools.web.search.backend": { state: "value", value: webOrder },
+    "tools.web.search.searxng.endpoint": { state: "value", value: "http://127.0.0.1:8888" },
+    "tools.web.fetch.provider": { state: "value", value: ["local", "parallel"] },
+    "tools.web.fetch.render": { state: "value", value: "never" },
+  };
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
+    saved: b2b[field.id] ?? field.saved,
+    ...((field.id === "tools.web.fetch.browserCommand" || field.id === "tools.web.fetch.render") ? { unavailable: { code: "path-platform-unsupported" as const } } : {}),
+  })) }));
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  vi.spyOn(api, "credentials").mockResolvedValue({ version: 1, process: baseline.process, fence: "12345678-1234-4234-8234-123456789012", cards: [
+    { id: "parallel-search", available: true, reason: "ready", fields: [{ id: "credential", state: "set" }], configReady: true, configPending: false },
+    { id: "parallel-fetch", available: true, reason: "ready", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+    { id: "ollama-search", available: false, reason: "endpoint-required", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+  ] });
+  const receipt = "a".repeat(64);
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(source).toBe("atlas");
+    expect(request).toMatchObject({ process: baseline.process, revision: baseline.revision, intent: { kind: "edit", basic: [] } });
+    if (request.intent.kind !== "edit") throw new Error("Expected fictional edit");
+    expect(request.intent.edits).toHaveLength(3);
+    expect(request.intent.edits).toEqual(expect.arrayContaining([
+      { kind: "set", field: "tools.web.search.backend", value: ["parallel", "searxng", "duckduckgo"] },
+      { kind: "set", field: "tools.web.fetch.provider", value: ["parallel", "local"] },
+      { kind: "rows", field: "providers", rows: [{ handle: provider.handle, cells: {}, models: [
+        { handle: provider.models![0]!.handle, cells: { "pricing.input_per_million": 0.3 } }, { handle: provider.models![1]!.handle, cells: {} },
+      ] }, { handle: definitions[1].handle, cells: {} }] },
+    ]));
+    return { ...request, kind: "ready", intent: "edit", receipt, expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      warnings: [], basicIssues: [], issues: [], basicChanges: [],
+      changes: [{ field: "tools.web.search.backend", before: b2b["tools.web.search.backend"]!, after: { state: "value", value: ["parallel", "searxng", "duckduckgo"] } },
+        { field: "tools.web.fetch.provider", before: b2b["tools.web.fetch.provider"]!, after: { state: "value", value: ["parallel", "local"] } },
+        { field: "providers", before: b2b.providers!, after: { state: "value", value: [{ ...provider, models: provider.models!.map((row, i) => i === 0 ? { ...row, cells: { ...row.cells, "pricing.input_per_million": 0.3 } } : row) }, definitions[1]] } }],
+      effects: [{ code: "search-audience", order: ["parallel", "searxng", "duckduckgo"] }, { code: "fetch-audience", order: ["parallel", "local"] }, { code: "pricing-probe-changed" }],
+    };
+  });
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    expect(parseSettingsV2SaveInput(raw)).toEqual({ version: 2, process: baseline.process, receipt, confirmed: true });
+    return { version: 2, process: baseline.process, kind: "saved", revision: "d".repeat(64), apply: "next-start" };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["web", "providers"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const search = show("web-search", "tools-web");
+  fireEvent.click(await search.findByRole("button", { name: "Move Parallel up" }));
+  expect(search.getAllByRole("listitem")[0]).toHaveTextContent("Parallel");
+  const address = search.getByRole("textbox", { name: "SearXNG address" });
+  fireEvent.change(address, { target: { value: "http://127.0.0.1:8888?key=fictional-paste" } }); fireEvent.blur(address);
+  expect(address).toHaveValue("http://127.0.0.1:8888");
+  expect(search.getByRole("alert")).toHaveTextContent("Address not kept");
+  fireEvent.blur(address);
+  await shot("04-web-search", width, color, document.getElementById("capability-web-search"));
+  const keyLink = search.getByText("Parallel search key…", { selector: "summary" });
+  fireEvent.click(keyLink);
+  const masked = await search.findByLabelText("Parallel search key", { selector: "input" });
+  expect(masked).toHaveAttribute("type", "password");
+  expect(masked).toHaveValue("");
+  fireEvent.click(keyLink);
+  const fetchPanel = show("web-fetch", "tools-web");
+  fireEvent.click(await fetchPanel.findByRole("button", { name: "Move Parallel up" }));
+  expect(fetchPanel.getByRole("textbox", { name: "Browser command" })).toBeDisabled();
+  expect(fetchPanel.getByText(/can’t verify path ownership/)).toBeVisible();
+  expect(fetchPanel.getByRole("combobox", { name: "Render pages" })).toBeEnabled();
+  expect(fetchPanel.getByRole("option", { name: "When a page needs it" })).toBeDisabled();
+  await shot("04b-web-fetch-unavailable", width, color, document.getElementById("capability-web-fetch"));
+  const providers = show("provider-definitions", "identity-models");
+  fireEvent.click(await providers.findByRole("button", { name: /^harbor$/ }));
+  expect(providers.getByRole("button", { name: "Remove harbor" })).toBeDisabled();
+  expect(providers.getByRole("combobox", { name: "Type" })).toBeDisabled();
+  expect(providers.getByRole("textbox", { name: "Address" })).toBeDisabled();
+  expect(providers.queryByLabelText(/API key/i)).toBeNull();
+  expect(providers.getByText("After restart")).toBeVisible();
+  await shot("06-provider-definitions", width, color, document.getElementById("capability-provider-definitions"));
+  fireEvent.click(providers.getByRole("button", { name: /^harbor$/ }));
+  fireEvent.click(providers.getByRole("button", { name: "Add provider" }));
+  const newId = providers.getByRole("textbox", { name: "Provider ID" });
+  await waitFor(() => expect(newId).toHaveFocus());
+  fireEvent.change(newId, { target: { value: "birch" } });
+  fireEvent.click(providers.getByText("Set up in terminal", { selector: "summary" }));
+  await shot("06b-provider-terminal", width, color, document.getElementById("capability-provider-definitions"));
+  fireEvent.click(providers.getByRole("button", { name: "Remove birch" }));
+  fireEvent.click(providers.getByRole("button", { name: /^harbor$/ }));
+  fireEvent.click(providers.getByRole("button", { name: /^small$/ }));
+  const metadata = providers.getByText("Capabilities and pricing", { selector: "summary" });
+  fireEvent.click(metadata);
+  const price = providers.getByRole("spinbutton", { name: "Input / million" });
+  fireEvent.change(price, { target: { value: "0.3" } });
+  expect(price).toHaveValue(0.3);
+  await shot("06c-provider-model", width, color, price.closest(".cap-v2-cell"));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = await screen.findByRole("dialog");
+  await within(sheet).findByText("Search queries go to Parallel first.");
+  expect(within(sheet).getByText("Fetch URLs go to Parallel first.")).toBeVisible();
+  expect(within(sheet).getByText("Check access can use a different model.")).toBeVisible();
+  await shot("05-web-review", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Save only" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(preview).toHaveBeenCalledOnce();
+});

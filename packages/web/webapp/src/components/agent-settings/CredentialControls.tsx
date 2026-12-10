@@ -13,7 +13,7 @@ const prerequisites = {
   "plugin-required": "Prepare and install the A2A plugin in the owner terminal first; this action never installs plugins.",
   "endpoint-required": "Prepare the selected endpoint first. A2A requires an enabled provider, Agent Card and skill; hosted Ollama requires the exact https://ollama.com endpoint.",
   "memory-required": "Prepare Journal/BuJo memory, its matching managed root and embedding configuration in the owner terminal. Saving never creates or migrates memory roots.",
-  "tool-policy": "Select this provider and allow its WebSearch/WebFetch tool in the owner terminal first. Save never changes providers or tool policy.",
+  "tool-policy": "First select this provider and allow its WebSearch/WebFetch tool in the saved settings. Save never changes providers or tool policy.",
   "invalid-destination": "The configured credential environment name is invalid or reserved. Resolve it in the owner terminal.",
   keyless: "This local/keyless embedding service stays keyless. No credential entry is offered.",
 } as const;

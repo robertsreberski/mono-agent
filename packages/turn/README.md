@@ -926,8 +926,11 @@ resolveModelEffortLevels
 runtimeOptionsForLocalProvider
 sanitizeModelReferenceText
 supportsPiContext1M
+validateAuthoredProviderEndpoint
 validateLocalProviderDefinition
 validateProviderDefinition
+validateProviderIdentityEdit
+validateProviderModelMetadataEdit
 ```
 
 **`@mono-agent/turn/host/sandbox`**

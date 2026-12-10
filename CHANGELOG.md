@@ -6,6 +6,11 @@
   that need input. Replace older alerts for the same conversation, clear read
   alerts where the browser allows it, and keep cancelled runs quiet.
 
+- Edit web search and fetch order, browser rendering, provider definitions,
+  model metadata, and Pi request options in Capabilities. Review data
+  destinations and model effects before saving or undoing. Keep keys in their
+  existing sign-in, masked credential, or terminal flows.
+
 - Add the managed clone: a private, built checkout you prepare at
   `~/.mono-agent/updates/source/repo` is recognized by its own CLI, enrolled
   from a trusted origin when no update policy exists, and updated in place on

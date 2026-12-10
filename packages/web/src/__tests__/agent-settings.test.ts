@@ -139,7 +139,7 @@ it("retains a lost compound response across Console reopen without discovery and
 
 it("negotiates just supported v2 groups without extending the v1 claim", async () => {
   const clients = [
-    { claim: { version: 2, groups: ["tools", "providers"] }, groups: ["tools"] },
+    { claim: { version: 2, groups: ["tools", "providers", "web", "fictional-future"] }, groups: ["tools", "web", "providers"] },
     { claim: { version: 2, groups: ["sandbox", "sandbox"] }, groups: undefined },
     { claim: { version: 3, groups: ["sandbox"] }, groups: undefined },
   ];
@@ -154,15 +154,17 @@ it("routes literal v2 paths before the legacy catch-all and refuses origin, scop
   const root = await temporaryRoot(); roots.push(root);
   const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("@mono-agent/channel-operator/client");
   const revision = "f".repeat(64);
-  const forward = vi.fn(async (url: string) => url.endsWith("/sandbox") ? Response.json({
-    version: 2, process: processIdentity, revision, group: "sandbox", undo: "requires-v2-review",
-    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "sandbox").map((id) => ({ id, saved: { state: "unset" } })),
-    sandbox: { configured: "omitted", effective: "off", network: "all", fallback: "fail-closed", retainedJobs: 0 },
-    peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [],
-  }) : Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] }));
+  const forward = vi.fn(async (url: string) => {
+    const group = ["sandbox", "web", "providers"].find((item) => url.endsWith(`/${item}`));
+    return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
+      : Response.json({ version: 2, process: processIdentity, revision, group, undo: "requires-v2-review",
+        fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
+        ...(group === "sandbox" ? { sandbox: { configured: "omitted", effective: "off", network: "all", fallback: "fail-closed", retainedJobs: 0 } } : {}),
+        peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
+  });
   const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [discovered()], fetchImpl: async (url) => String(url).endsWith("/info")
-      ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettings: AGENT_SETTINGS_CLAIM, agentSettingsV2: { version: 2, groups: ["sandbox"] } } })
+      ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettings: AGENT_SETTINGS_CLAIM, agentSettingsV2: { version: 2, groups: ["sandbox", "web", "providers"] } } })
       : forward(String(url)) });
   try {
     const origin = new URL(web.url).origin, base = `${web.url}api/v1/agents/agent-one/agent-settings`;
@@ -180,14 +182,30 @@ it("routes literal v2 paths before the legacy catch-all and refuses origin, scop
     expect((await post(edit("subagents.enabled", true))).status).toBe(501);
     expect((await post(edit("sandbox.mode", "off"), "/preview")).status).toBe(400);
     expect((await post(`{"version":2,${edit("sandbox.mode", "off").slice(1)}`)).status).toBe(400);
+    for (const path of ["/v2/web", "/v2/providers"]) {
+      expect((await get(path, "https://example.com")).status).toBe(403);
+      expect((await get(`${path}?secret=fictional`)).status).toBe(400);
+    }
+    const secretUrl = await post(edit("tools.web.search.searxng.endpoint", "http://127.0.0.1:8080?key=fictional-marker"));
+    expect(secretUrl.status).toBe(400);
+    expect(await secretUrl.text()).not.toContain("fictional-marker");
     expect(forward).not.toHaveBeenCalled();
+    for (const group of ["web", "providers"]) {
+      const response = await get(`/v2/${group}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(await response.json()).toMatchObject({ version: 2, group });
+    }
+    expect((await post(edit("tools.web.search.backend", ["parallel", "ollama"]))).status).toBe(200);
+    const definitions = { ...header, intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "providers", rows: [{ cells: { id: "grove", type: "lmstudio" } }] }] } };
+    expect((await post(JSON.stringify(definitions))).status).toBe(200);
     const snapshot = await get("/v2/sandbox");
     expect(snapshot.status).toBe(200);
     expect(snapshot.headers.get("cache-control")).toContain("no-store");
     expect(await snapshot.json()).toMatchObject({ version: 2, group: "sandbox", undo: "requires-v2-review" });
     expect((await post(edit("sandbox.mode", "off"))).status).toBe(200);
     expect(forward.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(expect.arrayContaining([
-      expect.stringMatching(/\/v2\/agent-settings\/sandbox$/u), expect.stringMatching(/\/v2\/agent-settings\/preview$/u),
+      expect.stringMatching(/\/v2\/agent-settings\/sandbox$/u), expect.stringMatching(/\/v2\/agent-settings\/web$/u), expect.stringMatching(/\/v2\/agent-settings\/providers$/u), expect.stringMatching(/\/v2\/agent-settings\/preview$/u),
     ]));
   } finally { await web.stop(); }
 });

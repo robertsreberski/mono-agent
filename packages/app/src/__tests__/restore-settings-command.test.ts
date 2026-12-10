@@ -58,11 +58,12 @@ it("parses the guarded recovery command's explicit config path", () => {
 it("prints versioned effects before asking for terminal confirmation", async () => {
   const f = fixture();
   f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
-    status: "ready", version: 2, effects: [{ code: "sandbox-weakened" }], receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+    status: "ready", version: 2, effects: [{ code: "sandbox-weakened" }, { code: "search-audience", order: ["searxng", "parallel"] }], receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
   } });
   f.terminal.confirm.mockImplementationOnce(async () => {
     expect(f.terminal.output).toHaveBeenCalledWith("What undoing allows:\n");
     expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("less protection"));
+    expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("Order: searxng → parallel"));
     expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
     return "restore";
   });

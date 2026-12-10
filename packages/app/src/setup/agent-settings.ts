@@ -14,7 +14,7 @@ import {
   mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson,
   SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue, type GuardedSettingsJsonWrite,
 } from "@mono-agent/contracts";
-import { readSandboxConfig, resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
+import { readSandboxConfig, resolveConfiguredProviders, MonoAgentConfigError, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { supportsPiContext1M } from "@mono-agent/turn/ai";
 import { isAutodiscoverableProviderId, modelReferenceKey } from "@mono-agent/turn/host/config";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
@@ -34,6 +34,7 @@ import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS
 } from "@mono-agent/channel-operator";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
 import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument, sandboxProjection, toolInventory, type SettingsPolicyInput } from "./agent-settings-v2-policy.js";
+import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import { UnsafeSettingsPath } from "./settings-path-trust.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
@@ -107,7 +108,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   const expanded = expandedSettingsRegistry(token);
   const platform = input.policy?.account?.platform ?? process.platform;
   const desktopSupported = input.policy?.desktopSupported ?? (platform === "darwin");
-  const policyInput = { cwd: input.cwd, configPath: input.configPath, env: input.env, ...input.policy };
+  const policyInput = { cwd: input.cwd, configPath: input.configPath, env: input.env, loadedSettings: input.loaded, ...input.policy };
   const loadedSandbox = () => input.policy?.loadedSandbox?.();
   const path = resolve(input.configPath);
   const source = async (): Promise<Source> => {
@@ -492,7 +493,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         let policy: Awaited<ReturnType<typeof v2Policy>>, bytes: string | Buffer, dependencies: string;
         try {
           policy = await v2Policy(base, candidate, undo !== undefined);
-          const issues = [...policy.mcpIssues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [])];
+          const issues = [...policy.issues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [])];
           if (issues.length) return { ...header, kind: "blocked", issues };
           bytes = undo?.bytes ?? serialized(candidate);
           dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained));
@@ -500,11 +501,16 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
         } catch (error) {
           if (error instanceof AgentSettingsError && error.code === "agent_settings_conflict") throw error;
+          if (error instanceof MonoAgentConfigError && error.code === "invalid_model_reference" && typeof error.details.providerId === "string"
+            && (draft?.changes.some(({ field }) => field === "providers") || undo && !equal(canonicalProviderRows(base.json.providers), canonicalProviderRows(candidate.providers)))) {
+            return { ...header, kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] };
+          }
           return refuse(error instanceof UnsafeSettingsPath ? "unsafe-path" : "candidate-invalid");
         }
         const expires = now() + RECEIPT_MS;
         const receipt = scopedToken(randomBytes(32).toString("hex"));
-        const changes = undo ? SETTINGS_V2_FIELD_IDS.filter((id) => !equal(lookup(base.json, id), lookup(candidate, id)))
+        const changes = undo ? SETTINGS_V2_FIELD_IDS.filter((id) => id === "providers" ? !equal(canonicalProviderRows(base.json.providers), canonicalProviderRows(candidate.providers))
+          : !equal(lookup(base.json, id), lookup(candidate, id)) || id === "tools.web.search.searxng.endpoint" && !equal(lookup(base.json, "tools.web.search.endpoint"), lookup(candidate, "tools.web.search.endpoint")))
           .map((id) => ({ field: id, before: expanded.value(id, base.json, base.digest), after: expanded.value(id, candidate, undo.backupDigest) })) : summary.changes;
         const basicChanges = undo ? AGENT_SETTINGS_FIELD_IDS.flatMap((id): AgentSettingsChange[] => {
           const project = (json: SettingsJson, digest: string) => id === "runtime.fallbacks"
@@ -515,7 +521,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         }) : summary.basicChanges;
         if (basicChanges.length + changes.length > AGENT_SETTINGS_MAX_EDITS) return refuse("collection-too-large");
         const result = { ...summary, changes, basicChanges, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: policy.effects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
-          ...(policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : {}) } as const;
+          ...(policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : policy.browserBindingChanged ? { restartUnavailable: "browser-binding-changed" as const } : {}) } as const;
         if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return refuse("response-too-large");
         if ((await source()).digest !== base.digest) return conflict();
         // Receipts retain only the reviewed draft in memory, never in the browser's storage or a durable record.
@@ -523,7 +529,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
         receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: result.warnings,
           policy: policy.dependencies, inverseEffects: result.effects, expires, changeCount: result.changes.length + result.basicChanges.length,
-          restartUnavailable: policy.mcpBindingChanged || policy.promptBindingChanged, ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }) });
+          restartUnavailable: policy.mcpBindingChanged || policy.promptBindingChanged || policy.browserBindingChanged, ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }) });
         return result;
       } finally { busy = false; }
     }),
@@ -571,7 +577,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       };
       if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
       const policy = await attest();
-      if (policy.mcpIssues.length) return conflict();
+      if (policy.issues.length) return conflict();
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained).catch(blocked);
       await attest();

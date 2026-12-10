@@ -874,6 +874,224 @@
       }
     },
     {
+      "name": "settings-v2-web",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "web",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "tools.web.coordination",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.search.backend",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.search.maxRequestsPerRun",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.search.searxng.endpoint",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.search.ollama.baseUrl",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.search.ollama.trustPublicUrl",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.search.codex.model",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.fetch.provider",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.fetch.render",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "tools.web.fetch.browserCommand",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-providers",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "providers",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "providers",
+            "saved": {
+              "state": "value",
+              "value": [
+                {
+                  "handle": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "cells": {
+                    "id": "grove",
+                    "type": "openai_compat",
+                    "baseUrl": "https://example.com/v1",
+                    "trustPublicUrl": true
+                  },
+                  "credentialBound": true,
+                  "models": [
+                    {
+                      "handle": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                      "cells": {
+                        "name": "small",
+                        "pricing.input_per_million": 0.2
+                      },
+                      "opaque": true
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "providers.piNative.transport",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "providers.piNative.cacheRetention",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "providers.piNative.promptCacheDiagnostics",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "providers.piNative.piMaxRetries",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "providers.piNative.maxRetryDelayMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "providers.piNative.requestRetryBudgetMs",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-web-and-provider-edit",
+      "type": "ApiSettingsV2PreviewInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": {
+          "kind": "edit",
+          "basic": [],
+          "edits": [
+            {
+              "kind": "set",
+              "field": "tools.web.search.backend",
+              "value": [
+                "parallel",
+                "local"
+              ]
+            },
+            {
+              "kind": "rows",
+              "field": "providers",
+              "rows": [
+                {
+                  "handle": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "cells": {},
+                  "models": [
+                    {
+                      "handle": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                      "cells": {
+                        "pricing.input_per_million": 0.2
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "settings-v2-preview-input",
       "type": "ApiSettingsV2PreviewInput",
       "value": {
@@ -987,6 +1205,13 @@
         "effects": [
           {
             "code": "sandbox-weakened"
+          },
+          {
+            "code": "search-audience",
+            "order": [
+              "searxng",
+              "parallel"
+            ]
           }
         ]
       }

@@ -363,6 +363,13 @@ retrieval adds no extraction purchase.
 
 ### Optional-feature discovery and console Enable
 
+Capabilities also edits web search/fetch order, browser rendering, provider
+rows, model metadata and Pi request options. Changes apply on next start.
+After adding a provider, restart before adding a route to it. Use the existing
+masked cards for supported web keys and Providers for Pi sign-in; custom
+provider keys stay terminal-only and lock endpoint/type changes until detached
+and restarted.
+
 The browser's Agent settings → Capabilities shows readiness from agent-side
 validation and manual CLI/config steps for memory tiers, built-in channels,
 sandbox, MCP/tools and already-enabled tracing. Status reads never write

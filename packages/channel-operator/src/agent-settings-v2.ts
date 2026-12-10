@@ -4,7 +4,7 @@ export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
 export const SETTINGS_V2_PROMPT_BYTES = 8 * 1024;
-export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox"] as const;
+export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers"] as const;
 export type SettingsV2Group = typeof SETTINGS_V2_GROUPS[number];
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
@@ -12,6 +12,16 @@ const profiles = { name: "id", description: "text", prompt: "prompt", promptPath
   allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration" } as const;
 const models = { name: "id", model: "model", context1M: "boolean" } as const;
 const peers = { alias: "id", sourceId: "peer" } as const;
+const searchBackends = ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"] as const;
+const fetchProviders = ["local", "parallel"] as const;
+const providerCells = { id: "id", type: ["ollama", "lmstudio", "openai_compat"], baseUrl: "endpoint", enabled: "boolean",
+  trustPublicUrl: "boolean", maxAdvertisedModels: "integer" } as const;
+const providerModelCells = { name: "model", alias: "model", displayName: "text", enabled: "boolean",
+  "capabilities.tool_use": "boolean", "capabilities.reasoning": "boolean", "capabilities.reasoning_mode": ["none", "toggle", "effort"],
+  "capabilities.reasoning_levels": "effort-list", "capabilities.reasoning_disable_supported": "boolean", "capabilities.vision": "boolean",
+  "capabilities.json_mode": "boolean", "capabilities.context_window": "positive", "capabilities.num_ctx": "positive", "capabilities.max_tokens": "positive",
+  "capabilities.family": "text", "capabilities.advertised_capabilities": "advertised-list",
+  "pricing.input_per_million": "price", "pricing.cached_input_per_million": "price", "pricing.cache_write_per_million": "price", "pricing.output_per_million": "price" } as const;
 // The field ids are protocol identifiers, never caller-supplied JSON paths.
 export const SETTINGS_V2_FIELDS = {
   "subagents.enabled": ["delegation", "subagents", "boolean"],
@@ -50,20 +60,48 @@ export const SETTINGS_V2_FIELDS = {
   "sandbox.writableRoots": ["sandbox", "sandbox", "folders"],
   "sandbox.denyWrite": ["sandbox", "sandbox", "folders"],
   "sandbox.fallback": ["sandbox", "sandbox", ["fail-closed", "unsafe-host-process"]],
+  "tools.web.coordination": ["web", "web-search", ["process", "host"]],
+  "tools.web.search.backend": ["web", "web-search", { chain: searchBackends }],
+  "tools.web.search.maxRequestsPerRun": ["web", "web-search", "positive"],
+  "tools.web.search.searxng.endpoint": ["web", "web-search", "endpoint"],
+  "tools.web.search.ollama.baseUrl": ["web", "web-search", "endpoint"],
+  "tools.web.search.ollama.trustPublicUrl": ["web", "web-search", "boolean"],
+  "tools.web.search.codex.model": ["web", "web-search", "model"],
+  "tools.web.fetch.provider": ["web", "web-fetch", { chain: fetchProviders }],
+  "tools.web.fetch.render": ["web", "web-fetch", ["never", "auto"]],
+  "tools.web.fetch.browserCommand": ["web", "web-fetch", "executable"],
+  providers: ["providers", "provider-definitions", { keys: providerCells, ordered: false, models: providerModelCells }],
+  "providers.piNative.transport": ["providers", "provider-definitions", ["auto", "sse", "websocket", "websocket-cached"]],
+  "providers.piNative.cacheRetention": ["providers", "provider-definitions", ["short", "long"]],
+  "providers.piNative.promptCacheDiagnostics": ["providers", "provider-definitions", "boolean"],
+  "providers.piNative.piMaxRetries": ["providers", "provider-definitions", "integer"],
+  "providers.piNative.maxRetryDelayMs": ["providers", "provider-definitions", "duration"],
+  "providers.piNative.requestRetryBudgetMs": ["providers", "provider-definitions", "duration"],
 } as const;
 export type SettingsV2Field = keyof typeof SETTINGS_V2_FIELDS;
 export type SettingsV2Capability = typeof SETTINGS_V2_FIELDS[SettingsV2Field][1];
 export const SETTINGS_V2_FIELD_IDS = Object.keys(SETTINGS_V2_FIELDS) as SettingsV2Field[];
 export type SettingsV2Scalar = boolean | number | string | readonly string[];
 export interface SettingsV2Prompt { readonly bytes: number; readonly digest: string }
-export interface SettingsV2Row { readonly handle: string; readonly cells: Readonly<Record<string, SettingsV2Scalar | SettingsV2Prompt>> }
-export interface SettingsV2RowEdit { readonly handle?: string; readonly cells: Readonly<Record<string, SettingsV2Scalar | null>> }
+type SettingsV2ReadCells = Readonly<Record<string, SettingsV2Scalar | SettingsV2Prompt>>;
+type SettingsV2EditCells = Readonly<Record<string, SettingsV2Scalar | null>>;
+export interface SettingsV2ModelRow { readonly handle: string; readonly cells: SettingsV2ReadCells; readonly opaque?: true }
+export interface SettingsV2ModelRowEdit { readonly handle?: string; readonly cells: SettingsV2EditCells }
+export interface SettingsV2Row extends SettingsV2ModelRow {
+  readonly models?: readonly SettingsV2ModelRow[];
+  readonly modelsUnavailable?: "opaque-value" | "collection-too-large";
+  readonly addressUnavailable?: "opaque-value";
+  readonly credentialBound?: true;
+  readonly builtin?: true;
+  readonly afterRestart?: true;
+}
+export interface SettingsV2RowEdit extends SettingsV2ModelRowEdit { readonly models?: readonly SettingsV2ModelRowEdit[] }
 export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV2Field }
   | { readonly kind: "set"; readonly field: SettingsV2Field; readonly value: SettingsV2Scalar }
   | { readonly kind: "rows"; readonly field: SettingsV2Field; readonly rows: readonly SettingsV2RowEdit[] };
 export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
   | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
-const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "opaque-value", "collection-too-large"] as const;
+const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
 export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable }
@@ -108,12 +146,18 @@ export const SETTINGS_V2_EFFECTS = {
   "peer-audience": ["audience", "peers"], "peer-alias-retained": ["audience", "peers"], "mcp-context": ["audience", "mcp"],
   "child-expiry-changed": ["model", "subagent-instances"], "delegation-model-changed": ["model", "subagents"],
   "model-route-restored": ["model", "settings"],
+  "search-audience": ["audience", "web-search"], "fetch-audience": ["audience", "web-fetch"],
+  "browser-rendering": ["execution", "web-fetch"], "browser-rendering-disabled": ["execution", "web-fetch"], "host-web-coordination": ["protection", "web-search"],
+  "provider-destination": ["audience", "provider-definitions"], "pi-retry-cache": ["model", "provider-definitions"],
+  "pi-diagnostics": ["model", "provider-definitions"], "pricing-probe-changed": ["model", "provider-definitions"],
+  "embedding-only-route": ["model", "provider-definitions"], "text-route-restored": ["model", "provider-definitions"], "search-budget-model": ["model", "web-search"],
   "other-config-restored": ["execution", "settings"],
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
-export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number }
+type SettingsV2WebDestination = "searxng" | "ollama" | "codex" | "keyless" | "duckduckgo" | "startpage" | "parallel" | "local";
+export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[] }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable"] as const;
+const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row"] as const;
 export interface SettingsV2Issue { readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field }
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
@@ -125,7 +169,7 @@ interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly effects: readonly SettingsV2Effect[];
   readonly issues: readonly SettingsV2Issue[];
   readonly sandbox?: SettingsV2Sandbox;
-  readonly restartUnavailable?: "mcp-binding-changed" | "prompt-binding-changed";
+  readonly restartUnavailable?: "mcp-binding-changed" | "prompt-binding-changed" | "browser-binding-changed";
 }
 export type SettingsV2Preview = SettingsV2ReviewBody & ({ readonly kind: "ready"; readonly receipt: string; readonly expiresAt: string } | { readonly kind: "no-op" | "blocked" });
 export interface SettingsV2Service {
@@ -162,12 +206,35 @@ export function parseSettingsV2Groups(raw: unknown): SettingsV2Group[] {
   return SETTINGS_V2_GROUPS.filter((group) => values.includes(group));
 }
 const field = (raw: unknown) => choice(raw, SETTINGS_V2_FIELD_IDS);
-export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
-function scalar(raw: unknown, kind: string | readonly string[], promptProjection: boolean): SettingsV2Scalar | SettingsV2Prompt {
-  if (typeof kind !== "string") return choice(raw, kind);
+export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models" | "providers"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
+type ChainKind = { readonly chain: readonly string[] };
+type ScalarKind = string | readonly string[] | ChainKind;
+function chain(raw: unknown, choices: readonly string[]) {
+  const values = entries(raw, choices.length).map((value) => choice(value, choices));
+  if (!values.length) return invalid();
+  distinct(values);
+  return values;
+}
+function endpoint(raw: unknown): string {
+  const value = text(raw);
+  if (value !== value.trim() || !/^https?:\/\/[^/?#]*[^/?#]/iu.test(value) || /[?#\\]/u.test(value)
+      || value.split("/")[2]?.includes("@")) return invalid();
+  try { const url = new URL(value); if (url.username || url.password) return invalid(); } catch { return invalid(); }
+  return value;
+}
+function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): SettingsV2Scalar | SettingsV2Prompt {
+  if (typeof kind !== "string") return "chain" in kind ? chain(raw, kind.chain) : choice(raw, kind);
   switch (kind) {
     case "boolean": return typeof raw === "boolean" ? raw : invalid();
     case "integer": case "duration": return integer(raw);
+    case "positive": return integer(raw, 1);
+    case "price": return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : invalid();
+    case "endpoint": return endpoint(raw);
+    case "effort-list": case "advertised-list": {
+      const values = entries(raw).map((item) => text(item, 48));
+      distinct(values);
+      return values;
+    }
     case "tools": case "servers": case "folders": case "hosts": return entries(raw).map((item) => text(item));
     case "prompt": {
       if (promptProjection) {
@@ -180,6 +247,24 @@ function scalar(raw: unknown, kind: string | readonly string[], promptProjection
     default: return text(raw);
   }
 }
+function modelEdits(raw: unknown): SettingsV2ModelRowEdit[] {
+  const models = entries(raw).map((value) => {
+    const row = object(value, ["handle", "cells"]);
+    return { ...(row.handle === undefined ? {} : { handle: token(row.handle) }), cells: cells(row.cells, providerModelCells, false) as SettingsV2EditCells };
+  });
+  distinct(models.flatMap(({ handle }) => handle === undefined ? [] : [handle]));
+  return models;
+}
+function modelRows(raw: unknown): SettingsV2ModelRow[] {
+  const models = entries(raw).map((value) => {
+    const row = object(value, ["handle", "cells", "opaque"]);
+    return { handle: token(row.handle), cells: cells(row.cells, providerModelCells, true) as SettingsV2ReadCells,
+      ...(row.opaque === undefined ? {} : { opaque: yes(row.opaque) }) };
+  });
+  distinct(models.map(({ handle }) => handle));
+  return models;
+}
+const yes = (raw: unknown): true => raw === true ? true : invalid();
 function cells(raw: unknown, keys: Readonly<Record<string, string | readonly string[]>>, read: boolean) {
   return Object.fromEntries(Object.entries(object(raw, Object.keys(keys))).map(([key, value]) => [key, !read && value === null ? null : scalar(value, keys[key]!, read)]));
 }
@@ -197,8 +282,9 @@ export function parseSettingsV2Edit(raw: unknown): SettingsV2Edit {
   }
   if (r.kind !== "rows" || !settingsV2Rows(kind) || has(r, "value")) return invalid();
   const rows = entries(r.rows).map((item) => {
-    const row = object(item, ["handle", "cells"]);
-    return { ...(row.handle === undefined ? {} : { handle: token(row.handle) }), cells: cells(row.cells, kind.keys, false) as SettingsV2RowEdit["cells"] };
+    const row = object(item, id === "providers" ? ["handle", "cells", "models"] : ["handle", "cells"]);
+    return { ...(row.handle === undefined ? {} : { handle: token(row.handle) }), cells: cells(row.cells, kind.keys, false) as SettingsV2EditCells,
+      ...(row.models === undefined ? {} : { models: modelEdits(row.models) }) };
   });
   distinct(rows.flatMap(({ handle }) => handle === undefined ? [] : [handle]));
   return { kind: "rows", field: id, rows };
@@ -211,8 +297,13 @@ export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): Setting
   const kind = SETTINGS_V2_FIELDS[id][2];
   if (!settingsV2Rows(kind)) return { state: "value", value: scalar(r.value, kind, true) as SettingsV2Scalar };
   const rows = entries(r.value).map((item) => {
-    const row = object(item, ["handle", "cells"]);
-    return { handle: token(row.handle), cells: cells(row.cells, kind.keys, true) as SettingsV2Row["cells"] };
+    const row = object(item, id === "providers" ? ["handle", "cells", "models", "modelsUnavailable", "addressUnavailable", "opaque", "credentialBound", "builtin", "afterRestart"] : ["handle", "cells"]);
+    if (row.models !== undefined && row.modelsUnavailable !== undefined) return invalid();
+    return { handle: token(row.handle), cells: cells(row.cells, kind.keys, true) as SettingsV2ReadCells,
+      ...(row.models === undefined ? {} : { models: modelRows(row.models) }),
+      ...(row.modelsUnavailable === undefined ? {} : { modelsUnavailable: choice(row.modelsUnavailable, ["opaque-value", "collection-too-large"] as const) }),
+      ...(row.addressUnavailable === undefined ? {} : { addressUnavailable: choice(row.addressUnavailable, ["opaque-value"] as const) }),
+      ...Object.fromEntries(["opaque", "credentialBound", "builtin", "afterRestart"].flatMap((key) => row[key] === undefined ? [] : [[key, yes(row[key])]])) };
   });
   distinct(rows.map((row) => row.handle));
   return { state: "value", value: rows };
@@ -282,8 +373,12 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length).map((value) => {
-    const r = object(value, ["code", "count"]);
-    return { code: choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]), ...(r.count === undefined ? {} : { count: integer(r.count, 1) }) };
+    const r = object(value, ["code", "count", "order"]);
+    const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
+    const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
+    if (r.order !== undefined && choices === undefined) return invalid();
+    return { code, ...(r.count === undefined ? {} : { count: integer(r.count, 1) }),
+      ...(r.order === undefined ? {} : { order: chain(r.order, choices!) as SettingsV2WebDestination[] }) };
   });
   distinct(effects.map(({ code }) => code));
   return effects;
@@ -309,7 +404,7 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
   const kind = choice(r.kind, ["ready", "blocked", "no-op"]);
   const base = { version: 2 as const, process, revision: basic.revision, intent, changes, basicChanges: basic.changes, warnings: basic.warnings, basicIssues: basic.issues.slice(1), effects, issues,
     ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
-    ...(r.restartUnavailable === undefined ? {} : { restartUnavailable: choice(r.restartUnavailable, ["mcp-binding-changed", "prompt-binding-changed"]) }) };
+    ...(r.restartUnavailable === undefined ? {} : { restartUnavailable: choice(r.restartUnavailable, ["mcp-binding-changed", "prompt-binding-changed", "browser-binding-changed"]) }) };
   const issueCount = issues.length + base.basicIssues.length;
   if (kind === "ready") {
     const date = text(r.expiresAt, 24);
@@ -339,5 +434,17 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "child-expiry-changed": "The time persistent helper conversations stay available changes.",
   "delegation-model-changed": "Helper model choices, routes or retry budget change; model usage or cost may change too.",
   "model-route-restored": "The earlier model routes will be used for future turns.",
+  "search-audience": "The order or destination of recipients for search queries changes.",
+  "fetch-audience": "The order or destination of services receiving fetched URLs or content changes.",
+  "browser-rendering-disabled": "Local fetch no longer starts a browser to render pages.",
+  "text-route-restored": "A model is no longer marked embedding-only and can be offered for text generation after restart.",
+  "browser-rendering": "Local fetch can launch the reviewed browser executable and run page scripts.",
+  "host-web-coordination": "Host coordination shares web quotas and cooldowns across agents; process coordination keeps them separate.",
+  "provider-destination": "Future inference may use a different endpoint or protocol. A bound key cannot be moved with these settings.",
+  "pi-retry-cache": "Retry or cache policy changes can affect usage, billing, or retention at the provider.",
+  "pi-diagnostics": "Prompt cache diagnostics change the metadata kept in run artifacts.",
+  "pricing-probe-changed": "The configured prices change which model Check access can use, not what the vendor bills.",
+  "embedding-only-route": "A model advertised as embedding-only is not eligible for text generation.",
+  "search-budget-model": "The web search request budget or Codex search model changes; usage can change too.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
 };

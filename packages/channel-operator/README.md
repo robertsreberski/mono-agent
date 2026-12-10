@@ -481,6 +481,8 @@ SettingsV2Group
 SettingsV2Intent
 SettingsV2Inventory
 SettingsV2Issue
+SettingsV2ModelRow
+SettingsV2ModelRowEdit
 SettingsV2Preview
 SettingsV2PreviewInput
 SettingsV2Projection
@@ -649,6 +651,8 @@ SettingsV2Group
 SettingsV2Intent
 SettingsV2Inventory
 SettingsV2Issue
+SettingsV2ModelRow
+SettingsV2ModelRowEdit
 SettingsV2Preview
 SettingsV2PreviewInput
 SettingsV2Projection

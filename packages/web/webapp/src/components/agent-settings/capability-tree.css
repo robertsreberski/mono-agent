@@ -430,3 +430,16 @@
   .cap-v2-cell > div.cap-v2-aside { align-items: center; }
   .cap-v2 :is(.cap-v2-aside, .cap-v2-reason) > .cap-revert::after { display: none; }
 }
+
+.cap-field-control > .cap-web-credential { grid-column: 1 / -1; min-width: 0; }
+.cap-web-chain-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 4px; }
+:is(.cap-definitions, .cap-web-chain) .cap-item-actions { grid-column: -2 / -1; }
+.cap-definitions .cap-item-body > .cap-model-list { margin-top: 8px; }
+.cap-definitions .cap-item-id > button > svg { flex: none; }
+@media (hover: none), (pointer: coarse) {
+  .cap-web-chain-actions { gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 8px); padding-block: 12px; }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .cap-provider-revert { margin-block: 12px; }
+}

@@ -172,9 +172,10 @@ export function selectProviderAuthCheckModel(
     )?.name ?? ref.model);
   const declaredModels = configured?.models;
   const narrowed = declaredModels !== undefined && declaredModels.length > 0;
-  const allowed = declaredModels?.filter((model) => model.enabled !== false
-    && !(model.capabilities?.advertised_capabilities?.includes("embedding")
-      && !model.capabilities.advertised_capabilities.includes("completion")));
+  const allowed = declaredModels?.filter((model) => {
+    const caps = model.capabilities?.advertised_capabilities;
+    return model.enabled !== false && !(Array.isArray(caps) && caps.includes("embedding") && !caps.includes("completion"));
+  });
   if (narrowed && allowed?.length === 0) {
     return { kind: "unavailable", code: "no_eligible_model", message: "No eligible text model is configured." };
   }
@@ -286,11 +287,9 @@ export function buildProviderModelCatalog(
     (input.discoveredModels ?? []).filter((model) => model.embeddingOnly).map((model) => model.ref),
   );
   for (const provider of [...providers, ...(localProviders ?? [])]) {
-    const localType = provider.type ?? provider.id;
-    if (localType !== "ollama" && localType !== "lmstudio") continue;
     for (const model of provider.models ?? []) {
       const capabilities = model.capabilities?.advertised_capabilities;
-      if (capabilities?.includes("embedding") && !capabilities.includes("completion")) {
+      if (Array.isArray(capabilities) && capabilities.includes("embedding") && !capabilities.includes("completion")) {
         embeddingRefs.add(`${provider.id}:${model.name}`);
       }
     }

@@ -113,13 +113,8 @@ export function readOllamaWebSearchConfig(
       { path: "tools.web.search.ollama.apiKeyEnv" },
     );
   }
-  if (official && apiKeyEnv === undefined) {
-    throw new MonoAgentConfigError(
-      "invalid_json",
-      "tools.web.search.ollama.apiKeyEnv is required for hosted Ollama Web Search.",
-      { path: "tools.web.search.ollama.apiKeyEnv" },
-    );
-  }
+  // Hosted search can be saved before its write-only credential action runs.
+  // The runtime refuses dispatch without the key; no environment name is inferred.
   // The named credential stays unresolved at load: the web runtime reads it
   // from the effective environment when it calls the provider.
   return {

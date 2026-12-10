@@ -28,6 +28,13 @@ limits only; it creates no durable search history, cookie jar, or browser profil
 
 ## Recommended configuration
 
+Use **Settings → Agent → Advanced → Capabilities → Web search / Web fetch**
+to order providers and review new data destinations. For hosted Ollama, save
+`https://ollama.com` and select Ollama before opening its masked credential
+card. Hosted requests remain unavailable until the key is configured; no
+credential reference is inferred. Parallel search and fetch have separate
+masked actions. Their keys never participate in config Review or Undo.
+
 The framework defaults to `["parallel", "ollama"]` search (Parallel, then local
 Ollama) and `"local"` static fetch extraction. Keyless engines are opt-in. For several
 agents running under the same OS user, opt into host coordination:

@@ -19,6 +19,10 @@ it("publishes exactly the curated entries and rejects every retired file-shaped 
       "./engine", "./engine/sessions.js", "./engine/owned-fs.js",
     ].sort());
     assert.equal(Object.hasOwn(hostConfig, "RuntimeAdapterError"), false);
+    for (const name of ["validateAuthoredProviderEndpoint", "validateProviderIdentityEdit", "validateProviderModelMetadataEdit"]) {
+      assert.equal(typeof hostConfig[name], "function", name);
+      assert.equal(Object.hasOwn(runtime, name), false, name);
+    }
     const hostError = new hostConfig.TurnHostError("invalid_runtime_options", "Fictional failure", { field: "fixture" });
     assert.equal(hostError.name, "TurnHostError");
     assert.equal(hostError.message, "Fictional failure");

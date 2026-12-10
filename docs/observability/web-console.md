@@ -33,8 +33,9 @@ In **Settings → Agent → Advanced → Capabilities**, expand the capability t
 edit. **Review changes** checks the whole draft against the agent's saved file
 and shows changes to execution, protection, data recipients, or model usage.
 **Save only** applies on the next start. **Save & restart** is offered only
-when the Console can verify managed restart and recovery. A changed MCP or
-prompt file binding requires Save only.
+when the Console can verify managed restart and recovery. Changed MCP or
+prompt file bindings and newly activated or changed browser bindings require
+Save only.
 
 - **Delegation:** named profiles use either an inline prompt or a trusted
   existing prompt file. Inline replacement text isn't echoed in Review. Model
@@ -50,6 +51,21 @@ prompt file binding requires Save only.
   network access off and commands stopped on sandbox startup failure. Preview
   doesn't probe the engine. With Protection Off, network and folder settings are
   retained but disabled; ProcessJobs may still require native protection.
+
+- **Web search and Web fetch:** order the providers and review which services
+  receive queries, URLs or content. Review host-wide quotas and cooldowns,
+  and the browser command and scripts used by automatic rendering. Rendering
+  needs Local in the fetch chain. Browser command editing is unavailable on
+  Windows. Use the existing masked Parallel search/fetch and hosted Ollama
+  cards to add keys after saving their configuration.
+- **Provider definitions:** create and edit endpoints, model allowlists,
+  capabilities, pricing and Pi request options. A new endpoint cannot shadow
+  a Pi built-in provider. Save and restart before routing to a newly added
+  provider; selecting the new route takes a separate save and restart. Review
+  refuses to strand a configured text route. Use **Providers** to manage Pi
+  sign-in; custom-provider keys stay in the terminal. Detach a bound key and
+  restart before changing Type or Address, or removing the provider. Legacy
+  provider arrays and auth store paths remain terminal-owned.
 
 File-tool folders resolve relative to the agent folder. Sandbox folders resolve
 relative to the workspace. New file and executable references must pass local

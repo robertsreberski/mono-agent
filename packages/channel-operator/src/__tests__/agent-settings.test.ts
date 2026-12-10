@@ -73,3 +73,23 @@ it("rejects invisible Unicode prompt controls but allows ordinary multiline whit
   for (const char of ["\u0085", "\u202e", "\u200d", "\u0000"]) expect(() => parseSettingsV2Edit(edit(`Fictional${char}prompt`))).toThrow();
   expect(parseSettingsV2Edit(edit("Fictional\r\n\tprompt"))).toEqual(edit("Fictional\r\n\tprompt"));
 });
+
+it("closes provider row cells and web URL/order envelopes at the v2 boundary", async () => {
+  const { parseSettingsV2Edit, parseSettingsV2Effects } = await import("../agent-settings-v2.js");
+  const url = (value: string) => ({ kind: "set", field: "tools.web.search.ollama.baseUrl", value });
+  for (const value of ["https://fake:password@example.com", "https://@example.com", "https://example.com?key=fictional", "https://example.com?", "https://example.com#"]) {
+    expect(() => parseSettingsV2Edit(url(value))).toThrow("Invalid agent settings request.");
+  }
+  expect(parseSettingsV2Edit(url("https://example.com"))).toEqual(url("https://example.com"));
+  for (const value of [[], ["parallel", "parallel"], ["fictional"]]) {
+    expect(() => parseSettingsV2Edit({ kind: "set", field: "tools.web.search.backend", value })).toThrow();
+  }
+  const provider = (cells: object, model = {}) => ({ kind: "rows", field: "providers", rows: [{ cells, models: [{ cells: { name: "small", ...model } }] }] });
+  for (const raw of [provider({ id: "atlas", apiKey: "fictional" }), provider({ id: "atlas" }, { "pricing.input_per_million": Infinity }),
+    provider({ id: "atlas" }, { "pricing.input_per_million": -1 }), provider({ id: "atlas" }, { "capabilities.max_tokens": 0 }),
+    provider({ id: "atlas" }, { "capabilities.max_tokens": 1.5 }), provider({ id: "atlas" }, { "capabilities.reasoning_mode": "fictional" }),
+    provider({ id: "atlas" }, { "capabilities.arbitrary": "retained only" })]) expect(() => parseSettingsV2Edit(raw)).toThrow();
+  expect(parseSettingsV2Edit(provider({ id: "atlas" }, { "pricing.input_per_million": 0.2 }))).toEqual(provider({ id: "atlas" }, { "pricing.input_per_million": 0.2 }));
+  expect(() => parseSettingsV2Effects([{ code: "fetch-audience", order: ["searxng"] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "pi-diagnostics", order: ["local"] }])).toThrow();
+});

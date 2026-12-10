@@ -200,7 +200,8 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
   async function executable(raw: string, cwd: string, path: string | undefined) {
     if (isAbsolute(raw)) return (await attest(resolve(raw), "executable")).evidence;
     if (!isBareName(raw)) return refuse();
-    return candidates((path ?? "").split(delimiter).filter(Boolean).map((entry) => ({
+    if (!path || path.split(delimiter).some((entry) => !entry)) return refuse();
+    return candidates(path.split(delimiter).map((entry) => ({
       path: resolve(cwd, entry, raw), directory: resolve(cwd, entry), relativePath: !isAbsolute(entry),
     })));
   }

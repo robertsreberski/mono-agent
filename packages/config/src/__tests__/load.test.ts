@@ -243,7 +243,7 @@ describe("JSON-sourced runtime failures name the JSON path, not an env var", () 
     expect(error.message).toContain("use openai-codex:gpt-5.6-sol");
   });
 
-  it("attributes a hosted Ollama block's missing apiKeyEnv to its JSON path", async () => {
+  it("attributes a hosted Ollama block's malformed apiKeyEnv to its JSON path", async () => {
     const error = await failureOf({
       ...fileBase,
       runtime: { model: "openai-codex:gpt-5.5" },
@@ -251,7 +251,7 @@ describe("JSON-sourced runtime failures name the JSON path, not an env var", () 
         web: {
           search: {
             backend: "ollama",
-            ollama: { baseUrl: "https://ollama.com" },
+            ollama: { baseUrl: "https://ollama.com", apiKeyEnv: "fictional invalid name" },
           },
         },
       },

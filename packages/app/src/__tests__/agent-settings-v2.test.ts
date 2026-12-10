@@ -22,7 +22,7 @@ vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   const guard = <T>(method: T) => new Proxy(method as (...args: unknown[]) => unknown, { apply(target, owner, args) {
     const name = basename(String(args[0]));
-    if (["launchctl", "ps", "sysctl", "codesign", "cua-driver", "srt", "bwrap", "sandbox-exec", "chromium"].includes(name)) {
+    if (["launchctl", "ps", "sysctl", "codesign", "cua-driver", "srt", "bwrap", "sandbox-exec", "chromium", "agent-browser"].includes(name)) {
       probes.push(name); throw new Error("An actual host probe is forbidden in a settings review.");
     }
     return Reflect.apply(target, owner, args);
@@ -616,4 +616,159 @@ it("reviews a profile changing from authored effort back to inherited effort", a
   if (saved?.state !== "value" || !Array.isArray(saved.value)) throw new Error("Missing fixture profile.");
   const handle = (saved.value[0] as { handle: string }).handle;
   expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { effort: null } }] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
+});
+
+async function providerRows(f: Awaited<ReturnType<typeof fixture>>) {
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("providers"));
+  const saved = snapshot.fields.find(({ id }) => id === "providers")!.saved;
+  if (saved.state !== "value" || !Array.isArray(saved.value)) throw new Error("Expected fictional provider definitions");
+  return saved.value as readonly import("@mono-agent/channel-operator").SettingsV2Row[];
+}
+const providerEdit = (rows: readonly import("@mono-agent/channel-operator").SettingsV2RowEdit[]): SettingsV2Edit => ({ field: "providers", kind: "rows", rows });
+const atlasProvider = { type: "openai_compat", baseUrl: "http://127.0.0.1:8000/v1" };
+
+it("reviews both web orders, preserves the SearXNG alias until its explicit replacement, and recomputes inverse effects", async () => {
+  const original = { search: { backend: "searxng,parallel", endpoint: "http://127.0.0.1:8888" }, fetch: { provider: "local" } };
+  const f = await fixture({ tools: { web: original } });
+  const group = parseSettingsV2Snapshot(await f.service.v2.read("web"));
+  expect(group.fields).toEqual(expect.arrayContaining([{ id: "tools.web.search.searxng.endpoint", saved: { state: "value", value: original.search.endpoint } }]));
+  const plan = await f.edit([
+    { kind: "set", field: "tools.web.search.backend", value: ["parallel", "searxng"] },
+    { kind: "set", field: "tools.web.fetch.provider", value: ["parallel", "local"] },
+    { kind: "set", field: "tools.web.coordination", value: "host" },
+  ]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["parallel", "searxng"] }, { code: "fetch-audience", order: ["parallel", "local"] }, { code: "host-web-coordination" }] });
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search).toMatchObject({ endpoint: original.search.endpoint });
+  const inverse = await f.review({ kind: "undo" });
+  expect(inverse).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["searxng", "parallel"] }, { code: "fetch-audience", order: ["local"] }, { code: "host-web-coordination" }] });
+  await f.save(inverse);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  const replacement = await f.edit([{ kind: "set", field: "tools.web.search.searxng.endpoint", value: "http://127.0.0.1:9999" }]);
+  await f.save(replacement);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search).toEqual({ backend: original.search.backend, searxng: { endpoint: "http://127.0.0.1:9999" } });
+});
+
+it("attests browser commands without running them, fences command drift, and requires local rendering", async () => {
+  const f = await fixture({ tools: { web: { fetch: { provider: "local" } } } });
+  const command = join(f.cwd, "agent-browser");
+  await writeFile(command, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  const render = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
+  const plan = await f.edit([render]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering" }], restartUnavailable: "browser-binding-changed" });
+  expect(await f.edit([render, { kind: "set", field: "tools.web.fetch.provider", value: ["parallel"] }])).toMatchObject({ kind: "blocked" });
+  for (const invalid of ["./agent-browser", "agent-browser --arg", "missing-browser"]) {
+    expect(await f.edit([{ kind: "set", field: "tools.web.fetch.browserCommand", value: invalid }])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  }
+  await writeFile(command, "#!/bin/sh\nexit 97\n");
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await f.save(await f.edit([render]));
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering-disabled" }] });
+});
+
+it("reports Win32 browser limitations without hiding or refusing unrelated web edits", async () => {
+  const f = await fixture({}, { policy: { account: { platform: "win32" } } });
+  const web = parseSettingsV2Snapshot(await f.service.v2.read("web"));
+  expect(web.fields.find(({ id }) => id === "tools.web.fetch.browserCommand")).toMatchObject({ unavailable: { code: "path-platform-unsupported" } });
+  expect(await f.edit([{ kind: "set", field: "tools.web.fetch.browserCommand", value: "agent-browser" }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported" }] });
+  expect(await f.edit([{ kind: "set", field: "tools.web.search.maxRequestsPerRun", value: 3 }])).toMatchObject({ kind: "ready" });
+});
+
+it("masks credential-bearing legacy URLs and refuses unsafe or bound destinations without echoing them", async () => {
+  const f = await fixture({ providers: {
+    atlas: { ...atlasProvider, apiKey: "fictional-key-sentinel", apiKeyEnv: "FIXTURE_BOUND_CREDENTIAL" },
+    grove: { ...atlasProvider, baseUrl: "http://fake:fictional-pass@127.0.0.1:8000/v1?key=fictional-query" },
+  } });
+  const [atlas, grove] = await providerRows(f);
+  expect(atlas).toMatchObject({ credentialBound: true });
+  expect(grove).toMatchObject({ addressUnavailable: "opaque-value", opaque: true });
+  expect(grove?.cells.baseUrl).toBeUndefined();
+  expect(JSON.stringify(await f.service.v2.read("providers"))).not.toMatch(/fictional-(key|pass|query)|FIXTURE_BOUND_CREDENTIAL/);
+  const keepGrove = { handle: grove!.handle, cells: {} };
+  for (const cells of [{ type: "ollama" }, { baseUrl: "http://127.0.0.1:9888/v1" }]) {
+    expect(await f.edit([providerEdit([{ handle: atlas!.handle, cells }, keepGrove])])).toMatchObject({ kind: "blocked", issues: [{ code: "credential-bound" }] });
+  }
+  expect(await f.edit([providerEdit([keepGrove])])).toMatchObject({ kind: "blocked", issues: [{ code: "credential-bound" }] });
+  expect(await f.edit([providerEdit([{ handle: atlas!.handle, cells: {} }])])).toMatchObject({ kind: "blocked", issues: [{ code: "opaque-row" }] });
+  const reviewed = await f.edit([providerEdit([{ handle: atlas!.handle, cells: { enabled: false } }, keepGrove])]);
+  expect(reviewed.kind).toBe("ready");
+  expect(JSON.stringify(reviewed)).not.toMatch(/fictional-(key|pass|query)|FIXTURE_BOUND_CREDENTIAL/);
+  await f.save(reviewed);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).providers.grove.baseUrl).toContain("fictional-query");
+});
+
+it("requires exact hosted Ollama and keeps credential attachment and endpoint rollback separate", async () => {
+  const f = await fixture({ tools: { web: { search: { backend: "ollama" } } } });
+  const address = { kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" } as const;
+  const plan = await f.edit([address]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }] });
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search.ollama).toEqual({ baseUrl: "https://ollama.com" });
+  const before = { ...f.config, tools: { web: { search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com" } } } } };
+  const after = { ...before, tools: { web: { search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com", apiKeyEnv: "FIXTURE_OLLAMA_KEY" } } } } };
+  const inverse = await evaluateSettingsInverse(after, before, { cwd: f.cwd, configPath: f.configPath, env: f.env });
+  expect(inverse).toMatchObject({ kind: "reviewed", issues: [{ code: "credential-bound", field: "tools.web.search.backend" }] });
+  const bound = await fixture(after);
+  expect(await bound.edit([{ ...address, value: "http://127.0.0.1:11434" }])).toMatchObject({ kind: "blocked", issues: [{ code: "credential-bound" }] });
+});
+
+it("validates provider creation against reserved, canonical, legacy, Pi built-in and intrinsic IDs", async () => {
+  const f = await fixture({ providers: { atlas: atlasProvider, local: [{ id: "grove", ...atlasProvider }] } });
+  const [atlas] = await providerRows(f);
+  const retain = { handle: atlas!.handle, cells: {} };
+  for (const cells of [
+    ...["atlas", "grove", "local", "piAuthPath", "piNative", "__proto__", "constructor", "prototype", "openai-codex", "ollama", "lmstudio"].map((id) => ({ id, ...atlasProvider })),
+    { id: "harbor" }, { id: "harbor", ...atlasProvider, baseUrl: "http://example.com/v1", trustPublicUrl: true },
+    { id: "harbor", ...atlasProvider, baseUrl: "https://example.com/v1" },
+  ]) expect(await f.edit([providerEdit([retain, { cells }])])).toMatchObject({ kind: "blocked" });
+  const plan = await f.edit([providerEdit([retain, { cells: { id: "openai-codex" } }, { cells: { id: "ollama" } }, { cells: { id: "lmstudio" } }])]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "provider-destination" }] });
+  await f.save(plan);
+  const rows = await providerRows(f);
+  expect(rows.find(({ cells }) => cells.id === "ollama")).toMatchObject({ afterRestart: true });
+  expect(rows.find(({ cells }) => cells.id === "openai-codex")).toMatchObject({ builtin: true });
+});
+
+it("preserves opaque provider metadata in targeted edits, validates edited cells and reviews pricing and text eligibility", async () => {
+  const pricing = { input_per_million: 1, output_per_million: 1, vendor_metadata: { fictional: "retained" } };
+  const models = [{ name: "small", alias: "quick", capabilities: { vendor_dimension: [1, 2], vendor_note: "fictional-retained" }, pricing },
+    { name: "large", pricing: { input_per_million: 2, output_per_million: 2 } }, { name: "vector", pricing: { input_per_million: 4, output_per_million: 4 } }];
+  const f = await fixture({ providers: { atlas: { ...atlasProvider, models } } });
+  const [atlas] = await providerRows(f);
+  const [small, large, vector] = atlas!.models!;
+  expect(small).toMatchObject({ opaque: true, cells: { name: "small", "pricing.input_per_million": 1 } });
+  const editModels = (cells: import("@mono-agent/channel-operator").SettingsV2ModelRowEdit["cells"], third = {}) => f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [
+    { handle: small!.handle, cells }, { handle: large!.handle, cells: {} }, { handle: vector!.handle, cells: third },
+  ] }])]);
+  expect(JSON.stringify(atlas)).not.toContain("fictional-retained");
+  expect(await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: large!.handle, cells: {} }] }])])).toMatchObject({ kind: "blocked", issues: [{ code: "opaque-row" }] });
+  expect(await editModels({ name: "replacement" })).toMatchObject({ kind: "blocked", issues: [{ code: "opaque-row" }] });
+  for (const cells of [{ alias: "large" }, { "capabilities.reasoning_levels": ["not-a-level"] }, { "capabilities.advertised_capabilities": ["bad capability"] }]) {
+    expect(await editModels(cells)).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value" }] });
+  }
+  const plan = await editModels({ "pricing.input_per_million": 3, "capabilities.max_tokens": 32_000 }, { "capabilities.advertised_capabilities": ["embedding"] });
+  expect(plan, JSON.stringify(plan.issues)).toMatchObject({ kind: "ready", effects: [{ code: "embedding-only-route" }, { code: "pricing-probe-changed" }] });
+  expect(JSON.stringify(plan)).not.toContain("fictional-retained");
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).providers.atlas.models[0]).toEqual({ ...models[0], capabilities: { vendor_dimension: [1, 2], vendor_note: "fictional-retained", max_tokens: 32_000 }, pricing: { ...pricing, input_per_million: 3 } });
+  const undo = await f.review({ kind: "undo" });
+  expect(undo.effects).toEqual(expect.arrayContaining([{ code: "pricing-probe-changed" }, { code: "text-route-restored" }]));
+  await f.save(undo);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+});
+
+it("rejects stranding a referenced text route and does not offer a just-saved provider to the old process", async () => {
+  const f = await fixture({ runtime: { model: "atlas:quick", fallbacks: [{ model }] }, providers: { atlas: { ...atlasProvider, models: [{ name: "fast", alias: "quick" }] } } });
+  const [atlas] = await providerRows(f);
+  const [fast] = atlas!.models!;
+  for (const edit of [
+    providerEdit([]),
+    providerEdit([{ handle: atlas!.handle, cells: { enabled: false } }]),
+    providerEdit([{ handle: atlas!.handle, cells: {}, models: [] }]),
+    providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: fast!.handle, cells: { "capabilities.advertised_capabilities": ["embedding"] } }] }]),
+  ]) expect(await f.edit([edit])).toMatchObject({ kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] });
+  await f.save(await f.edit([providerEdit([{ handle: atlas!.handle, cells: {} }, { cells: { id: "grove", ...atlasProvider }, models: [{ cells: { name: "fast" } }] }])]));
+  expect((await providerRows(f)).find(({ cells }) => cells.id === "grove")).toMatchObject({ afterRestart: true });
+  const route = await f.review({ kind: "edit", basic: [{ kind: "set", field: "runtime.model", value: "grove:fast" }], edits: [] });
+  expect(route).toMatchObject({ kind: "blocked" });
 });
