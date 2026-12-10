@@ -52,6 +52,17 @@ describe("console Updates screen", () => {
     expect(screen.getByText(/On the host, use/u)).toBeVisible();
   });
 
+  it.each(["mismatch", "invalid"] as const)("does not offer channel selection when an npm policy is %s", async (enrollment) => {
+    await renderWith(view({
+      ...npmStable, enrollment,
+      apply: { available: false, reasons: [{ code: "policy_unusable", message: "Old advice: re-enroll with --channel" }] },
+    }));
+    expect(await screen.findByRole("heading", { name: enrollment === "mismatch" ? "Policy enrolls another install" : "Update policy is invalid" })).toBeVisible();
+    expect(screen.getByText(enrollment === "mismatch" ? "Use the enrolled install on the host." : "Repair or remove the update policy on the host before retrying.")).toBeVisible();
+    expect(screen.queryByText(/--channel|Stable updates of an npm installation/u)).not.toBeInTheDocument();
+    expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
+  });
+
   it("renders stable release notes as plain text", async () => {
     await renderWith(view(stableNotes));
     const notes = await screen.findByText(/Highlights/u);

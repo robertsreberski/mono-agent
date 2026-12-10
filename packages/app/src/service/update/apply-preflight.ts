@@ -25,8 +25,9 @@ import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
-import { MANAGED_CLONE_COMMAND, managedCloneWorktreeRefusal } from "./managed-clone.js";
+import { managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
+import { enrolledInstallMismatch } from "./policy-binding.js";
 import type { UpdateInventory } from "./types.js";
 import { compareSemver, isExactSemver } from "./semver.js";
 import { APP_PACKAGE_NAME, DEFAULT_NPM_REGISTRY, DEFAULT_TRUSTED_UPSTREAMS } from "./upstream.js";
@@ -189,14 +190,12 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
   if (policy === undefined) {
     refusals.push(refusal("policy-not-enrolled", policyRead.kind === "invalid"
-      ? `The update policy is invalid (${policyRead.detail}); fix it with \`mono-agent update status --channel <stable|nightly>\`.`
+      ? `The update policy is invalid (${policyRead.detail}); repair or remove it before retrying.`
       : "This install is not enrolled; choose a channel with `mono-agent update status --channel <stable|nightly>` first."));
   } else if (policy.sourceKind !== install.kind || policy.checkoutPath !== checkout
     || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)
     || (install.kind === "updater-managed-clone" && policy.packageRoot !== install.packageRoot)) {
-    refusals.push(refusal("policy-mismatch", policy.sourceKind === "updater-managed-clone"
-      ? `The update policy enrolls the managed clone; update with \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`
-      : "The update policy names a different install; re-enroll with `mono-agent update status --channel <stable|nightly>`."));
+    refusals.push(refusal("policy-mismatch", await enrolledInstallMismatch(policy, env.homeDir)));
   }
   const channel = policy?.channel ?? "stable";
 

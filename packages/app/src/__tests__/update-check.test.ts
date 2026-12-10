@@ -915,10 +915,14 @@ describe("update check — npm installation", () => {
     expect(cached.status.error).toMatchObject({ code: "fetch_failed" });
     expect(JSON.stringify(cached.status)).not.toContain(f.root);
 
-    f.writePolicy({ checkoutPath: join(f.root, "another-checkout"), packageRoot: join(f.root, "another-checkout", "packages", "app") });
+    const incumbent = join(f.root, "another-checkout", "packages", "app");
+    mkdirSync(incumbent, { recursive: true });
+    f.writePolicy({ checkoutPath: join(f.root, "another-checkout"), packageRoot: incumbent });
     const mismatch = await runHostUpdateCheck(f.env());
     expect(mismatch.error).toMatchObject({ code: "policy_install_mismatch" });
-    expect(mismatch.errorDetail).toContain("another-checkout");
+    expect(mismatch.errorDetail).toContain(incumbent);
+    expect(mismatch.error?.message).toContain("Use the enrolled install");
+    expect(mismatch.error?.message).not.toContain(incumbent);
     expect(JSON.stringify(mismatch.report.status)).not.toContain(f.root);
     expect(mismatch.report.status.staleReason).not.toBeNull();
   });

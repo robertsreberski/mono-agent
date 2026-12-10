@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { readBoundedOwnerOnlyFile } from "../../durable-state/private-files.js";
 import type { GitRunner } from "./git.js";
 import { classifyManagedCloneRoot } from "./managed-clone.js";
 import type { UpdatePolicyRead } from "./policy.js";
@@ -138,6 +139,38 @@ export async function detectInstall(
     };
   }
   return unsupported("the running CLI is neither a source checkout nor an npm installation");
+}
+
+/** Policy-write equivalence only: services always use exact controller paths. */
+export async function installerRootForPackage(packageRoot: string): Promise<string | undefined> {
+  // npm normally hoists the app; allow npm's nested placement under create-mono-agent too.
+  const layout = /^(.*)\/releases\/(gen-[0-9]+-[0-9]+)\/npm\/lib\/node_modules(?:\/create-mono-agent\/node_modules)?\/@mono-agent\/app$/u;
+  const [, root, generationName] = layout.exec(packageRoot) ?? [];
+  const uid = process.getuid?.();
+  if (!root || generationName === undefined || uid === undefined) return undefined;
+  const releases = join(root, "releases");
+  const generation = join(releases, generationName);
+  try {
+    if (await realpath(packageRoot) !== packageRoot) return undefined;
+    for (const path of [root, releases, generation]) {
+      const stats = await lstat(path);
+      if (!stats.isDirectory() || stats.uid !== uid || (stats.mode & (path === root ? 0o077 : 0o022)) !== 0) return undefined;
+    }
+    if ((await readJsonObject(join(packageRoot, "package.json")))?.name !== APP_PACKAGE_NAME) return undefined;
+    // The exact v1 record published by scripts/installer/finish.cjs, in the generation (not current/).
+    const value: unknown = JSON.parse(await readBoundedOwnerOnlyFile(join(generation, "install.json"), 4_096, "Installer manifest"));
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    const manifest = value as Record<string, unknown>;
+    if (Object.keys(manifest).length !== 8 || manifest.schemaVersion !== 1 || manifest.installer !== "mono-agent-cli-installer-v1"
+      || !isExactSemver(manifest.cliVersion) || !isExactSemver(manifest.nodeVersion)
+      || typeof manifest.nodeAbi !== "string" || !/^[1-9][0-9]*$/u.test(manifest.nodeAbi)
+      || (manifest.platform !== "darwin" && manifest.platform !== "linux")
+      || (manifest.arch !== "arm64" && manifest.arch !== "x64")
+      || typeof manifest.archiveSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(manifest.archiveSha256)) return undefined;
+    return root;
+  } catch {
+    return undefined;
+  }
 }
 
 export function installSummary(install: DetectedInstall): InstallSummary {

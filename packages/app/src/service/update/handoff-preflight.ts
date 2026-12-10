@@ -17,6 +17,7 @@ import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { detectInstall, effectiveInstall } from "./install.js";
 import { managedClonePaths } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "./policy.js";
+import { enrolledInstallMismatch } from "./policy-binding.js";
 import type { UpdatePolicyRead } from "./policy.js";
 import type { UpdateInventory } from "./types.js";
 
@@ -81,12 +82,12 @@ export async function runHandoffPreflight(
   const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
   if (policy === undefined) {
     refusals.push({ code: "policy-not-enrolled", message: policyRead.kind === "invalid"
-      ? `The update policy is invalid (${policyRead.detail}); fix it with \`mono-agent update status --channel nightly\`.`
+      ? `The update policy is invalid (${policyRead.detail}); repair or remove it before retrying.`
       : "This install is not enrolled; choose nightly with `mono-agent update status --channel nightly` first." });
     return { kind: "refused", refusals };
   }
   if (policy.sourceKind !== "npm-install" || policy.packageRoot !== install.packageRoot) {
-    refusals.push({ code: "policy-mismatch", message: "The update policy names a different install; re-enroll with `mono-agent update status --channel nightly`." });
+    refusals.push({ code: "policy-mismatch", message: await enrolledInstallMismatch(policy, env.homeDir) });
     return { kind: "refused", refusals };
   }
   if (policy.channel === "stable") {

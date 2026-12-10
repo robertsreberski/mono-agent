@@ -23,6 +23,7 @@ import type { HostUpdateEnvironment } from "./host-update.js";
 import { isSourceCheckoutKind, runnerSourceRefusal } from "./install.js";
 import { serviceId } from "./inventory.js";
 import { readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
+import { publicErrorMessage } from "./public-messages.js";
 
 const refused = (code: Extract<WebHostUpdateApplyDecision, { result: "refused" }>["code"], message: string): WebHostUpdateApplyDecision =>
   ({ result: "refused", code, message });
@@ -31,6 +32,8 @@ export const APPLY_IN_PROGRESS = refused("update_in_progress", "Another update i
 export const UPDATE_NOT_READY = refused("update_not_started", "The update did not start. The console is still verifying the host. Try again shortly.");
 const POLICY_BUSY = refused("update_in_progress", "The host update policy is busy. Try again shortly.");
 const POLICY_UNAVAILABLE = refused("update_preflight_refused", "The host update policy changed or is unusable. Review it on the host, then try again.");
+const POLICY_MISMATCH = refused("update_preflight_refused", publicErrorMessage("policy_install_mismatch"));
+const POLICY_INVALID = refused("update_preflight_refused", publicErrorMessage("policy_invalid"));
 const DISABLED = refused("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
 const CHANGED = refused("update_target_changed", "The confirmed target changed or expired. Check now, then confirm the current target.");
 
@@ -75,9 +78,13 @@ export async function applyFromConsole(
   if (env === undefined || env.platform !== "darwin") return CONSOLE_APPLY_UNSUPPORTED;
   const paths = updatePaths(env.homeDir);
   let policy = await readUpdatePolicy(paths);
-  if (policy.kind === "valid" && !policy.policy.allowConsoleApply) return DISABLED;
-  if (policy.kind === "invalid") return POLICY_UNAVAILABLE;
+  if (policy.kind === "invalid") return POLICY_INVALID;
   const { status, detail } = await (seams.read ?? readHostUpdateStatus)(env);
+  // The pending move is the only exception: its replacement console may be
+  // serving before the verified handoff commits the new policy binding.
+  if (status.enrollment === "mismatch" && !("resume" in input && status.apply.mode === "resume")) return POLICY_MISMATCH;
+  if (status.enrollment === "invalid") return POLICY_INVALID;
+  if (policy.kind === "valid" && !policy.policy.allowConsoleApply) return DISABLED;
   // A move: started by the npm install, or resumed by either participant (the clone's console may be serving already).
   if ((status.install.sourceKind === "npm-install" || ("resume" in input && status.apply.mode === "resume")) && status.inventory === "launchd") {
     return await moveFromConsole(env, reverify, input, status, policy, seams);
@@ -85,7 +92,6 @@ export async function applyFromConsole(
   if (!("expectedTarget" in input)) return CHANGED;
   if (!isSourceCheckoutKind(status.install.sourceKind) || status.inventory !== "launchd") return CONSOLE_APPLY_UNSUPPORTED;
   if (status.enrollment === "enrolled" && !status.allowConsoleApply) return DISABLED;
-  if (status.enrollment === "invalid" || status.enrollment === "mismatch") return POLICY_UNAVAILABLE;
   const expected = input.expectedTarget;
   if (status.lastCheckedAt !== expected.checkedAt || !isFreshApplyCheck(expected.checkedAt, env.now())
     || status.target?.channel !== expected.channel || status.target.commit !== expected.commit
@@ -112,7 +118,8 @@ export async function applyFromConsole(
       if (error instanceof UpdateLockBusyError) return POLICY_BUSY;
       const latest = await readUpdatePolicy(paths);
       if (latest.kind === "valid" && !latest.policy.allowConsoleApply) return DISABLED;
-      if (latest.kind !== "absent") return POLICY_UNAVAILABLE;
+      if (latest.kind === "invalid") return POLICY_INVALID;
+      if (latest.kind === "valid") return POLICY_UNAVAILABLE;
       throw error;
     }
   }
@@ -133,7 +140,8 @@ export async function applyFromConsole(
   });
   if (preflight.kind === "refused") {
     if (preflight.refusals.some(({ code }) => code === "apply-operation-pending")) return APPLY_IN_PROGRESS;
-    if (preflight.refusals.some(({ code }) => code === "policy-mismatch" || code === "policy-not-enrolled")) return POLICY_UNAVAILABLE;
+    if (preflight.refusals.some(({ code }) => code === "policy-mismatch")) return POLICY_MISMATCH;
+    if (preflight.refusals.some(({ code }) => code === "policy-not-enrolled")) return POLICY_UNAVAILABLE;
     // De-duplicate fixed messages; never project the refusal's message or labels.
     const reasons = [...new Set(preflight.refusals.flatMap(({ code }) => REFUSALS[code] ?? []))];
     return refused("update_preflight_refused", `The host did not pass update preflight. ${[...reasons, "Run mono-agent update status on the host for details."].join(" ")}`);
@@ -230,6 +238,7 @@ async function moveFromConsole(
     const preflight = await (seams.preflightMove ?? runUpdatePreflight)({ env, operationId: `op-${randomBytes(8).toString("hex")}`, selection: { agents: "all", console: true } });
     if (preflight.kind === "refused") {
       if (preflight.refusals.some(({ code }) => code === "apply-operation-pending" || code === "handoff-recovery-required")) return APPLY_IN_PROGRESS;
+      if (preflight.refusals.some(({ code }) => code === "policy-mismatch")) return POLICY_MISMATCH;
       const reasons = [...new Set(preflight.refusals.flatMap(({ code }) => REFUSALS[code] ?? []))];
       return refused("update_preflight_refused", `The host did not pass the move's preflight. ${[...reasons, "Run mono-agent update status on the host for details."].join(" ")}`);
     }
