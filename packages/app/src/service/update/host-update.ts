@@ -15,7 +15,7 @@ import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal, fixtureEndpointRefusal } from "./fixture-checkout.js";
 import { isProvenEnded, probeLaunchdLabelStrict, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
-import { handoffTouchedServices } from "./handoff-commit.js";
+import { endedMoveDisposition } from "./handoff-commit.js";
 import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -327,8 +327,7 @@ async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, in
     const probe = await probeLaunchdLabelStrict(async (args) => await env.launchctl(args), UPDATER_LAUNCHD_LABEL, env.uid);
     const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
     if (ended) {
-      const record = journal.handoff!;
-      if (!handoffTouchedServices(journal) && record.progress.attempt === 1 && record.progress.stage !== "commit-intent") return undefined;
+      if (endedMoveDisposition(journal) === "abandon") return undefined;
       state = "resumable";
     }
   }

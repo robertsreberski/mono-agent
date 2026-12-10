@@ -178,6 +178,25 @@ describe("console — resuming an interrupted move", () => {
     expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
   });
 
+  it("classifies a move that ended before any stop the same way in status and progress, so the console's offer is usable", async () => {
+    const { env, plan } = await npmHost();
+    const crashed: ApplyJournal = { ...resumable(plan), state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" },
+      handoff: { plan, progress: { stage: "reserved", attempt: 1, reservation: { source: "1:1" } } },
+      phases: [{ name: "submitting", at }, { name: "running", at }, { name: "handoff:reserved", at }], services: [] };
+    await writeApplyJournal(updatePaths(env.homeDir), crashed);
+    // Status: no resume; the first move is offered (or refused for its own reasons), never "in progress".
+    const apply = (await readHostUpdateStatus(env)).status.apply;
+    expect(apply.mode).not.toBe("resume");
+    expect(apply.reasons.map((reason) => reason.code)).not.toContain("update_in_progress");
+    // Progress: interrupted, but recovery does not block the console (its admission ends the attempt).
+    expect(await readConsoleApplyOperation(env, async () => true)).toMatchObject({ kind: "move", result: "interrupted", recoveryRequired: false });
+    // The same crash after a stop: both sides say resume.
+    const touched = { ...crashed, services: [{ id: "web", kind: "web" as const, label: "com.mono-agent-web", state: "restarting" as const, updatedAt: at, stoppedDefinition: "d".repeat(64) }] };
+    await writeApplyJournal(updatePaths(env.homeDir), touched);
+    expect((await readHostUpdateStatus(env)).status.apply).toMatchObject({ mode: "resume", available: true });
+    expect(await readConsoleApplyOperation(env, async () => true)).toMatchObject({ result: "interrupted", recoveryRequired: true });
+  });
+
   it("offers and submits the resume from the clone's console too, and honors the console opt-out in status", async () => {
     const { env, plan, seams, report } = await npmHost();
     const journal = resumable(plan);

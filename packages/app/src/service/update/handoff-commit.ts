@@ -30,6 +30,21 @@ export function handoffTouchedServices(journal: Pick<ApplyJournal, "services">):
   return journal.services.some((service) => service.stoppedDefinition !== undefined || service.state === "new");
 }
 
+/**
+ * The one classification of a move whose updater provably ended without
+ * finishing: `resume` when it may have stopped something, ran more than one
+ * attempt or recorded its commit intent (reconciliation turns it
+ * `resumable`, or finishes the commit); otherwise `abandon`: nothing was
+ * stopped, and the next admission ends it and sets its checkout aside.
+ * Status (the console's offer), progress (whether recovery blocks the
+ * console) and reconciliation all decide from this.
+ */
+export function endedMoveDisposition(journal: Pick<ApplyJournal, "services" | "handoff">): "resume" | "abandon" {
+  const progress = journal.handoff?.progress;
+  return handoffTouchedServices(journal) || (progress !== undefined && (progress.attempt > 1 || progress.stage === "commit-intent"))
+    ? "resume" : "abandon";
+}
+
 /** Members this move provably stopped (stop evidence) and did not bring back on the clone. */
 export function handoffRetryLabels(journal: Pick<ApplyJournal, "services">): readonly string[] {
   return journal.services.filter((service) => service.stoppedDefinition !== undefined && service.state !== "new").map((service) => service.label).sort();

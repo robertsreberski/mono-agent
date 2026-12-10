@@ -426,14 +426,14 @@ async function reconcileEndedHandoffLocked(
   now: () => Date,
   policyLocked: boolean,
 ): Promise<ApplyJournal | string> {
-  const { commitHandoffLocked, handoffReservationPaths, handoffTouchedServices } = await import("./handoff-commit.js");
+  const { commitHandoffLocked, endedMoveDisposition, handoffReservationPaths } = await import("./handoff-commit.js");
   const record = journal.handoff!;
   const at = now().toISOString();
   if (record.progress.stage === "commit-intent") {
     if (!policyLocked) return `the move ${journal.operationId} must finish binding the update policy; run \`mono-agent update\``;
     return await commitHandoffLocked({ paths, operationId: journal.operationId, now, mode: "reconcile" });
   }
-  if (handoffTouchedServices(journal) || record.progress.attempt > 1) {
+  if (endedMoveDisposition(journal) === "resume") {
     const resumable = withApplyPhase({ ...journal, state: "resumable", updater: { label: journal.updater.label } }, "handoff:resumable", at, {},
       "the updater ended during the move; resume it to finish");
     await writeApplyJournal(paths, resumable);

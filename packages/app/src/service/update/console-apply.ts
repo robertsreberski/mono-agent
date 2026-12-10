@@ -12,6 +12,7 @@ import { defaultLiveBuildProbes } from "./apply-live-build-probes.js";
 import { selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyPlan } from "./apply-plan.js";
 import { applyHasNothingToDo, runApplyPreflight } from "./apply-preflight.js";
+import { endedMoveDisposition } from "./handoff-commit.js";
 import { handoffRevision } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
 import { HANDOFF_REFUSAL_TEXT, runUpdatePreflight } from "./handoff-preflight.js";
@@ -425,7 +426,9 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
     ...(retryServiceIds.length === 0 ? {} : { retryServiceIds }),
     ...(move === undefined ? {} : { kind: "move" as const, revision: handoffRevision(journal) }),
     operationId: journal.operationId, updatedAt: journal.updatedAt, stage, result,
-    ...(result === "interrupted" ? { recoveryRequired: journal.state !== "terminal" } : {}),
+    // An ended move that stopped nothing blocks nothing: the console offers the first move again and its admission ends it.
+    ...(result === "interrupted" ? { recoveryRequired: journal.state !== "terminal"
+      && !(move !== undefined && journal.state !== "resumable" && endedMoveDisposition(journal) === "abandon") } : {}),
     services: [...services.values()],
     target: { channel: target.channel, commit: target.commit, ...(target.version === undefined ? {} : { version: target.version }) },
   };

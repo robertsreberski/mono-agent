@@ -642,6 +642,12 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
   });
 
+  it("offers the first move again after a move that ended before any stop (no recovery required)", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...moveInterrupted, stage: "creating-clone", recoveryRequired: false } });
+    await renderWith(view(firstMove));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move to managed clone" })).toBeEnabled());
+  });
+
   it("resumes an interrupted move explicitly, bound to its frozen target and revision", async () => {
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
     apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: "op-0123456789abcdef" });
