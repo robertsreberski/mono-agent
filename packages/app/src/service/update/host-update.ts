@@ -720,13 +720,15 @@ export async function changeUpdatePolicy(
       throw new Error(`This install cannot be enrolled for updates: ${install.unsupportedReason ?? "unsupported layout"}.`);
     }
     const sourceKind = install.kind;
-    const same = current.kind === "valid" && policyMatchesInstall(current.policy, install) ? current.policy : undefined;
     const prior = current.kind === "valid" ? current.policy : undefined;
-    const legacyOwn = prior !== undefined && legacyOwnBinding(prior, install);
+    // At the fixed path, a legacy ordinary binding of exactly this checkout
+    // is its own enrollment: it upgrades in place and keeps its opt-outs.
+    const legacyOwn = install.managedClone !== undefined && prior !== undefined && legacyOwnBinding(prior, install);
+    const same = prior !== undefined && (policyMatchesInstall(prior, install) || legacyOwn) ? prior : undefined;
     // Never silently re-enroll over the managed clone, and the checkout at
     // its fixed path enrolls only where no policy exists (an npm enrollment
     // is never replaced here); its own matching enrollment always works.
-    if (prior !== undefined && same === undefined && !legacyOwn
+    if (prior !== undefined && same === undefined
       && (prior.sourceKind === "updater-managed-clone" || install.managedClone !== undefined)) {
       throw new Error(prior.sourceKind === "updater-managed-clone"
         ? `${mismatchDetail(prior, install, paths.policyPath)} To enroll this install instead, remove ${paths.policyPath} first.`

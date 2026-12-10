@@ -261,6 +261,14 @@ describe("managed clone — enrollment and status", () => {
     expect((await changeUpdatePolicy(f.env(), { channel: "stable" })).policy).toMatchObject({
       sourceKind: "existing-checkout", packageRoot: f.packageRoot, checkoutPath: f.checkout, channel: "stable",
     });
+    // Its explicit opt-outs survive the upgrade, each on its own.
+    for (const optOut of [{ allowConsoleApply: false }, { autoCheck: false }] as const) {
+      f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout", packageRoot: undefined, allowConsoleApply: true, ...optOut });
+      const changed = await changeUpdatePolicy(f.env(), { channel: "stable" });
+      expect(changed).toMatchObject({
+        enrolled: false, previousChannel: "nightly", policy: { channel: "stable", packageRoot: f.packageRoot, allowConsoleApply: true, ...optOut },
+      });
+    }
     // Another checkout's legacy binding is not this install's enrollment.
     const other = ordinary();
     f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout", packageRoot: undefined, checkoutPath: other.checkout });
