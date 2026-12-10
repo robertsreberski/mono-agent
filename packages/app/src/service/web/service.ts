@@ -12,6 +12,8 @@ import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { createConsoleHostUpdate } from "../update/console-adapter.js";
+import { managedCloneLifecycleGuard, recordManagedCloneLifecycle } from "../update/managed-clone-guard.js";
+import type { ManagedCloneLifecycleCommand, ManagedCloneLifecycleDecision } from "../update/managed-clone-guard.js";
 import type { ConsoleHostUpdate } from "../update/console-adapter.js";
 import { webHealthcheck } from "./health.js";
 import { formatManagedRuntimeProgress } from "../managed-runtime/managed-runtime-progress.js";
@@ -343,6 +345,21 @@ export async function startWebBackground(
     }
     return 1;
   };
+  let cloneGuard: ManagedCloneLifecycleDecision;
+  try {
+    cloneGuard = await webManagedCloneGuard(deps, restart ? "restart" : "start", apply?.currentCliPath);
+  } catch (error) {
+    stderr.write(ui.errorLine(`Could not verify whether the managed clone controls mono-agent web: ${errorMessage(error)}`));
+    await release().catch(() => undefined);
+    finishSignals();
+    return 1;
+  }
+  if (cloneGuard.kind === "refused") {
+    stderr.write(ui.errorLine(cloneGuard.message));
+    await release().catch(() => undefined);
+    finishSignals();
+    return 1;
+  }
   try {
     if (apply?.verifyUnchanged !== undefined) {
       // Apply only: under this lifecycle lock, before anything is touched, the
@@ -702,6 +719,8 @@ export async function startWebBackground(
       return await fail("mono-agent web did not become healthy before the startup timeout");
     }
     step("ready");
+    await recordManagedCloneLifecycle(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, restart ? "restart" : "start", cloneGuard)
+      .catch((error: unknown) => stderr.write(ui.hint(`The managed clone's stopped-service record could not be updated: ${errorMessage(error)}`)));
     if (pendingMaintenanceIntent !== undefined) {
       try {
         await inspectInstalledWebMaintenanceHelper(paths, undefined, deps.verifyMaintenanceEntrypoint);
@@ -889,6 +908,17 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
   }
   const finishSignals = deferLifecycleSignals();
   try {
+    let cloneGuard: ManagedCloneLifecycleDecision;
+    try {
+      cloneGuard = await webManagedCloneGuard(deps, "stop");
+    } catch (error) {
+      stderr.write(ui.errorLine(`Could not verify whether the managed clone controls mono-agent web: ${errorMessage(error)}`));
+      return 1;
+    }
+    if (cloneGuard.kind === "refused") {
+      stderr.write(ui.errorLine(cloneGuard.message));
+      return 1;
+    }
     await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
       .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const helper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
@@ -948,6 +978,8 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
       stderr.write(ui.style.yellow(`⚠ Web stopped, but the owned Tailscale handler was preserved: ${tailscaleResult.detail}\n`));
       return 1;
     }
+    await recordManagedCloneLifecycle(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, "stop", cloneGuard)
+      .catch((error: unknown) => stderr.write(ui.hint(`The managed clone's stopped-service record could not be updated: ${errorMessage(error)}`)));
     stdout.write(service.loaded || helper.loaded
       ? `${ui.badge("ok")}${ui.style.bold("Stopped mono-agent web")} and removed its LaunchAgent.\n`
       : "mono-agent web was already stopped; removed its LaunchAgent if present.\n");
@@ -1006,6 +1038,13 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
     return 1;
   }
   try {
+    if ((deps.platform ?? process.platform) === "darwin") {
+      const cloneGuard = await webManagedCloneGuard(deps, "reset");
+      if (cloneGuard.kind === "refused") {
+        stderr.write(ui.errorLine(cloneGuard.message));
+        return 1;
+      }
+    }
     if (await readOptionalText(paths.launchd.plistPath) !== undefined
       || await readOptionalText(paths.maintenancePlistPath) !== undefined) {
       stderr.write(ui.errorLine("Refusing to reset while web LaunchAgent definitions remain installed."));
@@ -1244,6 +1283,26 @@ async function maintainStoppedWebLogsBeforePublication(
     ...(refusals.length === 0 ? {} : { refusals }),
   });
   return intent;
+}
+
+/**
+ * Under a managed-clone update policy, refuse a console lifecycle mutation by
+ * another CLI when the clone controls the console. Called with the web
+ * lifecycle lock held; a no-op for every other policy. `callerCli` is the CLI
+ * the lifecycle records as controller (the updater passes the candidate).
+ */
+async function webManagedCloneGuard(
+  deps: RunWebCommandDeps,
+  command: ManagedCloneLifecycleCommand,
+  callerCli = fileURLToPath(new URL("../../cli.js", import.meta.url)),
+): Promise<ManagedCloneLifecycleDecision> {
+  return await (deps.managedCloneGuard ?? managedCloneLifecycleGuard)({
+    homeDir: deps.homeDir ?? accountHomeDirectory(),
+    callerCli,
+    label: WEB_LAUNCHD_LABEL,
+    command,
+    uid: (deps.getuid ?? requiredUid)(),
+  });
 }
 
 async function acquireWebLifecycleLock(paths: ManagedWebPaths, waitTimeoutMs?: number): Promise<(() => Promise<void>) | undefined> {

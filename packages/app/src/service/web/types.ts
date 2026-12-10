@@ -80,6 +80,8 @@ export interface RunWebCommandDeps {
   /** Test seam for the Linux worker’s own legacy systemd cgroup. */
   readonly readLinuxSelfCgroup?: () => Promise<string>;
   readonly getuid?: () => number;
+  /** Test seam for the managed-clone lifecycle guard (default: the real policy and launchd proof). */
+  readonly managedCloneGuard?: typeof import("../update/managed-clone-guard.js").managedCloneLifecycleGuard;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly stdout?: { write(text: string): void };
