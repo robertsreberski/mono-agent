@@ -122,7 +122,11 @@ export async function cloneInto(input: {
   for (const manifest of ["package.json", "packages/app/package.json"]) {
     const range = await enginesNodeAt(git, checkout, pins.mainCommit, manifest);
     if (range === null) continue;
-    if (range === undefined || !nodeSatisfies(input.nodeVersion, range)) {
+    const verdict = range === undefined ? "unreadable" : nodeSatisfies(input.nodeVersion, range);
+    if (verdict === "unsupported") {
+      fail("node-incompatible", `${manifest} engines.node (${range!}) is not the form the updater evaluates (>=MAJOR.MINOR.PATCH)`);
+    }
+    if (verdict !== "satisfied") {
       fail("node-incompatible", `the updater's Node ${input.nodeVersion} does not satisfy ${manifest} engines.node (${range ?? "unreadable"})`);
     }
   }
@@ -146,37 +150,16 @@ async function enginesNodeAt(git: GitRunner, cwd: string, commit: string, manife
 }
 
 /**
- * A deliberately small range check: `||`-separated alternatives of
- * space-separated comparators `>=`, `>`, `<=`, `<`, `=`, `^` or a bare exact
- * version (missing minor/patch read as 0). Anything else is not satisfied.
+ * The one `engines.node` form this project declares (root and app
+ * package.json): a full-version lower bound, `>=MAJOR.MINOR.PATCH`. It is
+ * evaluated exactly; every other form is `unsupported` and refused as
+ * `node-incompatible`, never approximated (`semver` is not a runtime
+ * dependency of the app).
  */
-export function nodeSatisfies(version: string, range: string): boolean {
-  const current = normalize(version.replace(/^v/u, ""));
-  if (current === undefined) return false;
-  return range.split("||").some((alternative) => {
-    const comparators = alternative.trim().split(/\s+/u).filter((part) => part.length > 0);
-    if (comparators.length === 0) return false;
-    return comparators.every((comparator) => {
-      const match = /^(>=|<=|>|<|=|\^)?v?(\d+(?:\.\d+){0,2})$/u.exec(comparator);
-      const bound = match === null ? undefined : normalize(match[2]!);
-      if (match === null || bound === undefined) return false;
-      const order = compareSemver(current, bound);
-      switch (match[1]) {
-        case ">=": return order >= 0;
-        case ">": return order > 0;
-        case "<=": return order <= 0;
-        case "<": return order < 0;
-        case "^": return order >= 0 && current.split(".")[0] === bound.split(".")[0];
-        default: return order === 0;
-      }
-    });
-  });
-}
-
-function normalize(text: string): string | undefined {
-  const parts = text.split(".");
-  if (parts.length > 3 || parts.some((part) => !/^\d+$/u.test(part))) return undefined;
-  while (parts.length < 3) parts.push("0");
-  const value = parts.map((part) => String(Number(part))).join(".");
-  return isExactSemver(value) ? value : undefined;
+export function nodeSatisfies(version: string, range: string): "satisfied" | "unsatisfied" | "unsupported" {
+  const bound = /^>=\s*(\d+\.\d+\.\d+)$/u.exec(range.trim())?.[1];
+  if (bound === undefined || !isExactSemver(bound)) return "unsupported";
+  const current = version.replace(/^v/u, "");
+  if (!isExactSemver(current)) return "unsatisfied";
+  return compareSemver(current, bound) >= 0 ? "satisfied" : "unsatisfied";
 }

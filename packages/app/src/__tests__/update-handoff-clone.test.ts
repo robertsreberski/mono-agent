@@ -108,14 +108,22 @@ describe("managed clone creation — fetch and verify the pins", () => {
 });
 
 describe("node engines check", () => {
-  it("accepts only versions inside simple ranges", () => {
-    expect(nodeSatisfies("24.15.0", ">=24.15.0")).toBe(true);
-    expect(nodeSatisfies("v25.1.0", ">=24.15.0")).toBe(true);
-    expect(nodeSatisfies("24.14.9", ">=24.15.0")).toBe(false);
-    expect(nodeSatisfies("24.15.0", "^24.1 || ^26")).toBe(true);
-    expect(nodeSatisfies("25.0.0", "^24.1 || ^26")).toBe(false);
-    expect(nodeSatisfies("24.15.0", ">=24 <25")).toBe(true);
-    expect(nodeSatisfies("24.15.0", "~24.15")).toBe(false);
-    expect(nodeSatisfies("24.15.0", "latest")).toBe(false);
+  it("evaluates exactly the project's full-version lower bound and refuses every other form", () => {
+    expect(nodeSatisfies("24.15.0", ">=24.15.0")).toBe("satisfied");
+    expect(nodeSatisfies("v25.1.0", ">=24.15.0")).toBe("satisfied");
+    expect(nodeSatisfies("24.16.3", ">= 24.15.0")).toBe("satisfied");
+    expect(nodeSatisfies("24.14.9", ">=24.15.0")).toBe("unsatisfied");
+    expect(nodeSatisfies("24.15.0-pre", ">=24.15.0")).toBe("unsatisfied");
+    // Never approximated: a bare major is not read as an exact version, nor are ranges, carets, tildes or tags.
+    for (const range of ["24", ">=24", ">=24.15", "^24.1 || ^26", ">=24 <25", "~24.15", "24.x", "latest", ">=24.15.0 <26.0.0", ">=24.15.0 || >=26.0.0"]) {
+      expect(nodeSatisfies("24.15.0", range)).toBe("unsupported");
+    }
+  });
+
+  it("refuses an unsupported engines form with the node-incompatible code", async () => {
+    const { f, pins } = upstream();
+    const main = f.publish("chore: engines", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, engines: { node: "24" } })}\n` });
+    await expect(cloneInto({ git: f.env().git!, checkout: scratch(f), pins: { ...pins, mainCommit: main }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
+      .rejects.toMatchObject({ code: "node-incompatible", message: expect.stringContaining("not the form the updater evaluates") });
   });
 });
