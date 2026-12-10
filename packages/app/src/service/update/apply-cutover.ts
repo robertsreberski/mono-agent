@@ -67,6 +67,18 @@ export interface ChangedAgent {
   readonly changed: string;
 }
 
+/**
+ * A member this operation stopped whose definitions now match neither
+ * recorded digest: never started, never skipped, and the cutover fails (an
+ * operation is never finished with it down).
+ */
+export interface RepairAgent {
+  readonly repair: string;
+}
+
+/** How the owner repairs a member left in `needs-repair` (an in-place update's default). */
+export const DEFAULT_REPAIR_HINT = "Repair it on the host: restart it once from its folder with the CLI that controls it (`mono-agent restart`), then run `mono-agent update` again.";
+
 /** Evidence from the existing lifecycle: the ready trace source it returned. */
 export type AgentRestartResult =
   | {
@@ -117,7 +129,9 @@ export interface ApplyCutoverDeps {
      * replacement it wrote: a stopped definition must still be exactly one of them.
      */
     readonly definitions?: readonly string[];
-  }) => Promise<PreparedAgentRestart | ChangedAgent | string>;
+  }) => Promise<PreparedAgentRestart | ChangedAgent | RepairAgent | string>;
+  /** Appended to a `needs-repair` detail: how to repair it (a move names the managed clone's CLI). */
+  readonly repairHint?: string;
   /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
   readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
   /**
@@ -262,7 +276,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const changed = new Set<string>();
   for (const { service, stopped, previousPid } of toRestart) {
     if (service.kind !== "agent") continue;
-    let result: PreparedAgentRestart | ChangedAgent | string;
+    let result: PreparedAgentRestart | ChangedAgent | RepairAgent | string;
     try {
       const evidence = stopped === true ? stoppedDefinitions.get(service.label) : undefined;
       result = await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { definitions: evidence }) });
@@ -270,6 +284,13 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       result = errorText(error);
     }
     if (typeof result === "string") return await preflightFailure(deps, service, wasRunning(service.label), result);
+    if ("repair" in result) {
+      // Fail closed: left untouched, named for manual repair, and nothing else restarts this attempt.
+      const detail = `${result.repair}. ${deps.repairHint ?? DEFAULT_REPAIR_HINT}`;
+      await setState(deps, service, "needs-repair", { wasRunning: true, detail: boundedDetail(detail) });
+      note(`${service.label}: needs manual repair (${result.repair})`);
+      return await preflightFailure(deps, undefined, {}, `${service.label} needs manual repair: ${detail}`);
+    }
     if ("changed" in result) {
       changed.add(service.label);
       skipped += 1;

@@ -70,7 +70,11 @@ export type ApplyPhaseName = (typeof APPLY_PHASE_NAMES)[number];
  * target build (re-run) and is not touched; `skipped-managed-elsewhere` is
  * owned by another install and is never touched; `skipped-changed` changed
  * owner, state or definition between planning and its restart (re-proved
- * under its lifecycle lock) and was left untouched.
+ * under its lifecycle lock) and was left untouched. `needs-repair`: an
+ * earlier attempt of this operation stopped it, and its definitions now
+ * match neither what was stopped nor the replacement written (a write was
+ * interrupted). It is left untouched, and the operation cannot finish
+ * until the owner repairs it.
  */
 export const APPLY_SERVICE_STATES = [
   "pending",
@@ -81,6 +85,7 @@ export const APPLY_SERVICE_STATES = [
   "on-target",
   "skipped-managed-elsewhere",
   "skipped-changed",
+  "needs-repair",
 ] as const;
 export type ApplyServiceState = (typeof APPLY_SERVICE_STATES)[number];
 
@@ -397,7 +402,7 @@ export interface ApplyOperationSummary {
   readonly result?: ApplyOutcomeResult;
   readonly lastPhase?: ApplyPhaseName;
   readonly updatedAt?: string;
-  readonly services?: readonly { readonly id: string; readonly state: ApplyServiceState }[];
+  readonly services?: readonly { readonly id: string; readonly state: ApplyServiceState; readonly detail?: string }[];
   readonly detail?: string;
   /** The `build:failed` phase detail (step: reason), when the build failed. */
   readonly lastFailedStep?: string;
@@ -444,7 +449,8 @@ export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSum
     ...(journal.outcome === null ? {} : { result: journal.outcome.result }),
     lastPhase: journal.phases[journal.phases.length - 1]!.name,
     updatedAt: journal.updatedAt,
-    services: journal.services.map((service) => ({ id: service.id, state: service.state })),
+    services: journal.services.map((service) => ({ id: service.id, state: service.state,
+      ...(service.state === "needs-repair" && service.detail !== undefined ? { detail: service.detail } : {}) })),
     // Scrubbed again on output: a journal written by an older build may hold raw child output.
     ...(journal.outcome?.detail === undefined ? {} : { detail: scrubCredentials(journal.outcome.detail) }),
     ...((): { lastFailedStep?: string } => {

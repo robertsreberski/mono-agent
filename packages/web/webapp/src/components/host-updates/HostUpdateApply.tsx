@@ -89,7 +89,7 @@ export function HostUpdateConfirm({ confirmation, source, progressHeading, disab
 const RESULT = { succeeded: "Update succeeded", failed: "Update failed", interrupted: "Update interrupted", unknown: "Update result unknown" } as const;
 const MOVE_RESULT = { succeeded: "Moved to the managed clone", failed: "Move failed — nothing was moved", interrupted: "Move interrupted", unknown: "Move result unknown" } as const;
 const STAGE = { preparing: "Preparing update…", "creating-clone": "Creating the managed clone…", building: "Building the target…", "restarting-services": "Restarting services…", "restarting-console": "Console restarting — reconnecting…", unknown: "Updating…" } as const;
-const SERVICE = { pending: "Pending", restarting: "Restarting", new: "Updated", failed: "Failed", "not-running": "Not running", "on-target": "Already on target", "skipped-managed-elsewhere": "Managed elsewhere", "skipped-changed": "Changed since planning — skipped", unknown: "Unknown" } as const;
+const SERVICE = { pending: "Pending", restarting: "Restarting", new: "Updated", failed: "Failed", "not-running": "Not running", "on-target": "Already on target", "skipped-managed-elsewhere": "Managed elsewhere", "skipped-changed": "Changed since planning — skipped", "needs-repair": "Needs repair on the host", unknown: "Unknown" } as const;
 const CLI = <code>mono-agent update status</code>;
 
 function targetText(target: DisplayUpdateOperation["target"]): string {

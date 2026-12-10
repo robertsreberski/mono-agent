@@ -1684,7 +1684,12 @@ export type WebHostUpdateServiceProgress = {
   readonly id: string;
   readonly kind: "agent" | "web-console";
   readonly displayName: string;
-  readonly state: "pending" | "restarting" | "new" | "failed" | "not-running" | "on-target" | "skipped-managed-elsewhere" | "skipped-changed";
+  /**
+   * `needs-repair`: the update stopped it and its definitions now match
+   * neither what was stopped nor the replacement (an interrupted write).
+   * It is left untouched, and the owner must repair it on the host.
+   */
+  readonly state: "pending" | "restarting" | "new" | "failed" | "not-running" | "on-target" | "skipped-managed-elsewhere" | "skipped-changed" | "needs-repair";
 };
 
 export interface WebHostUpdateOperation {

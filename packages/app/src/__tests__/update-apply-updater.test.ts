@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,7 +28,8 @@ import {
   UPDATER_LAUNCHD_LABEL,
   updaterPlistInput,
 } from "../service/update/apply-updater.js";
-import { loadedDefinitionEnvironment, replaceWebConsole } from "../service/update/apply-runner.js";
+import { loadedDefinitionEnvironment, replaceWebConsole, webDefinitionIdentity } from "../service/update/apply-runner.js";
+import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
@@ -618,9 +619,10 @@ describe("web console replacement", () => {
     let evidenceBeforeStop: string | undefined;
     let evidenceAfterReproof: string | undefined;
     let pid = 777;
+    let files = "a".repeat(64);
     const result = await replaced(deps(paths, {
       webPid: () => pid,
-      onDiskWebEnvironment: async () => ({ PATH: "/usr/bin:/bin", NEW: "1" }),
+      definitionIdentity: async () => files,
       restartWeb: async (_options, policy) => {
         if (await policy.verifyUnchanged?.() !== undefined) return 1;
         // The re-proof records nothing: staging may still fail without any stop.
@@ -629,16 +631,16 @@ describe("web console replacement", () => {
         await policy.beforeStop?.();
         const read = await readApplyJournal(paths);
         evidenceBeforeStop = read.kind === "valid" ? read.journal.services.find((service) => service.id === "web")?.stoppedDefinition : undefined;
+        files = "b".repeat(64);
         await policy.onMainLaunchBoundary?.();
         pid = 888;
         return 0;
       },
     }));
     expect(evidenceAfterReproof).toBeUndefined();
-    expect(evidenceBeforeStop).toMatch(/^[0-9a-f]{64}$/u);
+    expect(evidenceBeforeStop).toBe("a".repeat(64));
     // The published replacement is journaled at the launch boundary too (a retry accepts it).
-    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", stoppedDefinition: evidenceBeforeStop, replacementDefinition: expect.stringMatching(/^[0-9a-f]{64}$/u) }]);
-    expect(result.journal.services[0]!.replacementDefinition).not.toBe(evidenceBeforeStop);
+    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", stoppedDefinition: evidenceBeforeStop, replacementDefinition: "b".repeat(64) }]);
 
     const failing = await runningOperation();
     let stopped = false;
@@ -659,18 +661,48 @@ describe("web console replacement", () => {
     expect(outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/stop could not be recorded/u) });
   });
 
-  it("starts a console an earlier attempt left down only from what it stopped or published", async () => {
-    const down = async (journalEvidence: Partial<ApplyServiceEntry>, onDisk: Record<string, string>) => {
+  it("identifies the console by the exact bytes of its full service record and both plists", async () => {
+    const identityHome = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-web-identity-")));
+    try {
+      const web = managedWebPaths(identityHome);
+      await mkdir(web.stateDir, { recursive: true });
+      await mkdir(web.launchd.launchAgentsDir, { recursive: true });
+      await writeFile(web.recordPath, JSON.stringify({ host: "127.0.0.1", port: 50_123, controllerCli: "/opt/example/npm/cli.js", runtimeCli: "/opt/example/runtime/cli.js" }));
+      await writeFile(web.launchd.plistPath, "<plist>worker</plist>");
+      await writeFile(web.maintenancePlistPath, "<plist>helper</plist>");
+      const first = await webDefinitionIdentity(identityHome);
+      expect(first).toMatch(/^[0-9a-f]{64}$/u);
+      expect(await webDefinitionIdentity(identityHome)).toBe(first);
+      // Same bind address and environment, but another controller in the record: a different identity.
+      await writeFile(web.recordPath, JSON.stringify({ host: "127.0.0.1", port: 50_123, controllerCli: "/opt/example/clone/cli.js", runtimeCli: "/opt/example/runtime/cli.js" }));
+      const controller = await webDefinitionIdentity(identityHome);
+      expect(controller).not.toBe(first);
+      // Only the helper plist differs: a different identity too.
+      await writeFile(web.maintenancePlistPath, "<plist>other helper</plist>");
+      expect(await webDefinitionIdentity(identityHome)).not.toBe(controller);
+    } finally {
+      await rm(identityHome, { recursive: true, force: true });
+    }
+  });
+
+  it("starts a console an earlier attempt left down only from exactly what it stopped or published, compared under its lock", async () => {
+    const down = async (onDisk: string) => {
       const paths = await runningOperation();
       await mutateApplyJournalLocked(paths, "op-0123456789", (current) => withApplyService(current, {
-        id: "web", kind: "web", label: "com.mono-agent-web", state: "failed", updatedAt: AT.toISOString(), wasRunning: true, ...journalEvidence,
+        id: "web", kind: "web", label: "com.mono-agent-web", state: "failed", updatedAt: AT.toISOString(), wasRunning: true,
+        stoppedDefinition: "c".repeat(64), replacementDefinition: "d".repeat(64),
       }));
       let started = false;
+      let locked = false;
+      let comparedUnderLock: boolean | undefined;
       let pid: number | undefined;
       const result = await replaced(deps(paths, {
         runner: async () => (pid === undefined ? ABSENT : { code: 0, stdout: `\tpid = ${String(pid)}\n`, stderr: "" }),
-        onDiskWebEnvironment: async () => onDisk,
+        onDiskWebEnvironment: async () => ({ PATH: "/usr/bin:/bin" }),
+        definitionIdentity: async () => { comparedUnderLock ??= locked; return onDisk; },
+        repairHint: "Repair it with the example CLI.",
         restartWeb: async (_options, policy) => {
+          locked = true;
           if (await policy.verifyUnchanged?.() !== undefined) return 1;
           await policy.beforeStop?.();
           await policy.onMainLaunchBoundary?.();
@@ -679,20 +711,22 @@ describe("web console replacement", () => {
           return 0;
         },
       }), { stopped: true });
-      return { started, result };
+      return { started, result, comparedUnderLock };
     };
-    // Evidence from a first attempt (the published replacement): capture its digest.
-    const first = await down({}, { PATH: "/usr/bin:/bin", NEW: "1" });
-    const replacement = first.result.journal.services[0]!.replacementDefinition!;
-    expect(replacement).toMatch(/^[0-9a-f]{64}$/u);
-    // The kept replacement is on disk: accepted.
-    expect((await down({ stoppedDefinition: "0".repeat(64), replacementDefinition: replacement }, { PATH: "/usr/bin:/bin", NEW: "1" })).started).toBe(true);
-    // Something else is on disk: left untouched and skipped as changed.
-    const changed = await down({ stoppedDefinition: "0".repeat(64), replacementDefinition: replacement }, { PATH: "/usr/bin:/bin", OTHER: "1" });
-    expect(changed.started).toBe(false);
-    expect(changed.result.outcome).toMatchObject({ ok: false, skipped: true, detail: expect.stringMatching(/changed since this update stopped it/u) });
-    expect(changed.result.journal.services).toMatchObject([{ id: "web", state: "skipped-changed" }]);
+    // The record and both plists are exactly what was stopped, or the published replacement: started.
+    for (const identity of ["c".repeat(64), "d".repeat(64)]) {
+      const accepted = await down(identity);
+      expect(accepted.started).toBe(true);
+      expect(accepted.comparedUnderLock).toBe(true);
+    }
+    // Anything else (an interrupted publication): never started, never skipped; it needs repair.
+    const torn = await down("e".repeat(64));
+    expect(torn.started).toBe(false);
+    expect(torn.result.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/the console needs manual repair: .*Repair it with the example CLI\./u) });
+    expect(torn.result.outcome).not.toHaveProperty("skipped");
+    expect(torn.result.journal.services).toMatchObject([{ id: "web", state: "needs-repair", wasRunning: true, stoppedDefinition: "c".repeat(64) }]);
   });
+
 
   it("a console left down whose ownership cannot be re-proved before the start fails (never skipped as changed) and stays marked for retry", async () => {
     const paths = await runningOperation();

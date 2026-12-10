@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 import { WEB_LAUNCHD_LABEL } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import type { WebReplacementApplyPolicy, WebReplacementStep } from "../web/service.js";
 import type { RunWebCommandOptions } from "../web/types.js";
 import { consoleProbeOrigin } from "../web/inspection.js";
+import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal.js";
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
@@ -35,6 +37,14 @@ export interface WebReplacementDeps {
    * is started again from exactly that recorded replacement definition.
    */
   readonly onDiskWebEnvironment?: () => Promise<Record<string, string> | undefined>;
+  /**
+   * The console's definition identity: a digest of the exact bytes of its
+   * service record and both plists (worker and helper), read under the web
+   * lifecycle lock. Default: the owner-private files of `paths.home`.
+   */
+  readonly definitionIdentity?: () => Promise<string>;
+  /** Appended to a `needs-repair` detail (a move names the managed clone's CLI). */
+  readonly repairHint?: string;
   /** The existing in-process web lifecycle (`startWebBackground(..., true, policy)`). */
   readonly restartWeb: (options: RunWebCommandOptions, policy: WebReplacementApplyPolicy) => Promise<number>;
   readonly isAlive: (pid: number) => boolean;
@@ -134,21 +144,12 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
   if (environment === undefined) {
     return await finish(false, `the ${stopped ? "recorded" : "loaded"} web definition environment could not be read; nothing was changed`, carried);
   }
-  /** The console's definition evidence: its record binding and definition environment. */
-  const definitionOf = (bound: NonNullable<Awaited<ReturnType<WebReplacementDeps["readWebBinding"]>>>, env: Record<string, string>): string => createHash("sha256").update(JSON.stringify([bound, env])).digest("hex");
-  if (stopped) {
-    // Left down by an earlier attempt of this operation: start only exactly
-    // what it stopped, or the replacement it published, never anything else.
-    // Read through this operation's own journal access (an unchanged mutation).
-    const entry = (await record((journal) => journal)).services.find((service) => service.id === WEB_SERVICE_ID);
-    const evidence = [entry?.stoppedDefinition, entry?.replacementDefinition].filter((digest): digest is string => digest !== undefined);
-    if (evidence.length > 0 && !evidence.includes(definitionOf(binding, environment))) {
-      const at = deps.now().toISOString();
-      const changed = "its record or definition changed since this update stopped it";
-      await record((journal) => withApplyService(journal, webEntry(at, "skipped-changed", { ...carried, detail: boundedDetail(`left untouched: ${changed}`) })));
-      return { ok: false, skipped: true, detail: changed };
-    }
-  }
+  const identity = deps.definitionIdentity ?? (async () => await webDefinitionIdentity(deps.paths.home));
+  // Left down by an earlier attempt of this operation: it starts only from
+  // exactly what that attempt stopped or published (compared under the lock).
+  // Only this operation writes its evidence, so it is read once here.
+  const entry = stopped ? (await record((journal) => journal)).services.find((service) => service.id === WEB_SERVICE_ID) : undefined;
+  const recorded = [entry?.stoppedDefinition, entry?.replacementDefinition].filter((digest): digest is string => digest !== undefined);
   mark("web-inspected");
   const startedAt = deps.now().toISOString();
   // From here the console was running (or an earlier update left it down mid-replacement):
@@ -163,6 +164,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
   let launchBoundary = false;
   let superseded: string | undefined;
   let unprovable: string | undefined;
+  let repair: string | undefined;
   // Bind only: theme and name are never passed, so the lifecycle keeps the
   // recorded values and the console's saved (Settings-made) appearance.
   const code = await deps.restartWeb({
@@ -186,6 +188,10 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
         superseded = verdict;
         return superseded;
       }
+      if (recorded.length > 0 && !recorded.includes(await identity())) {
+        repair = "its service record or definitions match neither what this update stopped nor the replacement it published (a write was interrupted); it was left untouched";
+        return repair;
+      }
       return undefined;
     },
     // Still under the lock, at the stop itself (after staging): the durable stop
@@ -193,7 +199,8 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     beforeStop: async () => {
       try {
         const at = deps.now().toISOString();
-        await record((journal) => withApplyService(journal, webEntry(at, "restarting", { ...ran, stoppedDefinition: definitionOf(binding, environment) })));
+        const stoppedDefinition = await identity();
+        await record((journal) => withApplyService(journal, webEntry(at, "restarting", { ...ran, stoppedDefinition })));
       } catch (error) {
         unprovable = `its stop could not be recorded (${error instanceof Error ? error.message : String(error)})`;
         throw error;
@@ -203,14 +210,19 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();
       // The replacement just published (record and definition): kept if its launch fails, so a retry accepts it.
-      const published = await deps.readWebBinding();
-      const publishedEnvironment = await deps.onDiskWebEnvironment?.();
-      const replacement = published === undefined || publishedEnvironment === undefined ? {} : { replacementDefinition: definitionOf(published, publishedEnvironment) };
-      await record((journal) => withApplyPhase(withApplyService(journal, webEntry(at, "restarting", { ...ran, ...replacement })), "web:launch-boundary", at));
+      const replacementDefinition = await identity();
+      await record((journal) => withApplyPhase(withApplyService(journal, webEntry(at, "restarting", { ...ran, replacementDefinition })), "web:launch-boundary", at));
       launchBoundary = true;
     },
   });
   mark("web-lifecycle-returned");
+  if (code !== 0 && repair !== undefined) {
+    // Fail closed: never started, never skipped; the operation cannot finish until the owner repairs it.
+    const at = deps.now().toISOString();
+    const detail = `${repair}. ${deps.repairHint ?? "Repair it on the host: restart it once with the CLI that controls it (`mono-agent web restart`), then run `mono-agent update` again."}`;
+    await record((journal) => withApplyPhase(withApplyService(journal, webEntry(at, "needs-repair", { ...carried, detail: boundedDetail(detail) })), "web:failed", at, {}, detail));
+    return { ok: false, detail: `the console needs manual repair: ${detail}` };
+  }
   if (code !== 0 && unprovable !== undefined) {
     // Not "changed": the console was not touched, and the failure says why and how to recover.
     return await finish(false, `${unprovable}; the console was not touched${stopped ? " and is still down" : ""}. Run \`mono-agent update\` again, or \`mono-agent web restart\``, carried);
@@ -320,4 +332,18 @@ export async function fetchConsoleServedBuild(host: string, port: number): Promi
   } catch {
     return undefined;
   }
+}
+
+/** Digest of the console's exact service record and plist bytes (`absent` for a missing file). */
+export async function webDefinitionIdentity(homeDir: string): Promise<string> {
+  const paths = managedWebPaths(homeDir);
+  const bytes = async (path: string): Promise<string> => {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      return (error as { code?: unknown }).code === "ENOENT" ? "absent" : `unreadable:${(error as Error).message}`;
+    }
+  };
+  const files = await Promise.all([paths.recordPath, paths.launchd.plistPath, paths.maintenancePlistPath].map(bytes));
+  return createHash("sha256").update(JSON.stringify(files)).digest("hex");
 }

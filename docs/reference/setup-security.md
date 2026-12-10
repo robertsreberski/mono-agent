@@ -383,10 +383,15 @@ trust model:
 - **Stop evidence.** Under each member's lifecycle lock, immediately
   before its first launchd change (after staging), the move journals a
   digest of the definitions it stops. It also journals the replacement
-  definitions it publishes, before writing them. A retry starts a member
-  that was left stopped only from exactly one of those two. A refused
-  bootstrap keeps the replacement, so the retry starts it instead of
-  skipping the member.
+  definitions it publishes, before writing them. For the console, the
+  definitions are the exact bytes of its service record and both plists.
+  A retry compares them under the member's lifecycle lock and starts a
+  member that was left stopped only from exactly one of those two. A
+  refused bootstrap keeps the replacement, so the retry starts it. Anything
+  else (an interrupted write) is left untouched and is named as
+  `needs-repair` in status, progress and the CLI. The move stays
+  interrupted and never commits around that member; there is no
+  automatic rollback.
 - **Recovery.** A failure before any stop sets the partial clone aside and
   keeps the policy; the owner removes `~/.mono-agent/updates/source` before
   the next move. After a stop, the move stays interrupted until the owner

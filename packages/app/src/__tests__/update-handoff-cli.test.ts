@@ -108,4 +108,21 @@ describe("update CLI — moving an npm host to the managed clone", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(output.join("")).toContain("Run `mono-agent update` again to resume it");
   });
+
+  it("names a member that needs manual repair and says the move cannot finish until it is repaired", async () => {
+    const { plan, env } = setup();
+    const output: string[] = [];
+    const code = await runUpdateCommand([], env, (text) => { output.push(text); }, {
+      reconcile: async () => undefined, probes: () => ({}),
+      preflight: async () => ({ kind: "handoff", plan, restart: [], onTarget: [] }),
+      submitMove: async () => ({ kind: "submitted" as const, reconciled: false }),
+      follow: async () => ({ state: "resumable", outcome: null, services: [
+        { id: "a", kind: "agent", label: "com.mono-agent.atlas-0123abcd", state: "needs-repair", updatedAt: at, detail: "its definitions match neither what this update stopped nor the replacement it wrote. Repair it on the host" },
+      ] }) as unknown as ApplyJournal,
+    });
+    expect(code).toBe(1);
+    const text = output.join("");
+    expect(text).toContain("atlas needs manual repair: its definitions match neither");
+    expect(text).toContain("The move cannot finish until the services above are repaired");
+  });
 });

@@ -346,7 +346,13 @@ async function runMove(
   const final = await (seams.follow ?? followUpdate)(env, operationId, say);
   const ok = final?.outcome?.result === "succeeded";
   if (ok) say(`This host's services now run from the managed clone. Use \`${MANAGED_CLONE_COMMAND}\` followed by the command (for example \`update status\`); \`mono-agent\` on your PATH stays the npm installation.\n`);
-  else if (final?.state === "resumable") say("The move was interrupted after it began moving services. Run `mono-agent update` again to resume it.\n");
+  else if (final?.state === "resumable") {
+    const repair = final.services.filter((service) => service.state === "needs-repair");
+    for (const service of repair) say(`${displayLabel(service.label)} needs manual repair: ${scrubCredentials(service.detail ?? "its definitions changed while the move had it stopped")}\n`);
+    say(repair.length > 0
+      ? "The move cannot finish until the services above are repaired; then run `mono-agent update` again to resume it.\n"
+      : "The move was interrupted after it began moving services. Run `mono-agent update` again to resume it.\n");
+  }
   if (invocation.json) {
     write(`${JSON.stringify({ ok, operation: "update", operationId, applyOperation: summarizeApplyJournal(final === undefined ? { kind: "absent" } : { kind: "valid", journal: final }) })}\n`);
   }
@@ -549,7 +555,7 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
       + ` — ${summary.state === "terminal" ? summary.result ?? "finished" : summary.state}`
       + ` (last phase ${summary.lastPhase ?? "unknown"} at ${summary.updatedAt ?? "unknown"})`,
   ];
-  for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}`);
+  for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}${service.detail === undefined ? "" : ` — ${service.detail}`}`);
   if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
   if (summary.state === "terminal" && summary.result === "failed" && summary.lastFailedStep !== undefined) {
     lines.push(`  ${buildFailureEffect(summary.lastFailedStep)}`);

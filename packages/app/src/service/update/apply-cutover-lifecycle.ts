@@ -27,7 +27,7 @@ import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed
 import { resolveConfiguredManagedRuntimePackages } from "../managed-runtime/managed-runtime-packages.js";
 import type { ManagedBackgroundRuntime, ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import { ensureStartable } from "../start-preflight.js";
-import type { AgentRestartResult, ApplyCutoverDeps, ChangedAgent, CutoverAgentState, PreparedAgentRestart } from "./apply-cutover.js";
+import type { AgentRestartResult, ApplyCutoverDeps, ChangedAgent, CutoverAgentState, PreparedAgentRestart, RepairAgent } from "./apply-cutover.js";
 import type { RunningSource } from "./inventory.js";
 import { assessServiceOwnership } from "./inventory.js";
 import type { LaunchctlPrinter, WebRecordBinding } from "./inventory.js";
@@ -306,7 +306,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
     },
     // Under the agent's lifecycle lock: ownership re-proved against the plan's
     // controller CLI, then the definition and the identity the restart compares.
-    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | ChangedAgent | string> => {
+    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | ChangedAgent | RepairAgent | string> => {
       const release = await backgroundDeps.acquireLifecycleLock({ label, paths: launchdPathsFor(label, input.homeDir) },
         { purpose: "lifecycle", waitTimeoutMs: lockWaitMs });
       if (release === undefined) return "its lifecycle lock stayed held (a recovery pass or another lifecycle command is running)";
@@ -325,7 +325,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           // Stopped by an earlier attempt of this operation: only exactly the definitions it
           // stopped, or the replacement it wrote (a refused bootstrap keeps that), start again.
           if (options.definitions !== undefined && options.definitions.length > 0 && !options.definitions.includes(await definitionOf(label))) {
-            return { changed: "its definitions changed since this update stopped it" };
+            return { repair: "its definitions match neither what this update stopped nor the replacement it wrote (a write was interrupted); it was left untouched" };
           }
           // Left stopped by an earlier failed update: its on-disk definition is the planned one.
           definition = await definitionOnDisk(plistPaths(label).main, label, input.homeDir);

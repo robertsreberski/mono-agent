@@ -268,6 +268,10 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, p
   // frozen target, by either participant (the npm install or the clone).
   if (pendingMove !== undefined) {
     if (pendingMove.state !== "resumable") return { ...unavailable("update_in_progress", "The move to the managed clone is still running."), mode: "resume" };
+    if (pendingMove.repair.length > 0) {
+      return { ...unavailable("move_repair_required", `The move cannot resume until ${pendingMove.repair.join(", ")} ${pendingMove.repair.length === 1 ? "is" : "are"} repaired on the host: `
+        + "a definition write was interrupted while the move had it stopped. Run mono-agent update status on the host for the steps."), mode: "resume" };
+    }
     if (!pendingMove.allowConsoleApply) return { ...unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy."), mode: "resume" };
     if (status.inventory !== "launchd") return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
     return { available: true, reasons: [], mode: "resume", resumeTarget: pendingMove.target };
@@ -305,6 +309,8 @@ interface PendingMove {
   readonly target: { readonly operationId: string; readonly commit: string; readonly revision: string };
   /** The move's policy (the npm enrollment) allows console-started updates. */
   readonly allowConsoleApply: boolean;
+  /** Display names of members left `needs-repair`: the move cannot resume until the owner repairs them on the host. */
+  readonly repair: readonly string[];
 }
 
 /**
@@ -335,6 +341,8 @@ async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, in
     state,
     target: { operationId: journal.operationId, commit: plan.pins.mainCommit, revision: handoffRevision(journal) },
     allowConsoleApply: policy.kind === "valid" && policy.policy.allowConsoleApply,
+    repair: journal.services.filter((service) => service.state === "needs-repair")
+      .map((service) => (service.kind === "web" ? "the web console" : service.label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "").slice(0, 80) || "an agent")),
   };
 }
 

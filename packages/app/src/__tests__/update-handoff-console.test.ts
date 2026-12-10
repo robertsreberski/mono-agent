@@ -178,6 +178,23 @@ describe("console — resuming an interrupted move", () => {
     expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
   });
 
+  it("names a member that needs manual repair in status and progress, and offers no resume until it is repaired", async () => {
+    const { env, plan } = await npmHost();
+    const repair: ApplyJournal = { ...resumable(plan), services: [
+      { id: "com.mono-agent.atlas-0123abcd", kind: "agent", label: "com.mono-agent.atlas-0123abcd", state: "needs-repair", updatedAt: at, wasRunning: true,
+        stoppedDefinition: "d".repeat(64), detail: "its definitions match neither … Repair it on the host" },
+      { id: "web", kind: "web", label: "com.mono-agent-web", state: "pending", updatedAt: at },
+    ] };
+    await writeApplyJournal(updatePaths(env.homeDir), repair);
+    const apply = (await readHostUpdateStatus(env)).status.apply;
+    expect(apply).toMatchObject({ available: false, mode: "resume", reasons: [{ code: "move_repair_required", message: expect.stringContaining("until atlas is repaired on the host") }] });
+    // Fixed text: no host path reaches the console's DTO.
+    expect(JSON.stringify(apply)).not.toContain(env.homeDir);
+    const progress = await readConsoleApplyOperation(env, async () => true);
+    expect(progress).toMatchObject({ kind: "move", result: "interrupted", recoveryRequired: true });
+    expect(progress && progress !== "unreadable" ? progress.services.find((row) => row.displayName === "atlas") : undefined).toMatchObject({ state: "needs-repair" });
+  });
+
   it("classifies a move that ended before any stop the same way in status and progress, so the console's offer is usable", async () => {
     const { env, plan } = await npmHost();
     const crashed: ApplyJournal = { ...resumable(plan), state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" },

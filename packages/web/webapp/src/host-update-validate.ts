@@ -252,7 +252,7 @@ export function parseApplyReply(value: unknown): { readonly result: "nothing-to-
   return value.result === "accepted" && operationId(value.operationId) ? { result: "accepted", operationId: value.operationId } : undefined;
 }
 
-const PROGRESS_STATES = ["pending", "restarting", "new", "failed", "not-running", "on-target", "skipped-managed-elsewhere", "skipped-changed"] as const;
+const PROGRESS_STATES = ["pending", "restarting", "new", "failed", "not-running", "on-target", "skipped-managed-elsewhere", "skipped-changed", "needs-repair"] as const;
 
 type ProgressService = HostUpdateOperation["services"][number];
 export type DisplayUpdateOperation = Omit<HostUpdateOperation, "stage" | "result" | "services"> & {

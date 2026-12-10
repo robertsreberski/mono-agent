@@ -13058,8 +13058,10 @@
             "not-running",
             "on-target",
             "skipped-managed-elsewhere",
-            "skipped-changed"
-          ]
+            "skipped-changed",
+            "needs-repair"
+          ],
+          "description": "`needs-repair`: the update stopped it and its definitions now match neither what was stopped nor the replacement (an interrupted write). It is left untouched, and the owner must repair it on the host."
         }
       },
       "required": [

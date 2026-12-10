@@ -274,6 +274,11 @@ const MANAGED_CLONE_CAPABILITY = "managed-clone-guard-1";
 /** A move leaves a service that is not loaded on the npm installation; the managed clone's CLI moves it when it starts it. */
 const MOVE_NOT_RUNNING_DETAIL = "not loaded; not moved — it stays on the npm installation until the managed clone's CLI starts it";
 
+/** A move's member that needs manual repair is repaired with the managed clone's CLI (npm's is refused on it until the commit). */
+const MOVE_REPAIR_HINT = "Repair it on the host: restart it once with the managed clone's CLI "
+  + "(`node \"$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js\" restart` from its folder, or `… web restart` for the console), "
+  + "then run `mono-agent update` again to resume the move.";
+
 type ServedBuild = import("./service/update/apply-runner.js").ServedConsoleBuild;
 
 function processIsAlive(pid: number): boolean {
@@ -483,7 +488,7 @@ async function cutoverRun(input: {
   });
   return await runApplyCutover({
     plan: move?.plan ?? plan!, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
-    ...(move === undefined ? {} : { notRunningDetail: MOVE_NOT_RUNNING_DETAIL, alwaysStage: true }),
+    ...(move === undefined ? {} : { notRunningDetail: MOVE_NOT_RUNNING_DETAIL, alwaysStage: true, repairHint: MOVE_REPAIR_HINT }),
     ...lifecycle,
     processStartedAt,
     isAlive: processIsAlive,
@@ -516,6 +521,6 @@ async function cutoverRun(input: {
       const controlled = byClone === undefined || await byClone(WEB_LAUNCHD_LABEL) === undefined;
       return { state: "running" as const, onTarget: controlled && served?.commit === expectedBuild.commit && served.version === expectedBuild.version && served.sourceState === "clean" };
     }) ?? { state: "unknown", detail: "its lifecycle lock stayed held (a recovery pass or another web lifecycle command is running)" },
-    replaceConsole: async (options) => await replaceWebConsole(consoleDeps, options),
+    replaceConsole: async (options) => await replaceWebConsole(move === undefined ? consoleDeps : { ...consoleDeps, repairHint: MOVE_REPAIR_HINT }, options),
   });
 }

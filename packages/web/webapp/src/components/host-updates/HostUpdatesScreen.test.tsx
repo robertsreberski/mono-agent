@@ -651,6 +651,15 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
   });
 
+  it("names a member that needs repair on the host and offers no resume", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...moveInterrupted, services: [{ ...moveInterrupted.services[0]!, state: "needs-repair" }, moveInterrupted.services[1]!] } });
+    const reason = { code: "move_repair_required", message: "The move cannot resume until atlas is repaired on the host: a definition write was interrupted while the move had it stopped. Run mono-agent update status on the host for the steps." };
+    await renderWith(view({ ...resumeMove, apply: { available: false, reasons: [reason], mode: "resume" } }));
+    expect(await screen.findByText("Needs repair on the host")).toBeVisible();
+    expect(await screen.findByText(/until atlas is repaired on the host/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resume move" })?.hasAttribute("disabled") ?? true).toBe(true);
+  });
+
   it("offers the first move again after a move that ended before any stop (no recovery required)", async () => {
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...moveInterrupted, stage: "creating-clone", recoveryRequired: false } });
     await renderWith(view(firstMove));
