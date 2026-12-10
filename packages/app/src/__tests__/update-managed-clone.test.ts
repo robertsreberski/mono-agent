@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { renderUpdateReport } from "../cli/commands/update-command.js";
 import { reproveApplyPlan, runApplyBuild } from "../service/update/apply-build.js";
-import type { BuildCommandRunner } from "../service/update/apply-build.js";
+import type { ApplyBuildDeps, BuildCommandRunner } from "../service/update/apply-build.js";
 import { clearUpdateHold } from "../service/update/apply-hold.js";
 import { APPLY_JOURNAL_SCHEMA } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
@@ -14,9 +14,9 @@ import type { ApplyPlan } from "../service/update/apply-plan.js";
 import { applyHasNothingToDo, runApplyPreflight } from "../service/update/apply-preflight.js";
 import type { ApplyRefusalCode } from "../service/update/apply-preflight.js";
 import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
-import { detectInstall } from "../service/update/install.js";
+import { detectInstall, effectiveInstall } from "../service/update/install.js";
 import { classifyManagedCloneRoot, MANAGED_CLONE_COMMAND, MANAGED_CLONE_LIFECYCLE_REFUSAL } from "../service/update/managed-clone.js";
-import { parseUpdatePolicy, updatePaths } from "../service/update/policy.js";
+import { parseUpdatePolicy, readUpdatePolicy, updatePaths } from "../service/update/policy.js";
 import { DEFAULT_TRUSTED_UPSTREAMS } from "../service/update/upstream.js";
 import { createUpdateFixture, fakeMetadata, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
@@ -91,20 +91,31 @@ function fakePnpm(f: UpdateFixture, calls: string[][]): BuildCommandRunner {
   };
 }
 
-async function build(f: UpdateFixture, plan: ApplyPlan, calls: string[][] = []) {
+async function build(f: UpdateFixture, plan: ApplyPlan, calls: string[][] = [], overrides: Partial<ApplyBuildDeps> = {}) {
   let journal = runningJournal(plan);
   const result = await runApplyBuild({
     paths: updatePaths(f.home), plan, now: () => new Date("2026-11-28T10:01:00.000Z"), git: f.env().git!,
     run: fakePnpm(f, calls), drain: async () => true, mutate: async (change) => (journal = change(journal)), homeDir: f.home,
+    ...overrides,
   });
   return { result, journal: () => journal };
+}
+
+/** The kind the install acts as under the home's current policy. */
+async function effective(f: UpdateFixture, packageRoot = f.packageRoot) {
+  return effectiveInstall(await detectInstall(packageRoot, f.env().git, { homeDir: f.home }), await readUpdatePolicy(updatePaths(f.home)));
 }
 
 describe("managed clone — recognition", () => {
   it("recognizes only the fixed, private layout, and only for its own home", async () => {
     const f = clone();
     const git = f.env().git;
-    expect(await detectInstall(f.packageRoot, git, { homeDir: f.home })).toMatchObject({ kind: "updater-managed-clone", checkoutRoot: f.checkout });
+    // Detection marks the candidate; only its clone enrollment makes it the clone.
+    expect(await detectInstall(f.packageRoot, git, { homeDir: f.home })).toMatchObject({
+      kind: "existing-checkout", checkoutRoot: f.checkout, managedClone: { eligible: true },
+    });
+    writeClonePolicy(f);
+    expect(await effective(f)).toMatchObject({ kind: "updater-managed-clone", checkoutRoot: f.checkout });
     // Without the owner's home (or for another home) it is an ordinary checkout.
     expect(await detectInstall(f.packageRoot, git)).toMatchObject({ kind: "existing-checkout" });
     const otherHome = join(f.root, "home", "avery");
@@ -121,14 +132,15 @@ describe("managed clone — recognition", () => {
     const f = clone();
     const git = f.env().git;
     const source = join(f.home, ".mono-agent", "updates", "source");
+    writeClonePolicy(f);
     chmodSync(source, 0o755);
-    const refused = await detectInstall(f.packageRoot, git, { homeDir: f.home });
-    expect(refused).toMatchObject({ kind: "unsupported", unsupportedReason: expect.stringContaining("managed checkout location cannot be verified") });
+    expect(await detectInstall(f.packageRoot, git, { homeDir: f.home })).toMatchObject({ managedClone: { eligible: false } });
+    expect(await effective(f)).toMatchObject({ kind: "unsupported", unsupportedReason: expect.stringContaining("managed checkout location cannot be verified") });
     chmodSync(source, 0o700);
     chmodSync(f.checkout, 0o777);
-    expect((await detectInstall(f.packageRoot, git, { homeDir: f.home })).kind).toBe("unsupported");
+    expect((await effective(f)).kind).toBe("unsupported");
     chmodSync(f.checkout, 0o755);
-    expect((await detectInstall(f.packageRoot, git, { homeDir: f.home })).kind).toBe("updater-managed-clone");
+    expect((await effective(f)).kind).toBe("updater-managed-clone");
     const otherUid = (process.getuid?.() ?? 0) + 1;
     expect(await classifyManagedCloneRoot(f.home, f.checkout, git, otherUid)).toMatchObject({ kind: "refused" });
   });
@@ -162,8 +174,10 @@ describe("managed clone — recognition", () => {
     renameSync(f.checkout, join(f.root, "moved-clone"));
     f.git(join(f.root, "moved-clone"), "worktree", "add", "-q", "--detach", f.checkout);
     expect(await detectInstall(f.packageRoot, git, { homeDir: f.home })).toMatchObject({
-      kind: "unsupported", unsupportedReason: expect.stringContaining("not a real directory"),
+      kind: "existing-checkout", managedClone: { eligible: false, reason: expect.stringContaining("not a real directory") },
     });
+    writeClonePolicy(f);
+    expect((await effective(f)).kind).toBe("unsupported");
     // An unrelated directory at the fixed path is no mono-agent workspace.
     rmSync(f.checkout, { recursive: true, force: true });
     mkdirSync(join(f.checkout, "packages", "app"), { recursive: true });
@@ -212,6 +226,28 @@ describe("managed clone — enrollment and status", () => {
       sourceKind: "updater-managed-clone", cliPath: join(f.packageRoot, "dist", "cli.js"), command: MANAGED_CLONE_COMMAND, thisCli: false,
     });
     expect(renderUpdateReport(elsewhere)).toContain(`Controller: the managed clone. Run \`${MANAGED_CLONE_COMMAND}\` followed by the same command`);
+  });
+
+  it("keeps an ordinary enrollment of the checkout at the fixed path working as an ordinary checkout", async () => {
+    const f = clone();
+    // Enrolled as an ordinary checkout before the path was reserved.
+    f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout" });
+    const status = await readHostUpdateStatus(f.env());
+    expect(status.status).toMatchObject({ enrollment: "enrolled", install: { sourceKind: "existing-checkout" } });
+    expect(status.detail.controller).toBeUndefined();
+    // An explicit channel change stays an ordinary enrollment (no clone origin check).
+    expect((await changeUpdatePolicy(f.env(), { channel: "stable" })).policy).toMatchObject({ sourceKind: "existing-checkout", channel: "stable", checkoutPath: f.checkout });
+    f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout" });
+    const target = f.publish("feat: newer main");
+    const result = await preflight(f);
+    expect(result.kind).toBe("plan");
+    if (result.kind === "plan") {
+      expect(result.plan.sourceKind).toBeUndefined();
+      expect(result.plan.targetCommit).toBe(target);
+    }
+    // Detached, it is refused for nightly exactly like any ordinary checkout.
+    f.git(f.checkout, "checkout", "-q", "--detach");
+    expect(codes(await preflight(f))).toContain("checkout-not-on-main");
   });
 
   it("refuses a legacy v1 policy that names the clone and requires its package binding", () => {
@@ -310,9 +346,12 @@ describe("managed clone — in-place updates", () => {
     expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(target);
     // The checkout moved once, straight from the release to the target (one checkout phase).
     expect(journal().phases.filter((phase) => phase.name === "build:checkout")).toHaveLength(1);
-    // HEAD's last two positions: the release, then the target (the older local main was never checked out).
+    // HEAD went from the release straight to the target (the older local main was never checked out).
     expect(oldMain).not.toBe(tagCommit);
-    expect(f.git(f.checkout, "reflog", "-n", "2", "--format=%H", "HEAD").split("\n")).toEqual([target, tagCommit]);
+    const positions = f.git(f.checkout, "reflog", "--format=%H", "HEAD").split("\n");
+    const sinceRelease = positions.slice(0, positions.indexOf(tagCommit));
+    expect(sinceRelease.length).toBeGreaterThan(0);
+    expect(new Set(sinceRelease)).toEqual(new Set([target]));
   });
 
   it("publishes main for a same-SHA branch-only move instead of reporting nothing to do", async () => {
@@ -355,10 +394,12 @@ describe("managed clone — in-place updates", () => {
   it("reattaches only from a verified release whose history fast-forwards", async () => {
     const f = clone();
     writeClonePolicy(f, "nightly");
-    // Detached at a commit that is no release.
+    // Detached at a local commit that is neither a release nor local main.
     f.git(f.checkout, "checkout", "-q", "--detach");
+    f.commitIn(f.checkout, "local: detached work");
     f.publish("feat: newer main");
     expect(codes(await preflight(f))).toEqual(["checkout-not-on-main"]);
+    f.git(f.checkout, "checkout", "-q", "main");
     // A verified release, but local main carries unpublished work.
     const tagCommit = release(f, "0.28.0");
     f.git(f.checkout, "fetch", "-q", "--no-tags", "origin", "main");
@@ -366,6 +407,108 @@ describe("managed clone — in-place updates", () => {
     f.commitIn(f.checkout, "local: unpublished work");
     f.git(f.checkout, "checkout", "-q", "--detach", tagCommit);
     expect(codes(await preflight(f))).toEqual(["not-fast-forward"]);
+  });
+
+  it("refuses a symbolic local main, in the preflight and again under the build lock", async () => {
+    const f = clone();
+    const tagCommit = release(f, "0.28.0");
+    detachAtRelease(f, tagCommit);
+    f.publish("feat: after the release");
+    writeClonePolicy(f, "nightly");
+    const result = await preflight(f);
+    if (result.kind !== "plan") throw new Error("expected a plan");
+    // `main` becomes a symbolic ref to another branch: advancing it would move that branch.
+    f.git(f.checkout, "branch", "-q", "other", "refs/heads/main");
+    f.git(f.checkout, "symbolic-ref", "refs/heads/main", "refs/heads/other");
+    expect(codes(await preflight(f))).toEqual(["checkout-unsupported-layout"]);
+    const { result: built } = await build(f, result.plan);
+    expect(built).toMatchObject({ ok: false, step: "verify-plan", detail: expect.stringContaining("symbolic ref") });
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(tagCommit);
+  });
+
+  it("never reattaches to a nightly main that declares a lower app version, re-proven on the pinned commits", async () => {
+    const f = clone();
+    const tagCommit = release(f, "0.28.0");
+    detachAtRelease(f, tagCommit);
+    writeClonePolicy(f, "nightly");
+    const ok = f.publish("feat: after the release");
+    const result = await preflight(f);
+    if (result.kind !== "plan") throw new Error("expected a plan");
+    const lower = f.publish("chore: lower version", { "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.27.5" })}\n` });
+    expect(codes(await preflight(f))).toEqual(["version-downgrade"]);
+    // The runner compares the pinned commits themselves.
+    f.git(f.checkout, "fetch", "-q", "--no-tags", "origin", "main");
+    const git = f.env().git!;
+    expect(await reproveApplyPlan(git, updatePaths(f.home), result.plan)).toBeUndefined();
+    expect(result.plan.targetCommit).toBe(ok);
+    expect(await reproveApplyPlan(git, updatePaths(f.home), { ...result.plan, targetCommit: lower })).toMatch(/lower than the detached release 0\.28\.0/u);
+    // An unreadable version is refused, not compared.
+    const unreadable = f.publish("chore: drop the version", { "packages/app/package.json": "{}\n" });
+    f.git(f.checkout, "fetch", "-q", "--no-tags", "origin", "main");
+    expect(await reproveApplyPlan(git, updatePaths(f.home), { ...result.plan, targetCommit: unreadable })).toMatch(/could not be read/u);
+  });
+
+  it("never installs an older tree when another command moves main during the attach", async () => {
+    const f = clone();
+    const tagCommit = release(f, "0.28.0");
+    detachAtRelease(f, tagCommit);
+    const oldMain = f.git(f.checkout, "rev-parse", "refs/heads/main");
+    const target = f.publish("feat: after the release", { "notes.txt": "target tree\n" });
+    writeClonePolicy(f, "nightly");
+    const result = await preflight(f);
+    if (result.kind !== "plan") throw new Error("expected a plan");
+    const inner = f.env().git!;
+    // Right before HEAD is attached, a concurrent git command moves main back.
+    const racing: typeof inner = async (args, options) => {
+      if (args[0] === "symbolic-ref" && args.includes("HEAD") && args.at(-1) === "refs/heads/main") f.git(f.checkout, "update-ref", "refs/heads/main", oldMain);
+      return await inner(args, options);
+    };
+    const { result: built } = await build(f, result.plan, [], { git: racing });
+    expect(built).toMatchObject({ ok: false, step: "checkout", detail: expect.stringContaining("stays detached at the target") });
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(target);
+    expect(() => f.git(f.checkout, "symbolic-ref", "-q", "HEAD")).toThrow();
+    expect(readFileSync(join(f.checkout, "notes.txt"), "utf8")).toBe("target tree\n");
+  });
+
+  it("recovers an interrupted reattach on the next update", async () => {
+    const f = clone();
+    const tagCommit = release(f, "0.28.0");
+    detachAtRelease(f, tagCommit);
+    const first = f.publish("feat: first nightly");
+    writeClonePolicy(f, "nightly");
+    // The state an update leaves when it stops after publishing main and materializing the pin.
+    f.git(f.checkout, "fetch", "-q", "--no-tags", "origin", "main");
+    f.git(f.checkout, "update-ref", "refs/heads/main", first);
+    f.git(f.checkout, "checkout", "-q", "--detach", first);
+    rmSync(join(f.checkout, ".mono-agent-build.json"));
+    const second = f.publish("feat: second nightly");
+    const result = await preflight(f);
+    expect(result).toMatchObject({ kind: "plan", plan: { currentCommit: first, targetCommit: second, reattachMain: { from: first } } });
+    if (result.kind !== "plan") return;
+    expect((await build(f, result.plan)).result).toEqual({ ok: true, built: true });
+    expect(f.git(f.checkout, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(second);
+  });
+
+  it("re-proves the clone's own git directory under the build lock, after the drain", async () => {
+    const f = clone();
+    writeClonePolicy(f);
+    f.publish("feat: newer main");
+    const result = await preflight(f);
+    if (result.kind !== "plan") throw new Error("expected a plan");
+    const before = f.git(f.checkout, "rev-parse", "HEAD");
+    // A compatible object and ref store elsewhere; during the drain .git/commondir is pointed at it.
+    const elsewhere = join(f.root, "elsewhere.git");
+    f.git(f.root, "clone", "-q", "--bare", f.checkout, elsewhere);
+    // One cohort agent, so the runner drains (its helper's lifecycle lock) between the proofs.
+    const plan: ApplyPlan = { ...result.plan, cohort: [{ id: "svc_atlas", kind: "agent", label: "com.mono-agent.atlas-0123abcd", helperSourceGuard: true }] };
+    const { result: built } = await build(f, plan, [], {
+      drain: async () => { writeFileSync(join(f.checkout, ".git", "commondir"), `${elsewhere}\n`); return true; },
+    });
+    expect(built).toMatchObject({ ok: false, step: "verify-plan", detail: expect.stringContaining("managed checkout location cannot be verified") });
+    rmSync(join(f.checkout, ".git", "commondir"));
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(before);
+    expect(f.git(elsewhere, "rev-parse", "refs/heads/main")).toBe(before);
   });
 
   it("points another checkout's update at the clone under a clone policy", async () => {

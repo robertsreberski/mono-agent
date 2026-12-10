@@ -23,7 +23,7 @@ import {
 import type { UpstreamResolution } from "./check.js";
 import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
-import { detectInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
+import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { MANAGED_CLONE_COMMAND } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
@@ -73,6 +73,7 @@ export type ApplyRefusalCode =
   | "stable-tag-not-on-main"
   | "stable-tag-version-mismatch"
   | "stable-downgrade"
+  | "version-downgrade"
   | "selection-invalid";
 
 export interface ApplyRefusal {
@@ -159,7 +160,10 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   }
   const git = env.git;
   if (git === undefined) refusals.push(refusal("git-unavailable", "No trusted git executable was found."));
-  const install = await detectInstall(env.packageRoot, git, { homeDir: env.homeDir });
+  const paths = updatePaths(env.homeDir);
+  const policyRead = await readUpdatePolicy(paths);
+  // The checkout at the fixed path acts as the managed clone only under its clone enrollment.
+  const install = effectiveInstall(await detectInstall(env.packageRoot, git, { homeDir: env.homeDir }), policyRead);
   if (!isSourceCheckoutKind(install.kind) || install.checkoutRoot === undefined) {
     refusals.push(refusal("not-a-source-checkout", install.kind === "npm-install"
       ? "This is an npm installation; applying updates in place requires a source checkout."
@@ -173,8 +177,6 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     refusals.push(refusal("not-a-source-checkout", outsideFixture));
     return { kind: "refused", refusals };
   }
-  const paths = updatePaths(env.homeDir);
-  const policyRead = await readUpdatePolicy(paths);
   const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
   if (policy === undefined) {
     refusals.push(refusal("policy-not-enrolled", policyRead.kind === "invalid"
@@ -697,10 +699,13 @@ async function resolveTarget(
 /**
  * Managed clone only: nightly from a detached HEAD. HEAD must be the
  * approved upstream's release for the version it declares (exactly the
- * state a stable apply leaves), and both HEAD and local `main` (when it
- * exists) must fast-forward to the pinned upstream `main`. The runner
- * publishes `main` at the pin (compare-and-swap from `from`) and attaches
- * HEAD to it, so no older tree is ever checked out.
+ * state a stable apply leaves) or, after an interrupted reattach, exactly
+ * local `main`. Local `main` must be a plain branch (never a symbolic ref),
+ * both HEAD and local `main` (when it exists) must fast-forward to the
+ * pinned upstream `main`, and the target must not declare a lower app
+ * version than HEAD. The runner publishes `main` at the pin
+ * (compare-and-swap from `from`), materializes exactly the pinned SHA and
+ * only then attaches HEAD to `main`, so no older tree is ever checked out.
  */
 async function reattachTarget(
   git: GitRunner,
@@ -710,14 +715,24 @@ async function reattachTarget(
   head: string,
   mainCommit: string,
 ): Promise<TargetResult> {
-  const released = await stableStartingPoint(git, checkout, endpoint, state, head, await packageVersionAt(git, checkout, head));
-  if (released !== undefined) {
-    return { refusals: [refusal("checkout-not-on-main", "Nightly reattaches a detached managed clone only from a verified upstream release; check out `main` first.")] };
+  const symbolic = await git(["symbolic-ref", "--quiet", MAIN_REF], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  if (symbolic.code !== 1 || symbolic.timedOut) {
+    return { refusals: [refusal("checkout-unsupported-layout", symbolic.code === 0
+      ? "Local `main` is a symbolic ref; the managed clone reattaches only to a plain `main` branch."
+      : "Whether local `main` is a symbolic ref could not be read.")] };
   }
   const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
   const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim()
     : local.code === 1 && !local.timedOut ? null : undefined;
   if (from === undefined) return { refusals: [refusal("target-unresolved", "The checkout's local `main` could not be read.")] };
+  const headVersion = await packageVersionAt(git, checkout, head);
+  // An interrupted reattach leaves HEAD detached exactly at local main (already published at an earlier pin).
+  if (from !== head) {
+    const released = await stableStartingPoint(git, checkout, endpoint, state, head, headVersion);
+    if (released !== undefined) {
+      return { refusals: [refusal("checkout-not-on-main", "Nightly reattaches a detached managed clone only from a verified upstream release; check out `main` first.")] };
+    }
+  }
   for (const [commit, what] of [[head, "the detached release"], ...(from === null ? [] : [[from, "local `main`"]])] as const) {
     const forward = commit === mainCommit ? true : await isAncestor(git, checkout, commit, mainCommit);
     if (forward !== true) {
@@ -726,7 +741,19 @@ async function reattachTarget(
         : `Could not prove that upstream \`main\` fast-forwards ${what}.`)] };
     }
   }
+  const versions = reattachVersionRefusal(headVersion, await packageVersionAt(git, checkout, mainCommit));
+  if (versions !== undefined) return { refusals: [versions] };
   return { commit: mainCommit, reattachFrom: from };
+}
+
+/** The reattach target must declare a readable app version no lower than the detached release's. */
+export function reattachVersionRefusal(current: string | undefined, target: string | undefined): ApplyRefusal | undefined {
+  if (current === undefined || target === undefined) {
+    return refusal("target-unresolved", "The app version of the detached release or of the nightly target could not be read.");
+  }
+  return compareSemver(target, current) < 0
+    ? refusal("version-downgrade", `Nightly \`main\` declares @mono-agent/app ${target}, lower than the detached release ${current}; nothing to apply.`)
+    : undefined;
 }
 
 /**

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import type { GitRunner } from "./git.js";
 import { classifyManagedCloneRoot } from "./managed-clone.js";
+import type { UpdatePolicyRead } from "./policy.js";
 import type { BuildAttestation, InstallSummary, UpdateSourceKind } from "./types.js";
 import { APP_PACKAGE_NAME } from "./upstream.js";
 import { isExactSemver } from "./semver.js";
@@ -27,6 +28,30 @@ export interface DetectedInstall {
   readonly checkoutRoot?: string;
   readonly build: BuildAttestation;
   readonly unsupportedReason?: string;
+  /**
+   * Set only for a checkout at the fixed managed-clone path: whether its
+   * private layout is proven (`eligible`). Detection alone never makes it
+   * the managed clone; see {@link effectiveInstall}.
+   */
+  readonly managedClone?: { readonly eligible: true } | { readonly eligible: false; readonly reason: string };
+}
+
+/**
+ * The source kind this install acts as under the policy. A checkout at the
+ * fixed path is the managed clone only while a policy enrolls it as such;
+ * an ordinary enrollment of the same checkout keeps working as an ordinary
+ * checkout, and with no policy it is only a candidate for clone enrollment.
+ * A clone enrollment whose layout fails its proof is unsupported.
+ */
+export function effectiveInstall(install: DetectedInstall, read: UpdatePolicyRead): DetectedInstall {
+  const clone = install.managedClone;
+  if (clone === undefined || install.kind !== "existing-checkout") return install;
+  const bound = read.kind === "valid" && read.policy.sourceKind === "updater-managed-clone"
+    && read.policy.packageRoot === install.packageRoot && read.policy.checkoutPath === install.checkoutRoot;
+  if (!bound) return install;
+  return clone.eligible
+    ? { ...install, kind: "updater-managed-clone" }
+    : { ...install, kind: "unsupported", unsupportedReason: `the managed checkout location cannot be verified: ${clone.reason}` };
 }
 
 /**
@@ -40,9 +65,8 @@ export function isSourceCheckoutKind(kind: string): kind is "existing-checkout" 
 export interface DetectInstallOptions {
   /**
    * The owner's account home. Only with it is a checkout at the fixed
-   * managed-clone path recognized as `updater-managed-clone` (and anything
-   * else inside that reservation refused); without it every checkout is an
-   * `existing-checkout`.
+   * managed-clone path marked (`managedClone`) and anything else inside that
+   * reservation refused; without it every checkout is a plain `existing-checkout`.
    */
   readonly homeDir?: string;
 }
@@ -99,14 +123,19 @@ export async function detectInstall(
     if (reported.length === 0 || await canonicalOrLexical(reported) !== candidate) {
       return unsupported("the workspace containing the running CLI is not the root of a git repository");
     }
+    let managedClone: DetectedInstall["managedClone"];
     if (options.homeDir !== undefined) {
       const location = await classifyManagedCloneRoot(options.homeDir, candidate, git);
-      if (location.kind === "refused") return unsupported(`the managed checkout location cannot be verified: ${location.reason}`);
-      if (location.kind === "clone") {
-        return { ...base, kind: "updater-managed-clone", checkoutRoot: candidate, build: (await readBuildAttestation(candidate)).attestation };
+      if (location.kind === "refused" && !location.atFixedPath) {
+        return unsupported(`the managed checkout location cannot be verified: ${location.reason}`);
       }
+      if (location.kind === "clone") managedClone = { eligible: true };
+      else if (location.kind === "refused") managedClone = { eligible: false, reason: location.reason };
     }
-    return { ...base, kind: "existing-checkout", checkoutRoot: candidate, build: (await readBuildAttestation(candidate)).attestation };
+    return {
+      ...base, kind: "existing-checkout", checkoutRoot: candidate, build: (await readBuildAttestation(candidate)).attestation,
+      ...(managedClone === undefined ? {} : { managedClone }),
+    };
   }
   return unsupported("the running CLI is neither a source checkout nor an npm installation");
 }

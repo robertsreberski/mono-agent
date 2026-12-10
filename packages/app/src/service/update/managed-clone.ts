@@ -43,8 +43,11 @@ export type ManagedCloneLocation =
   /** Not inside the reservation: an ordinary checkout, unaffected. */
   | { readonly kind: "outside" }
   | { readonly kind: "clone"; readonly paths: ManagedClonePaths }
-  /** Inside the reservation, but the layout cannot be verified. */
-  | { readonly kind: "refused"; readonly reason: string };
+  /**
+   * Inside the reservation, but not the clone: another directory there
+   * (`atFixedPath` false), or the fixed path with a layout that fails its proof.
+   */
+  | { readonly kind: "refused"; readonly reason: string; readonly atFixedPath: boolean };
 
 const GIT_TIMEOUT_MS = 10_000;
 
@@ -69,10 +72,10 @@ export async function classifyManagedCloneRoot(
     return { kind: "outside" };
   }
   if (canonicalRoot !== paths.repo) {
-    return { kind: "refused", reason: "the checkout is inside the managed clone reservation but is not the managed clone" };
+    return { kind: "refused", reason: "the checkout is inside the managed clone reservation but is not the managed clone", atFixedPath: false };
   }
   const reason = await managedCloneLayoutRefusal(home, git, uid);
-  return reason === undefined ? { kind: "clone", paths } : { kind: "refused", reason };
+  return reason === undefined ? { kind: "clone", paths } : { kind: "refused", reason, atFixedPath: true };
 }
 
 /**
