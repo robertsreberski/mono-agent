@@ -5,6 +5,9 @@
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.
 
+- Refuse unsafe or oversized Cron and Webhook Markdown folders at startup.
+  Settings Review and managed recovery now refuse changed folder inputs.
+
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
 - Ship the changes listed under 0.29.1 as well. That version was tagged but

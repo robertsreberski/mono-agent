@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { normalizeOptionalString, readBoolean } from "@mono-agent/contracts";
@@ -39,16 +40,35 @@ export async function loadCronJobsFromDirectory(dir: string): Promise<CronJobCon
     .map((entry) => entry.name)
     .sort();
 
-  const jobs: CronJobConfig[] = [];
-  const seenIds = new Map<string, string>();
+  const parser = createFolderParser();
   for (const name of files) {
-    const filePath = join(dir, name);
     let content: string;
     try {
-      content = await readFile(filePath, "utf8");
+      const file = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        if (!(await file.stat()).isFile()) throw new Error("Not a regular file.");
+        content = await file.readFile("utf8");
+      } finally { await file.close(); }
     } catch (error) {
       throw invalidConfig("Unable to read cron job file.", { file: name, reason: errorToMessage(error) });
     }
+    parser.add(name, content);
+  }
+  return parser.rows;
+}
+
+export function parseCronJobsFromFiles(
+  files: readonly { readonly name: string; readonly content: string }[],
+): CronJobConfig[] {
+  const parser = createFolderParser();
+  for (const { name, content } of files) parser.add(name, content);
+  return parser.rows;
+}
+
+function createFolderParser() {
+  const jobs: CronJobConfig[] = [];
+  const seenIds = new Map<string, string>();
+  function add(name: string, content: string) {
     const job = parseCronJobMarkdown(name, content);
     const prior = seenIds.get(job.id);
     if (prior !== undefined) {
@@ -60,7 +80,7 @@ export async function loadCronJobsFromDirectory(dir: string): Promise<CronJobCon
     seenIds.set(job.id, name);
     jobs.push(job);
   }
-  return jobs;
+  return { rows: jobs, add };
 }
 
 /**

@@ -1,4 +1,4 @@
-import { access } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { readSettingsJson } from "@mono-agent/contracts";
@@ -40,10 +40,11 @@ export async function isChannelConfigured(
   }
   if (spec.dir !== undefined) {
     try {
-      await access(resolve(input.cwd, spec.dir));
+      await lstat(resolve(input.cwd, spec.dir));
       return true;
-    } catch {
-      // folder absent → no intent from this signal
+    } catch (error) {
+      // Unreadable/invalid paths are not absence: let the loader refuse them.
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
     }
   }
   return false;

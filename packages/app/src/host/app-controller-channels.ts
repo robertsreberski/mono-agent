@@ -336,6 +336,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
         dotenvPath: controller.dotenvPath,
         readDurableEnvironment: settingsDurableEnvironment(controller),
+        ...(controller.privateRuntimePaths?.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,

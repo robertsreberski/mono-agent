@@ -198,6 +198,13 @@ The request lifecycle is:
 
 ### Start here
 
+Hosts that verify Markdown sources can pass `readFolder` to
+`loadCronAdapterConfig`. The adapter resolves the effective directory and
+passes its absolute path and whether it was explicitly bound to the callback.
+Return verified `{ name, bytes }` entries in sorted order or throw to refuse
+the entire binding. The adapter parses the supplied bytes without reopening the
+folder; without the callback it uses its standalone directory reader.
+
 | API | Use it for |
 | --- | --- |
 | `loadCronAdapterConfig` | Load and validate config, env, and optional `cron/*.md` jobs. |
@@ -226,6 +233,7 @@ CronAdapterStartResult
 CronExpressionValidationOptions
 CronExpressionValidationResult
 CronFiringIdentity
+CronFolderReader
 CronJob
 CronJobConfig
 CronJobResult

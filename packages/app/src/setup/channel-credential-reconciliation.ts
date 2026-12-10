@@ -48,8 +48,8 @@ export async function inspectCredentialReconciliation(input: CredentialReconcili
   const validate = configCandidateValidator({ cwd: input.cwd, env: durable.env, configPath: input.configPath }, processRuntimeProvenanceDetail, true);
   const version = config.version;
   const dependency = await withConfigCandidate(JSON.stringify(candidate), (candidatePath) => validate(candidate, candidatePath));
-  const evidence = createHash("sha256").update(JSON.stringify([fence, version, durable.fingerprint, dependency])).digest("hex");
-  return { fence, version, candidate, patch, setup, enabled, wasEnabled: old?.enabled === true, environmentFingerprint: durable.fingerprint, effects: policy.effects, evidence, assertCurrent: durable.assertCurrent, validate };
+  const evidence = createHash("sha256").update(JSON.stringify([fence, version, durable.fingerprint, dependency.evidence])).digest("hex");
+  return { fence, version, candidate, patch, setup, enabled, wasEnabled: old?.enabled === true, environmentFingerprint: durable.fingerprint, effects: policy.effects, evidence, assertCurrent: () => { durable.assertCurrent?.(); dependency.triggers.assertCurrent(); }, validate };
 }
 
 /** Only applies reviewed nonsecret settings. This path never opens the credential writer. */

@@ -1,5 +1,5 @@
 import { beginCredentialPublication, credentialFencePath, withCredentialPublication } from "../setup/channel-credential-fence.js";
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -42,8 +42,8 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false) {
-  const home = await realpath(await mkdtemp(join(linkedBindings ? await realpath(globalThis.process.cwd()) : tmpdir(), ".settings-recovery-"))); roots.push(home); state.home = home;
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook") {
+  const home = await realpath(await mkdtemp(join(linkedBindings || triggerFolder !== undefined ? await realpath(globalThis.process.cwd()) : tmpdir(), ".settings-recovery-"))); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
     : ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" } }\n';
@@ -60,6 +60,12 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   } })}\n`;
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
+  if (triggerFolder !== undefined) {
+    await mkdir(join(home, triggerFolder));
+    await writeFile(join(home, triggerFolder, "fixture.md"), triggerFolder === "cron"
+      ? "---\nexpression: '* * * * *'\n---\nFictional job.\n"
+      : "---\npath: /fixture\n---\nFictional endpoint.\n");
+  }
   const label = deriveLaunchdLabel(path);
   const helperLabel = deriveLaunchdMaintenanceLabel(label);
   const paths = launchdPathsFor(label, home);
@@ -112,7 +118,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
     const saved = (await capture()).snapshot;
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saved", save: {
       configDigest: (await readSettingsJson(path)).version, backupDigest: (await import("node:crypto")).createHash("sha256").update(await readFile(`${path}.bak`)).digest("hex"),
-      expectedConfigFingerprint: saved.configFingerprint, savedAt: new Date(clock).toISOString(), changeCount: 1,
+      expectedConfigFingerprint: saved.configFingerprint, expectedTriggerInputsFingerprint: saved.triggerInputsFingerprint!, savedAt: new Date(clock).toISOString(), changeCount: 1,
     } });
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "dispatch_started", expectedConfigFingerprint: saved.configFingerprint, startedAt: new Date(clock).toISOString() });
   });
@@ -478,4 +484,38 @@ it("refuses after structural restore validation without reserving or checkpointi
     expect(checkpoint).not.toHaveBeenCalled();
     expect(await readFile(f.path, "utf8")).toBe(active);
   } finally { inject.mockRestore(); checkpoint.mockRestore(); }
+});
+
+
+it.each(["cron", "webhook"] as const)("refuses %s member drift after offline recovery Preview at the owner-terminal restore fence", async (kind) => {
+  const f = await setup(false, false, false, kind);
+  f.observe(undefined);
+  const workerReview = await f.controller.previewRestore(f.sourceId, f.id);
+  expect(workerReview.status).toBe("ready");
+  await f.stop();
+  const before = await readFile(f.path);
+  const terminal = ownerTerminal(f.controller);
+  terminal.confirm.mockImplementation(async () => {
+    const path = join(f.home, kind, "fixture.md");
+    await writeFile(path, `${await readFile(path, "utf8")}Changed after review.\n`);
+    return "restore";
+  });
+  const code = await runRestoreSettings(f.path, terminal);
+  expect(code).not.toBe(0);
+  expect(await readFile(f.path)).toEqual(before);
+  expect(f.runner.mock.calls.map(([args]) => args[0])).not.toContain("kickstart");
+});
+
+
+it("does not Undo & restart with a changed Webhook member", async () => {
+  const f = await setup(false, false, false, "webhook");
+  f.observe(undefined);
+  const review = await f.controller.previewRestore(f.sourceId, f.id);
+  if (review.status !== "ready") throw new Error("Expected fixture review.");
+  const before = await readFile(f.path);
+  const endpoint = join(f.home, "webhook", "fixture.md");
+  await writeFile(endpoint, `${await readFile(endpoint, "utf8")}Changed after review.\n`);
+  expect(await f.controller.restore(f.sourceId, f.id, "restore-1", review.receipt)).toMatchObject({ status: "unavailable" });
+  expect(await readFile(f.path)).toEqual(before);
+  expect(f.runner.mock.calls.map(([args]) => args[0])).not.toContain("kickstart");
 });

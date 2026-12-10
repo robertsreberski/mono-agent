@@ -1,3 +1,5 @@
+import type { SettingsJson } from "@mono-agent/contracts";
+import { captureSettingsTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
 import { settingsPathTrust } from "../../setup/settings-path-trust.js";
 import { createHmac } from "node:crypto";
 import { constants as fsConstants, lstatSync, realpathSync, type BigIntStats } from "node:fs";
@@ -40,6 +42,8 @@ export interface BackgroundSnapshot {
   readonly mcpConfigPath?: string;
   readonly mcpConfigFingerprint?: string;
   readonly operationalEnvironmentFingerprint: string;
+  /** Optional for decoding historical evidence only. New worker starts require it. */
+  readonly triggerInputsFingerprint?: string;
 }
 
 /**
@@ -114,6 +118,7 @@ interface BackgroundInputVersion {
   readonly path: string;
   readonly canonical?: string;
   readonly version: BigIntStats | undefined;
+  readonly assertCurrent?: () => void;
 }
 
 interface DurableBackgroundInputs {
@@ -190,6 +195,7 @@ async function captureBackgroundSnapshotWithVersions(input: CaptureBackgroundSna
     dotenvPath,
     input.operationalEnvironmentPolicy,
   );
+  const triggers = await captureSettingsTriggerInputs({ cwd, env: input.env, json: startupConfigJson(config.bytes) });
   const core = await loadAppCoreConfig({ cwd, configPath, env: input.env });
   const identityPath = resolve(core.context.identityPath);
   const identityFingerprint = await fingerprintRegularFile(identityPath, "identity", proofKey);
@@ -237,6 +243,7 @@ async function captureBackgroundSnapshotWithVersions(input: CaptureBackgroundSna
     dotenvPath,
     input.operationalEnvironmentPolicy,
   );
+  triggers.assertCurrent();
   return { snapshot: {
     schema: BACKGROUND_SNAPSHOT_SCHEMA,
     configPath,
@@ -252,8 +259,9 @@ async function captureBackgroundSnapshotWithVersions(input: CaptureBackgroundSna
     operationalEnvironmentFingerprint: input.operationalEnvironmentPolicy === "systemd"
       ? fingerprintSystemdBackgroundOperationalEnvironment(input.env)
       : fingerprintBackgroundOperationalEnvironment(input.env),
+    triggerInputsFingerprint: captureTriggerInputFingerprint(triggers, proofKey),
   }, inputVersions: [
-    { path: configPath, version: configAfter.version },
+    { path: configPath, version: configAfter.version, assertCurrent: triggers.assertCurrent },
     { path: dotenvPath, version: dotenvFingerprintAfter?.version },
     { path: identityPath, version: identityAfter.version },
     ...(soulPath === undefined ? [] : [{ path: soulPath, version: soulAfter?.version }]),
@@ -275,10 +283,14 @@ export async function materializeBackgroundRuntimeInputs(input: {
   readonly homeDir?: string;
   /** Test seam; production defaults below the current user's home. */
   readonly runtimeRoot?: string;
+  readonly operationalEnvironmentPolicy?: "systemd";
   /** Test/internal seam. Workers otherwise load the existing owner-only key. */
   readonly proofKey?: Uint8Array;
 }): Promise<MaterializedBackgroundRuntimeInputs> {
   const snapshot = input.snapshot;
+  if (snapshot.triggerInputsFingerprint === undefined) {
+    throw new Error("Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder.");
+  }
   const cwd = resolve(input.cwd);
   const proofKey = normalizeProofKey(
     input.proofKey ?? await loadBackgroundSnapshotKey(snapshot.configPath),
@@ -310,6 +322,11 @@ export async function materializeBackgroundRuntimeInputs(input: {
       || (snapshot.mcpConfigPath !== undefined
         && (mcpConfig === undefined || mcpConfig.fingerprint !== snapshot.mcpConfigFingerprint))
     ) {
+      throw new Error("Refusing to materialize background runtime inputs because the approved snapshot changed.");
+    }
+
+    const triggers = await captureSettingsTriggerInputs({ cwd, env: input.env, json: startupConfigJson(config.bytes) });
+    if (captureTriggerInputFingerprint(triggers, proofKey) !== snapshot.triggerInputsFingerprint) {
       throw new Error("Refusing to materialize background runtime inputs because the approved snapshot changed.");
     }
 
@@ -356,17 +373,20 @@ export async function materializeBackgroundRuntimeInputs(input: {
       configPath: snapshot.configPath,
       envFile: snapshot.dotenvPath,
       env: input.env,
+      ...(input.operationalEnvironmentPolicy === undefined ? {} : { operationalEnvironmentPolicy: input.operationalEnvironmentPolicy }),
       proofKey,
     });
     if (!sameBackgroundSnapshot(after, snapshot)) {
       throw new Error("Refusing to start because durable inputs changed while the private runtime snapshot was created.");
     }
     await chmod(directory, 0o500);
+    triggers.assertCurrent();
     return {
       configPath,
       environment: { ...input.env },
       privateRuntimePaths: {
         identityPath,
+        triggerConfigs: triggers.configs,
         ...(soulPath === undefined ? {} : { soulPath }),
         ...(mcpConfigPath === undefined ? {} : { mcpConfigPath, authoredMcpConfigPath: snapshot.mcpConfigPath! }),
       },
@@ -382,6 +402,15 @@ export async function materializeBackgroundRuntimeInputs(input: {
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+function startupConfigJson(bytes: Buffer): SettingsJson {
+  // Start keeps the same permissive last-wins behavior as readSettingsJson.
+  try {
+    const value: unknown = JSON.parse(bytes.toString("utf8").trim() || "{}");
+    if (isRecord(value)) return value as SettingsJson;
+  } catch { /* Do not forward source text in JSON parser diagnostics. */ }
+  throw new Error("Invalid background startup config.");
 }
 
 function assertDotenvMatchesEffectiveEnvironment(
@@ -429,6 +458,7 @@ export function sameBackgroundSnapshot(left: BackgroundSnapshot, right: Backgrou
     && left.soulFingerprint === right.soulFingerprint
     && left.mcpConfigPath === right.mcpConfigPath
     && left.mcpConfigFingerprint === right.mcpConfigFingerprint
+    && left.triggerInputsFingerprint === right.triggerInputsFingerprint
     && left.operationalEnvironmentFingerprint === right.operationalEnvironmentFingerprint;
 }
 
@@ -449,6 +479,7 @@ export function backgroundSnapshotFromMetadata(metadata: Record<string, unknown>
     "mcpConfigPath",
     "mcpConfigFingerprint",
     "operationalEnvironmentFingerprint",
+    "triggerInputsFingerprint",
   ]);
   if (Object.keys(value).some((field) => !allowedFields.has(field))) return undefined;
   const fields = [
@@ -474,6 +505,8 @@ export function backgroundSnapshotFromMetadata(metadata: Record<string, unknown>
     || (value.mcpConfigFingerprint !== undefined
       && (typeof value.mcpConfigFingerprint !== "string" || value.mcpConfigFingerprint.length === 0))
   ) return undefined;
+  if (value.triggerInputsFingerprint !== undefined
+    && (typeof value.triggerInputsFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(value.triggerInputsFingerprint))) return undefined;
   return {
     schema: BACKGROUND_SNAPSHOT_SCHEMA,
     configPath: value.configPath as string,
@@ -492,6 +525,7 @@ export function backgroundSnapshotFromMetadata(metadata: Record<string, unknown>
           mcpConfigFingerprint: value.mcpConfigFingerprint as string,
         }),
     operationalEnvironmentFingerprint: value.operationalEnvironmentFingerprint as string,
+    ...(value.triggerInputsFingerprint === undefined ? {} : { triggerInputsFingerprint: value.triggerInputsFingerprint }),
   };
 }
 
@@ -510,6 +544,7 @@ async function readOptionalRegularFileProof(path: string, label: string, proofKe
 export function assertBackgroundInputVersionsUnchanged(versions: readonly BackgroundInputVersion[]): void {
   try {
     for (const input of versions) {
+      input.assertCurrent?.();
       let current: BigIntStats | undefined;
       try {
         if (input.canonical !== undefined && realpathSync(input.path) !== input.canonical) throw new Error("changed");

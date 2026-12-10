@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { captureSettingsTriggerInputs, readSettingsTriggerFolder, type SettingsTriggerInputs } from "./settings-trigger-inputs.js";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { privateTemp, readSettingsJson, readSettingsJsonBackup, restoreGuardedSettingsJson, SettingsJsonError, writeSettingsJson, type SettingsJson } from "@mono-agent/contracts";
@@ -74,6 +75,7 @@ export function createCapabilityActionsService(
   } = {},
 ): CapabilityActionsService {
   const identity = processIdentity();
+  const reviewKey = randomBytes(32);
   const runtimeProvenance = dependencies.runtimeProvenanceDetail ?? processRuntimeProvenanceDetail;
   const assertIdentity = (request: CapabilityActionInput): void => {
     if (request.process.pid !== identity.pid || request.process.startedAt !== identity.startedAt) fail("capability_action_conflict");
@@ -83,27 +85,30 @@ export function createCapabilityActionsService(
     try { return (await evaluateSettingsInverse(json, parseSettingsDocument(prior), input, { legacy: true })).kind === "legacy"; }
     catch { return false; }
   };
-  const validateCandidate = async (candidate: SettingsJson, path: string): Promise<void> => {
-    try { await validate(candidate, path); }
+  const validateCandidate = async (candidate: SettingsJson, path: string) => {
+    try { return await validate(candidate, path); }
     catch (error) { if (error instanceof InvalidConfigCandidate) invalid(); throw error; }
   };
-  let probe: { key: string; verdict: Promise<boolean> } | undefined;
-  const candidateValid = async (json: SettingsJson, version: string): Promise<boolean> => {
+  type UndoCandidate = { readonly prior: Buffer; readonly backupDigest: string; readonly triggers: SettingsTriggerInputs };
+  let probe: { key: string; value: UndoCandidate } | undefined;
+  const undoCandidate = async (json: SettingsJson, version: string) => {
     try {
       const backup = await readSettingsJsonBackup(input.configPath, true);
-      if (backup.status !== "ok" || backup.backup.previousMissing || backup.backup.intendedSha256 !== version) return false;
+      if (backup.status !== "ok" || backup.backup.previousMissing || backup.backup.intendedSha256 !== version) return undefined;
       const key = `${version}:${backup.digest}`;
-      if (probe?.key === key) return await probe.verdict;
-      const verdict = (async () => {
-        const bytes = Buffer.from(backup.backup.previousBase64, "base64");
-        if (!await compatible(json, bytes)) return false;
-        const temp = await privateTemp(input.configPath, bytes);
-        try { await validateCandidate(parseSettingsDocument(bytes), temp); return true; }
-        finally { await unlink(temp).catch(() => undefined); }
-      })().catch(() => false);
-      probe = { key, verdict };
-      return await verdict;
-    } catch { return false; }
+      if (probe?.key === key) {
+        try { probe.value.triggers.assertCurrent(); return probe.value; }
+        catch { probe = undefined; }
+      }
+      const prior = Buffer.from(backup.backup.previousBase64, "base64");
+      if (!await compatible(json, prior)) return undefined;
+      const temp = await privateTemp(input.configPath, prior);
+      try {
+        const value = { prior, backupDigest: backup.digest, triggers: (await validateCandidate(parseSettingsDocument(prior), temp)).triggers };
+        probe = { key, value };
+        return value;
+      } finally { await unlink(temp).catch(() => undefined); }
+    } catch { return undefined; }
   };
   const baseEligibility = async (action: CapabilityActionId, json: SettingsJson, version?: string): Promise<CapabilityActionReason> => {
     if (action === "config-undo") {
@@ -125,7 +130,7 @@ export function createCapabilityActionsService(
     }
     if (Object.entries(input.env).some(([key, value]) => key.startsWith("MONO_AGENT_CRON_") && value?.trim())) return "env-shadowed";
     try {
-      const cron = await loadCronAdapterConfig({ env: input.env, json, cwd: input.cwd });
+      const cron = await loadCronAdapterConfig({ env: input.env, json, cwd: input.cwd, readFolder: readSettingsTriggerFolder });
       if (cron.jobs.length === 0 || cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) return "no-valid-jobs";
       return cron.operatorActionsEnabled === true ? "already-configured" : "eligible";
     } catch { return "no-valid-jobs"; }
@@ -142,7 +147,7 @@ export function createCapabilityActionsService(
     // E2 actions recheck the publishable candidate so read() never offers an action its save would refuse.
     if (action === "config-undo") {
       const probedVersion = version ?? (await source()).version;
-      return await candidateValid(json, probedVersion) ? "eligible" : "candidate-invalid";
+      return await undoCandidate(json, probedVersion) ? "eligible" : "candidate-invalid";
     }
     return reason;
   };
@@ -156,17 +161,26 @@ export function createCapabilityActionsService(
   const changesFor = (action: CapabilityActionId): CapabilityActionPreview["changes"] => action === "config-undo"
     ? [{ field: "config", value: UNDO_PREVIEW_VALUE }]
     : [{ field: action === "memory-lite" ? "memory" : "cron.operatorActions.enabled", value: action === "memory-lite" ? JSON.stringify(litePatch.memory, null, 2) : "true" }];
-  const preview = async (request: CapabilityActionInput): Promise<CapabilityActionPreview> => {
+  // The legacy console echoes a 64-hex expectedVersion. Keep that wire shape,
+  // but make it an opaque review commitment, not an unbound config digest.
+  const reviewVersion = (action: CapabilityActionId, version: string, triggerEvidence: string, backupDigest?: string) =>
+    createHmac("sha256", reviewKey).update(JSON.stringify([action, version, triggerEvidence, backupDigest])).digest("hex");
+  const review = async (request: CapabilityActionInput) => {
     assertIdentity(request);
     const current = await source();
-    const reason = await eligibility(request.action, current.json, current.version);
+    const reason = await baseEligibility(request.action, current.json, current.version);
     if (reason === "undo-stale") fail("capability_action_conflict");
-    if (reason === "candidate-invalid") invalid();
     if (reason !== "eligible" && reason !== "already-configured") fail();
-    return {
-      ...request, expectedVersion: current.version, normalizesFormatting: request.action !== "config-undo", exactBytes: request.action === "config-undo", noOp: reason === "already-configured",
+    const undo = request.action === "config-undo" ? await undoCandidate(current.json, current.version) ?? invalid() : undefined;
+    // Enable actions don't change any directory bindings or effective rows.
+    const triggers = undo?.triggers ?? await captureSettingsTriggerInputs({ cwd: input.cwd, env: input.env, json: current.json }).catch(invalid);
+    triggers.assertCurrent();
+    const preview: CapabilityActionPreview = {
+      ...request, expectedVersion: reviewVersion(request.action, current.version, triggers.evidence, undo?.backupDigest),
+      normalizesFormatting: request.action !== "config-undo", exactBytes: request.action === "config-undo", noOp: reason === "already-configured",
       changes: reason === "already-configured" ? [] : changesFor(request.action),
     };
+    return { preview, current, undo };
   };
   const sanitized = async <T>(work: () => Promise<T>): Promise<T> => {
     try { return await work(); }
@@ -187,45 +201,40 @@ export function createCapabilityActionsService(
       }));
       return { version: 1 as const, process: identity, actions };
     }),
-    preview: (raw) => sanitized(() => preview(parseCapabilityActionInput(raw))),
+    preview: (raw) => sanitized(async () => (await review(parseCapabilityActionInput(raw))).preview),
     save: (raw) => sanitized(async () => {
       const request = parseCapabilityActionSaveInput(raw);
-      const checked = await preview({ action: request.action, process: request.process });
-      if (checked.expectedVersion !== request.expectedVersion) fail("capability_action_conflict");
-      if (checked.noOp) return { action: request.action, process: identity, version: checked.expectedVersion, changed: false };
-      if (request.action === "config-undo") {
-        const backup = await readSettingsJsonBackup(input.configPath, true);
-        if (backup.status === "ok" && !backup.backup.previousMissing) {
-          const envelope = backup.backup;
-          if (checked.expectedVersion !== envelope.intendedSha256) fail("capability_action_conflict");
-          const prior = Buffer.from(envelope.previousBase64, "base64");
-          // An identical digest means there is nothing to restore; refuse rather than publish.
-          if (createHash("sha256").update(prior).digest("hex") === checked.expectedVersion || !await compatible((await source()).json, prior)) fail("capability_action_conflict");
-          const saved = await restoreGuardedSettingsJson(input.configPath, prior, {
-            expectedVersion: request.expectedVersion, expectedBackupDigest: backup.digest,
-            log: dependencies.log ?? ((message) => console.info(message)),
-            validate: async (candidate, candidatePath) => {
-              // Recheck the fence under the official writer lock, against the original version.
-              const current = await source();
-              if (current.version !== request.expectedVersion) fail("capability_action_conflict");
-              if (await undoFence(current.version) !== "eligible" || !await compatible(current.json, prior)) fail("capability_action_conflict");
-              await validateCandidate(candidate, candidatePath);
-            },
-          });
-          return { action: request.action, process: identity, version: saved.version, changed: true };
-        }
-        return fail("capability_action_conflict");
+      const { preview, current, undo } = await review({ action: request.action, process: request.process });
+      if (preview.expectedVersion !== request.expectedVersion) fail("capability_action_conflict");
+      if (preview.noOp) return { action: request.action, process: identity, version: current.version, changed: false };
+      let assertCurrent: (() => void) | undefined;
+      const verifyCandidate = async (candidate: SettingsJson, candidatePath: string) => {
+        const { triggers } = await validateCandidate(candidate, candidatePath);
+        if (reviewVersion(request.action, current.version, triggers.evidence, undo?.backupDigest) !== request.expectedVersion) fail("capability_action_conflict");
+        assertCurrent = triggers.assertCurrent;
+      };
+      const guard = {
+        expectedVersion: current.version,
+        log: dependencies.log ?? ((message: string) => console.info(message)),
+        assertBeforePublish: () => { try { assertCurrent?.(); } catch { fail("capability_action_conflict"); } },
+      };
+      if (undo !== undefined) {
+        const { prior, backupDigest } = undo;
+        if (createHash("sha256").update(prior).digest("hex") === current.version) fail("capability_action_conflict");
+        const saved = await restoreGuardedSettingsJson(input.configPath, prior, { ...guard, expectedBackupDigest: backupDigest,
+          validate: async (candidate, candidatePath) => {
+            const base = await source();
+            if (base.version !== current.version || await undoFence(base.version) !== "eligible" || !await compatible(base.json, prior)) fail("capability_action_conflict");
+            await verifyCandidate(candidate, candidatePath);
+          } });
+        return { action: request.action, process: identity, version: saved.version, changed: true };
       }
-      if (request.action === "subagents-enable") return fail();
-      const saved = await writeSettingsJson({ path: input.configPath, patch: patchFor(request.action), guarded: {
-        expectedVersion: request.expectedVersion,
-        log: dependencies.log ?? ((message) => console.info(message)),
+      if (request.action === "config-undo" || request.action === "subagents-enable") return fail();
+      const saved = await writeSettingsJson({ path: input.configPath, patch: patchFor(request.action), guarded: { ...guard,
         validate: async (candidate, candidatePath) => {
-          // Recheck eligibility under the official writer lock, against the original version.
-          const current = await source();
-          if (current.version !== request.expectedVersion) fail("capability_action_conflict");
-          if (await baseEligibility(request.action, current.json, current.version) !== "eligible") fail();
-          await validateCandidate(candidate, candidatePath);
+          const base = await source();
+          if (base.version !== current.version || await baseEligibility(request.action, base.json, base.version) !== "eligible") fail("capability_action_conflict");
+          await verifyCandidate(candidate, candidatePath);
         },
       } });
       return { action: request.action, process: identity, version: saved.version, changed: true };

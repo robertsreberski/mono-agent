@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { normalizeOptionalString, readBoolean } from "@mono-agent/contracts";
@@ -40,16 +41,36 @@ export async function loadWebhookEndpointsFromDirectory(
     .map((entry) => entry.name)
     .sort();
 
-  const endpoints: WebhookEndpointConfig[] = [];
-  const seenNames = new Map<string, string>();
+  const parser = createFolderParser(defaultMode);
   for (const name of files) {
-    const filePath = join(dir, name);
     let content: string;
     try {
-      content = await readFile(filePath, "utf8");
+      const file = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        if (!(await file.stat()).isFile()) throw new Error("Not a regular file.");
+        content = await file.readFile("utf8");
+      } finally { await file.close(); }
     } catch (error) {
       throw invalidConfig("Unable to read webhook endpoint file.", { file: name, reason: errorToMessage(error) });
     }
+    parser.add(name, content);
+  }
+  return parser.rows;
+}
+
+export function parseWebhookEndpointsFromFiles(
+  files: readonly { readonly name: string; readonly content: string }[],
+  defaultMode: WebhookInvocationMode,
+): WebhookEndpointConfig[] {
+  const parser = createFolderParser(defaultMode);
+  for (const { name, content } of files) parser.add(name, content);
+  return parser.rows;
+}
+
+function createFolderParser(defaultMode: WebhookInvocationMode) {
+  const endpoints: WebhookEndpointConfig[] = [];
+  const seenNames = new Map<string, string>();
+  function add(name: string, content: string) {
     const endpoint = parseWebhookEndpointMarkdown(name, content, defaultMode);
     // Every file, as it is parsed, and before the duplicate check below can quote a name.
     // Two files declaring the same oversized name are a duplicate AND an unprintable identity;
@@ -67,7 +88,7 @@ export async function loadWebhookEndpointsFromDirectory(
     seenNames.set(endpoint.name, name);
     endpoints.push(endpoint);
   }
-  return endpoints;
+  return { rows: endpoints, add };
 }
 
 /**

@@ -1,8 +1,7 @@
 import { type CliEnvironment } from "../service/background/source-inputs.js";
 import { modelReferenceFromConfigJson } from "@mono-agent/config";
 import { constants as fsConstants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, opendir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, mkdir, open, opendir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { ValidationReport } from "../doctor/doctor-types.js";
@@ -11,6 +10,7 @@ import { selectBackgroundOperationalEnvironment } from "../service/background/ba
 import { initializeFirstRunManagedMemory } from "./first-run-managed-memory.js";
 import type { SecretPersistenceOutcome } from "./types.js";
 import { piAuthPathForSetup } from "../providers/oauth-command.js";
+import { makeTrustedSettingsStagingDirectory } from "./settings-path-trust.js";
 import type { WizardPlan } from "./wizard-types.js";
 
 let exactProcessEnvironmentTail: Promise<void> = Promise.resolve();
@@ -611,7 +611,7 @@ export async function validateWizardPlanInStaging(
   options: ValidateWizardPlanInStagingOptions,
 ): Promise<ValidationReport> {
   throwIfStagingAborted(options.abortSignal);
-  const dir = await mkdtemp(join(tmpdir(), "mono-agent-first-run-"));
+  const dir = await makeTrustedSettingsStagingDirectory(".mono-agent-first-run-");
   const configPath = join(dir, "mono-agent.config.json");
   const budget: StagingFileBudget = { count: 0, bytes: 0 };
   const stagedPaths = new Set<string>();

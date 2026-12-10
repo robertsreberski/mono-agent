@@ -240,7 +240,7 @@ it.each(["mono-agent.config.json", ".env", "IDENTITY.md", "SOUL.md", ".mcp.json"
   expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);
 });
 
-it("refuses an unowned held handle and requires a versioned pinned helper for real held preparation", async () => {
+it.each([false, true])("verifies held preparation ownership and the reviewed startup inputs (drift=%s)", async (drift) => {
   const args = await approved();
   const label = deriveLaunchdLabel(configPath);
   const target = { label, paths: launchdPathsFor(label) };
@@ -291,15 +291,22 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
       await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "save_intent", intent: {
         configDigest: "3".repeat(64), backupDigest: "4".repeat(64), changeCount: 1,
       } });
-      await writeFile(configPath, `${config()}\n`);
+      const proposed = JSON.parse(config());
+      if (drift) proposed.webhook = { defaultMode: "async" };
+      await writeFile(configPath, JSON.stringify(proposed));
       expect(assertBeforeWrite).toThrow();
       const snapshot = await captureBackgroundSnapshot({ cwd: dir, configPath, env });
       await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saved", save: {
         configDigest: "3".repeat(64), backupDigest: "4".repeat(64), savedAt: new Date().toISOString(), changeCount: 1,
-        expectedConfigFingerprint: snapshot.configFingerprint,
+        expectedConfigFingerprint: snapshot.configFingerprint, expectedTriggerInputsFingerprint: loaded.triggerInputsFingerprint!,
       } });
       const prepared = await prepareSupervisedRestartInputs({ ...input, heldLifecycle });
       try {
+        if (drift) {
+          expect(prepared.supported).toBe(false);
+          expect(encodeBackgroundSnapshot(resolveApprovedBackgroundSnapshot(workerApprovalBinding({ args, configPath })))).toBe(args.expectedBackgroundSnapshot);
+          return true;
+        }
         expect(prepared).toMatchObject({ supported: true, configFingerprint: snapshot.configFingerprint });
         expect(await acquireFilesystemLifecycleLock(target)).toBeUndefined();
         expect(encodeBackgroundSnapshot(resolveApprovedBackgroundSnapshot(workerApprovalBinding({ args, configPath })))).toBe(args.expectedBackgroundSnapshot);
@@ -310,7 +317,11 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
       } finally { await prepared.dispose(); }
     });
     expect(assertion).toBe(true);
-    expect(await acquireFilesystemLifecycleLock(target)).toBeUndefined();
+    const reacquire = await acquireFilesystemLifecycleLock(target);
+    if (drift) {
+      expect(reacquire).toBeTypeOf("function");
+      await reacquire?.();
+    } else expect(reacquire).toBeUndefined();
   } finally { capabilities.mockRestore(); await release?.(); }
 });
 

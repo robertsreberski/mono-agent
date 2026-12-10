@@ -1,6 +1,5 @@
-import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { cp, readdir, readFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { readMonoAgentConfigJson } from "@mono-agent/config";
@@ -10,6 +9,7 @@ import type { RunSummaryStatus } from "@mono-agent/observability";
 import type { SandboxEngine } from "@mono-agent/turn/host/types";
 
 import { loadAppCoreConfig } from "../composition/app-config.js";
+import { makeTrustedSettingsStagingDirectory } from "../setup/settings-path-trust.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
 
 export const consumerContractNames = ["local-agent-alpha", "local-agent-beta"] as const;
@@ -139,7 +139,7 @@ export async function validateConsumerContractFixture(
     issues.push(issue("fixture-secrets", `Fixture contains forbidden secret markers: ${secretHits.join(", ")}`));
   }
 
-  const dir = await mkdtemp(join(tmpdir(), `agent-app-consumer-${options.name}-`));
+  const dir = await makeTrustedSettingsStagingDirectory(`.agent-app-consumer-${options.name}-`);
   const restoreFetch = installNetworkGuard(() => {
     networkCallCount += 1;
   });

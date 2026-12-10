@@ -26,6 +26,7 @@ export {
 } from "./config.js";
 export type {
   LoadWebhookAdapterConfigInput,
+  WebhookFolderReader,
   RedactedWebhookAdapterConfig,
   WebhookAdapterConfig,
   WebhookEndpointConfig,

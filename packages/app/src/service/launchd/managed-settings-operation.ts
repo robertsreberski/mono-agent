@@ -57,6 +57,7 @@ const base = { schema: z.literal(SCHEMA), label: field, operationId, binding,
 const save = z.strictObject({
   configDigest: digest, backupDigest: digest, savedAt: date,
   changeCount: z.number().int().min(1).max(AGENT_SETTINGS_MAX_EDITS),
+  expectedTriggerInputsFingerprint: digest.optional(),
 });
 const intent = save.pick({ configDigest: true, backupDigest: true, changeCount: true });
 const attestedSave = save.extend({ expectedConfigFingerprint: fingerprint });

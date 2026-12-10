@@ -1137,3 +1137,38 @@ it("does not mark config-owned Keep disabled as a clear-only Preview", async () 
   expect(preview).toMatchObject({ kind: "ready", changes: [{ field: "telegram.enabled", before: { state: "value", value: true }, after: { state: "value", value: false } }] });
   expect(preview).not.toHaveProperty("clearWithoutConfig");
 });
+
+it("binds default Cron and Webhook folder inputs to Save and Undo without making probes", async () => {
+  const f = await fixture();
+  const cron = join(f.cwd, "cron");
+  const webhook = join(f.cwd, "webhook");
+  await mkdir(cron);
+  await mkdir(webhook);
+  await writeFile(join(cron, "fixture.md"), "---\nexpression: '* * * * *'\npreflight: '[\"/bin/ps\"]'\n---\nFictional cron-only text.\n");
+  const endpoint = join(webhook, "fixture.md");
+  await writeFile(endpoint, "---\npath: /fixture\nnotify: true\n---\nFictional endpoint-only text.\n");
+  const edit = [{ kind: "set", field: "tools.allowedTools", value: ["Read", "Glob"] }] as const;
+  const save = await f.edit(edit);
+  expect(save).toMatchObject({ kind: "ready" });
+  expect(JSON.stringify(save)).not.toContain("only text");
+  await writeFile(endpoint, "---\npath: /replacement\n---\nChanged proof.\n");
+  await expect(f.save(save)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  await f.save(await f.edit(edit));
+  const saved = await readFile(f.configPath, "utf8");
+  const undo = await f.review({ kind: "undo" });
+  expect(undo).toMatchObject({ kind: "ready" });
+  await writeFile(join(cron, "another.md"), "---\nexpression: '* * * * *'\n---\nAdditional fixture.\n");
+  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await readFile(f.configPath, "utf8")).toBe(saved);
+  expect(probes).toEqual([]);
+});
+
+it("locks an oversized retained default using the existing v2 size reason", async () => {
+  const f = await fixture();
+  await mkdir(join(f.cwd, "webhook"));
+  await writeFile(join(f.cwd, "webhook", "fixture.md"), Buffer.alloc(65_537));
+  const edit = [{ kind: "set", field: "tools.allowedTools", value: ["Glob"] }] as const;
+  expect(await f.edit(edit)).toMatchObject({ kind: "blocked", issues: [{ code: "collection-too-large" }] });
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+});

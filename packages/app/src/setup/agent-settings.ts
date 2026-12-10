@@ -1,3 +1,4 @@
+import type { SettingsTriggerInputs } from "./settings-trigger-inputs.js";
 import { inspectCredentialReconciliation, reconcileChannelCredential } from "./channel-credential-reconciliation.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
@@ -39,7 +40,7 @@ import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settings-channel-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
-import { UnsafeSettingsPath } from "./settings-path-trust.js";
+import { OversizedSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -76,6 +77,7 @@ interface Reviewed {
 interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" | "env"> {
   readonly loaded: MonoAgentConfig;
   readonly dotenvPath?: string | undefined;
+  readonly managedTriggerInputs?: true;
   readonly readDurableEnvironment?: () => Promise<SettingsDurableEnvironment>;
   readonly readCredentialShadow?: () => Promise<(name: string) => boolean>;
   readonly readCredentialPending?: () => Promise<SettingsPolicyInput["channelPending"]>;
@@ -118,9 +120,17 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
     const env = channelInputs?.touchesChannels ? durable?.env ?? input.env : input.env;
-    const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained);
+    // Managed workers reconstruct trigger paths from durable dotenv, not the
+    // previous worker's loaded env. Foreground keeps its live shell overrides.
+    const startup = input.managedTriggerInputs ? durable ?? await readDurable() : undefined;
+    if (input.managedTriggerInputs && startup == null) return blocked();
+    const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained, startup?.env ?? env);
     if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
-    return { evidence: hash(JSON.stringify([dependency, durable === null ? "env-unknown" : durable?.fingerprint])), assertCurrent: durable?.assertCurrent };
+    return {
+      evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint])),
+      assertCurrent: () => { durable?.assertCurrent?.(); startup?.assertCurrent?.(); dependency.triggers.assertCurrent(); },
+      triggers: dependency.triggers,
+    };
   };
   const receipts = new Map<string, Reviewed>();
   const receiptsV2 = new Map<string, ReviewedV2>();
@@ -354,7 +364,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     if (!equal(plugins(base.json), plugins(json))) return blocked();
     const evidence = await validate(json, validatePath, catalogScope(reviewed.intent.kind === "undo" ? json : base.json).hasDiscoveredRoute).catch(blocked);
     if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
-    return evidence.assertCurrent;
+    return evidence;
   };
   const sanitized = async <T>(mode: "read" | "preview" | "save", work: () => Promise<T>): Promise<T> => {
     try { return await work(); }
@@ -374,7 +384,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     return base;
   };
   const saveGuard = (base: Source) => ({ expectedVersion: base.digest, log: input.log ?? console.info });
-  const writeEdit = async (base: Source, reviewed: Reviewed, edits: readonly AgentSettingsEdit[], commit?: GuardedSettingsJsonWrite["commit"]) => {
+  const writeEdit = async (base: Source, reviewed: Reviewed, edits: readonly AgentSettingsEdit[], commit?: GuardedSettingsJsonWrite["commit"], proposed?: (triggers: SettingsTriggerInputs) => void) => {
     const initial = evaluate(base, edits);
     if (initial.issues.length || hash(serialized(initial.json)) !== reviewed.result || !equal(initial.warnings, reviewed.effects)) return conflict();
     let checkInputs: (() => void) | undefined;
@@ -387,7 +397,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const next = evaluate(current, edits);
         if (next.issues.length || !equal(next.warnings, reviewed.effects)) return conflict();
         commit?.signal.throwIfAborted();
-        checkInputs = await checkHeld(current, candidatePath, json, reviewed);
+        const evidence = await checkHeld(current, candidatePath, json, reviewed);
+        checkInputs = evidence.assertCurrent;
+        proposed?.(evidence.triggers);
       },
     } });
   };
@@ -572,6 +584,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             && (draft?.changes.some(({ field }) => field === "providers") || undo && !equal(canonicalProviderRows(base.json.providers), canonicalProviderRows(candidate.providers)))) {
             return { ...header, kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] };
           }
+          if (error instanceof OversizedSettingsFolder) return refuse("collection-too-large");
           return refuse(error instanceof UnsafeSettingsPath ? "unsafe-path" : "candidate-invalid");
         }
         const expires = now() + RECEIPT_MS;
@@ -635,13 +648,13 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           const result = await saveAndRestartManagedSettings({ ...managed, configPath: path, request: { ...request, version: 1 }, context, reviewVersion: 2,
             reviewedRevision: revision(reviewed.digest), reviewExpires: reviewed.expires, changeCount: reviewed.changeCount,
             current: () => input.current?.() !== false,
-            save: async (commit) => { receiptsV2.delete(request.receipt); await publishV2(reviewed, commit); } });
+            save: async (commit, proposed) => { receiptsV2.delete(request.receipt); await publishV2(reviewed, commit, proposed); } });
           return { ...result, version: 2 as const };
         } finally { busy = false; }
       }),
     }),
   } satisfies SettingsV2Service;
-  async function publishV2(reviewed: ReviewedV2, commit?: GuardedSettingsJsonWrite["commit"]) {
+  async function publishV2(reviewed: ReviewedV2, commit?: GuardedSettingsJsonWrite["commit"], proposed?: (triggers: SettingsTriggerInputs) => void) {
     const base = await saveBase(reviewed);
     if (reviewed.intent.kind === "credential-reconcile") {
       if (commit !== undefined) return blocked();
@@ -666,6 +679,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       await attest();
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       checkInputs = evidence.assertCurrent;
+      proposed?.(evidence.triggers);
       commit?.signal.throwIfAborted();
     };
     if (reviewed.intent.kind === "undo") {
@@ -738,7 +752,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           let assertInputs: (() => void) | undefined;
           const restored = await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest,
             assertBeforePublish: () => { try { assertInputs?.(); } catch { conflict(); } },
-            validate: async (json, candidatePath) => { assertInputs = await checkHeld(base, candidatePath, json, reviewed); } });
+            validate: async (json, candidatePath) => { assertInputs = (await checkHeld(base, candidatePath, json, reviewed)).assertCurrent; } });
           return { ...envelope, kind: "undone", revision: revision(restored.version), apply: "next-start" };
         }
         const saved = await writeEdit(base, reviewed, reviewed.intent.edits);
@@ -759,9 +773,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           return await saveAndRestartManagedSettings({ ...managed, configPath: path, request, context,
             reviewedRevision: revision(reviewed.digest), reviewExpires: reviewed.expires, changeCount: reviewed.changeCount,
             current: () => input.current?.() !== false,
-            save: async (commit) => {
+            save: async (commit, proposed) => {
               receipts.delete(request.receipt);
-              await writeEdit(await saveBase(reviewed), reviewed, edits, commit);
+              await writeEdit(await saveBase(reviewed), reviewed, edits, commit, proposed);
             },
           });
         } finally { busy = false; }

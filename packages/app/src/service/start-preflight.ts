@@ -29,6 +29,7 @@ export async function ensureStartable(
     readonly configPath?: string;
     readonly verifiedRuntimeProvenanceDetail?: string;
     readonly supervisedRestartPreflight?: boolean;
+    readonly privateRuntimePaths?: import("../composition/app-config.js").PrivateBackgroundRuntimePaths;
   } = {},
 ): Promise<PreflightResult> {
   const cwd = options.cwd ?? process.cwd();
@@ -41,6 +42,7 @@ export async function ensureStartable(
     cwd,
     configPath,
     liveness: false,
+    ...(options.privateRuntimePaths === undefined ? {} : { privateRuntimePaths: options.privateRuntimePaths }),
     ignoreDuplicateKeys: true,
     supervisedRestartPreflight: options.supervisedRestartPreflight === true,
     ...(options.verifiedRuntimeProvenanceDetail === undefined
