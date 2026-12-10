@@ -1959,6 +1959,18 @@ bytes exercise actual blob playback and 44px touch controls, without media mocks
 The ordinary standalone browser lane skips only this build-dependent regression;
 its layout, composer and recording coverage remains independent of server builds.
 
+The two-tab agent logo regression is build-dependent in the same way:
+
+```bash
+pnpm --filter @mono-agent/web... run build
+VITE_AGENT_LOGO_SERVER=1 pnpm --dir packages/web/webapp run test:browser src/AgentLogo.browser.test.tsx
+```
+
+It drives the built console with two fictional agents: Settings upload, preview,
+replace and remove across two tabs, dashboard fallback to initials, and a
+synthetic push handled by the registered service worker. Add
+`VITE_AGENT_LOGO_SHOTS=<ignored absolute directory>` to save its screenshots.
+
 `pnpm --filter @mono-agent/web run generate:api-contract` refreshes the four
 committed JSON artifacts. `check:api-contract` validates fixtures and rejects
 stale output; it runs before package tests, including root recursive CI tests.
