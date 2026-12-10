@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  buildLaunchdMaintenancePlistXml, deriveLaunchdLabel, launchdMaintenanceEntrypointPathForCli, WEB_LAUNCHD_LABEL,
+  buildLaunchdMaintenancePlistXml, buildLaunchdMaintenanceProgramArguments, deriveLaunchdLabel, launchdMaintenanceEntrypointPathForCli, WEB_LAUNCHD_LABEL,
 } from "../service/launchd/launchd.js";
 import type { LaunchctlResult } from "../service/launchd/launchd.js";
 import { startWebBackground, stopWebBackground } from "../service/web/service.js";
 import {
   MANAGED_CLONE_LAYOUT_REFUSAL,
+  MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL,
   MANAGED_CLONE_UNVERIFIABLE_REFUSAL,
   managedCloneLifecycleGuard,
   managedCloneStoppedPath,
@@ -35,12 +36,32 @@ interface Host {
   readonly cloneCli: string;
   readonly npmCli: string;
   readonly launchAgents: string;
-  /** launchctl print result for every label (113 = not loaded, 1 = unreadable). */
+  /** launchctl print result for every label not in `printed` (113 = not loaded, 1 = unreadable). */
   printCode: number;
+  /** Exact `launchctl print` output of loaded labels. */
+  readonly printed: Map<string, string>;
   readonly launchctl: ReturnType<typeof vi.fn>;
   /** A stopped agent's definitions on disk, its helper recording `controllerCli`; returns its label. */
   addAgent(name: string, controllerCli: string): string;
+  /** Its recovery helper loaded in launchd, recording `controllerCli` (possibly unlike the plist on disk). */
+  loadHelper(name: string, controllerCli: string): void;
   guard(callerCli: string, label: string, command: ManagedCloneGuardInput["command"], web?: WebRecordRead): ReturnType<typeof managedCloneLifecycleGuard>;
+}
+
+/** One agent's recovery helper definition, recording `controllerCli`. */
+function helperForIn(f: UpdateFixture, name: string, controllerCli: string) {
+  const agentDir = join(f.root, "agents", name);
+  mkdirSync(agentDir, { recursive: true });
+  const configPath = join(agentDir, "mono-agent.config.json");
+  const label = deriveLaunchdLabel(configPath);
+  const helperLabel = label.replace(/^com\.mono-agent\./u, "com.mono-agent-maintenance.");
+  const input = {
+    label: helperLabel, nodePath: "/usr/local/bin/node",
+    cliPath: launchdMaintenanceEntrypointPathForCli(join(f.home, ".mono-agent", "runtimes", "agent-app", "0.27.1", name, "dist", "cli.js")),
+    configPath, cwd: join(f.home, ".mono-agent"), controllerCliPath: controllerCli, agentCwd: agentDir, agentPath: "/usr/bin:/bin",
+    expectedManagedRuntimeLaunch: "proof_abc123", environment: { PATH: "/usr/bin:/bin" }, calendarMinute: 7,
+  };
+  return { label, helperLabel, input };
 }
 
 /** A home with a managed clone at the fixed path and an npm-style CLI elsewhere. */
@@ -54,26 +75,31 @@ function host(options: { readonly managedClone?: boolean } = {}): Host {
   writeFileSync(npmCli, "");
   const launchAgents = join(f.home, "Library", "LaunchAgents");
   mkdirSync(launchAgents, { recursive: true });
+  const helperFor = (name: string, controllerCli: string) => helperForIn(f, name, controllerCli);
   writeFileSync(join(launchAgents, `${WEB_LAUNCHD_LABEL}.plist`), "<plist/>\n", { mode: 0o600 });
   const h: Host = {
     f, cloneCli, npmCli, launchAgents,
     printCode: 113,
-    launchctl: vi.fn(async (): Promise<LaunchctlResult> => ({ code: h.printCode, stdout: "", stderr: h.printCode === 113 ? "Could not find service" : "" })),
+    printed: new Map(),
+    launchctl: vi.fn(async (args: readonly string[]): Promise<LaunchctlResult> => {
+      const output = h.printed.get(args[1]?.split("/").at(-1) ?? "");
+      if (output !== undefined) return { code: 0, stdout: output, stderr: "" };
+      return { code: h.printCode, stdout: "", stderr: h.printCode === 113 ? "Could not find service" : "" };
+    }),
     addAgent(name, controllerCli) {
-      const agentDir = join(f.root, "agents", name);
-      mkdirSync(agentDir, { recursive: true });
-      const configPath = join(agentDir, "mono-agent.config.json");
-      const label = deriveLaunchdLabel(configPath);
-      const helperLabel = label.replace(/^com\.mono-agent\./u, "com.mono-agent-maintenance.");
+      const { label, helperLabel, input } = helperFor(name, controllerCli);
       const write = (path: string, contents: string): void => { writeFileSync(path, contents, { mode: 0o600 }); chmodSync(path, 0o600); };
       write(join(launchAgents, `${label}.plist`), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>\n");
-      write(join(launchAgents, `${helperLabel}.plist`), buildLaunchdMaintenancePlistXml({
-        label: helperLabel, nodePath: "/usr/local/bin/node",
-        cliPath: launchdMaintenanceEntrypointPathForCli(join(f.home, ".mono-agent", "runtimes", "agent-app", "0.27.1", name, "dist", "cli.js")),
-        configPath, cwd: join(f.home, ".mono-agent"), controllerCliPath: controllerCli, agentCwd: agentDir, agentPath: "/usr/bin:/bin",
-        expectedManagedRuntimeLaunch: "proof_abc123", environment: { PATH: "/usr/bin:/bin" }, calendarMinute: 7,
-      }));
+      write(join(launchAgents, `${helperLabel}.plist`), buildLaunchdMaintenancePlistXml(input));
       return label;
+    },
+    loadHelper(name, controllerCli) {
+      const { helperLabel, input } = helperFor(name, controllerCli);
+      const args = buildLaunchdMaintenanceProgramArguments(input);
+      h.printed.set(helperLabel, [
+        `${helperLabel} = {`, `\tpath = ${join(launchAgents, `${helperLabel}.plist`)}`, `\tprogram = ${args[0]!}`,
+        "\targuments = {", ...args.map((argument) => `\t\t${argument}`), "\t}", "}",
+      ].join("\n"));
     },
     guard: async (callerCli, label, command, web = { kind: "absent" }) => await managedCloneLifecycleGuard({
       homeDir: f.home, callerCli, label, command, uid: 501, git: f.env().git!,
@@ -102,6 +128,14 @@ describe("managed clone lifecycle guard — ordinary hosts are unaffected", () =
     expect(await h.guard(h.npmCli, WEB_LAUNCHD_LABEL, "stop", record(h.cloneCli))).toEqual({ kind: "not-applicable" });
     h.f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: join(h.npmCli, "..", ".."), checkoutPath: undefined, channel: "stable" });
     expect(await h.guard(h.npmCli, AGENT, "stop")).toEqual({ kind: "not-applicable" });
+    // Even with unreadable launchd and contradicting definitions, nothing is probed or refused.
+    h.printCode = 1;
+    const atlas = h.addAgent("atlas", h.npmCli);
+    h.loadHelper("atlas", h.cloneCli);
+    for (const command of ["start", "restart", "stop", "reset"] as const) {
+      expect(await h.guard(h.npmCli, atlas, command)).toEqual({ kind: "not-applicable" });
+      expect(await h.guard(h.cloneCli, atlas, command)).toEqual({ kind: "not-applicable" });
+    }
     expect(h.launchctl).not.toHaveBeenCalled();
     await retainManagedCloneStop(h.f.home, AGENT, { kind: "not-applicable" });
     expect(await readManagedCloneStopped(h.f.home)).toEqual([]);
@@ -145,6 +179,45 @@ describe("managed clone lifecycle guard — under a clone policy", () => {
     writeFileSync(join(h.launchAgents, `${beacon.replace("com.mono-agent.", "com.mono-agent-maintenance.")}.plist`), "<plist><dict>", { mode: 0o600 });
     expect(await h.guard(h.npmCli, beacon, "start")).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
     expect(await h.guard(h.npmCli, WEB_LAUNCHD_LABEL, "start", { kind: "invalid" })).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+  });
+
+  it("treats loaded definitions that contradict the ones on disk as unverifiable, never as foreign", async () => {
+    const h = host();
+    clonePolicy(h);
+    // An older npm helper plist restored on disk while the clone's helper is still loaded.
+    const atlas = h.addAgent("atlas", h.npmCli);
+    h.loadHelper("atlas", h.cloneCli);
+    for (const command of ["start", "restart", "stop"] as const) {
+      expect(await h.guard(h.npmCli, atlas, command)).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+    }
+    // The other way round as well: the disk names the clone, the loaded helper another install.
+    const beacon = h.addAgent("beacon", h.cloneCli);
+    h.loadHelper("beacon", h.npmCli);
+    expect(await h.guard(h.npmCli, beacon, "restart")).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+    // A loaded console whose definition cannot be read against its record proves nothing either.
+    h.printed.set(WEB_LAUNCHD_LABEL, `${WEB_LAUNCHD_LABEL} = {\n\tprogram = /bin/sh\n}`);
+    expect(await h.guard(h.npmCli, WEB_LAUNCHD_LABEL, "restart", record(h.npmCli))).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+    // Agreeing definitions keep their exact answers.
+    const cedar = h.addAgent("cedar", h.npmCli);
+    h.loadHelper("cedar", h.npmCli);
+    expect(await h.guard(h.npmCli, cedar, "restart")).toEqual({ kind: "allowed" });
+  });
+
+  it("refuses the clone's own stop on ambiguous evidence and reserves nothing", async () => {
+    const h = host();
+    clonePolicy(h);
+    h.printCode = 1;
+    // Launchd cannot be read for an unused label: the stop is refused, not reserved.
+    expect(await h.guard(h.cloneCli, AGENT, "stop")).toEqual({ kind: "refused", message: MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL });
+    expect(await h.guard(h.cloneCli, WEB_LAUNCHD_LABEL, "stop", { kind: "invalid" })).toEqual({ kind: "refused", message: MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL });
+    expect(await readManagedCloneStopped(h.f.home)).toEqual([]);
+    // Once launchd answers, the label is proven absent and another CLI may use it.
+    h.printCode = 113;
+    expect(await h.guard(h.cloneCli, AGENT, "stop")).toEqual({ kind: "clone-caller", cloneCli: h.cloneCli, retain: false });
+    expect(await h.guard(h.npmCli, AGENT, "start")).toEqual({ kind: "allowed" });
+    // The clone's start and restart need no evidence and are never refused for it.
+    h.printCode = 1;
+    expect(await h.guard(h.cloneCli, AGENT, "restart")).toEqual({ kind: "clone-caller", cloneCli: h.cloneCli });
   });
 
   it("leaves proven-foreign and genuinely unclaimed services alone, even when the clone once retained a foreign one", async () => {

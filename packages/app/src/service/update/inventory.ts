@@ -406,7 +406,8 @@ export async function assessServiceOwnership(
  * the full proof failed (e.g. launchd could not be read); `unclaimed` means
  * readable definitions record no controller; `absent` means no definition on
  * disk and nothing loaded; `unverifiable` means the evidence itself could not
- * be read.
+ * be read, or the loaded definitions contradict (or cannot be read against)
+ * the record on disk.
  */
 export type ServiceControlEvidence =
   | { readonly kind: "owned" | "managed-elsewhere" | "unclaimed" | "unverifiable"; readonly reason: string }
@@ -451,6 +452,8 @@ export async function assessServiceControlEvidence(
     if (record.kind === "valid" && record.binding.controllerCli !== undefined) {
       const assessed = await assessWebConsole(record.binding, state, ownCli, canonicalPath, input.homeDir);
       if (assessed.ownership !== "unknown") return { kind: assessed.ownership, reason: assessed.reason };
+      // A record the loaded definition contradicts proves nothing about who runs it.
+      if (assessed.contradicted === true) return { kind: "unverifiable", reason: assessed.reason };
       return { kind: "recorded-unverified", controllerCli: record.binding.controllerCli, reason: assessed.reason };
     }
     if (state.state === "unreadable") return { kind: "unverifiable", reason: "launchd state could not be read" };
@@ -470,6 +473,8 @@ export async function assessServiceControlEvidence(
     helperPath: join(launchAgentsDir, `${helperLabel}.plist`), hasMain, hasHelper,
   });
   if (assessed.ownership !== "unknown") return { kind: assessed.ownership, reason: assessed.reason };
+  // A record on disk the loaded definitions contradict proves nothing about who runs the service.
+  if (assessed.contradicted === true) return { kind: "unverifiable", reason: assessed.reason };
   if (assessed.helper !== undefined) {
     return { kind: "recorded-unverified", controllerCli: assessed.helper.controllerCliPath, reason: assessed.reason };
   }
@@ -534,6 +539,8 @@ interface AgentAssessment {
   readonly helper?: HelperDefinition;
   readonly loadedHelper?: HelperDefinition;
   readonly helperLoaded?: boolean;
+  /** The loaded definitions contradict the record on disk, or could not be read while loaded. */
+  readonly contradicted?: true;
 }
 
 async function loadedHelperSourceGuard(helper: HelperDefinition, homeDir: string, signal: AbortSignal): Promise<boolean | null> {
@@ -569,8 +576,8 @@ async function assessAgent(input: {
   readonly hasHelper: boolean;
   readonly main: PrintState;
 }): Promise<AgentAssessment> {
-  const unknown = (reason: string, helper?: HelperDefinition): AgentAssessment =>
-    ({ ownership: "unknown", evidence: "on-disk", reason, ...(helper === undefined ? {} : { helper }) });
+  const unknown = (reason: string, helper?: HelperDefinition, contradicted = false): AgentAssessment =>
+    ({ ownership: "unknown", evidence: "on-disk", reason, ...(helper === undefined ? {} : { helper }), ...(contradicted ? { contradicted: true as const } : {}) });
   if (!input.hasHelper) return unknown("no recovery helper records this agent's controller CLI");
   const helper = await readHelper(input.readPlist, input.helperPath, input.helperLabel);
   if (helper === undefined) return unknown("the recovery helper plist is unreadable or malformed");
@@ -584,14 +591,14 @@ async function assessAgent(input: {
   let loadedHelper: HelperDefinition | undefined;
   if (helperState.state === "loaded") {
     loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
-    if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper);
+    if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper, true);
     if (!sameHelper(loadedHelper, helper)) {
-      return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper);
+      return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper, true);
     }
   }
   if (input.main.state === "loaded") {
     const definition = input.main.output === undefined ? undefined : parseLaunchdManagedWorkerDefinition(input.main.output, { home: input.deps.homeDir, label: input.label });
-    if (definition === undefined) return unknown("the loaded agent definition could not be read", helper);
+    if (definition === undefined) return unknown("the loaded agent definition could not be read", helper, true);
     let entryPath: string | undefined;
     try {
       entryPath = launchdMaintenanceEntrypointPathForCli(definition.cliPath);
@@ -600,7 +607,7 @@ async function assessAgent(input: {
     }
     if (definition.configPath !== helper.configPath || entryPath !== helper.entryPath
       || definition.expectedManagedRuntimeLaunch !== helper.launchProof) {
-      return unknown("the loaded agent definition differs from its recovery helper; restart the agent once to reconcile", helper);
+      return unknown("the loaded agent definition differs from its recovery helper; restart the agent once to reconcile", helper, true);
     }
   }
   // "loaded" evidence needs BOTH loaded definitions to agree with the record.
@@ -636,16 +643,17 @@ async function assessWebConsole(
   canonicalPath: (path: string) => Promise<string>,
   home: string,
 ): Promise<AgentAssessment> {
-  const unknown = (reason: string): AgentAssessment => ({ ownership: "unknown", evidence: "on-disk", reason });
+  const unknown = (reason: string, contradicted = false): AgentAssessment =>
+    ({ ownership: "unknown", evidence: "on-disk", reason, ...(contradicted ? { contradicted: true as const } : {}) });
   if (record?.controllerCli === undefined || record.runtimeCli === undefined || record.runtimeNode === undefined) {
     return unknown(WEB_UNKNOWN_REASON);
   }
   if (state.state === "unreadable") return unknown("launchd state could not be read");
   if (state.state === "loaded") {
     const loaded = state.output === undefined ? undefined : parseLoadedManagedWeb(state.output, home);
-    if (loaded === undefined) return unknown("the loaded console definition could not be read");
+    if (loaded === undefined) return unknown("the loaded console definition could not be read", true);
     if (!webDefinitionMatchesRecord(loaded, record)) {
-      return unknown("the loaded console differs from its service record; restart the console once to reconcile");
+      return unknown("the loaded console differs from its service record; restart the console once to reconcile", true);
     }
   }
   const classified = await classifyController(record.controllerCli, ownCli, canonicalPath);

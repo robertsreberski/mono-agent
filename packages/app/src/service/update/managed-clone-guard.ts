@@ -22,9 +22,12 @@ import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths, 
  *   through a verified private layout;
  * - any other caller is refused on a label whose definitions point to the
  *   clone (proven, or recorded but not verifiable), on a label the clone
- *   stopped and retained, and whenever the evidence itself cannot be read;
+ *   stopped and retained, and whenever the evidence cannot be read or the
+ *   loaded definitions contradict the ones on disk;
  * - a label proven controlled by another install, or with no definitions
- *   at all and no retained entry, is left alone.
+ *   at all and no retained entry, is left alone;
+ * - the clone's own stop reserves a label only when the evidence identifies
+ *   the clone, and refuses (reserving nothing) when it is ambiguous.
  *
  * Read-only commands and foreground runs never come here.
  */
@@ -60,6 +63,9 @@ export interface ManagedCloneGuardInput {
 /** Evidence could not be read: never a take-over, never a permanent block. */
 export const MANAGED_CLONE_UNVERIFIABLE_REFUSAL = "Could not verify whether the managed clone controls this service; nothing was changed."
   + ` Retry, or use \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`;
+
+/** The clone's own stop with ambiguous evidence: no reservation from a guess. */
+export const MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL = "Could not verify which install controls this service; nothing was changed and nothing was reserved. Retry.";
 
 /** The enrolled clone's location fails its proof: nobody is exempt and nothing it may hold is released. */
 export const MANAGED_CLONE_LAYOUT_REFUSAL = "The managed clone's location cannot be verified; nothing was changed."
@@ -140,14 +146,14 @@ export async function managedCloneLifecycleGuard(input: ManagedCloneGuardInput):
       || (evidence.kind === "recorded-unverified" && await recordsClone(evidence.controllerCli, policy.cliPath, verified));
     return { evidence, pointsToClone };
   };
-  // A clone stop retains a label that points to the clone, or whose evidence cannot be read (fail closed).
-  const retainOnStop = async (): Promise<boolean> => {
-    const { evidence, pointsToClone } = await assess();
-    return pointsToClone || evidence.kind === "unverifiable";
-  };
   if (verified && await canonicalOr(input.callerCli) === policy.cliPath) {
-    // Only a stop removes the definitions that prove control, so only it needs the evidence.
-    return { kind: "clone-caller", cloneCli: policy.cliPath, ...(input.command === "stop" ? { retain: await retainOnStop() } : {}) };
+    // Only a stop removes the definitions that prove control, so only it needs
+    // the evidence: it reserves exactly what the evidence identifies as the
+    // clone's, and refuses (reserving nothing) when that cannot be told.
+    if (input.command !== "stop") return { kind: "clone-caller", cloneCli: policy.cliPath };
+    const { evidence, pointsToClone } = await assess();
+    if (evidence.kind === "unverifiable") return { kind: "refused", message: MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL };
+    return { kind: "clone-caller", cloneCli: policy.cliPath, retain: pointsToClone };
   }
   const { evidence, pointsToClone } = await assess();
   const message = verified ? MANAGED_CLONE_LIFECYCLE_REFUSAL : MANAGED_CLONE_LAYOUT_REFUSAL;
