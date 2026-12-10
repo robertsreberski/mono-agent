@@ -6,6 +6,8 @@ import { ensurePrivateUpdatesDirectory, isErrno, verifyUpdateStateChain } from "
 import type { UpdatePaths } from "./policy.js";
 import { APPLY_MAX_ROSTER, parseApplyPlan } from "./apply-plan.js";
 import type { ApplyPlan } from "./apply-plan.js";
+import { parseHandoffRecord } from "./handoff-plan.js";
+import type { HandoffRecord } from "./handoff-plan.js";
 import { UPDATE_CHANNELS } from "./types.js";
 import type { UpdateChannel } from "./types.js";
 
@@ -18,12 +20,18 @@ import type { UpdateChannel } from "./types.js";
 export const APPLY_JOURNAL_SCHEMA = "mono-agent.update-apply-journal.v1";
 /** A full roster (256 services, each with a bounded detail) plus the pinned plan fits. */
 const MAX_JOURNAL_BYTES = 512 * 1024;
-const MAX_PHASES = 64;
+/** Room for every phase of a move resumed up to its attempt bound. */
+const MAX_PHASES = 256;
 /** Every cohort agent plus the console. */
 const MAX_SERVICES = APPLY_MAX_ROSTER + 1;
 const MAX_DETAIL = 500;
 
-export const APPLY_JOURNAL_STATES = ["submitting", "running", "terminal"] as const;
+/**
+ * `resumable`: a move to the managed clone whose updater ended after it may
+ * have stopped a service; only an explicit resume continues it (same pin,
+ * cohort and evidence), and nothing else may start until it ends.
+ */
+export const APPLY_JOURNAL_STATES = ["submitting", "running", "resumable", "terminal"] as const;
 export type ApplyJournalState = (typeof APPLY_JOURNAL_STATES)[number];
 
 export const APPLY_PHASE_NAMES = [
@@ -43,6 +51,14 @@ export const APPLY_PHASE_NAMES = [
   "cutover:preflight",
   "cutover:ready",
   "cutover:failed",
+  "handoff:reserved",
+  "handoff:published",
+  "handoff:built",
+  "handoff:failed",
+  "handoff:resumable",
+  "handoff:resumed",
+  "handoff:commit-intent",
+  "handoff:committed",
   "terminal",
 ] as const;
 export type ApplyPhaseName = (typeof APPLY_PHASE_NAMES)[number];
@@ -132,6 +148,8 @@ export interface ApplyJournal {
   readonly outcome: ApplyOutcome | null;
   /** The preflight's pinned plan; absent only in journals written before every admission carried one (the runner refuses those). */
   readonly plan?: ApplyPlan;
+  /** A move to the managed clone instead of an in-place update (never together with `plan`). */
+  readonly handoff?: HandoffRecord;
 }
 
 export type ApplyJournalRead =
@@ -208,7 +226,7 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   if (!hasOnlyKeys(value, [
     "schema", "operationId", "checkoutPath", "target", "state",
     "createdAt", "updatedAt", "phases", "services", "updater", "outcome",
-  ], ["plan"])) return "the apply journal has unexpected fields";
+  ], ["plan", "handoff"])) return "the apply journal has unexpected fields";
   if (value.schema !== APPLY_JOURNAL_SCHEMA) return "the apply journal schema is unsupported";
   if (!isApplyOperationId(value.operationId)) return "the apply operation id is invalid";
   if (!isCanonicalPath(value.checkoutPath)) return "the apply checkout path is not canonical";
@@ -270,7 +288,15 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   // build, which the runner ends without acting); a plan pins every target
   // field and the selection.
   // Anything else is unreadable, never silently a different action.
-  if (value.plan === undefined) {
+  if (value.handoff !== undefined) {
+    if (value.plan !== undefined) return "an apply operation is both an update and a move";
+    const handoff = parseHandoffRecord(value.handoff);
+    if (typeof handoff === "string") return handoff;
+    if (handoff.plan.operationId !== value.operationId || handoff.plan.clone.repo !== value.checkoutPath) return "the handoff plan names another operation";
+    if (target === null || target.channel !== "nightly" || target.commit !== handoff.plan.pins.mainCommit || target.version !== undefined) {
+      return "the handoff plan disagrees with its target";
+    }
+  } else if (value.plan === undefined) {
     if (target !== null) return "an apply operation with a target has no plan";
   } else {
     const plan = parseApplyPlan(value.plan);
@@ -280,7 +306,10 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
       || target.version !== plan.targetVersion) return "the apply plan disagrees with its target";
   }
   if ((value.state === "terminal") !== (outcome !== null)) return "the apply outcome does not match its state";
-  if (value.state === "submitting" && updater.pid !== undefined) return "a submitting apply already names an updater process";
+  if ((value.state === "submitting" || value.state === "resumable") && updater.pid !== undefined) {
+    return "a submitting or resumable apply already names an updater process";
+  }
+  if (value.state === "resumable" && value.handoff === undefined) return "only a move to the managed clone is resumable";
   return value as unknown as ApplyJournal;
 }
 
@@ -314,7 +343,7 @@ export function withApplyPhase(
   journal: ApplyJournal,
   name: ApplyPhaseName,
   at: string,
-  change: Partial<Pick<ApplyJournal, "state" | "services" | "updater" | "outcome">> = {},
+  change: Partial<Pick<ApplyJournal, "state" | "services" | "updater" | "outcome" | "handoff">> = {},
   detail?: string,
 ): ApplyJournal {
   const outcome = change.outcome?.detail === undefined ? change.outcome : { ...change.outcome, detail: boundedDetail(change.outcome.detail) };
@@ -415,7 +444,8 @@ export function summarizeApplyJournal(read: ApplyJournalRead): ApplyOperationSum
  * keeps its recorded replacement definition).
  */
 export function applyRetryLabels(previous: ApplyJournalRead): readonly string[] {
-  if (previous.kind !== "valid") return [];
+  // A move's members are retried only by resuming that move (its frozen cohort), never by a generic update.
+  if (previous.kind !== "valid" || previous.journal.handoff !== undefined) return [];
   const journal = previous.journal;
   const done = new Set(journal.services.filter((service) => service.state === "new" || service.state === "on-target").map((service) => service.label));
   const labels = new Set([
