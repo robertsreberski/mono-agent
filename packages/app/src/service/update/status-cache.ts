@@ -1,6 +1,7 @@
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
 import { verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
+import { isHandoffPins } from "./handoff-tips.js";
 import { isUpdateCheckErrorCode } from "./public-messages.js";
 import { UPDATE_CHANNELS } from "./types.js";
 import type {
@@ -13,7 +14,7 @@ import type {
 
 const UNAVAILABLE_REASONS: readonly UpdateUnavailableReason[] = [
   "stable_behind_installed", "installed_ahead", "diverged", "dirty_build", "unattested_build",
-  "build_commit_unknown", "history_incomplete", "requires_source_checkout",
+  "build_commit_unknown", "history_incomplete", "requires_source_checkout", "handoff_candidate",
 ];
 const CHANGES_UNAVAILABLE_CODES: readonly UpdateChangesUnavailableCode[] = [
   "not_offered", "range_unreadable", "notes_unreadable", "notes_section_missing", "notes_source_missing",
@@ -145,6 +146,8 @@ function isCheckResult(value: unknown, channel: UpdateChannel): value is UpdateC
     && (!(UNAVAILABLE_REASONS as readonly unknown[]).includes(availability.reason) || typeof availability.message !== "string")) {
     return false;
   }
+  if (value.handoff !== undefined && (channel !== "nightly" || !isHandoffPins(value.handoff)
+    || !isObject(target) || target.commit !== value.handoff.mainCommit)) return false;
   const changes = value.changes;
   if (!isObject(changes)) return false;
   switch (changes.kind) {

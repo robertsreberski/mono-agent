@@ -1692,10 +1692,13 @@ WebHostUpdate
 WebHostUpdateAdapter
 WebHostUpdateApplyDecision
 WebHostUpdateApplyRequest
+WebHostUpdateCheckResult
 WebHostUpdateError
 WebHostUpdateOperation
+WebHostUpdateResumeTarget
 WebHostUpdateServiceProgress
 WebHostUpdateStatus
+WebHostUpdateView
 WebJobActivity
 WebLiveInputReceipt
 WebManagedSettingsController

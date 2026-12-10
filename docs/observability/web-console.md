@@ -336,10 +336,12 @@ nightly on a source checkout fetches from the trusted git upstream; stable on a
 source checkout reads the npm registry and fetches the release tag from the git
 upstream; stable on an npm install reads the npm registry and requests the
 GitHub release notes only when an update is offered; nightly on an npm install
-makes no upstream request. Upgrade an npm install with npm instead
-(`npm update -g create-mono-agent`, or `npm update -g @mono-agent/app` for a
-direct host install). Choose the channel on the host with
-`mono-agent update status --channel <stable|nightly>`.
+asks the trusted upstream for exactly `main` and the installed release's tag
+(one `git ls-remote`, nothing is cloned). On stable, upgrade an npm install
+with npm (`npm update -g create-mono-agent`, or `npm update -g @mono-agent/app`
+for a direct host install); the view says stable is check-only there. Choose
+the channel on the host with `mono-agent update status --channel <stable|nightly>`;
+the console never chooses a channel, path or upstream.
 
 On an eligible managed macOS source checkout, use **Update all** or **Update**
 next to an owned agent or the web console in the service list. Confirm the
@@ -356,6 +358,25 @@ connection loss in that case. The page reconnects and reads the latest
 operation and each service's result without clearing drafts or retrying
 Apply. If the console stays offline, run `mono-agent update status` on the
 host for details. See the [`update` command](/observability/cli-reference/#update).
+
+On an npm installation whose channel is nightly, the view offers **Move to
+managed clone** instead (all services only). The confirmation states that
+the host first creates and builds the managed clone in its private update
+directory (about 4 GB of disk, typically 10–30 minutes, nothing stops before
+it is built), then restarts every running agent of the install on the
+clone, busy ones included, and the console last. Stopped services and
+services managed by another install are left alone, and the npm
+installation is not changed. Progress shows **Creating the managed clone…**,
+then the build and the restarts; the page reconnects to the clone's console
+after it restarts and reads the same progress. After a successful move the
+view names the clone's CLI command for the host
+(`node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`).
+If the move stops after it began moving services, the view shows **Move not
+finished** and an explicit **Resume move**: the confirmation binds the same
+frozen target and the host's current revision of the move, so a stale or
+repeated confirmation is refused and nothing else can be applied until the
+move is resumed. A move that fails before any service stopped removes its
+partial clone and changes nothing.
 
 A current successful check is required to apply. If the target changed or the
 check expired, use **Check now** and confirm again. A foreground `web run`,

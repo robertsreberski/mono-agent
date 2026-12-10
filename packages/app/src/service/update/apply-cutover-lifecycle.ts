@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
@@ -20,11 +21,13 @@ import {
 } from "../launchd/launchd.js";
 import type { LaunchctlRunner, LaunchdManagedWorkerDefinition } from "../launchd/launchd.js";
 import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
+import { MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE } from "../launchd/launchd-maintenance-command.js";
 import { readOwnerPrivateLaunchdPlist } from "../launchd/plist-files.js";
+import { readManagedRuntimeUpdateCapabilities } from "../managed-runtime/managed-runtime-maintenance-entry.js";
 import { resolveConfiguredManagedRuntimePackages } from "../managed-runtime/managed-runtime-packages.js";
 import type { ManagedBackgroundRuntime, ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import { ensureStartable } from "../start-preflight.js";
-import type { AgentRestartResult, ApplyCutoverDeps, ChangedAgent, CutoverAgentState, PreparedAgentRestart } from "./apply-cutover.js";
+import type { AgentRestartResult, ApplyCutoverDeps, ChangedAgent, CutoverAgentState, PreparedAgentRestart, RepairAgent } from "./apply-cutover.js";
 import type { RunningSource } from "./inventory.js";
 import { assessServiceOwnership } from "./inventory.js";
 import type { LaunchctlPrinter, WebRecordBinding } from "./inventory.js";
@@ -176,9 +179,20 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   readonly reconstructTarget?: (label: string, definition: PlannedDefinition) => Promise<InstanceTarget | string>;
   /** How long inspection and restart wait for the agent's lifecycle lock (default 2 minutes). */
   readonly lifecycleLockWaitMs?: number;
+  /**
+   * A capability every staged candidate closure must declare (a move:
+   * `managed-clone-guard-1`), read from the closure's authenticated
+   * maintenance entry, never inferred from file names. Staging fails, before
+   * any stop, when a closure does not declare it.
+   */
+  readonly requireCapability?: string;
+  /** Tests: read a staged closure's declared capabilities. */
+  readonly readCapabilities?: (runtime: { readonly cliPath: string; readonly launchProof: string }) => Promise<readonly string[]>;
   /** Pause before the one re-read of an agent that looks not loaded (default 1 s). */
   readonly settleMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Tests: read an owner-private plist (default: the real, verified read). */
+  readonly readPlist?: (path: string) => Promise<{ readonly contents: string }>;
 }
 
 /**
@@ -197,10 +211,29 @@ export function serviceOwnershipReproof(controllerCli: string, input: {
   readonly uid: number;
   readonly launchctl: LaunchctlPrinter;
   readonly webRecord?: () => Promise<WebRecordBinding | undefined>;
-}): (label: string) => Promise<OwnershipReproof> {
+  /** Tests: canonicalize a path (default `realpath`). */
+  readonly canonicalPath?: (path: string) => Promise<string>;
+}, options: {
+  /**
+   * A move's incumbent CLI, frozen canonical in its plan: a recorded
+   * controller that is exactly this path is still this install's after the
+   * file is gone (npm uninstalled or upgraded mid-move). Only the literal,
+   * already-canonical path matches; the definitions remain the evidence.
+   */
+  readonly frozen?: boolean;
+} = {}): (label: string) => Promise<OwnershipReproof> {
+  const canonical = input.canonicalPath ?? realpath;
+  const canonicalPath = options.frozen !== true ? canonical : async (path: string): Promise<string> => {
+    try {
+      return await canonical(path);
+    } catch (error) {
+      if (path === controllerCli && (error as { code?: unknown }).code === "ENOENT") return path;
+      throw error;
+    }
+  };
   return async (label) => {
     try {
-      const assessed = await assessServiceOwnership(controllerCli, input, label);
+      const assessed = await assessServiceOwnership(controllerCli, { ...input, canonicalPath }, label);
       if (assessed.ownership === "owned") return undefined;
       return assessed.ownership === "managed-elsewhere"
         ? { kind: "elsewhere", detail: `it is now controlled by another install (${assessed.reason})` }
@@ -232,9 +265,15 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
     return { main: paths.plistPath, helper: join(paths.launchAgentsDir, `${deriveLaunchdMaintenanceLabel(label)}.plist`) };
   };
   const plistBytes = async (path: string): Promise<string> => {
-    try { return (await readOwnerPrivateLaunchdPlist(path)).contents; } catch (error) {
+    try { return (await (input.readPlist ?? readOwnerPrivateLaunchdPlist)(path)).contents; } catch (error) {
       return (error as { code?: unknown }).code === "ENOENT" ? "absent" : `unreadable:${errorText(error)}`;
     }
+  };
+  /** Both plists: the stop and replacement evidence a move records and a retry must match. */
+  const digestOf = (main: string, helper: string): string => createHash("sha256").update(JSON.stringify([main, helper])).digest("hex");
+  const definitionOf = async (label: string): Promise<string> => {
+    const files = plistPaths(label);
+    return digestOf(await plistBytes(files.main), await plistBytes(files.helper));
   };
   /** Loaded state, loaded definition and both plists: what "the service the update planned" means. */
   const identityOf = async (label: string): Promise<string> => {
@@ -267,7 +306,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
     },
     // Under the agent's lifecycle lock: ownership re-proved against the plan's
     // controller CLI, then the definition and the identity the restart compares.
-    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | ChangedAgent | string> => {
+    prepareAgent: async (label, options): Promise<PreparedLifecycleAgent | ChangedAgent | RepairAgent | string> => {
       const release = await backgroundDeps.acquireLifecycleLock({ label, paths: launchdPathsFor(label, input.homeDir) },
         { purpose: "lifecycle", waitTimeoutMs: lockWaitMs });
       if (release === undefined) return "its lifecycle lock stayed held (a recovery pass or another lifecycle command is running)";
@@ -283,6 +322,11 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
         } else {
           if (options.stopped !== true) return "it stopped after it was inspected";
+          // Stopped by an earlier attempt of this operation: only exactly the definitions it
+          // stopped, or the replacement it wrote (a refused bootstrap keeps that), start again.
+          if (options.definitions !== undefined && options.definitions.length > 0 && !options.definitions.includes(await definitionOf(label))) {
+            return { repair: "its definitions match neither what this update stopped nor the replacement it wrote (a write was interrupted); it was left untouched" };
+          }
           // Left stopped by an earlier failed update: its on-disk definition is the planned one.
           definition = await definitionOnDisk(plistPaths(label).main, label, input.homeDir);
           if (definition === undefined) return "its stopped definition could not be read; restart it once with `mono-agent restart` from its folder";
@@ -309,12 +353,19 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         const key = JSON.stringify([nodePath, additionalPackages.map((pkg) => [pkg.packageName, pkg.packageSource]).sort()]);
         if (seen.has(key)) continue;
         seen.add(key);
-        await backgroundDeps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
+        const runtime = await backgroundDeps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
+        if (input.requireCapability !== undefined) {
+          const declared = await (input.readCapabilities ?? (async (staged) => await readManagedRuntimeUpdateCapabilities({
+            currentEntrypointPath: join(dirname(staged.cliPath), MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE), launchProof: staged.launchProof, homeDir: input.homeDir,
+          })))(runtime).catch((error: unknown) => `its capabilities could not be read (${errorText(error)})`);
+          if (typeof declared === "string") return `the staged target ${declared}`;
+          if (!declared.includes(input.requireCapability)) return `the staged target does not declare ${input.requireCapability}: it cannot control services as the managed clone`;
+        }
       }
       input.note?.(`step candidate-staged (${String(seen.size)} closure${seen.size === 1 ? "" : "s"})`);
       return undefined;
     },
-    restartAgent: async (prepared): Promise<AgentRestartResult> => {
+    restartAgent: async (prepared, hooks): Promise<AgentRestartResult> => {
       const agent = prepared as PreparedLifecycleAgent;
       const errors: string[] = [];
       const deps: BackgroundDeps = {
@@ -328,7 +379,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         preserveDefinitionsOnFailure: true,
         restorePriorPairOnFailure: true,
         lifecycleLockWaitMs: lockWaitMs,
-        // Immediately before the stop, under the same lock: the same owner and the same evidence.
+        // Under the same lock, before anything is staged or stopped: the same owner and the same evidence.
         verifyUnchanged: async () => {
           const owner = await input.verifyOwned(agent.label);
           if (owner?.kind === "unprovable") {
@@ -339,11 +390,23 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
             ? undefined : "its loaded state, definition or owner changed since the update planned it");
           return changed;
         },
+        // The durable stop evidence, at the stop itself (after staging and every
+        // other preparation): if it cannot be recorded, nothing is stopped.
+        ...(hooks?.beforeStop === undefined ? {} : { beforeFirstStop: async () => {
+          try {
+            await hooks.beforeStop!(await definitionOf(agent.label));
+          } catch (error) {
+            unprovable = `its stop could not be recorded (${errorText(error)})`;
+            throw error;
+          }
+        } }),
+        // The replacement this update writes: a refused bootstrap keeps it, and a retry accepts it.
+        ...(hooks?.replaced === undefined ? {} : { beforeDefinitionsWritten: async (main: string, helper: string) => {
+          await hooks.replaced!(digestOf(main, helper));
+        } }),
       });
       if (!result.ok) {
-        if (result.reason === "superseded" && unprovable !== undefined) {
-          return { ok: false, detail: `${unprovable}; it was not stopped` };
-        }
+        if (unprovable !== undefined) return { ok: false, detail: `${unprovable}; it was not stopped` };
         if (result.reason === "superseded") return { ok: false, skipped: true, detail: changed ?? "it changed since the update planned it" };
         // The lifecycle's own error line (✗ …), not its trailing recovery hints.
         const lines = errors.flatMap((text) => text.split("\n")).map((line) => line.trim()).filter((line) => line.length > 0);

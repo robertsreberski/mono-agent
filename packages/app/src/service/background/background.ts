@@ -809,7 +809,7 @@ async function publishBackgroundWorker(
         }
         await options.whileStopped?.();
       } finally { await lease?.release(); }
-      await writePlists(launchTarget, deps, mainXml);
+      await writePlists(launchTarget, deps, mainXml, options.beforeDefinitionsWritten);
       sinceMs = deps.now();
       prepared = true;
       // The replacement plist now contains the finalized-runtime proof. Let
@@ -817,6 +817,7 @@ async function publishBackgroundWorker(
       await releaseBarrier();
       publicationComplete = true;
     }, { preserveMaintenanceService: options.preserveMaintenanceService === true, checkUnattendedActivity,
+      ...(options.beforeFirstStop === undefined ? {} : { beforeFirstStop: options.beforeFirstStop }),
       keepHelperOnMainRefusal: priorPair !== undefined });
   } catch (error) {
     if (error instanceof MaintenanceDeferred) return { ok: false, action: "start", reason: "deferred-busy" };
@@ -1053,7 +1054,12 @@ function mainPlistForTarget(target: InstanceTarget): string {
   });
 }
 
-async function writePlists(target: InstanceTarget, deps: BackgroundDeps, mainXml: string): Promise<void> {
+async function writePlists(
+  target: InstanceTarget,
+  deps: BackgroundDeps,
+  mainXml: string,
+  beforeWrite?: (mainXml: string, helperXml: string) => Promise<void>,
+): Promise<void> {
   if (target.managedRuntimeLaunchProof === undefined) throw new Error("A managed LaunchAgent requires a finalized runtime launch proof.");
   const agentPath = target.environment.PATH;
   if (agentPath === undefined || agentPath.length === 0) {
@@ -1077,6 +1083,7 @@ async function writePlists(target: InstanceTarget, deps: BackgroundDeps, mainXml
     environment: managedLaunchdLogMaintenanceEnvironment(target.environment),
     calendarMinute: launchdMaintenanceCalendarMinute(target.label),
   });
+  await beforeWrite?.(mainXml, maintenanceXml);
   await deps.writeFile(target.paths.plistPath, mainXml);
   await deps.writeFile(maintenance.plistPath, maintenanceXml);
 }
@@ -1098,6 +1105,8 @@ async function bootstrapOrRestart(
     readonly checkUnattendedActivity?: () => Promise<void>;
     /** Apply: a refused main bootstrap leaves the (proven loaded) replacement helper loaded. */
     readonly keepHelperOnMainRefusal?: boolean;
+    /** Apply: immediately before the first launchd change; a throw changes nothing. */
+    readonly beforeFirstStop?: () => Promise<void>;
   } = {},
 ): Promise<LaunchOutcome> {
   const maintenance = maintenancePathsForTarget(target);
@@ -1106,6 +1115,7 @@ async function bootstrapOrRestart(
     launchdServiceInfo(deps.runner, maintenance.label, uid),
   ]);
   const restarted = service.loaded;
+  await options.beforeFirstStop?.();
 
   // Stop the scheduler first. A helper that is already running either holds
   // this lifecycle lock (so the controller could not enter) or is waiting to

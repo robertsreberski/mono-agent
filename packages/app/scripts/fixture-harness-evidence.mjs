@@ -358,3 +358,132 @@ export function evaluateCloneLifecycleRefusal(input) {
   }
   return problems;
 }
+
+/**
+ * The console's host-update reply (`GET /api/v1/host/update` or `POST
+ * /api/v1/host/update/check`, `WebHostUpdateView`/`WebHostUpdateCheckResult`):
+ * `{ update: { state: "ready", status } | { state: "unsupported", reason },
+ * checking, checkError? }`. Returns what the console said, including why it
+ * has no status, so a transcript never reduces it to "undefined".
+ */
+export function parseConsoleUpdateView(reply) {
+  if (reply?.status !== 200) return { state: "http", detail: `HTTP ${String(reply?.status ?? reply?.error)}${typeof reply?.body?.code === "string" ? ` ${reply.body.code}` : ""}` };
+  const body = reply.body;
+  const update = body?.update;
+  const checkError = body?.checkError ?? null;
+  if (update?.state === "ready" && update.status !== null && typeof update.status === "object") {
+    return { state: "ready", status: update.status, checking: body.checking === true, checkError };
+  }
+  if (update?.state === "unsupported") return { state: "unsupported", reason: String(update.reason), checking: body.checking === true, checkError };
+  return { state: "malformed", detail: `top-level keys ${JSON.stringify(Object.keys(body ?? {}))}, update.state ${String(update?.state)}` };
+}
+
+/**
+ * npm-handoff scenarios, before the move: the npm install's status offers
+ * the first move (nightly, Update all) against the candidate on `main`.
+ * `offer` is `{ checkError, status }` from `update status --json` or the
+ * console's check reply.
+ */
+export function evaluateMoveOffer(input) {
+  const problems = [];
+  const { offer, candidate } = input;
+  // From the console: a reply that carries no status says why, as one problem.
+  const view = offer?.view;
+  if (view !== undefined && view.state !== "ready") {
+    return [view.state === "unsupported"
+      ? `the console reports its host update view unsupported (${view.reason}), so it offers nothing`
+      : `the console's host update reply is not a status (${view.detail})`];
+  }
+  if (offer?.checkError !== null && offer?.checkError !== undefined) problems.push(`the npm install's check failed (${String(offer.checkError.code)})`);
+  const status = offer?.status;
+  if (status?.install?.sourceKind !== "npm-install") problems.push(`the status reports a ${String(status?.install?.sourceKind)} install, not npm-install`);
+  if (status?.apply?.mode !== "first-move" || status.apply.available !== true) {
+    problems.push(`the status does not offer the first move (mode ${String(status?.apply?.mode)}, available ${String(status?.apply?.available)})`);
+  }
+  if (status?.target?.channel !== "nightly" || status.target.commit !== candidate?.commit) problems.push("the offered target is not the candidate on nightly main");
+  if (typeof status?.lastCheckedAt !== "string") problems.push("the offer has no check time to confirm");
+  return problems;
+}
+
+const MOVE_PHASES = [
+  "running", "handoff:reserved", "handoff:published", "handoff:built", "cutover:preflight",
+  "web:restarting", "handoff:commit-intent", "handoff:committed", "terminal",
+];
+
+/**
+ * npm-handoff scenarios, after the move (on top of evaluateFirstUpdate):
+ * the runner came from the npm install (the clone did not exist when it was
+ * admitted, and it created the clone), the clone was built before anything
+ * stopped, the controllers were rewritten to the clone's CLI, the stopped
+ * agent was skipped and stays on npm, the npm install and its `mono-agent`
+ * shim are unchanged, and the policy now binds the clone keeping its opt-outs.
+ */
+export function evaluateHandoff(input) {
+  const problems = [];
+  const { journal, npm, clone, upstream, release, candidate } = input;
+  const plan = journal?.handoff?.plan;
+  if (plan === undefined) return ["the operation is not a move to the managed clone (no handoff record)"];
+  if (plan.npm?.cliPath !== npm.cliPath || plan.npm?.packageRoot !== npm.packageRoot) problems.push("the move did not record the fixture npm install as its incumbent and runner source");
+  if (plan.clone?.repo !== clone.repo || plan.clone?.cliPath !== clone.cliPath) problems.push("the move did not target the fixed managed-clone path");
+  const pins = plan.pins ?? {};
+  if (pins.endpoint !== upstream) problems.push("the move did not pin the fixture upstream");
+  if (pins.mainCommit !== candidate.commit) problems.push("the move did not pin the candidate as main");
+  if (pins.tagCommit !== release.commit || pins.installedVersion !== release.version) problems.push("the move did not pin the npm install's release tag as its floor");
+  const cohort = (plan.cohort ?? []).map((service) => service.label).sort();
+  if (JSON.stringify(cohort) !== JSON.stringify([...input.cohortLabels].sort())) {
+    problems.push(`the frozen cohort is ${cohort.join(", ") || "empty"}, not exactly the running agent and the console`);
+  }
+  if (JSON.stringify(plan.notRunning ?? []) !== JSON.stringify([input.stoppedAgentLabel])) problems.push("the stopped agent was not planned as not running");
+  if ((plan.managedElsewhere ?? []).length !== 0) problems.push("the move planned services as managed elsewhere");
+  const stopped = (journal.services ?? []).find((service) => service.id === input.stoppedAgentLabel);
+  if (stopped?.state !== "not-running") problems.push(`the stopped agent is journaled ${String(stopped?.state)}, not not-running`);
+
+  // Runner origin and build before stop: the journal's own phase order.
+  const phases = journal.phases ?? [];
+  const positions = MOVE_PHASES.map((name) => phases.findIndex((phase) => phase.name === name));
+  const missing = MOVE_PHASES.filter((_, index) => positions[index] < 0);
+  if (missing.length > 0) problems.push(`the move's journal lacks ${missing.join(", ")}`);
+  else if (positions.some((position, index) => index > 0 && position <= positions[index - 1])) {
+    problems.push(`the move's phases are not in the order ${MOVE_PHASES.join(" → ")}`);
+  }
+  if (input.cloneExistedBefore !== false) problems.push("the managed clone's path existed before the move, so the runner's origin is not proven");
+
+  const controllers = input.controllers ?? {};
+  if (controllers.agent !== clone.cliPath) problems.push(`the moved agent's helper names ${String(controllers.agent)} as controller, not the clone's CLI`);
+  if (controllers.console !== clone.cliPath) problems.push(`the console's service record names ${String(controllers.console)} as controller, not the clone's CLI`);
+  if (controllers.stoppedAgent !== npm.cliPath) problems.push(`the stopped agent's helper names ${String(controllers.stoppedAgent)} as controller, not the npm CLI`);
+  if (input.stoppedAgentLoaded !== false) problems.push("the stopped agent was started by the move");
+
+  if (input.npmBefore === undefined || input.npmAfter !== input.npmBefore) problems.push("the npm install's package changed during the move");
+  if (input.shimBefore === undefined || input.shimAfter !== input.shimBefore) problems.push("the npm `mono-agent` shim changed during the move");
+
+  problems.push(...evaluateManagedCloneEnrollment({ policy: input.policyAfter, checkout: clone.repo, upstream }).map((problem) => `policy after the move: ${problem}`));
+  for (const key of ["allowConsoleApply", "autoCheck"]) {
+    if (input.policyAfter?.[key] !== input.policyBefore?.[key]) problems.push(`the move changed the policy's ${key}`);
+  }
+  if (input.symbolicRef !== "refs/heads/main") problems.push(`the clone is on ${String(input.symbolicRef ?? "a detached HEAD")}, not local main`);
+  if (input.cloneHead !== candidate.commit) problems.push("the clone's HEAD is not the candidate commit");
+  return problems;
+}
+
+/**
+ * npm-handoff-console: the same-Origin HTTP driver's check, confirmation and
+ * progress polls. The move must be accepted, and the same operation must be
+ * followed to success across the console's replacement (a poll answered after
+ * the launch boundary), by a console that then reports the managed clone.
+ */
+export function evaluateConsoleMove(input) {
+  const problems = [];
+  const { apply, polls = [], journal, launchBoundaryAt } = input;
+  if (apply?.status !== 202 || apply.body?.result !== "accepted" || apply.body.operationId !== journal?.operationId) {
+    problems.push(`the console did not accept the move as the journaled operation (HTTP ${String(apply?.status)}, ${String(apply?.body?.result ?? apply?.body?.code)})`);
+  }
+  const ours = polls.filter((poll) => poll.operationId !== undefined && poll.operationId === journal?.operationId);
+  const boundary = time(launchBoundaryAt);
+  if (!ours.some((poll) => time(poll.at) < boundary && poll.result === "active")) problems.push("no progress poll followed the active move before the console restarted");
+  if (!ours.some((poll) => time(poll.at) > boundary)) problems.push("no progress poll reached the same operation after the console restarted");
+  const last = ours.at(-1);
+  if (last?.result !== "succeeded" || last.kind !== "move") problems.push(`the console's last progress is ${String(last?.kind)} ${String(last?.result)}, not a succeeded move`);
+  if (input.sourceKindAfter !== "updater-managed-clone") problems.push(`the console reports a ${String(input.sourceKindAfter)} install after the move, not the managed clone`);
+  return problems;
+}

@@ -121,7 +121,7 @@ describe("update policy", () => {
     expect(status).toMatchObject({ channel: "stable", channelSource: "policy", enrollment: "enrolled", allowConsoleApply: true });
     expect(status.apply).toEqual({
       available: false,
-      reasons: [{ code: "apply_unsupported", message: expect.stringContaining("managed macOS source checkout") }],
+      reasons: [{ code: "apply_unsupported", message: expect.stringContaining("managed macOS install") }],
     });
 
     // The documented opt-out: edit the policy file. A later channel change keeps it.
@@ -334,7 +334,7 @@ describe("update CLI", () => {
     const write = (text: string) => { output.push(text); };
     expect(await runUpdateCommand(["status", "--channel", "stable"], f.env(), write)).toBe(0);
     expect(output.join("")).toContain("Update channel: stable.");
-    expect(output.join("")).toContain("Console-started updates: Applying from the console requires a managed macOS source checkout.");
+    expect(output.join("")).toContain("Console-started updates: Applying from the console requires a managed macOS install.");
     output.length = 0;
     expect(await runUpdateCommand(["status", "--json"], f.env(), write)).toBe(0);
     const parsed = JSON.parse(output.join("")) as { ok: boolean; status: { channel: string }; detail: { checkoutRoot: string } };

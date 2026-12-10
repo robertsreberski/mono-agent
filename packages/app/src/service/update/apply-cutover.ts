@@ -67,6 +67,18 @@ export interface ChangedAgent {
   readonly changed: string;
 }
 
+/**
+ * A member this operation stopped whose definitions now match neither
+ * recorded digest: never started, never skipped, and the cutover fails (an
+ * operation is never finished with it down).
+ */
+export interface RepairAgent {
+  readonly repair: string;
+}
+
+/** How the owner repairs a member left in `needs-repair` (an in-place update's default). */
+export const DEFAULT_REPAIR_HINT = "Repair it on the host: restart it once from its folder with the CLI that controls it (`mono-agent restart`), then run `mono-agent update` again.";
+
 /** Evidence from the existing lifecycle: the ready trace source it returned. */
 export type AgentRestartResult =
   | {
@@ -79,12 +91,27 @@ export type AgentRestartResult =
   }
   | { readonly ok: false; readonly detail: string; readonly skipped?: true };
 
+/** What the cutover reads of a plan (an in-place plan, or a move's frozen cohort). */
+export type CutoverPlan = Pick<ApplyPlan, "cohort" | "selection" | "managedElsewhere" | "notRunning" | "retry">;
+
 export interface ApplyCutoverDeps {
-  readonly plan: ApplyPlan;
+  readonly plan: CutoverPlan;
   readonly expectedBuild: CutoverExpectedBuild;
   readonly now: () => Date;
   readonly mutate: (change: (journal: ApplyJournal) => ApplyJournal) => Promise<ApplyJournal>;
   readonly note?: (message: string) => void;
+  /**
+   * Journal text for a selected service that is not loaded. Default: it uses
+   * the new build when next started (an in-place update). A move leaves it
+   * on the npm installation instead.
+   */
+  readonly notRunningDetail?: string;
+  /**
+   * Stage the candidate even when nothing needs a restart (a move: the
+   * staged closure must prove the clone's controls before the policy can
+   * bind it, also on a host whose services are all stopped).
+   */
+  readonly alwaysStage?: boolean;
   /** Aborted on SIGTERM/SIGINT/SIGHUP: no new restart starts after it. */
   readonly signal?: AbortSignal;
   readonly inspectAgent: (label: string) => Promise<CutoverAgentState>;
@@ -95,11 +122,30 @@ export interface ApplyCutoverDeps {
    * on refusal (the cutover fails before any stop), or `{ changed }` when the
    * agent changed owner since the plan (it alone is skipped, untouched).
    */
-  readonly prepareAgent: (label: string, options: { readonly stopped: boolean }) => Promise<PreparedAgentRestart | ChangedAgent | string>;
+  readonly prepareAgent: (label: string, options: {
+    readonly stopped: boolean;
+    /**
+     * The definitions an earlier attempt of this operation stopped and the
+     * replacement it wrote: a stopped definition must still be exactly one of them.
+     */
+    readonly definitions?: readonly string[];
+  }) => Promise<PreparedAgentRestart | ChangedAgent | RepairAgent | string>;
+  /** Appended to a `needs-repair` detail: how to repair it (a move names the managed clone's CLI). */
+  readonly repairHint?: string;
   /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
   readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
-  /** The existing `mono-agent restart` lifecycle with the candidate CLI (graceful stop, rewrite, start, wait ready). */
-  readonly restartAgent: (agent: PreparedAgentRestart) => Promise<AgentRestartResult>;
+  /**
+   * The existing `mono-agent restart` lifecycle with the candidate CLI
+   * (graceful stop, rewrite, start, wait ready). `beforeStop` runs under the
+   * agent's lifecycle lock immediately before the first launchd change, with
+   * the digest of the definitions being stopped; if it throws, nothing is
+   * stopped. `replaced` runs immediately before the replacement definitions
+   * are written, with their digest; if it throws, nothing is written.
+   */
+  readonly restartAgent: (agent: PreparedAgentRestart, hooks?: {
+    readonly beforeStop?: (definition: string) => Promise<void>;
+    readonly replaced?: (definition: string) => Promise<void>;
+  }) => Promise<AgentRestartResult>;
   /** Current launchd worker PID of a label (after the restart). */
   readonly workerPid: (label: string) => Promise<number | undefined>;
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
@@ -142,6 +188,7 @@ export function isTargetBuild(build: { readonly version?: string; readonly commi
 
 export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverResult> {
   const note = (message: string): void => deps.note?.(message);
+  const notRunningDetail = deps.notRunningDetail ?? "not loaded; it uses the new build when it is next started";
   const at = (): string => deps.now().toISOString();
   const selected = (label: string): boolean => deps.plan.selection.agents === "all" || deps.plan.selection.agents.includes(label);
   const cohortServices = selectedCutoverServices(deps.plan);
@@ -157,15 +204,21 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const elsewhere = deps.plan.managedElsewhere;
   const selectedNotRunning = deps.plan.notRunning.filter((label) => selected(label) && !retry.has(label));
 
-  // 0. Every selected service is listed `pending` before anything happens.
+  // 0. Every selected service is listed `pending` before anything happens
+  //    (keeping any stop evidence an earlier attempt of this operation recorded).
+  const stoppedDefinitions = new Map<string, readonly string[]>();
   {
     const start = at();
     await deps.mutate((journal) => {
+      for (const entry of journal.services) {
+        const evidence = [entry.stoppedDefinition, entry.replacementDefinition].filter((digest): digest is string => digest !== undefined);
+        if (evidence.length > 0) stoppedDefinitions.set(entry.label, evidence);
+      }
       let next = withApplyPhase(journal, "cutover:preflight", start);
       for (const service of services) next = withApplyService(next, entryFor(service, "pending", start, wasRunning(service.label)));
       for (const label of selectedNotRunning) {
         next = withApplyService(next, { id: label, kind: "agent", label, state: "not-running", updatedAt: start,
-          detail: "not loaded; it uses the new build when it is next started" });
+          detail: notRunningDetail });
       }
       for (const label of elsewhere) {
         next = withApplyService(next, { id: label, kind: label.startsWith("com.mono-agent.") ? "agent" : "web", label,
@@ -192,7 +245,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
         toRestart.push({ service, stopped: true });
       } else if (consoleState.state === "not-running") {
         notRunning += 1;
-        await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
+        await setState(deps, service, "not-running", { detail: notRunningDetail });
       } else if (consoleState.onTarget) {
         onTarget += 1;
         await setState(deps, service, "on-target", { detail: "already serves the target build" });
@@ -207,7 +260,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       toRestart.push({ service, stopped: true });
     } else if (agent.state === "not-running") {
       notRunning += 1;
-      await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
+      await setState(deps, service, "not-running", { detail: notRunningDetail });
     } else if (isTargetBuild(agent.build, deps.expectedBuild)) {
       onTarget += 1;
       await setState(deps, service, "on-target", { detail: "already runs the target build", ...(agent.pid === undefined ? {} : { previousPid: agent.pid }) });
@@ -223,13 +276,21 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const changed = new Set<string>();
   for (const { service, stopped, previousPid } of toRestart) {
     if (service.kind !== "agent") continue;
-    let result: PreparedAgentRestart | ChangedAgent | string;
+    let result: PreparedAgentRestart | ChangedAgent | RepairAgent | string;
     try {
-      result = await deps.prepareAgent(service.label, { stopped: stopped === true });
+      const evidence = stopped === true ? stoppedDefinitions.get(service.label) : undefined;
+      result = await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { definitions: evidence }) });
     } catch (error) {
       result = errorText(error);
     }
     if (typeof result === "string") return await preflightFailure(deps, service, wasRunning(service.label), result);
+    if ("repair" in result) {
+      // Fail closed: left untouched, named for manual repair, and nothing else restarts this attempt.
+      const detail = `${result.repair}. ${deps.repairHint ?? DEFAULT_REPAIR_HINT}`;
+      await setState(deps, service, "needs-repair", { wasRunning: true, detail: boundedDetail(detail) });
+      note(`${service.label}: needs manual repair (${result.repair})`);
+      return await preflightFailure(deps, undefined, {}, `${service.label} needs manual repair: ${detail}`);
+    }
     if ("changed" in result) {
       changed.add(service.label);
       skipped += 1;
@@ -241,7 +302,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     prepared.set(service.label, result);
   }
   const restartable = toRestart.filter(({ service }) => !changed.has(service.label));
-  if (restartable.length > 0) {
+  if (restartable.length > 0 || deps.alwaysStage === true) {
     let staged: string | undefined;
     try {
       staged = await deps.stageCandidate([...prepared.values()]);
@@ -273,7 +334,11 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     note(`${service.label}: restarting`);
     let result: AgentRestartResult;
     try {
-      result = await deps.restartAgent(prepared.get(service.label)!);
+      result = await deps.restartAgent(prepared.get(service.label)!, {
+        // Under the agent's lifecycle lock, immediately before the stop: the durable stop evidence.
+        beforeStop: async (definition) => { await setState(deps, service, "restarting", { ...before, stoppedDefinition: definition }); },
+        replaced: async (definition) => { await setState(deps, service, "restarting", { ...before, replacementDefinition: definition }); },
+      });
     } catch (error) {
       result = { ok: false, detail: errorText(error) };
     }

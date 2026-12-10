@@ -248,19 +248,23 @@ export async function withUpdateLock<T>(
 /** Read-modify-write of the policy under the shared policy lock. */
 export async function mutateUpdatePolicy(
   paths: UpdatePaths,
-  change: (current: UpdatePolicyRead) => UpdatePolicy,
+  change: (current: UpdatePolicyRead) => UpdatePolicy | Promise<UpdatePolicy>,
 ): Promise<UpdatePolicy> {
   await ensurePrivateUpdatesDirectory(paths);
   return await withUpdateLock(paths.policyLockPath, "The update policy", async () => {
     const current = await readUpdatePolicy(paths);
-    const next = change(current);
-    const validated = parseUpdatePolicy(next);
-    if (typeof validated === "string") throw new Error(`Refusing to write an invalid update policy: ${validated}.`);
-    // The default (enabled) is not stored, so only an explicit opt-out appears in the file.
-    const { allowConsoleApply, ...stored } = validated;
-    await writeJsonAtomic(paths.policyPath, allowConsoleApply ? stored : validated, true, MAX_POLICY_BYTES);
-    return validated;
+    return await writeUpdatePolicyLocked(paths, await change(current));
   });
+}
+
+/** Validate and atomically write the policy. The caller holds the policy lock. */
+export async function writeUpdatePolicyLocked(paths: UpdatePaths, next: UpdatePolicy): Promise<UpdatePolicy> {
+  const validated = parseUpdatePolicy(next);
+  if (typeof validated === "string") throw new Error(`Refusing to write an invalid update policy: ${validated}.`);
+  // The default (enabled) is not stored, so only an explicit opt-out appears in the file.
+  const { allowConsoleApply, ...stored } = validated;
+  await writeJsonAtomic(paths.policyPath, allowConsoleApply ? stored : validated, true, MAX_POLICY_BYTES);
+  return validated;
 }
 
 async function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {

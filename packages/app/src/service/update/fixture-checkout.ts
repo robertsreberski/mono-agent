@@ -1,5 +1,5 @@
-import { realpath } from "node:fs/promises";
-import { isAbsolute, sep } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, join, sep } from "node:path";
 
 import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
 import type { GitRunner } from "./git.js";
@@ -35,6 +35,54 @@ export async function fixtureCheckoutRefusal(git: GitRunner | undefined, checkou
     // --git-common-dir may be relative to the checkout.
     const absolute = dir.length === 0 ? "" : isAbsolute(dir) ? dir : `${checkout}${sep}${dir}`;
     if (absolute.length === 0 || !await inside(absolute)) return refusal(what);
+  }
+  return undefined;
+}
+
+/**
+ * Under the fixture account home, a move to the managed clone (and an npm
+ * host's nightly check) may only ask and fetch a fixture-local upstream: a
+ * plain absolute path (or `file://` URL) canonically inside the fixture
+ * with no symlinked component, whose resolved git directory, common git
+ * directory and object store are inside it too, with no alternates at
+ * all. Undefined in production and for a fixture-local endpoint.
+ */
+export async function fixtureEndpointRefusal(endpoint: string, git: GitRunner | undefined): Promise<string | undefined> {
+  const scope = activeFixtureAccountScope();
+  if (scope === undefined) return undefined;
+  const refusal = "Under the internal fixture account home, the update source must be a local repository inside the fixture directory.";
+  const inside = async (candidate: string): Promise<boolean> => {
+    try {
+      const canonical = await realpath(candidate);
+      return canonical !== scope.home && canonical.startsWith(`${scope.home}${sep}`);
+    } catch {
+      return false;
+    }
+  };
+  const path = endpoint.startsWith("file://") ? endpoint.slice("file://".length) : endpoint;
+  if (!isAbsolute(path)) return refusal;
+  try {
+    if (await realpath(path) !== path || !await inside(path)) return refusal;
+  } catch {
+    return refusal;
+  }
+  if (git === undefined) return refusal;
+  let common = "";
+  for (const flag of ["--absolute-git-dir", "--git-common-dir"] as const) {
+    const resolved = await git(["rev-parse", flag], { cwd: path, timeoutMs: TIMEOUT_MS, maxOutputBytes: 4_096 });
+    const dir = resolved.code === 0 ? resolved.stdout.trim() : "";
+    const absolute = dir.length === 0 ? "" : isAbsolute(dir) ? dir : `${path}${sep}${dir}`;
+    if (absolute.length === 0 || !await inside(absolute)) return refusal;
+    common = absolute;
+  }
+  // The object store must be the fixture's, and it may borrow from nowhere:
+  // any alternates file refuses (an alternate could chain to another).
+  if (!await inside(join(common, "objects"))) return refusal;
+  try {
+    await lstat(join(common, "objects", "info", "alternates"));
+    return refusal;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return refusal;
   }
   return undefined;
 }

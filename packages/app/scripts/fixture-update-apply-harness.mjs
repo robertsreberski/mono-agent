@@ -25,16 +25,30 @@
 //                                  nightly, and another CLI's lifecycle commands
 //                                  on its services must be refused. Without the
 //                                  flag the default scenario is unchanged.
+//   --scenario npm-handoff         (with either mode) the services start from a
+//                                  real fixture npm layout (`pnpm deploy` of the
+//                                  release, offline from the fixture store) on
+//                                  nightly, trusting the fixture upstream; the npm
+//                                  CLI's `mono-agent update` moves them to the
+//                                  managed clone it creates at the fixed fixture
+//                                  path; a stopped agent stays on npm; the clone's
+//                                  own CLI then updates in place.
+//   --scenario npm-handoff-console the same, but the move is checked, confirmed
+//                                  and followed through the console's HTTP API
+//                                  (same-Origin requests, as the browser sends
+//                                  them) across the console's own replacement.
 // Internal: --probe-child <json> (read-only probes, run under the fixture env).
 //
 // Safety: the fixture lives under the fixed, validated parent realpath("/tmp")
 // (never the caller's TMPDIR) and no child receives TMPDIR, so every hop
 // validates the scope against the same temp root. Every harness-owned mutation
-// is asserted against an exact allowlist (five labels, one filesystem root,
-// loopback ports) before it happens. Child processes run with the internal
-// fixture account home, whose seam refuses any launchctl mutation outside the
-// fixture-scoped labels and admissible fixture plists. The owner's pnpm store
-// and this worktree's repository are only READ (APFS clone, git fetch).
+// is asserted against an exact allowlist (five labels, seven in the
+// npm-handoff scenarios; one filesystem root; loopback ports) before it
+// happens. Child processes run with the internal fixture account home, whose
+// seam refuses any launchctl mutation outside the fixture-scoped labels and
+// admissible fixture plists, and lets a check or a move ask and fetch only a
+// local upstream inside the fixture. The owner's pnpm store and this
+// worktree's repository are only READ (APFS clone, git fetch).
 // Before/after snapshots are LIMITED evidence (launchd label names, PIDs of
 // long-running mono-agent jobs and shallow directory metadata), not proof
 // that nothing changed.
@@ -42,7 +56,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync,
+  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
@@ -52,9 +67,10 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
-  boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateFirstUpdate, evaluateManagedCloneBranch,
-  evaluateManagedCloneEnrollment, evaluateNothingToDo, evaluateSubsetUpdate, labelEvidence, outagesFromProbes, parseLaunchctlList,
-  printExcerpt, scrubJson, summarizeEvidence,
+  boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff,
+  evaluateManagedCloneBranch, evaluateManagedCloneEnrollment, evaluateMoveOffer, evaluateNothingToDo, evaluateSubsetUpdate, labelEvidence,
+  parseConsoleUpdateView,
+  outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
 } from "./fixture-harness-evidence.mjs";
 import { startLoopbackProvider } from "./fixture-harness-loopback.mjs";
 
@@ -73,7 +89,8 @@ const {
   scopedFixedServiceLabel,
 } = await import(dist("host/fixture-account-home.js"));
 const { scrubRunnerLogMessage } = await import(dist("service/update/apply-runner-log.js"));
-const SCENARIOS = ["default", "managed-clone"];
+const NPM_SCENARIOS = ["npm-handoff", "npm-handoff-console"];
+const SCENARIOS = ["default", "managed-clone", ...NPM_SCENARIOS];
 
 const TEMP_PARENT_INPUT = "/tmp";
 const READ_ONLY_LAUNCHCTL = new Set(["print", "list"]);
@@ -81,6 +98,10 @@ const DEFAULT_DEADLINE_MINUTES = 40;
 /** Each helper's load pass waits a label-derived dispersion delay of at most 120 s, then runs. */
 const HELPER_FIRST_PASS_WAIT_MS = 180_000;
 const AGENT_FOLDER = "fixture-agent";
+/** npm-handoff: an agent started by the npm CLI and then stopped (definitions kept), so the move must skip it. */
+const STOPPED_AGENT_FOLDER = "fixture-agent-stopped";
+/** launchd still lists a booted-out label while its worker exits. */
+const STOPPED_AGENT_BOOTOUT_WAIT_MS = 30_000;
 const PROVIDER_ID = "fixtureloop";
 const PROVIDER_MODEL = "fixture-model";
 const AGENT_MODEL_ID = "fixture-agent";
@@ -104,6 +125,11 @@ const EXPECTED_RUNTIME = [
   ["update #2 (nothing to do)", "~5–15 s"],
   ["update #3 --agent (second candidate: build again + agent restart)", "~1–2 min"],
   ["cleanup (stop, bootouts, absence proof, remove ~1 GB apparent fixture tree)", "~10–30 s"],
+];
+/** npm-handoff scenarios: added rows (same reference host, estimated). */
+const EXPECTED_RUNTIME_NPM = [
+  ["npm-handoff: pnpm deploy of the release into the fixture npm layout (offline, fixture store)", "~5 s"],
+  ["npm-handoff: the move in place of update #1 (ls-remote, fetch, install, build ~40 s under launchd, busy agent + console transfer, policy commit)", "~2–3 min (up to ~6 min if launchd throttles the build)"],
 ];
 
 function fail(message) {
@@ -167,11 +193,12 @@ function buildAllowlist({ fixtureId, fixtureHome, ports, scenario = "default" })
   for (const label of fixed) {
     if (FIXTURE_SCOPED_PRODUCTION_LABELS.includes(label) || label.startsWith("com.mono-agent.")) fail(`unsafe fixture label ${label}`);
   }
-  const agentFolder = join(fixtureHome, "agents", AGENT_FOLDER);
-  const agentConfig = join(agentFolder, "mono-agent.config.json");
-  const suffix = `fx${fixtureId.slice(0, 16)}-${createHash("sha256").update(agentConfig).digest("hex").slice(0, 8)}`;
-  const agentLabel = `com.mono-agent.${suffix}`;
-  const helperLabel = `com.mono-agent-maintenance.${suffix}`;
+  const agentAt = (folder) => {
+    const config = join(fixtureHome, "agents", folder, "mono-agent.config.json");
+    const suffix = `fx${fixtureId.slice(0, 16)}-${createHash("sha256").update(config).digest("hex").slice(0, 8)}`;
+    return { folder: join(fixtureHome, "agents", folder), config, label: `com.mono-agent.${suffix}`, helperLabel: `com.mono-agent-maintenance.${suffix}` };
+  };
+  const { folder: agentFolder, config: agentConfig, label: agentLabel, helperLabel } = agentAt(AGENT_FOLDER);
   // The bundle directory and executable keep "Mono Agent" (the signed launcher
   // anchors its runtime to ".../launchers/Mono Agent.app/Contents/MacOS/Mono
   // Agent", here inside the fixture home); identifier, TCC ids and the name
@@ -186,20 +213,31 @@ function buildAllowlist({ fixtureId, fixtureHome, ports, scenario = "default" })
     fail("the fixture launcher identity would be a production identity");
   }
   // The managed clone lives at its fixed path inside the fixture home.
-  const checkout = scenario === "managed-clone"
-    ? join(fixtureHome, ".mono-agent", "updates", "source", "repo")
-    : join(fixtureHome, "checkout");
+  const clonePath = join(fixtureHome, ".mono-agent", "updates", "source", "repo");
+  const checkout = scenario === "managed-clone" ? clonePath : join(fixtureHome, "checkout");
+  // npm-handoff: the services start from an npm-style global install (the
+  // build checkout above only produces it and is removed); the move creates
+  // the managed clone at its fixed path.
+  const npm = NPM_SCENARIOS.includes(scenario);
+  const npmPrefix = join(fixtureHome, "npm-global");
+  const npmPackageRoot = join(npmPrefix, "lib", "node_modules", "@mono-agent", "app");
+  const stoppedAgent = npm ? agentAt(STOPPED_AGENT_FOLDER) : undefined;
   return {
     scenario,
-    labels: [...fixed, agentLabel, helperLabel],
+    labels: [...fixed, agentLabel, helperLabel, ...(stoppedAgent === undefined ? [] : [stoppedAgent.label, stoppedAgent.helperLabel])],
     webLabel: fixed[0], webMaintenanceLabel: fixed[1], updaterLabel: fixed[2], agentLabel, helperLabel,
     root: fixtureHome, ports, scope,
     consoleName: `fixture-${fixtureId.slice(0, 16)}`,
     launcher,
     upstream: join(fixtureHome, "upstream.git"),
     checkout,
-    fixtureCli: join(checkout, "packages", "app", "dist", "cli.js"),
+    fixtureCli: npm ? join(npmPackageRoot, "dist", "cli.js") : join(checkout, "packages", "app", "dist", "cli.js"),
     agentFolder, agentConfig,
+    ...(npm ? {
+      npm: { prefix: npmPrefix, packageRoot: npmPackageRoot, cliPath: join(npmPackageRoot, "dist", "cli.js"), shim: join(npmPrefix, "bin", "mono-agent") },
+      clone: { repo: clonePath, cliPath: join(clonePath, "packages", "app", "dist", "cli.js") },
+      stoppedAgent,
+    } : {}),
   };
 }
 
@@ -415,13 +453,17 @@ function stepsFor(allow, uid, inputs) {
   const fixtureStore = inputs.fixtureStore;
   const candidateIndex = join(home, ".candidate-index");
   const clone = allow.scenario === "managed-clone";
+  const npm = allow.npm !== undefined;
+  const viaConsole = allow.scenario === "npm-handoff-console";
   const releaseTag = `v${String(inputs.version)}`;
+  // The checkout an in-place update builds: the managed clone after a move.
+  const updated = npm ? allow.clone.repo : allow.checkout;
   const updateEffects = (selection) => [
     `preflight (read-only) + fetch ${allow.upstream} main into the checkout's private apply ref; write ${join(updates, ".apply.lock")}, ${join(updates, "apply-journal.json")}, ${join(updates, "apply-updater.plist")}`,
     `materialize the runner closure under ${join(home, ".mono-agent", "runtimes")}; launchctl bootstrap gui/${String(uid)} ${join(updates, "apply-updater.plist")} (${allow.updaterLabel})`,
     clone && selection === "all"
       ? `updater: hold ${join(updates, "apply-hold.json")}, drain ${allow.helperLabel}, publish ${allow.checkout} local main at the target (update-ref from the proven old main) and attach the detached release to it, pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`
-      : `updater: hold ${join(updates, "apply-hold.json")}, drain ${allow.helperLabel}, fast-forward ${allow.checkout} main, pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`,
+      : `updater: hold ${join(updates, "apply-hold.json")}, drain ${allow.helperLabel}, fast-forward ${updated} main, pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`,
     selection === "all"
       ? `updater cutover: stage the candidate closure; launchctl bootout ${target(allow.helperLabel)} + ${target(allow.agentLabel)} (busy turn interrupted), rewrite + bootstrap both agent plists; then bootout ${target(allow.webMaintenanceLabel)} + ${target(allow.webLabel)}, rewrite + bootstrap both console plists; journal terminal, hold cleared`
       : `updater cutover: stage the candidate closure; launchctl bootout ${target(allow.helperLabel)} + ${target(allow.agentLabel)}, rewrite + bootstrap both agent plists (console NOT selected: untouched); journal terminal, hold cleared`,
@@ -441,12 +483,16 @@ function stepsFor(allow, uid, inputs) {
       argv: [git, "fetch", "--quiet", "--no-tags", repoRoot, `+${inputs.sourceRef}:refs/heads/main`],
       detail: `READ this worktree's committed history (${inputs.sourceHead.slice(0, 12)}) into the fixture upstream's main; nothing is written to the source repository`,
     },
-    ...(clone ? {
+    ...(clone || npm ? {
       releaseTag: {
         kind: "spawn", env: gitEnv, cwd: allow.upstream, writes: [allow.upstream],
         argv: [git, "tag", "-a", "-m", `fixture release ${String(inputs.version)}`, releaseTag, "refs/heads/main"],
-        detail: `annotated release tag ${releaseTag} at the fixture upstream's main (the version packages/app declares there), so the clone can start from a verified detached release`,
+        detail: npm
+          ? `annotated release tag ${releaseTag} at the fixture upstream's main (the version packages/app declares there): the npm install's release, the move's floor`
+          : `annotated release tag ${releaseTag} at the fixture upstream's main (the version packages/app declares there), so the clone can start from a verified detached release`,
       },
+    } : {}),
+    ...(clone ? {
       reservation: {
         kind: "mkdir", path: join(updates, "source"),
         detail: `the managed clone's reservation as an owner prepares it by hand: ${updates} (0700) and ${join(updates, "source")} (0700)`,
@@ -457,7 +503,8 @@ function stepsFor(allow, uid, inputs) {
       argv: [git, "clone", "--quiet", "--no-hardlinks", allow.upstream, allow.checkout],
       detail: clone
         ? `hand-made managed clone at the FIXED fixture path ${allow.checkout}; origin = ${allow.upstream} (a local path upstream, trusted by the fixture policy below)`
-        : `fixture source checkout on main; origin = ${allow.upstream} (a local path upstream, trusted by the fixture policy below)`,
+        : npm ? `build checkout of the release on main (it only produces the npm layout below and is then removed); origin = ${allow.upstream}`
+          : `fixture source checkout on main; origin = ${allow.upstream} (a local path upstream, trusted by the fixture policy below)`,
     },
     ...(clone ? {
       cloneDetach: {
@@ -484,6 +531,24 @@ function stepsFor(allow, uid, inputs) {
       kind: "spawn", env, cwd: allow.checkout, writes: [allow.checkout],
       argv: [...pnpm, "run", "build"], detail: "initial root build of HEAD in the fixture checkout (~35 s); writes the attested build marker",
     },
+    ...(npm ? {
+      npmParents: { kind: "mkdir", path: dirname(allow.npm.packageRoot), detail: `the fixture npm prefix's ${dirname(allow.npm.packageRoot)} (0700), as \`npm install -g\` lays it out` },
+      npmDeploy: {
+        kind: "spawn", env, cwd: allow.checkout, writes: [allow.npm.prefix, allow.checkout, fixtureStore],
+        argv: [...pnpm, "--config.inject-workspace-packages=true", "--filter", "@mono-agent/app", "deploy", "--prod", "--offline", allow.npm.packageRoot],
+        detail: "the npm layout: the built @mono-agent/app with its production closure (workspace packages copied in, as packed; third-party packages from the fixture store by the lockfile, offline) — what npm would install, without a registry",
+      },
+      npmTrim: {
+        kind: "remove", path: join(allow.npm.packageRoot, "pnpm-lock.yaml"), paths: [join(allow.npm.packageRoot, "pnpm-lock.yaml"), join(allow.npm.packageRoot, "pnpm-workspace.yaml")],
+        detail: "drop the deploy's own lockfile and workspace file (not part of an npm package)",
+      },
+      npmShim: { kind: "write", path: allow.npm.shim, detail: `the \`mono-agent\` npm puts on PATH: symlink → ../lib/node_modules/@mono-agent/app/dist/cli.js` },
+      removeBuildCheckout: { kind: "remove", path: allow.checkout, detail: "remove the build checkout: nothing the services or the move use comes from it" },
+      npmVersion: {
+        kind: "spawn", env, cwd: home, writes: [],
+        argv: [node, allow.npm.cliPath, "--version"], detail: `read-only: the npm install's CLI runs on its own and reports ${String(inputs.version)}; its package root is recorded (names, package.json, dist/cli.js digests) with the shim's target`,
+      },
+    } : {}),
     ...(clone ? {
       originTrusted: {
         kind: "spawn", env: gitEnv, cwd: allow.checkout, writes: [allow.checkout],
@@ -496,7 +561,8 @@ function stepsFor(allow, uid, inputs) {
       argv: [node, cli, "update", "status", "--channel", "nightly"],
       detail: clone
         ? "the clone's OWN CLI enrolls it as the managed clone on nightly (no policy exists yet; origin verified against the built-in trusted set); the paced update check itself refuses under the fixture seam and fetches nothing"
-        : "enroll the fixture checkout on nightly (writes the fixture policy); the paced update check itself refuses under the fixture seam and fetches nothing",
+        : npm ? "the npm install's CLI enrolls it on nightly (an npm-install policy); its paced check refuses under the fixture seam (the policy trusts no fixture-local upstream yet) and asks nothing"
+          : "enroll the fixture checkout on nightly (writes the fixture policy); the paced update check itself refuses under the fixture seam and fetches nothing",
     },
     ...(clone ? {
       originFixture: {
@@ -526,7 +592,7 @@ function stepsFor(allow, uid, inputs) {
     webStart: {
       kind: "spawn", env, cwd: home, ports: [allow.ports.console], writes: [join(home, ".mono-agent"), join(home, "Library")],
       argv: [node, cli, "web", "start", "--host", "127.0.0.1", "--port", String(allow.ports.console), "--name", allow.consoleName],
-      detail: "start the fixture managed web console from the FIXTURE checkout's build",
+      detail: npm ? "start the fixture managed web console with the fixture npm install's CLI" : "start the fixture managed web console from the FIXTURE checkout's build",
       childEffects: [
         `write ${join(home, ".mono-agent", "web")}/ (state, service.json, logs, SQLite, push identity, notify-ingress.json); materialize runtime under ${join(home, ".mono-agent", "runtimes")}`,
         `create and ad-hoc sign (codesign) the FIXTURE-SCOPED shared macOS launcher ${join(home, ".mono-agent", "launchers", allow.launcher.bundle)} (path fixed by the launcher ABI, inside the fixture; CFBundleIdentifier ${allow.launcher.id}; display name "${allow.launcher.displayName}"; TCC ids ${allow.launcher.tccPrefix}.*; never the production identifier)`,
@@ -538,7 +604,7 @@ function stepsFor(allow, uid, inputs) {
     },
     agentStart: {
       kind: "spawn", env, cwd: allow.agentFolder, ports: [allow.ports.agentApi], writes: [allow.agentFolder, join(home, ".mono-agent"), join(home, "Library")],
-      argv: [node, cli, "start"], detail: "start the fixture agent as a managed launchd service from the FIXTURE checkout's build",
+      argv: [node, cli, "start"], detail: npm ? "start the fixture agent as a managed launchd service with the fixture npm install's CLI" : "start the fixture agent as a managed launchd service from the FIXTURE checkout's build",
       childEffects: [
         `materialize the agent runtime closure under ${join(home, ".mono-agent", "runtimes")}; worker lease and state under ${join(home, ".mono-agent")}`,
         `write ${plist(allow.agentLabel)} and ${plist(allow.helperLabel)}`,
@@ -546,6 +612,19 @@ function stepsFor(allow, uid, inputs) {
         `worker: OpenAI-compatible channel on 127.0.0.1:${String(allow.ports.agentApi)}; model calls only to the loopback provider`,
       ],
     },
+    ...(npm ? {
+      stoppedAgentFolder: { kind: "mkdir", path: allow.stoppedAgent.folder, detail: "a second fixture agent folder (0700): the agent the move must skip" },
+      stoppedAgentFiles: {
+        kind: "write", path: allow.stoppedAgent.config,
+        detail: `IDENTITY.md, .env, mono-agent.config.json as above; openaiApi on 127.0.0.1:${String(allow.ports.stoppedAgentApi)}`,
+      },
+      stoppedAgentStart: {
+        kind: "spawn", env, cwd: allow.stoppedAgent.folder, ports: [allow.ports.stoppedAgentApi], writes: [allow.stoppedAgent.folder, join(home, ".mono-agent"), join(home, "Library")],
+        argv: [node, cli, "start"], detail: `start it with the npm CLI (writes and bootstraps ${plist(allow.stoppedAgent.label)} and ${plist(allow.stoppedAgent.helperLabel)})`,
+      },
+      stoppedAgentHelperBootout: { kind: "launchctl", args: ["bootout", target(allow.stoppedAgent.helperLabel)], detail: "stop it, keeping its definitions: boot out its helper" },
+      stoppedAgentBootout: { kind: "launchctl", args: ["bootout", target(allow.stoppedAgent.label)], detail: "and the agent; both plists stay on disk (an installed, stopped agent the npm CLI owns)" },
+    } : {}),
     helpersFirstPass: { kind: "launchctl", args: ["print", target(`${allow.webMaintenanceLabel} and ${allow.helperLabel}`)], detail: `read-only: record the modes of both services' log files (0600 expected), then wait (≤ ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s) until each recovery helper finished its load pass (not running, last exit recorded); fail if either exited non-zero or restarted its service (PID changed); record their status files` },
     ...(clone ? {
       guardAgentStop: {
@@ -560,39 +639,100 @@ function stepsFor(allow, uid, inputs) {
       },
     } : {}),
     record: { kind: "launchctl", args: ["print", target("<web and agent labels>")], detail: "record old PIDs (+ UTC ps lstart), the console's served build and appearance (GET /api/v1/bootstrap, redirect: error), the agent's manifest build (--probe-child agent)" },
-    probes: { kind: "launchctl", args: ["print", target(allow.webLabel)], detail: "GET http://127.0.0.1:<console>/healthz every ~250 ms through updates #1–#3 (web PID after each success) and about once a second sample all five fixture labels + the console's log/maintenance files; every console outage is classified (replacement | web-maintenance-pass | unexplained → fail)" },
+    probes: { kind: "launchctl", args: ["print", target(allow.webLabel)], detail: `GET http://127.0.0.1:<console>/healthz every ~250 ms through updates #1–#3 (web PID after each success) and about once a second sample all ${npm ? "seven" : "five"} fixture labels + the console's log/maintenance files; every console outage is classified (replacement | web-maintenance-pass | unexplained → fail)` },
     candidate1: {
       kind: "spawn", env: { ...gitEnv, GIT_INDEX_FILE: candidateIndex }, cwd: allow.upstream, writes: [allow.upstream, candidateIndex],
       argv: [git, "read-tree | hash-object -w --stdin | update-index --add --cacheinfo 100644,<blob>," + CANDIDATE_FILE + " | write-tree | commit-tree -p main | update-ref refs/heads/main <new> <old>"],
       detail: `candidate commit #1 on the fixture upstream's main (adds ${CANDIDATE_FILE}; plumbing only, inside the bare repository)`,
     },
+    ...(npm && !viaConsole ? {
+      moveOffer: {
+        kind: "spawn", env, cwd: home, writes: [updates],
+        argv: [node, cli, "update", "status", "--json"],
+        detail: "the npm CLI's status checks (ls-remote of the fixture upstream only: main and the release tag; nothing is fetched) and must offer the first move to the candidate (apply.mode first-move)",
+      },
+    } : {}),
     busyTurn: {
       kind: "http", port: allow.ports.agentApi,
       detail: `arm the provider; POST http://127.0.0.1:${String(allow.ports.agentApi)}/v1/chat/completions (stream) as the owner's turn; wait until the provider holds its stream; then --probe-child activity must report busy (turns ≥ 1) for the agent's worker PID`,
     },
-    update1: {
-      kind: "spawn", env, cwd: allow.checkout, writes: [home],
-      argv: [node, cli, "update"], detail: "update #1, no options: the real CLI preflights, submits the updater and follows the journal to terminal",
-      childEffects: updateEffects("all"),
-    },
-    evidence1: { kind: "validate", detail: `${clone ? "evidence #1 (evaluateManagedCloneBranch): the plan pinned the managed clone and reattached it; the clone is on local main = candidate #1. " : ""}evidence #1 (evaluateFirstUpdate): busy before; held stream closed by the agent side between the update's start and the agent's restart; old worker PID gone; new worker PID's manifest = candidate #1 version+commit+clean; journal agent new (wasRunning, previous/new PIDs) before console new (after the agent); console PID + incarnation = journal; served build = candidate #1 clean; appearance (displayName, theme) unchanged; hold absent; build marker attested at candidate #1; checkout HEAD = candidate #1` },
+    ...(npm ? {
+      ...(viaConsole ? {
+        consoleMove: {
+          kind: "http", port: allow.ports.console,
+          detail: `the move through the console's API, as the browser sends it (Origin and x-mono-agent-web-origin http://127.0.0.1:${String(allow.ports.console)}, redirects refused): POST /api/v1/host/update/check {} must offer the first move to the candidate; POST /api/v1/host/update/apply {confirmed, selection: {all}, expectedTarget: {nightly, candidate, checkedAt}} must answer 202; GET /api/v1/host/update/operation every ~500 ms until the same operation is terminal (transport errors during the console's replacement are recorded, not retried as a new apply); then GET /api/v1/host/update (its retryable 503 while the replacement console builds its first status is retried each second for at most 60 s) must report the managed clone`,
+          childEffects: [],
+        },
+      } : {
+        update1: {
+          kind: "spawn", env, cwd: home, writes: [home],
+          argv: [node, cli, "update"], detail: "the move, no options: the npm CLI's own preflight, then it submits the updater from its packaged runner and follows the journal to terminal",
+        },
+      }),
+      moveEffects: {
+        kind: "validate",
+        detail: "what the move itself does (the updater job, launched once)",
+        effects: [
+          `preflight (read-only): the strict inventory with the npm CLI (cohort: the running agent and the console; the stopped agent planned not-running), ls-remote ${allow.upstream} for main and refs/tags/${releaseTag}; write ${join(updates, ".apply.lock")}, ${join(updates, "apply-journal.json")} (with the move record), ${join(updates, "apply-updater.plist")}`,
+          `materialize the runner closure from the NPM install's packaged CLI under ${join(home, ".mono-agent", "runtimes")}; launchctl bootstrap gui/${String(uid)} ${join(updates, "apply-updater.plist")} (${allow.updaterLabel})`,
+          `updater, before any stop: create ${join(updates, "source")} (exclusive, 0700) and ${join(updates, "source", ".scratch-<operation>")}; git init, fetch main and ${releaseTag} from ${allow.upstream} (re-verified against the pins), checkout main at the pin; claim and rename to ${allow.clone.repo}; pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`,
+          `updater transfer: stage the clone's closure; launchctl bootout ${target(allow.helperLabel)} + ${target(allow.agentLabel)} (busy turn interrupted), rewrite both agent plists with the clone's CLI as controller, bootstrap; then bootout ${target(allow.webMaintenanceLabel)} + ${target(allow.webLabel)}, rewrite + bootstrap both console plists (service record controller = the clone's CLI); ${allow.stoppedAgent.label} is not touched`,
+          `updater commit: ${join(updates, "policy.json")} bound to the managed clone (keeps trustedUpstreams, allowConsoleApply, autoCheck); journal terminal`,
+        ],
+      },
+    } : {
+      update1: {
+        kind: "spawn", env, cwd: allow.checkout, writes: [home],
+        argv: [node, cli, "update"], detail: "update #1, no options: the real CLI preflights, submits the updater and follows the journal to terminal",
+        childEffects: updateEffects("all"),
+      },
+    }),
+    evidence1: { kind: "validate", detail: `${clone ? "evidence #1 (evaluateManagedCloneBranch): the plan pinned the managed clone and reattached it; the clone is on local main = candidate #1. " : ""}${npm ? `evidence #1 (evaluateHandoff${viaConsole ? " + evaluateConsoleMove" : ""}): the move pinned the npm install (incumbent, runner source), the fixed clone path, the fixture upstream, main = candidate #1 and the release tag as floor; cohort = the running agent + the console, the stopped agent planned and journaled not-running; journal phases running → handoff:reserved → handoff:published → handoff:built → cutover:preflight → web:restarting → handoff:commit-intent → handoff:committed → terminal (runner admitted before the clone existed; built before any stop); the moved agent's helper and the console record name the clone's CLI, the stopped agent's helper still names the npm CLI and it is not loaded; npm package root and shim unchanged; policy binds the clone keeping trustedUpstreams, allowConsoleApply, autoCheck; the clone is on local main = candidate #1. ${viaConsole ? "Console: 202 for the same operation, progress followed while active and again after the console's replacement, last progress a succeeded move, and the new console reports the managed clone. " : ""}` : ""}evidence #1 (evaluateFirstUpdate): busy before; held stream closed by the agent side between the update's start and the agent's restart; old worker PID gone; new worker PID's manifest = candidate #1 version+commit+clean; journal agent new (wasRunning, previous/new PIDs) before console new (after the agent); console PID + incarnation = journal; served build = candidate #1 clean; appearance (displayName, theme) unchanged; hold absent; build marker attested at candidate #1; checkout HEAD = candidate #1` },
+    ...(npm ? {
+      helpersMovePass: { kind: "launchctl", args: ["print", target(`${allow.webMaintenanceLabel} and ${allow.helperLabel}`)], detail: `read-only: the move bootstrapped both recovery helpers anew; wait (≤ ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s) until each finished that load pass (it holds the agent's lifecycle lock while it works); fail if either exited non-zero or restarted its service` },
+      npmGuardAgentStop: {
+        kind: "spawn", env, cwd: allow.agentFolder, writes: [join(home, ".mono-agent")],
+        argv: [node, cli, "stop"],
+        detail: "the npm CLI (the `mono-agent` on PATH) runs `stop` for the moved agent: must exit 1 with the fixed managed-clone refusal and leave its PID unchanged",
+      },
+      npmGuardWebStop: {
+        kind: "spawn", env, cwd: home, writes: [join(home, ".mono-agent")],
+        argv: [node, cli, "web", "stop"],
+        detail: "the npm CLI runs `web stop` for the moved console: refused the same way, console PID unchanged",
+      },
+    } : {}),
     update2: {
-      kind: "spawn", env, cwd: allow.checkout, writes: [],
-      argv: [node, cli, "update"], detail: "update #2: must print \"Nothing to do\", start no operation and load no updater job",
+      kind: "spawn", env, cwd: npm ? home : allow.checkout, writes: [],
+      argv: [node, npm ? allow.clone.cliPath : cli, "update"], detail: npm ? "update #2 with the managed clone's own CLI: must print \"Nothing to do\", start no operation and load no updater job" : "update #2: must print \"Nothing to do\", start no operation and load no updater job",
     },
     candidate2: {
       kind: "spawn", env: { ...gitEnv, GIT_INDEX_FILE: candidateIndex }, cwd: allow.upstream, writes: [allow.upstream, candidateIndex],
       argv: [git, "(same plumbing as candidate #1)"], detail: "candidate commit #2 on the fixture upstream's main",
     },
     update3: {
-      kind: "spawn", env, cwd: allow.checkout, writes: [home],
-      argv: [node, cli, "update", "--agent", allow.agentLabel], detail: "update #3: only the fixture agent onto candidate #2 (both are off target; the console is not selected)",
+      kind: "spawn", env, cwd: npm ? home : allow.checkout, writes: [home],
+      argv: [node, npm ? allow.clone.cliPath : cli, "update", "--agent", allow.agentLabel],
+      detail: npm ? "update #3 with the managed clone's own CLI: an ordinary in-place nightly of the clone, only the moved agent onto candidate #2 (the console is not selected)" : "update #3: only the fixture agent onto candidate #2 (both are off target; the console is not selected)",
       childEffects: updateEffects("agent"),
     },
-    evidence3: { kind: "validate", detail: `${clone ? "evidence #3 (evaluateManagedCloneBranch): an ordinary in-place nightly on the clone (no reattach), still on local main = candidate #2. " : ""}evidence #3 (evaluateSubsetUpdate): new operation, target candidate #2, plan selects exactly the agent, agent new with a new PID whose manifest = candidate #2 clean, no console entry touched, console PID and served build unchanged` },
+    evidence3: { kind: "validate", detail: `${clone || npm ? "evidence #3 (evaluateManagedCloneBranch): an ordinary in-place nightly on the clone (no reattach), still on local main = candidate #2. " : ""}evidence #3 (evaluateSubsetUpdate): new operation, target candidate #2, plan selects exactly the agent, agent new with a new PID whose manifest = candidate #2 clean, no console entry touched, console PID and served build unchanged` },
     copyEvidence: { kind: "validate", detail: `copy the scrubbed runner log ${join(updates, "apply-runner.log")}, the console's log tails and maintenance status into the transcript before cleanup` },
     closeProvider: { kind: "validate", detail: "close the loopback provider (any still-held stream is closed by the server) and abort the harness's own turn request" },
     cleanupUpdater: { kind: "launchctl", args: ["bootout", target(allow.updaterLabel)], detail: "cleanup: only if still loaded" },
+    ...(npm ? {
+      agentStopClone: {
+        kind: "spawn", env, cwd: allow.agentFolder, writes: [home], cleanup: true,
+        argv: [node, allow.clone.cliPath, "stop"], detail: "cleanup, tried first when the clone exists (the npm CLI is refused for moved services): stop the moved agent with the clone's CLI",
+      },
+      webStopClone: {
+        kind: "spawn", env, cwd: home, writes: [home], cleanup: true,
+        argv: [node, allow.clone.cliPath, "web", "stop"], detail: "cleanup, likewise: stop the moved console with the clone's CLI",
+      },
+      stoppedAgentStop: {
+        kind: "spawn", env, cwd: allow.stoppedAgent.folder, writes: [home], cleanup: true,
+        argv: [node, cli, "stop"], detail: "cleanup: remove the stopped agent's definitions with the npm CLI",
+      },
+    } : {}),
     agentStop: {
       kind: "spawn", env, cwd: allow.agentFolder, writes: [home], cleanup: true,
       argv: [node, cli, "stop"], detail: "cleanup: stop the fixture agent",
@@ -606,8 +746,8 @@ function stepsFor(allow, uid, inputs) {
     ...Object.fromEntries(allow.labels.map((label, index) => [`cleanupLabel${String(index)}`,
       { kind: "launchctl", args: ["bootout", target(label)], detail: "cleanup: only if still loaded (fallback when a CLI stop failed)" }])),
     leftovers: { kind: "signal", match: home, detail: "cleanup: SIGTERM, then SIGKILL after 5 s, only to leftover processes whose argv or cwd is inside the fixture root (e.g. a build the booted-out updater left running)" },
-    proveAbsent: { kind: "launchctl", args: ["print", target("<each of the five fixture labels>")], detail: "strict absence proof per label (exit 113 \"Could not find service\")" },
-    remove: { kind: "remove", path: home, detail: "cleanup: remove the fixture root recursively — ONLY if all five labels are proven absent and no fixture process is left" },
+    proveAbsent: { kind: "launchctl", args: ["print", target(`<each of the ${npm ? "seven" : "five"} fixture labels>`)], detail: "strict absence proof per label (exit 113 \"Could not find service\")" },
+    remove: { kind: "remove", path: home, detail: `cleanup: remove the fixture root recursively — ONLY if all ${npm ? "seven" : "five"} labels are proven absent and no fixture process is left` },
   };
 }
 
@@ -621,6 +761,7 @@ function printStep(step, index) {
     log(`      cwd: ${step.cwd}; env: ${Object.keys(step.env).sort().map((key) => (key === "PATH" ? "PATH=…" : `${key}=${step.env[key]}`)).join(" ")}  (no TMPDIR/TMP/TEMP)`);
     for (const effect of step.childEffects ?? []) log(`      child (fixture-scoped, launchctl-guarded): ${effect}`);
   } else log(`  ${n}. ${step.kind} ${step.path}  — ${step.detail}`);
+  for (const effect of step.effects ?? []) log(`      child (fixture-scoped, launchctl-guarded): ${effect}`);
 }
 
 // ---------------------------------------------------------------- probe child (read-only, under the fixture env)
@@ -681,7 +822,7 @@ async function main() {
   const { mode, transcript: transcriptArg, deadlineMinutes, probe, scenario } = parseArguments(process.argv.slice(2));
   if (mode === "--probe-child") return await probeChild(probe);
   if (mode !== "--plan" && mode !== "--execute") {
-    process.stderr.write("Usage: node packages/app/scripts/fixture-update-apply-harness.mjs --plan [--transcript <file>] | --execute --transcript <file> [--deadline-minutes <n>] [--scenario managed-clone]\n");
+    process.stderr.write("Usage: node packages/app/scripts/fixture-update-apply-harness.mjs --plan [--transcript <file>] | --execute --transcript <file> [--deadline-minutes <n>] [--scenario managed-clone|npm-handoff|npm-handoff-console]\n");
     process.exit(2);
   }
   if (process.env[FIXTURE_ACCOUNT_HOME_ENV] !== undefined) fail("run the harness itself outside any fixture scope");
@@ -702,7 +843,10 @@ async function main() {
   // (each run chooses its own), and the plan prints placeholders for them.
   const consolePort = plan ? "<console port, chosen by --execute>" : await ephemeralLoopbackPort([5050]);
   const agentApiPort = plan ? "<agent API port, chosen by --execute>" : await ephemeralLoopbackPort([5050, consolePort]);
-  if (consolePort === 0 || agentApiPort === 0) fail("could not choose loopback ports");
+  const npm = NPM_SCENARIOS.includes(scenario);
+  const stoppedAgentApiPort = !npm ? undefined
+    : plan ? "<stopped agent API port, chosen by --execute>" : await ephemeralLoopbackPort([5050, consolePort, agentApiPort]);
+  if (consolePort === 0 || agentApiPort === 0 || stoppedAgentApiPort === 0) fail("could not choose loopback ports");
 
   const { resolveGitExecutable } = await import(dist("service/update/git.js"));
   const { defaultResolveTools } = await import(dist("service/update/apply-preflight.js"));
@@ -716,23 +860,30 @@ async function main() {
   const ownerStore = await ownerPnpmStore(tools.pnpm, realHome);
   const fixtureStore = join(fixtureHome, "Library", "pnpm", "store", basename(ownerStore));
   const version = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")).version;
-  const allow = buildAllowlist({ fixtureId, fixtureHome, ports: { console: consolePort, agentApi: agentApiPort }, scenario });
+  const allow = buildAllowlist({
+    fixtureId, fixtureHome, scenario,
+    ports: { console: consolePort, agentApi: agentApiPort, ...(npm ? { stoppedAgentApi: stoppedAgentApiPort } : {}) },
+  });
   const { DEFAULT_TRUSTED_UPSTREAMS } = await import(dist("service/update/upstream.js"));
   const inputs = {
     git, pnpm: tools.pnpm, ownerStore, fixtureStore, sourceHead: source.head, sourceRef: source.ref,
     ...(scenario === "managed-clone" ? { version, trustedOrigin: DEFAULT_TRUSTED_UPSTREAMS[0] } : {}),
+    ...(npm ? { version } : {}),
   };
   const before = await snapshot([], real);
 
   log(`[harness] mode: ${plan ? "plan (dry run — nothing is mutated)" : "execute"}`);
-  if (scenario !== "default") log(`[harness] scenario: ${scenario} (hand-made managed clone at ${allow.checkout}, started detached at v${String(version)}; enrolled by its own CLI)`);
+  if (scenario === "managed-clone") log(`[harness] scenario: ${scenario} (hand-made managed clone at ${allow.checkout}, started detached at v${String(version)}; enrolled by its own CLI)`);
+  if (npm) {
+    log(`[harness] scenario: ${scenario} (services start from the fixture npm install ${allow.npm.packageRoot} at v${String(version)} on nightly; ${scenario === "npm-handoff-console" ? "the console's HTTP API" : "the npm CLI's `mono-agent update`"} moves them to the managed clone it creates at ${allow.clone.repo}; a stopped agent stays on npm; the clone's CLI then updates in place)`);
+  }
   log(`[harness] temp parent: ${tempParent} (realpath of /tmp; root-owned, sticky, disjoint from the real home; children get no TMPDIR)`);
   log(`[harness] source: this worktree's committed HEAD ${source.head} (${source.ref})${source.dirty ? " — WARNING: the worktree has uncommitted changes; the fixture builds only the commit" : ""}`);
   log("[harness] ALLOWLIST");
   for (const label of allow.labels) log(`  launchd label: gui/${String(uid)}/${label}`);
   log(`    (agent label = com.mono-agent.fx${fixtureId.slice(0, 16)}-sha256("${allow.agentConfig}")[0..8]; helper likewise; both re-derived by the fixture's own code before the agent starts)`);
   log(`  filesystem root: ${allow.root}  (created exclusively; everything below is written only there)`);
-  log(`  ports: console 127.0.0.1:${String(consolePort)}; agent OpenAI-compatible channel 127.0.0.1:${String(agentApiPort)}; loopback provider 127.0.0.1:<ephemeral, bound by the harness itself>; plus the console's notification ingress 127.0.0.1:<ephemeral, port 0>`);
+  log(`  ports: console 127.0.0.1:${String(consolePort)}; agent OpenAI-compatible channel 127.0.0.1:${String(agentApiPort)}; ${npm ? `stopped agent's channel 127.0.0.1:${String(stoppedAgentApiPort)} (closed once it is stopped); ` : ""}loopback provider 127.0.0.1:<ephemeral, bound by the harness itself>; plus the console's notification ingress 127.0.0.1:<ephemeral, port 0>`);
   log(`  console name: ${allow.consoleName} (the bootstrap probe accepts only this console)`);
   log(`  fixture id: ${fixtureId}`);
   log(`  macOS launcher identity: ${allow.launcher.id} (bundle ${allow.root}/.mono-agent/launchers/${allow.launcher.bundle}; display name "${allow.launcher.displayName}"; TCC ${allow.launcher.tccPrefix}.*) — asserted after web start; never dev.mono-agent.launcher`);
@@ -742,7 +893,9 @@ async function main() {
   log(`  transcript: ${transcriptPath ?? "(none)"}${plan && transcriptPath !== undefined ? " (validated; would be written by --execute)" : ""}`);
   log(`[harness] EXPECTED RUNTIME (overall deadline ${String(deadlineMinutes)} min; cleanup always runs)`);
   for (const [name, duration] of EXPECTED_RUNTIME) log(`  ${duration.padEnd(10, " ")} ${name}`);
+  if (npm) for (const [name, duration] of EXPECTED_RUNTIME_NPM) log(`  ${duration.padEnd(10, " ")} ${name}`);
   log(`  disk: the fixture tree is ~1 GB apparent (clones share blocks); the update preflight needs ≥ 3.5 GiB free on the /private/tmp volume`);
+  if (npm) log("  disk: the move needs ≥ 4 GiB free on the fixture home's volume (the managed clone, its install and build, and a runtime closure); the npm layout adds ~0.3 GB");
   log("[harness] SNAPSHOT (before)");
   describeSnapshot("before", before);
   const steps = stepsFor(allow, uid, inputs);
@@ -771,12 +924,14 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
   const { readUpdatePolicy, updatePaths } = await import(dist("service/update/policy.js"));
   const { MANAGED_CLONE_LIFECYCLE_REFUSAL } = await import(dist("service/update/managed-clone.js"));
   const clone = allow.scenario === "managed-clone";
+  const npm = allow.npm !== undefined;
+  const viaConsole = allow.scenario === "npm-handoff-console";
   const paths = updatePaths(home);
   const transcript = {
     schema: "mono-agent.fixture-update-apply-transcript.v2",
     startedAt: new Date().toISOString(),
     fixtureId: allow.scope.fixtureId,
-    ...(clone ? { scenario: allow.scenario } : {}),
+    ...(clone || npm ? { scenario: allow.scenario } : {}),
     labels: allow.labels,
     ports: allow.ports,
     source: { head: inputs.sourceHead, ref: inputs.sourceRef },
@@ -853,6 +1008,123 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     };
   };
   const journalNow = async () => { const read = await readApplyJournal(paths); return read.kind === "valid" ? read.journal : undefined; };
+  /** `git symbolic-ref --quiet HEAD` in a fixture checkout (read-only): the branch, or undefined when detached. */
+  const symbolicRef = async (repo) => {
+    const result = await spawnStep({ kind: "spawn", env: gitEnvironment(home), cwd: repo, writes: [], argv: [inputs.git, "symbolic-ref", "--quiet", "HEAD"] }, { timeoutMs: 60_000 });
+    return result.code === 0 ? result.stdout.trim() : undefined;
+  };
+  /**
+   * npm-handoff, limited evidence that the move did not rewrite the npm
+   * install: its package root's names, package.json and dist/cli.js bytes,
+   * and the names in its virtual store.
+   */
+  const npmFingerprint = () => {
+    const root = allow.npm.packageRoot;
+    try {
+      const hash = createHash("sha256");
+      hash.update(readdirSync(root).sort().join("\n"));
+      hash.update(readFileSync(join(root, "package.json")));
+      hash.update(readFileSync(join(root, "dist", "cli.js")));
+      hash.update(readdirSync(join(root, "node_modules", ".pnpm")).sort().join("\n"));
+      return hash.digest("hex").slice(0, 32);
+    } catch { return undefined; }
+  };
+  const shimTarget = () => { try { return readlinkSync(allow.npm.shim); } catch { return undefined; } };
+  /** The controller CLI an agent helper's plist names (`--controller-cli <path>`). */
+  const helperController = (label) => {
+    try {
+      const text = readFileSync(join(home, "Library", "LaunchAgents", `${label}.plist`), "utf8");
+      return /<string>--controller-cli<\/string>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1];
+    } catch { return undefined; }
+  };
+  /** The controller CLI the console's service record names. */
+  const consoleController = () => {
+    try { return JSON.parse(readFileSync(join(home, ".mono-agent", "web", "service.json"), "utf8")).controllerCli; } catch { return undefined; }
+  };
+  /**
+   * npm-handoff-console: one same-Origin request to the fixture console, as
+   * the browser sends it (POST: Origin; GET: x-mono-agent-web-origin). No
+   * redirect is followed; a transport failure is returned, never retried.
+   */
+  const consoleOrigin = `http://127.0.0.1:${String(allow.ports.console)}`;
+  const consoleCall = (method, path, body) => new Promise((resolvePromise) => {
+    assertAllowed(allow, { kind: "http", port: allow.ports.console });
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const headers = method === "GET"
+      ? { accept: "application/json", "x-mono-agent-web-origin": consoleOrigin }
+      : { accept: "application/json", origin: consoleOrigin, "content-type": "application/json", "content-length": String(Buffer.byteLength(payload ?? "")) };
+    const req = request({ host: "127.0.0.1", port: allow.ports.console, path, method, headers, timeout: 30_000 }, (response) => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { if (text.length < 256 * 1024) text += chunk; });
+      response.on("end", () => {
+        let parsed;
+        try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+        resolvePromise({ status: response.statusCode, body: parsed });
+      });
+      response.on("error", (error) => resolvePromise({ error: error.code ?? "error" }));
+    });
+    req.on("timeout", () => req.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
+    req.on("error", (error) => resolvePromise({ error: error.code ?? "error" }));
+    req.end(payload);
+  });
+  /** npm-handoff-console: check, confirm, then follow the same operation through the console's replacement. */
+  const consoleMove = async (candidate) => {
+    assertAllowed(allow, steps.consoleMove);
+    const result = { polls: [] };
+    const check = await consoleCall("POST", "/api/v1/host/update/check", {});
+    const view = parseConsoleUpdateView(check);
+    const status = view.status;
+    const offer = { view, checkError: view.state === "http" ? { code: view.detail } : view.checkError ?? null, status };
+    result.check = {
+      status: check.status, error: check.error, view: { state: view.state, reason: view.reason, detail: view.detail, checking: view.checking },
+      checkError: offer.checkError, install: status?.install?.sourceKind, apply: status?.apply, target: status?.target, lastCheckedAt: status?.lastCheckedAt,
+    };
+    result.offerProblems = evaluateMoveOffer({ offer, candidate });
+    if (result.offerProblems.length > 0) return result;
+    const apply = await consoleCall("POST", "/api/v1/host/update/apply", {
+      confirmed: true, selection: { all: true }, expectedTarget: { channel: "nightly", commit: status.target.commit, checkedAt: status.lastCheckedAt },
+    });
+    result.apply = { status: apply.status, body: apply.body, error: apply.error };
+    if (apply.status !== 202) return result;
+    const operationId = apply.body?.operationId;
+    const until = Date.now() + 30 * 60_000;
+    let endedOnDiskAt;
+    while (Date.now() < until && !stopping) {
+      const at = new Date().toISOString();
+      const read = await consoleCall("GET", "/api/v1/host/update/operation");
+      const operation = read.body?.operation ?? undefined;
+      if (result.polls.length < 6_000) {
+        result.polls.push({
+          at, ...(read.error === undefined ? { status: read.status } : { error: read.error }),
+          ...(operation === undefined ? {} : { operationId: operation.operationId, kind: operation.kind ?? "update", stage: operation.stage, result: operation.result }),
+        });
+      }
+      if (operation?.operationId === operationId && operation.result !== "active") break;
+      // If the console never answers again, stop a minute after the journal itself ended.
+      const disk = await journalNow();
+      if (disk?.operationId === operationId && (disk.state === "terminal" || disk.state === "resumable")) endedOnDiskAt ??= Date.now();
+      if (endedOnDiskAt !== undefined && Date.now() - endedOnDiskAt > 60_000) break;
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
+    }
+    // The replacement console may still be building its first status snapshot when the
+    // move's end is read: its documented, retryable 503 (or a transport error) is retried
+    // the way the browser does, for at most a minute; every read is recorded.
+    result.afterReads = [];
+    let afterView;
+    const afterUntil = Date.now() + 60_000;
+    for (;;) {
+      const after = await consoleCall("GET", "/api/v1/host/update");
+      afterView = parseConsoleUpdateView(after);
+      result.afterReads.push({ at: new Date().toISOString(), ...(after.error === undefined ? { status: after.status } : { error: after.error }),
+        ...(typeof after.body?.code === "string" ? { code: after.body.code } : {}) });
+      if ((after.status !== 503 && after.error === undefined) || Date.now() >= afterUntil || stopping) break;
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 1_000); });
+    }
+    result.sourceKindAfter = afterView.status?.install?.sourceKind
+      ?? `${afterView.state}${afterView.reason === undefined ? "" : ` (${afterView.reason})`}${afterView.detail === undefined ? "" : ` ${afterView.detail}`}`;
+    return result;
+  };
 
   // Read-only, fixture-only evidence about the console's logs and maintenance state.
   const webState = join(home, ".mono-agent", "web");
@@ -962,9 +1234,15 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       turnRequest?.destroy();
       if (provider !== undefined) { await provider.close(); transcript.provider = provider.records(); }
       if ((await printLabel(allow.updaterLabel)).state === "loaded") await launchctl(["bootout", `gui/${String(uid)}/${allow.updaterLabel}`]);
+      if (npm && existsSync(allow.clone.cliPath) && existsSync(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE))) {
+        // Moved services refuse the npm CLI: stop them with the clone's CLI first.
+        if (existsSync(allow.agentConfig)) result.agentStopCloneExit = (await spawnStep(steps.agentStopClone, { timeoutMs: 120_000 })).code;
+        result.webStopCloneExit = (await spawnStep(steps.webStopClone, { timeoutMs: 120_000 })).code;
+      }
       if (existsSync(allow.fixtureCli) && existsSync(join(home, FIXTURE_ACCOUNT_HOME_MARKER_FILE))) {
-        if (existsSync(allow.agentConfig)) result.agentStopExit = (await spawnStep(steps.agentStop, { timeoutMs: 120_000 })).code;
-        result.webStopExit = (await spawnStep(steps.webStop, { timeoutMs: 120_000 })).code;
+        if (existsSync(allow.agentConfig) && result.agentStopCloneExit !== 0) result.agentStopExit = (await spawnStep(steps.agentStop, { timeoutMs: 120_000 })).code;
+        if (result.webStopCloneExit !== 0) result.webStopExit = (await spawnStep(steps.webStop, { timeoutMs: 120_000 })).code;
+        if (npm && existsSync(allow.stoppedAgent.config)) result.stoppedAgentStopExit = (await spawnStep(steps.stoppedAgentStop, { timeoutMs: 120_000 })).code;
       }
       for (const label of allow.labels) {
         if ((await printLabel(label)).state === "loaded") await launchctl(["bootout", `gui/${String(uid)}/${label}`]);
@@ -1068,9 +1346,11 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       must(await spawnStep(steps.upstreamInit), "git init");
       must(await spawnStep(steps.upstreamFetch), "git fetch");
       if (await gitOut(allow.upstream, ["rev-parse", "refs/heads/main"]) !== inputs.sourceHead) throw new Error("the fixture upstream's main is not this worktree's HEAD");
-      if (clone) {
+      if (clone || npm) {
         must(await spawnStep(steps.releaseTag), "git tag (release)");
         if (await gitOut(allow.upstream, ["rev-parse", `v${String(inputs.version)}^{commit}`]) !== inputs.sourceHead) throw new Error("the fixture release tag is not this worktree's HEAD");
+      }
+      if (clone) {
         // The owner-only reservation, created exactly as an owner prepares it.
         assertAllowed(allow, steps.reservation);
         for (const directory of [dirname(steps.reservation.path), steps.reservation.path]) {
@@ -1107,6 +1387,31 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       throw new Error("the initial fixture build is not attested clean at HEAD");
     }
 
+    // 3b. npm-handoff: the npm layout, from the built release; then the build checkout goes.
+    if (npm) {
+      await timed("npm layout (pnpm deploy)", async () => {
+        assertAllowed(allow, steps.npmParents);
+        mkdirSync(steps.npmParents.path, { recursive: true, mode: 0o700 });
+        transcript.npmDeploy = tail(must(await spawnStep(steps.npmDeploy, { timeoutMs: 15 * 60_000 }), "pnpm deploy"));
+        for (const path of steps.npmTrim.paths) {
+          assertAllowed(allow, { ...steps.npmTrim, path });
+          rmSync(path, { force: true });
+        }
+        assertAllowed(allow, steps.npmShim);
+        mkdirSync(dirname(allow.npm.shim), { mode: 0o700 });
+        symlinkSync("../lib/node_modules/@mono-agent/app/dist/cli.js", allow.npm.shim);
+        assertAllowed(allow, steps.removeBuildCheckout);
+        rmSync(allow.checkout, { recursive: true, force: true });
+        const printed = must(await spawnStep(steps.npmVersion, { timeoutMs: 60_000 }), "the npm CLI's --version").stdout.trim();
+        if (printed !== `mono-agent ${String(inputs.version)}`) throw new Error(`the npm install's CLI reports ${printed}, not mono-agent ${String(inputs.version)}`);
+        if (realpathSync(allow.npm.cliPath) !== allow.npm.cliPath || realpathSync(allow.npm.shim) !== allow.npm.cliPath) {
+          throw new Error("the npm install's CLI or shim is not canonical inside the fixture");
+        }
+        transcript.npmBefore = { fingerprint: npmFingerprint(), shim: shimTarget() };
+        if (transcript.npmBefore.fingerprint === undefined) throw new Error("the npm install could not be fingerprinted");
+      });
+    }
+
     // 4. Enrollment and trust of the local upstream (production trust rules).
     await timed("enroll + trust", async () => {
       if (clone) must(await spawnStep(steps.originTrusted, { timeoutMs: 60_000 }), "git remote set-url (trusted origin)");
@@ -1118,7 +1423,13 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       writeFileSync(temporary, `${JSON.stringify({ ...policy, trustedUpstreams: [allow.upstream] }, undefined, 2)}\n`, { mode: 0o600, flag: "wx" });
       renameSync(temporary, paths.policyPath);
       const read = await readUpdatePolicy(paths);
-      if (read.kind !== "valid" || read.policy.channel !== "nightly" || read.policy.checkoutPath !== allow.checkout
+      if (npm) {
+        if (read.kind !== "valid" || read.policy.sourceKind !== "npm-install" || read.policy.packageRoot !== allow.npm.packageRoot
+          || read.policy.channel !== "nightly" || read.policy.trustedUpstreams?.length !== 1 || read.policy.trustedUpstreams[0] !== allow.upstream) {
+          throw new Error(`the fixture policy is not a valid nightly enrollment of the fixture npm install trusting the fixture upstream (${read.kind})`);
+        }
+        transcript.policyBefore = read.policy;
+      } else if (read.kind !== "valid" || read.policy.channel !== "nightly" || read.policy.checkoutPath !== allow.checkout
         || read.policy.trustedUpstreams?.[0] !== allow.upstream) {
         throw new Error(`the fixture policy is not a valid nightly enrollment of the fixture checkout trusting the fixture upstream (${read.kind})`);
       }
@@ -1136,22 +1447,34 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     assertAllowed(allow, { ...steps.provider, port: provider.port });
     assertAllowed(allow, { kind: "mkdir", path: join(home, "agents") });
     mkdirSync(join(home, "agents"), { mode: 0o700 });
-    assertAllowed(allow, steps.agentFolder);
-    mkdirSync(allow.agentFolder, { mode: 0o700 });
-    assertAllowed(allow, steps.agentFiles);
-    writeFileSync(join(allow.agentFolder, "IDENTITY.md"), "# Identity\n\n## Role\n\nA disposable fixture agent. Answer briefly.\n", { mode: 0o600, flag: "wx" });
-    writeFileSync(join(allow.agentFolder, ".env"), `${KEY_ENV}=${apiKey}\n`, { mode: 0o600, flag: "wx" });
-    writeFileSync(allow.agentConfig, `${JSON.stringify({
-      agent: { name: "Fixture Agent" },
-      runtime: { model: `${PROVIDER_ID}:${PROVIDER_MODEL}`, workspace: "." },
-      context: { identityPath: "IDENTITY.md", selectedSkills: [] },
-      tools: { allowedTools: [], disallowedTools: [] },
-      providers: { [PROVIDER_ID]: { type: "openai_compat", baseUrl: provider.baseUrl, apiKeyEnv: KEY_ENV, models: [{ name: PROVIDER_MODEL, capabilities: { context_window: 32768 } }] } },
-      openaiApi: { enabled: true, host: "127.0.0.1", port: allow.ports.agentApi, modelId: AGENT_MODEL_ID },
-    }, undefined, 2)}\n`, { mode: 0o600, flag: "wx" });
-    if (realpathSync(allow.agentConfig) !== allow.agentConfig) throw new Error("the agent config path is not canonical");
-    const derived = (await probe({ op: "label", configPath: allow.agentConfig })).label;
-    if (derived !== allow.agentLabel) throw new Error(`the fixture derives the agent label ${String(derived)}, not the allowlisted ${allow.agentLabel}`);
+    const writeAgent = async ({ folderStep, filesStep, folder, config, port, label, name }) => {
+      assertAllowed(allow, folderStep);
+      mkdirSync(folder, { mode: 0o700 });
+      assertAllowed(allow, filesStep);
+      writeFileSync(join(folder, "IDENTITY.md"), "# Identity\n\n## Role\n\nA disposable fixture agent. Answer briefly.\n", { mode: 0o600, flag: "wx" });
+      writeFileSync(join(folder, ".env"), `${KEY_ENV}=${apiKey}\n`, { mode: 0o600, flag: "wx" });
+      writeFileSync(config, `${JSON.stringify({
+        agent: { name },
+        runtime: { model: `${PROVIDER_ID}:${PROVIDER_MODEL}`, workspace: "." },
+        context: { identityPath: "IDENTITY.md", selectedSkills: [] },
+        tools: { allowedTools: [], disallowedTools: [] },
+        providers: { [PROVIDER_ID]: { type: "openai_compat", baseUrl: provider.baseUrl, apiKeyEnv: KEY_ENV, models: [{ name: PROVIDER_MODEL, capabilities: { context_window: 32768 } }] } },
+        openaiApi: { enabled: true, host: "127.0.0.1", port, modelId: AGENT_MODEL_ID },
+      }, undefined, 2)}\n`, { mode: 0o600, flag: "wx" });
+      if (realpathSync(config) !== config) throw new Error("the agent config path is not canonical");
+      const derived = (await probe({ op: "label", configPath: config })).label;
+      if (derived !== label) throw new Error(`the fixture derives the agent label ${String(derived)}, not the allowlisted ${label}`);
+    };
+    await writeAgent({
+      folderStep: steps.agentFolder, filesStep: steps.agentFiles, folder: allow.agentFolder, config: allow.agentConfig,
+      port: allow.ports.agentApi, label: allow.agentLabel, name: "Fixture Agent",
+    });
+    if (npm) {
+      await writeAgent({
+        folderStep: steps.stoppedAgentFolder, filesStep: steps.stoppedAgentFiles, folder: allow.stoppedAgent.folder, config: allow.stoppedAgent.config,
+        port: allow.ports.stoppedAgentApi, label: allow.stoppedAgent.label, name: "Fixture Stopped Agent",
+      });
+    }
 
     // 6. Console and agent from the fixture checkout.
     await timed("web start", async () => { transcript.webStart = tail(must(await spawnStep(steps.webStart, { timeoutMs: 10 * 60_000 }), "web start")); });
@@ -1167,17 +1490,43 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       if (Date.now() > agentUp) throw new Error("the fixture agent's OpenAI-compatible channel did not answer");
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
     }
+    // npm-handoff: an installed agent the npm CLI owns but that is stopped
+    // (definitions kept): the move must plan it not-running and leave it on npm.
+    if (npm) {
+      await timed("stopped agent", async () => {
+        transcript.stoppedAgentStart = tail(must(await spawnStep(steps.stoppedAgentStart, { timeoutMs: 10 * 60_000 }), "start (stopped agent)"));
+        for (const step of [steps.stoppedAgentHelperBootout, steps.stoppedAgentBootout]) {
+          const result = await launchctl(step.args);
+          if (result.code !== 0) throw new Error(`launchctl ${step.args.join(" ")} exited ${String(result.code)}`);
+        }
+        for (const label of [allow.stoppedAgent.helperLabel, allow.stoppedAgent.label]) {
+          // `launchctl bootout` returns before launchd forgets the label (the worker is still exiting): poll, bounded.
+          const until = Date.now() + STOPPED_AGENT_BOOTOUT_WAIT_MS;
+          let state = (await printLabel(label)).state;
+          while (state !== "absent" && Date.now() < until) {
+            await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
+            state = (await printLabel(label)).state;
+          }
+          if (state !== "absent") throw new Error(`${label} is still loaded ${String(STOPPED_AGENT_BOOTOUT_WAIT_MS / 1_000)} s after its bootout`);
+          if (!existsSync(join(home, "Library", "LaunchAgents", `${label}.plist`))) throw new Error(`${label}'s definition is gone; the agent is not installed-and-stopped`);
+        }
+        if (helperController(allow.stoppedAgent.helperLabel) !== allow.npm.cliPath) throw new Error("the stopped agent's helper does not name the npm CLI as controller");
+      });
+    }
     // Both recovery helpers run one pass at load, after a label-derived
     // dispersion delay (up to 120 s). Record it and wait for it before the
     // busy turn, so its lifecycle work can never overlap the update: in run 2
     // the agent helper's permission repair (launchd-created 0644 logs, #1523)
     // restarted the busy agent mid-update. Since the fix the pass must find
     // owner-only logs and leave both services' PIDs alone.
-    await timed("helpers' first pass", async () => {
-      transcript.logModesAfterStart = logModes();
+    // Each freshly bootstrapped helper runs one load pass; it holds its
+    // agent's per-label lifecycle lock while it works. Wait until each has
+    // ended (not running, last exit recorded): it must exit 0 and leave its
+    // service's PID alone.
+    const awaitHelperPasses = async (what) => {
       const services = [[allow.webMaintenanceLabel, allow.webLabel], [allow.helperLabel, allow.agentLabel]];
       const pidsBefore = Object.fromEntries(await Promise.all(services.map(async ([, label]) => [label, (await printLabel(label)).pid])));
-      transcript.helperFirstPass = {};
+      const passes = {};
       const until = Date.now() + HELPER_FIRST_PASS_WAIT_MS;
       for (const [helper, service] of services) {
         let pass;
@@ -1185,14 +1534,19 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
           const printed = await launchctl(["print", `gui/${String(uid)}/${helper}`]);
           const excerpt = printed.code === 0 ? printExcerpt(printed.stdout) : { state: "absent" };
           if (excerpt.pid === undefined && excerpt.lastExit !== undefined && excerpt.lastExit !== "(never exited)") { pass = excerpt; break; }
-          if (Date.now() > until) throw new Error(`the recovery helper ${helper} did not finish its first pass within ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s`);
+          if (Date.now() > until) throw new Error(`the recovery helper ${helper} did not finish its ${what} within ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s`);
           await new Promise((resolvePromise) => { setTimeout(resolvePromise, 1_000); });
         }
         const pidAfter = (await printLabel(service)).pid;
-        transcript.helperFirstPass[helper] = { observedDoneAt: new Date().toISOString(), lastExit: pass.lastExit, runs: pass.runs, servicePidBefore: pidsBefore[service], servicePidAfter: pidAfter };
-        if (pass.lastExit !== "0") transcript.failures.push(`the recovery helper ${helper} ended its first pass with exit ${String(pass.lastExit)}`);
-        if (pidAfter === undefined || pidAfter !== pidsBefore[service]) transcript.failures.push(`the first pass of ${helper} restarted its service (PID ${String(pidsBefore[service])} → ${String(pidAfter)})`);
+        passes[helper] = { observedDoneAt: new Date().toISOString(), lastExit: pass.lastExit, runs: pass.runs, servicePidBefore: pidsBefore[service], servicePidAfter: pidAfter };
+        if (pass.lastExit !== "0") transcript.failures.push(`the recovery helper ${helper} ended its ${what} with exit ${String(pass.lastExit)}`);
+        if (pidAfter === undefined || pidAfter !== pidsBefore[service]) transcript.failures.push(`the ${what} of ${helper} restarted its service (PID ${String(pidsBefore[service])} → ${String(pidAfter)})`);
       }
+      return passes;
+    };
+    await timed("helpers' first pass", async () => {
+      transcript.logModesAfterStart = logModes();
+      transcript.helperFirstPass = await awaitHelperPasses("first pass");
       transcript.helperStatusAfterFirstPass = helperEvidence();
     });
     // Managed clone: another CLI's lifecycle commands on clone-controlled services are refused.
@@ -1294,6 +1648,23 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     };
     const candidate1 = { version, commit: await timed("candidate #1", async () => await pushCandidate(1)) };
     transcript.candidates = [candidate1.commit];
+    // npm-handoff: the managed clone's reservation does not exist before the move.
+    const cloneExistedBefore = npm ? existsSync(join(home, ".mono-agent", "updates", "source")) : undefined;
+    if (npm && !viaConsole) {
+      // The npm CLI's status offers the move (its check asks the fixture upstream with ls-remote only).
+      await timed("move offer (status)", async () => {
+        const offered = await spawnStep(steps.moveOffer, { timeoutMs: 120_000 });
+        let parsed;
+        try { parsed = JSON.parse(offered.stdout.trim().split("\n").at(-1)); } catch { parsed = undefined; }
+        transcript.moveOffer = {
+          exitCode: offered.code, checkError: parsed?.checkError ?? null,
+          apply: parsed?.status?.apply, target: parsed?.status?.target, lastCheckedAt: parsed?.status?.lastCheckedAt,
+          ...(parsed === undefined ? { output: tail(offered) } : {}),
+        };
+        const problems = offered.code === 0 && parsed !== undefined ? evaluateMoveOffer({ offer: parsed, candidate: candidate1 }) : [`update status --json exited ${String(offered.code)}`];
+        transcript.failures.push(...problems.map((problem) => `offer: ${problem}`));
+      });
+    }
 
     // 9. Busy: an owner turn whose provider stream the loopback server holds open.
     await timed("busy turn", async () => {
@@ -1325,20 +1696,27 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       if (busy.disposition !== "busy") throw new Error(`the agent is not busy with the held turn (activity ${String(busy.disposition)})`);
     });
 
-    // 10. Update #1: no options.
+    // 10. Update #1: no options (npm-handoff: the move, from the npm CLI or through the console).
     const oldAgentIdentity = await startIdentity(oldAgent.pid);
     const updateStartedAt = new Date().toISOString();
-    const update1 = await timed("update #1", async () => await spawnStep(steps.update1, { timeoutMs: 30 * 60_000 }));
+    const viaApi = viaConsole ? await timed("the move (console API)", async () => await consoleMove(candidate1)) : undefined;
+    const update1 = viaConsole
+      ? { code: viaApi.apply?.status === 202 ? 0 : 1, stdout: "", stderr: "" }
+      : await timed(npm ? "the move (npm CLI)" : "update #1", async () => await spawnStep(steps.update1, { timeoutMs: 30 * 60_000 }));
     const journal1 = await journalNow();
-    transcript.runs.first = { exitCode: update1.code, output: tail(update1), startedAt: updateStartedAt, journal: journal1 };
+    transcript.runs.first = viaConsole
+      ? { console: viaApi, startedAt: updateStartedAt, journal: journal1 }
+      : { exitCode: update1.code, output: tail(update1), startedAt: updateStartedAt, journal: journal1 };
     await provider.waitForHeldClosed(15_000).catch(() => undefined);
     const newWeb = await printLabel(allow.webLabel);
     const consoleAfter = await bootstrapConsole().catch(() => ({ build: null, appearance: {} }));
     const newAgent = await probe({ op: "agent", label: allow.agentLabel });
     const oldAlive = await startIdentity(oldAgent.pid);
     const hold = existsSync(paths.holdPath);
-    const marker1 = (await readBuildAttestation(allow.checkout)).attestation;
-    const head1 = await gitOut(allow.checkout, ["rev-parse", "HEAD"]);
+    const updatedCheckout = npm ? allow.clone.repo : allow.checkout;
+    const cloneMissing = npm && !existsSync(join(updatedCheckout, ".git"));
+    const marker1 = cloneMissing ? { state: "missing" } : (await readBuildAttestation(updatedCheckout)).attestation;
+    const head1 = cloneMissing ? undefined : await gitOut(updatedCheckout, ["rev-parse", "HEAD"]);
     const evidence1 = {
       journal: journal1, candidate: candidate1, agentLabel: allow.agentLabel,
       busy: transcript.busy, oldAgent: { pid: oldAgent.pid }, newAgent: { pid: newAgent.pid, build: newAgent.build },
@@ -1352,12 +1730,33 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     };
     transcript.runs.first.evidence = { ...evidence1, journal: undefined };
     const problems1 = evaluateFirstUpdate(evidence1);
-    if (update1.code !== 0) problems1.push(`update #1 exited ${String(update1.code)}`);
+    if (viaConsole) {
+      if (viaApi.offerProblems?.length > 0) problems1.push(...viaApi.offerProblems.map((problem) => `offer: ${problem}`));
+      problems1.push(...evaluateConsoleMove({
+        apply: viaApi.apply, polls: viaApi.polls, journal: journal1, sourceKindAfter: viaApi.sourceKindAfter,
+        launchBoundaryAt: journal1?.phases?.find((phase) => phase.name === "web:launch-boundary")?.at,
+      }));
+    } else if (update1.code !== 0) problems1.push(`${npm ? "the move" : "update #1"} exited ${String(update1.code)}`);
+    if (npm) {
+      const read = await readUpdatePolicy(paths);
+      const handoff = {
+        journal: journal1, npm: { packageRoot: allow.npm.packageRoot, cliPath: allow.npm.cliPath }, clone: allow.clone, upstream: allow.upstream,
+        release: { version, commit: inputs.sourceHead }, candidate: candidate1,
+        cohortLabels: [allow.agentLabel, allow.webLabel], stoppedAgentLabel: allow.stoppedAgent.label,
+        cloneExistedBefore,
+        controllers: { agent: helperController(allow.helperLabel), console: consoleController(), stoppedAgent: helperController(allow.stoppedAgent.helperLabel) },
+        stoppedAgentLoaded: (await printLabel(allow.stoppedAgent.label)).state !== "absent" || (await printLabel(allow.stoppedAgent.helperLabel)).state !== "absent",
+        npmBefore: transcript.npmBefore?.fingerprint, npmAfter: npmFingerprint(), shimBefore: transcript.npmBefore?.shim, shimAfter: shimTarget(),
+        policyBefore: transcript.policyBefore, policyAfter: read.kind === "valid" ? read.policy : undefined,
+        symbolicRef: cloneMissing ? undefined : await symbolicRef(allow.clone.repo), cloneHead: head1,
+      };
+      transcript.runs.first.handoff = { ...handoff, journal: undefined, policyBefore: undefined };
+      problems1.push(...evaluateHandoff(handoff));
+    }
     if (clone) {
-      const symbolic = await spawnStep({ ...steps.cloneDetach, writes: [], argv: [inputs.git, "symbolic-ref", "--quiet", "HEAD"] }, { timeoutMs: 60_000 });
       const branch = {
         journal: journal1, expectReattach: true, candidate: candidate1,
-        symbolicRef: symbolic.code === 0 ? symbolic.stdout.trim() : undefined, localMain: await gitOut(allow.checkout, ["rev-parse", "refs/heads/main"]),
+        symbolicRef: await symbolicRef(allow.checkout), localMain: await gitOut(allow.checkout, ["rev-parse", "refs/heads/main"]),
       };
       transcript.runs.first.branch = { symbolicRef: branch.symbolicRef, localMain: branch.localMain, reattachMain: journal1?.plan?.reattachMain ?? null };
       problems1.push(...evaluateManagedCloneBranch(branch));
@@ -1365,7 +1764,31 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     const answeredLast = probes.filter((entry) => entry.ok).at(-1)?.pid;
     if (answeredLast !== undefined && answeredLast !== newWeb.pid) problems1.push("the console answering the probes is not launchd's new console PID");
     transcript.failures.push(...problems1.map((problem) => `update #1: ${problem}`));
-    if (problems1.length > 0) throw new Error("update #1 evidence failed; later runs skipped");
+    if (problems1.length > 0) throw new Error(`${npm ? "the move's" : "update #1"} evidence failed; later runs skipped`);
+
+    // npm-handoff: the npm CLI (`mono-agent` on PATH) may no longer stop the moved services.
+    if (npm) {
+      // The move bootstrapped both helpers anew; until each load pass ends it
+      // holds the lifecycle lock, and a stop then (correctly) answers "another
+      // lifecycle command is already active" instead of reaching the guard.
+      await timed("helpers' pass after the move", async () => {
+        transcript.helperPassAfterMove = await awaitHelperPasses("pass after the move");
+      });
+      await timed("npm CLI lifecycle refusals", async () => {
+        transcript.guardProbes = {};
+        for (const [name, step, label] of [["stop", steps.npmGuardAgentStop, allow.agentLabel], ["web stop", steps.npmGuardWebStop, allow.webLabel]]) {
+          const pidBefore = (await printLabel(label)).pid;
+          const result = await spawnStep(step, { timeoutMs: 120_000 });
+          const pidAfter = (await printLabel(label)).pid;
+          const problems = evaluateCloneLifecycleRefusal({
+            what: name, exitCode: result.code, output: `${result.stdout}\n${result.stderr}`, message: MANAGED_CLONE_LIFECYCLE_REFUSAL, pidBefore, pidAfter,
+          });
+          transcript.guardProbes[name] = { exitCode: result.code, output: tail(result), pidBefore, pidAfter };
+          transcript.failures.push(...problems.map((problem) => `guard: ${problem}`));
+        }
+      });
+      if (transcript.failures.some((failure) => failure.startsWith("guard: "))) throw new Error("the npm CLI was not refused on the moved services");
+    }
 
     // 11. Update #2: nothing to do.
     const update2 = await timed("update #2", async () => await spawnStep(steps.update2, { timeoutMs: 10 * 60_000 }));
@@ -1393,11 +1816,10 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       consoleBefore: consoleMid, consoleAfter: { pid: web3.pid, servedCommit: console3.build?.commit },
     });
     if (update3.code !== 0) problems3.push(`update #3 exited ${String(update3.code)}`);
-    if (clone) {
-      const symbolic = await spawnStep({ ...steps.cloneDetach, writes: [], argv: [inputs.git, "symbolic-ref", "--quiet", "HEAD"] }, { timeoutMs: 60_000 });
+    if (clone || npm) {
       problems3.push(...evaluateManagedCloneBranch({
         journal: journal3, expectReattach: false, candidate: candidate2,
-        symbolicRef: symbolic.code === 0 ? symbolic.stdout.trim() : undefined, localMain: await gitOut(allow.checkout, ["rev-parse", "refs/heads/main"]),
+        symbolicRef: await symbolicRef(updatedCheckout), localMain: await gitOut(updatedCheckout, ["rev-parse", "refs/heads/main"]),
       }));
     }
     transcript.runs.third = { exitCode: update3.code, output: tail(update3), journal: journal3 };

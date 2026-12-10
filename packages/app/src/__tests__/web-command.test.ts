@@ -420,6 +420,8 @@ describe("runWebCommand", () => {
     expect(code).toBe(0);
     // Synchronous construction, listener first, update work only after it is bound.
     expect(events).toEqual(["create:true", "listen", "start", "serving", "stop"]);
+    // The fixture scope no longer suppresses the adapter: it is passed on, and the adapter decides once it knows the install.
+    expect(createHostUpdate).toHaveBeenCalledWith(expect.objectContaining({ managed: true, fixture: false }));
     expect(startServer.mock.calls[0]?.[0]).toMatchObject({ hostUpdate: adapter });
   });
 

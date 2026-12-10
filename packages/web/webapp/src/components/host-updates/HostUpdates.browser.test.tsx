@@ -6,8 +6,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api, ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import { NotificationsProvider } from "../../notifications";
-import { applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, upToDate, view } from "../../test/host-update-fixtures";
-import type { HostUpdateStatus } from "../../types";
+import {
+  applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, moveInterrupted, moveSucceeded, npmStable,
+  resumeMove, stableNotes, upToDate, view,
+} from "../../test/host-update-fixtures";
+import type { HostUpdateOperation, HostUpdateStatus } from "../../types";
 import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
 import { Dashboard } from "../dashboard/Dashboard";
 import { HostUpdatesScreen } from "./HostUpdatesScreen";
@@ -259,4 +262,118 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       await capture("up-to-date");
     }
   }, 20_000,
+);
+
+const moveScreenshots = import.meta.env.VITE_HOST_MOVE_SHOTS as string | undefined;
+const occupied = "The managed clone's checkout location on the host is occupied, so a move cannot start. "
+  + "Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
+const repair = "The move cannot resume until atlas is repaired on the host: a definition write was interrupted while the move had it stopped. "
+  + "Run mono-agent update status on the host for the steps.";
+
+it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
+  "shows every state of an npm host's move to the managed clone in Settings Updates (%ipx)", async (width, height, layout) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    /** Bring the state's own element into view (the stacked layout scrolls), then capture. */
+    const capture = async (name: string, focus: Element) => {
+      focus.scrollIntoView({ block: "center" });
+      const content = document.querySelector<HTMLElement>('.settings-page[data-leaf="updates"] .settings-content')!;
+      expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth);
+      if (moveScreenshots) await page.screenshot({ path: `${moveScreenshots}/move-${name}-${width}.png` });
+    };
+    const fresh = (status: HostUpdateStatus, operation: HostUpdateOperation | null) => {
+      cleanup();
+      resetHostUpdateState();
+      vi.spyOn(api, "hostUpdate").mockResolvedValue(view(status));
+      vi.spyOn(api, "hostUpdateOperation").mockResolvedValue({ operation });
+      render(<UpdatesPreview layout={layout} productionSettings />);
+    };
+    vi.spyOn(api, "managedSettingsStatus").mockResolvedValue(null);
+
+    // 1. The first-move offer, then its confirmation with the disk, time and interruption warning.
+    let restarting = false;
+    const status = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(firstMove));
+    const progress = vi.spyOn(api, "hostUpdateOperation").mockResolvedValue({ operation: null });
+    const creating: HostUpdateOperation = {
+      operationId: moveInterrupted.operationId, kind: "move", target: moveInterrupted.target, updatedAt: new Date().toISOString(),
+      revision: `${moveInterrupted.updatedAt}#3`, stage: "creating-clone", result: "active",
+      services: moveInterrupted.services.map((row) => ({ ...row, state: "pending" })),
+    };
+    vi.spyOn(api, "applyHostUpdate").mockImplementation(async () => {
+      progress.mockImplementation(async () => {
+        if (restarting) throw new ApiError("Temporary outage", 503);
+        return { operation: creating };
+      });
+      return { result: "accepted", operationId: creating.operationId };
+    });
+    render(<UpdatesPreview layout={layout} productionSettings />);
+    const move = page.getByRole("button", { name: "Move to managed clone", exact: true });
+    await expect.element(move).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "Nightly available through the managed clone" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update atlas" })).toBeNull();
+    await capture("first-move-offer", screen.getByText(/Nightly runs from a managed clone of the trusted source/u));
+    await move.click();
+    const dialog = await screen.findByRole("alertdialog", { name: "Move to the managed clone?" });
+    expect(within(dialog).getByText(/about 4 GB of free disk space and can take 10–30 minutes/u)).toBeVisible();
+    expect(within(dialog).getByText(/busy agents are interrupted, and the web console restarts last/u)).toBeVisible();
+    await capture("confirm", dialog);
+
+    // 2. In progress (creating the clone), then reconnecting while the console restarts on the clone.
+    await page.getByRole("button", { name: "Confirm move" }).click();
+    const creatingHeading = await screen.findByRole("heading", { name: "Creating the managed clone…" });
+    await capture("in-progress", creatingHeading);
+    progress.mockImplementation(async () => {
+      if (restarting) throw new ApiError("Temporary outage", 503);
+      return { operation: { ...creating, stage: "restarting-console", services: [{ ...creating.services[0]!, state: "new" }, { ...creating.services[1]!, state: "restarting" }] } };
+    });
+    const reconnecting = await screen.findByRole("heading", { name: "Console restarting — reconnecting…" }, { timeout: 5_000 });
+    restarting = true;
+    status.mockRejectedValue(new ApiError("Temporary outage", 503));
+    const reads = progress.mock.calls.length;
+    await waitFor(() => expect(progress.mock.calls.length).toBeGreaterThan(reads), { timeout: 4_000 });
+    expect(screen.getByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+    await capture("reconnecting", reconnecting);
+
+    // 3. Success: the console now reports the managed clone and names its CLI.
+    status.mockResolvedValue(view({ ...applyCurrent, channelSource: "policy", enrollment: "enrolled", install: { ...applyCurrent.install, sourceKind: "updater-managed-clone" } }));
+    progress.mockResolvedValue({ operation: { ...moveSucceeded, updatedAt: new Date().toISOString() } });
+    expect(await screen.findByRole("heading", { name: "Moved to the managed clone" }, { timeout: 5_000 })).toBeVisible();
+    const command = await screen.findByText('node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"');
+    await capture("success-clone-cli", command.closest("p")!);
+
+    // 4. An interrupted move with Resume.
+    fresh(resumeMove, moveInterrupted);
+    const resume = page.getByRole("button", { name: "Resume move", exact: true });
+    await expect.element(resume).toBeEnabled();
+    expect(await screen.findByRole("heading", { name: "Move interrupted" })).toBeVisible();
+    await capture("interrupted-resume", screen.getByRole("heading", { name: "Move not finished" }));
+
+    // 5. A member that needs repair on the host: no resume.
+    fresh({ ...resumeMove, apply: { available: false, reasons: [{ code: "move_repair_required", message: repair }], mode: "resume" } },
+      { ...moveInterrupted, services: [{ ...moveInterrupted.services[0]!, state: "needs-repair" }, moveInterrupted.services[1]!] });
+    const needsRepair = await screen.findByText("Needs repair on the host");
+    expect(await screen.findByText(/until atlas is repaired on the host/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resume move" })?.hasAttribute("disabled") ?? true).toBe(true);
+    expect(screen.getByRole("heading", { name: "Move needs repair" })).toBeVisible();
+    expect(screen.getByText(/Repair the service marked below on the host, then resume/u)).toBeVisible();
+    expect(screen.queryByText(/Resume it to finish/u)).toBeNull();
+    await capture("needs-repair", needsRepair);
+
+    // 6. The move location is occupied: no offer, the cleanup to do on the host.
+    fresh({ ...firstMove, apply: { available: false, reasons: [{ code: "move_location_occupied", message: occupied }] } }, null);
+    const blocked = await screen.findByText(occupied);
+    expect(screen.queryByRole("button", { name: "Move to managed clone" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Move blocked" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Cannot compare" })).toBeNull();
+    await capture("location-occupied", blocked);
+
+    // 7. npm on stable with a newer release: check-only, with the npm command.
+    fresh({ ...stableNotes, services: npmStable.services, allowConsoleApply: true, apply: npmStable.apply }, null);
+    expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
+    expect(await screen.findByText("Use npm to install stable updates for this installation.")).toBeVisible();
+    const npm = screen.getByText("npm install -g @mono-agent/app@latest");
+    expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
+    await capture("npm-stable-check-only", npm.closest("p")!);
+  }, 30_000,
 );

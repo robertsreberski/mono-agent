@@ -13,15 +13,18 @@ import { applyRetryLabels, buildFailureEffect, buildFailureRecovery, readApplyJo
 import { defaultLiveBuildProbes } from "../../service/update/apply-live-build-probes.js";
 import { scrubCredentials } from "../../service/update/diagnostic-scrub.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
-import { applyHasNothingToDo, forecastServices, runApplyPreflight } from "../../service/update/apply-preflight.js";
-import type {
-  ApplyPreflightInput, ApplyPreflightResult, ApplySelectionRequest, ForecastInput, ServiceForecast,
-} from "../../service/update/apply-preflight.js";
+import { applyHasNothingToDo, forecastServices } from "../../service/update/apply-preflight.js";
+import type { ApplyPreflightInput, ApplySelectionRequest, ForecastInput, ServiceForecast } from "../../service/update/apply-preflight.js";
+import { runUpdatePreflight } from "../../service/update/handoff-preflight.js";
+import type { UpdatePreflightResult } from "../../service/update/handoff-preflight.js";
 import type { ApplyPlan } from "../../service/update/apply-plan.js";
+import { handoffRevision } from "../../service/update/handoff-plan.js";
+import type { HandoffPlan } from "../../service/update/handoff-plan.js";
+import { MANAGED_CLONE_COMMAND } from "../../service/update/managed-clone.js";
 import type { AdmissionResult } from "../../service/update/apply-updater.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
 import { runnerSourceRefusal } from "../../service/update/install.js";
-import { readUpdatePolicy, updatePaths } from "../../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
 import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
 
@@ -108,9 +111,11 @@ async function withChildGroupForwarding<T>(operation: () => Promise<T>): Promise
 export interface UpdateApplySeams {
   /** Reconcile an updater that ended without finishing (default: launchd-proven, under the operation lock). */
   readonly reconcile?: (env: HostUpdateEnvironment) => Promise<void>;
+  /** Admit a first move to the managed clone, or resume an interrupted one. */
+  readonly submitMove?: (env: HostUpdateEnvironment, move: MoveAdmission) => Promise<AdmissionResult>;
   /** Live running-build probes for the forecast (default: console bootstrap, agents' own registries). */
   readonly probes?: (env: HostUpdateEnvironment) => ReturnType<typeof defaultLiveBuildProbes>;
-  readonly preflight?: (input: ApplyPreflightInput) => Promise<ApplyPreflightResult>;
+  readonly preflight?: (input: ApplyPreflightInput) => Promise<UpdatePreflightResult>;
   readonly submit?: (env: HostUpdateEnvironment, plan: ApplyPlan) => Promise<AdmissionResult>;
   readonly follow?: (env: HostUpdateEnvironment, operationId: string, write: (text: string) => void) => Promise<ApplyJournal | undefined>;
 }
@@ -146,7 +151,8 @@ async function selectChannel(env: HostUpdateEnvironment, channel: UpdateChannel,
     if (!json && change.previousChannel !== channel) {
       write(terminalSafe(`Update channel: ${channel}${change.previousChannel === null ? "" : ` (was ${change.previousChannel})`}.\n`)
         + (change.policy.sourceKind === "npm-install" && channel === "nightly"
-          ? "Nightly requires a source checkout; an npm installation stays on stable updates through npm.\n" : ""));
+          ? "On nightly, `mono-agent update` moves this npm installation's running services to the managed clone at ~/.mono-agent/updates/source/repo.\n"
+          : change.policy.sourceKind === "npm-install" ? "Stable is check-only for an npm installation; install stable updates with npm.\n" : ""));
     }
     return true;
   } catch (error) {
@@ -244,9 +250,22 @@ async function executeApply(
   // An updater that ended without finishing (launchd proves it) is reconciled
   // first, so its hold and unfinished journal do not refuse this update.
   await (seams.reconcile ?? defaultReconcile)(env).catch(() => undefined);
+  // An interrupted move to the managed clone: the plain command resumes it; anything else is refused.
+  const pending = await readApplyJournal(updatePaths(env.homeDir));
+  if (pending.kind === "valid" && pending.journal.state === "resumable" && pending.journal.handoff !== undefined) {
+    if (invocation.selection.agents !== "all" || !invocation.selection.console || invocation.channel === "stable") {
+      const message = "Resume the interrupted move before starting a different update: run `mono-agent update` without --agent, --console or --channel stable.";
+      if (invocation.json) write(`${JSON.stringify({ ok: false, operation: "update", refusals: [{ code: "handoff-recovery-required", message }] })}\n`);
+      else say(`Nothing was changed. ${message}\n`);
+      return 1;
+    }
+    const journal = pending.journal;
+    say(`Resuming the interrupted move ${journal.operationId} to the managed clone (target origin/main ${journal.target!.commit.slice(0, 12)}).\n`);
+    return await runMove(env, { kind: "resume", operationId: journal.operationId, revision: handoffRevision(journal), plan: journal.handoff!.plan }, invocation, write, seams);
+  }
   const operationId = `op-${randomBytes(8).toString("hex")}`;
   const probes = (seams.probes ?? defaultLiveBuildProbes)(env);
-  const preflight = await withChildGroupForwarding(async () => await (seams.preflight ?? runApplyPreflight)({
+  const preflight = await withChildGroupForwarding(async () => await (seams.preflight ?? runUpdatePreflight)({
     env, operationId, selection: invocation.selection,
     ...(probes.consoleBuild === undefined ? {} : { consoleBuild: probes.consoleBuild }),
     ...(probes.agentBuild === undefined ? {} : { agentBuild: probes.agentBuild }),
@@ -260,6 +279,15 @@ async function executeApply(
       }
     }
     return 1;
+  }
+  if (preflight.kind === "handoff") {
+    const move = preflight.plan;
+    say(`Target: origin/main ${move.pins.mainCommit.slice(0, 12)} (nightly), verified against the installed release v${move.pins.installedVersion} before anything is built.\n`);
+    say("First move: the updater creates and builds the managed clone at ~/.mono-agent/updates/source/repo (about 4 GiB; the fetch and build can take 10–30 minutes) before anything stops.\n");
+    say(preflight.restart.length === 0 ? "Restart: none of this install's services is running; the clone becomes this host's install.\n"
+      : `Then, in order (busy agents are interrupted), each moves to the clone: ${preflight.restart.map(displayLabel).join(", ")}\n`);
+    say("Services that are not running, or that another install controls, are left alone. Your npm installation and PATH are not changed.\n");
+    return await runMove(env, { kind: "new", plan: move }, invocation, write, seams);
   }
   const { plan } = preflight;
   const target = `${plan.channel === "stable" ? `v${plan.targetVersion ?? "?"}` : "origin/main"} ${plan.targetCommit.slice(0, 12)}`;
@@ -291,6 +319,76 @@ async function executeApply(
 function displayLabel(label: string): string {
   if (label === "com.mono-agent-web" || label.startsWith("com.mono-agent-web.")) return "web console";
   return label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "");
+}
+
+export type MoveAdmission =
+  | { readonly kind: "new"; readonly plan: HandoffPlan }
+  | { readonly kind: "resume"; readonly operationId: string; readonly revision: string; readonly plan: HandoffPlan };
+
+/** Admit (or resume) a move, follow it, and on success name the clone's CLI. */
+async function runMove(
+  env: HostUpdateEnvironment,
+  move: MoveAdmission,
+  invocation: Extract<UpdateInvocation, { action: "apply" }>,
+  write: (text: string) => void,
+  seams: UpdateApplySeams,
+): Promise<number> {
+  const say = (text: string): void => { if (!invocation.json) write(terminalSafe(text)); };
+  const operationId = move.kind === "new" ? move.plan.operationId : move.operationId;
+  const submitted = await (seams.submitMove ?? submitMove)(env, move);
+  if (submitted.kind !== "submitted") {
+    const detail = submitted.kind === "ambiguous" ? `the updater job may or may not have started (${submitted.detail}); check \`mono-agent update status\`` : submitted.detail;
+    if (invocation.json) write(`${JSON.stringify({ ok: false, operation: "update", code: submitted.kind === "refused" ? submitted.reason : "ambiguous", message: detail })}\n`);
+    else say(`The move could not be started: ${detail}\n`);
+    return 1;
+  }
+  say(`Started move ${operationId} in the background; it continues if this command is interrupted.\n`);
+  const final = await (seams.follow ?? followUpdate)(env, operationId, say);
+  const ok = final?.outcome?.result === "succeeded";
+  if (ok) say(`This host's services now run from the managed clone. Use \`${MANAGED_CLONE_COMMAND}\` followed by the command (for example \`update status\`); \`mono-agent\` on your PATH stays the npm installation.\n`);
+  else if (final?.state === "resumable") {
+    const repair = final.services.filter((service) => service.state === "needs-repair");
+    for (const service of repair) say(`${displayLabel(service.label)} needs manual repair: ${scrubCredentials(service.detail ?? "its definitions changed while the move had it stopped")}\n`);
+    say(repair.length > 0
+      ? "The move cannot finish until the services above are repaired; then run `mono-agent update` again to resume it.\n"
+      : "The move was interrupted after it began moving services. Run `mono-agent update` again to resume it.\n");
+  }
+  if (invocation.json) {
+    write(`${JSON.stringify({ ok, operation: "update", operationId, applyOperation: summarizeApplyJournal(final === undefined ? { kind: "absent" } : { kind: "valid", journal: final }) })}\n`);
+  }
+  return ok ? 0 : 1;
+}
+
+/**
+ * The first runner is the npm install's packaged runner (never the fetched
+ * checkout); a resume relaunches that same recorded, re-verified closure.
+ * Admission takes the policy lock, then the operation lock, and re-proves
+ * the npm enrollment, nightly and the pinned endpoint under them.
+ */
+async function submitMove(env: HostUpdateEnvironment, move: MoveAdmission): Promise<AdmissionResult> {
+  const [{ admitUpdaterJob }, { materializeRunnerLaunch, verifyRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
+    import("../../service/update/apply-updater.js"),
+    import("../../service/update/apply-runner-launch.js"),
+    import("../../service/managed-runtime/background-runtime.js"),
+    import("../../service/launchd/launchd.js"),
+  ]);
+  const launch = move.kind === "new" ? await materializeRunnerLaunch({
+    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: move.plan.npm.cliPath, nodePath: process.execPath }),
+  }) : undefined;
+  const paths = updatePaths(env.homeDir);
+  const base = { paths, runner: makeLaunchctlRunner(), uid: env.uid, now: env.now, checkoutPath: move.plan.clone.repo, policyLocked: true };
+  await ensurePrivateUpdatesDirectory(paths);
+  try {
+    return await withUpdateLock(paths.policyLockPath, "The update policy", async () => (move.kind === "new"
+      ? await admitUpdaterJob({ ...base, launch: launch!, operationId: move.plan.operationId, handoff: move.plan })
+      : await admitUpdaterJob({
+        ...base, operationId: move.operationId, resume: { revision: move.revision },
+        verifyRunner: async (runner) => { await verifyRunnerLaunch({ currentEntrypointPath: runner.entryPath, launchProof: runner.launchProof }); },
+      })));
+  } catch (error) {
+    if (error instanceof UpdateLockBusyError) return { kind: "refused", reason: "busy", detail: error.message };
+    throw error;
+  }
 }
 
 /** Materialize the runner closure from this install's attested build and admit the one-shot updater job. */
@@ -343,6 +441,8 @@ async function followUpdate(env: HostUpdateEnvironment, operationId: string, say
           say(`Update ${last.outcome?.result ?? "finished"}${last.outcome?.detail === undefined ? "" : `: ${scrubCredentials(last.outcome.detail)}`}\n`);
           return last;
         }
+        // An interrupted move waits for the owner, not for this command: the caller prints how to resume.
+        if (last.state === "resumable") return last;
       }
       await new Promise((resolve) => { setTimeout(resolve, FOLLOW_POLL_MS); });
     }
@@ -360,6 +460,11 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   const channelNote = status.channelSource === "policy" ? "" : " (default for this install)";
   lines.push(`Channel: ${status.channel}${channelNote}`);
   if (detail.enrollmentDetail !== undefined) lines.push(`Policy: ${detail.enrollmentDetail}`);
+  if (detail.moveBlockedBy !== undefined) {
+    const { path, earlierMove } = detail.moveBlockedBy;
+    lines.push(`Move blocked: ${path} is occupied${earlierMove === undefined ? "" : ` (the failed move ${earlierMove} created it and set its partial checkout aside inside it)`}.`
+      + " Inspect it and move it aside before moving again; nothing there is adopted or removed for you.");
+  }
   if (detail.controller !== undefined) {
     lines.push(detail.controller.thisCli
       ? `Controller: the managed clone (this CLI). Run it as \`${detail.controller.command}\` followed by the command; other mono-agent CLIs are refused for the services it controls.`
@@ -455,13 +560,16 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
       + ` — ${summary.state === "terminal" ? summary.result ?? "finished" : summary.state}`
       + ` (last phase ${summary.lastPhase ?? "unknown"} at ${summary.updatedAt ?? "unknown"})`,
   ];
-  for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}`);
+  for (const service of summary.services ?? []) lines.push(`  ${service.id}: ${service.state}${service.detail === undefined ? "" : ` — ${service.detail}`}`);
   if (summary.state === "terminal" && summary.detail !== undefined) lines.push(`  detail: ${summary.detail}`);
   if (summary.state === "terminal" && summary.result === "failed" && summary.lastFailedStep !== undefined) {
     lines.push(`  ${buildFailureEffect(summary.lastFailedStep)}`);
     lines.push(`  ${buildFailureRecovery(summary.lastFailedStep)}`);
   }
-  if (summary.state === "submitting" || (summary.state === "terminal" && summary.result === "failed")) {
+  if (summary.state === "resumable") {
+    lines.push("  The move to the managed clone stopped after it began moving services; run `mono-agent update` to resume it.");
+  }
+  if (summary.state === "submitting" || summary.state === "resumable" || (summary.state === "terminal" && summary.result === "failed")) {
     lines.push("  runner log: ~/.mono-agent/updates/apply-runner.log");
   }
   return `${lines.join("\n")}\n`;

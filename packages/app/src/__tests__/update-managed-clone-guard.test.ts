@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,8 @@ import type { LaunchctlResult } from "../service/launchd/launchd.js";
 import { startWebBackground, stopWebBackground } from "../service/web/service.js";
 import {
   MANAGED_CLONE_LAYOUT_REFUSAL,
+  MANAGED_CLONE_MOVE_REFUSAL,
+  MANAGED_CLONE_MOVE_STOP_REFUSAL,
   MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL,
   MANAGED_CLONE_UNVERIFIABLE_REFUSAL,
   managedCloneLifecycleGuard,
@@ -19,9 +21,14 @@ import {
   retainManagedCloneStop,
 } from "../service/update/managed-clone-guard.js";
 import type { ManagedCloneGuardInput } from "../service/update/managed-clone-guard.js";
-import { MANAGED_CLONE_LIFECYCLE_REFUSAL } from "../service/update/managed-clone.js";
+import { serviceOwnershipReproof } from "../service/update/apply-cutover-lifecycle.js";
+import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
+import type { HandoffPlan } from "../service/update/handoff-plan.js";
+import { MANAGED_CLONE_LIFECYCLE_REFUSAL, managedClonePaths } from "../service/update/managed-clone.js";
 import type { WebRecordBinding, WebRecordRead } from "../service/update/inventory.js";
-import { updatePaths } from "../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "../service/update/policy.js";
 import { createUpdateFixture } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -408,5 +415,123 @@ describe("managed clone lifecycle guard — web console lifecycle", () => {
     expect(await stopWebBackground({ positionals: [], env: {} }, run.deps)).toBe(1);
     expect(run.calls.filter((args) => args[0] !== "print")).toEqual([]);
     expect(run.errors()).toContain("mono-agent web was not stopped");
+  });
+});
+
+describe("managed clone lifecycle guard — an unresolved move under the npm policy", () => {
+  const MOVE_AT = "2026-12-10T10:00:00.000Z";
+  async function moving(h: Host, services: ApplyJournal["services"], state: ApplyJournal["state"] = "running"): Promise<void> {
+    const npmRoot = join(h.npmCli, "..", "..");
+    h.f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined, channel: "nightly" });
+    const clone = managedClonePaths(h.f.home);
+    const plan: HandoffPlan = {
+      schema: HANDOFF_PLAN_SCHEMA, operationId: "op-0123456789abcdef",
+      npm: { packageRoot: npmRoot, cliPath: h.npmCli, version: "0.27.1" },
+      clone: { repo: clone.repo, packageRoot: clone.packageRoot, cliPath: clone.cliPath },
+      pins: { endpoint: "https://github.com/example/mono-agent.git", installedVersion: "0.27.1", tagObject: "a".repeat(40), tagCommit: "b".repeat(40), mainCommit: "c".repeat(40) },
+      tools: { node: "/usr/local/bin/node", git: "/usr/bin/git" },
+      cohort: [{ id: "svc_atlas", kind: "agent", label: AGENT, helperSourceGuard: null }], managedElsewhere: [], notRunning: [],
+    };
+    await ensurePrivateUpdatesDirectory(updatePaths(h.f.home));
+    await writeApplyJournal(updatePaths(h.f.home), {
+      schema: APPLY_JOURNAL_SCHEMA, operationId: plan.operationId, checkoutPath: clone.repo, target: { channel: "nightly", commit: "c".repeat(40) },
+      handoff: { plan, progress: { stage: "admitted", attempt: 1 } }, state, createdAt: MOVE_AT, updatedAt: MOVE_AT,
+      phases: [{ name: "submitting", at: MOVE_AT }, ...(state === "terminal" ? [{ name: "terminal" as const, at: MOVE_AT }] : [])],
+      services, updater: { label: "com.mono-agent-update" },
+      outcome: state === "terminal" ? { result: "succeeded", at: MOVE_AT } : null,
+    });
+  }
+  const entry = (state: ApplyJournal["services"][number]["state"], extra: Partial<ApplyJournal["services"][number]> = {}) =>
+    ({ id: AGENT, kind: "agent" as const, label: AGENT, state, updatedAt: MOVE_AT, ...extra });
+
+  it("refuses every caller but the clone's CLI on a transferred or in-flight member, and leaves the rest alone", async () => {
+    for (const member of [entry("new"), entry("restarting"), entry("failed", { stoppedDefinition: "d".repeat(64) })]) {
+      const h = host({ managedClone: false });
+      await moving(h, [member]);
+      for (const command of ["start", "restart", "stop", "reset"] as const) {
+        expect(await h.guard(h.npmCli, AGENT, command)).toEqual({ kind: "refused", message: MANAGED_CLONE_MOVE_REFUSAL });
+      }
+      for (const command of ["start", "restart", "reset"] as const) {
+        expect(await h.guard(managedClonePaths(h.f.home).cliPath, AGENT, command)).toEqual({ kind: "allowed" });
+      }
+      // Nothing can retain a moved member for the clone before the commit, so even the clone's stop waits for it.
+      expect(await h.guard(managedClonePaths(h.f.home).cliPath, AGENT, "stop")).toEqual({ kind: "refused", message: MANAGED_CLONE_MOVE_STOP_REFUSAL });
+      // Members the move has not touched yet, and other labels, stay with the npm CLI.
+      expect(await h.guard(h.npmCli, "com.mono-agent.other-0123abcd", "restart")).toEqual({ kind: "not-applicable" });
+      expect(h.launchctl).not.toHaveBeenCalled();
+    }
+    const h = host({ managedClone: false });
+    await moving(h, [entry("pending")]);
+    expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "not-applicable" });
+  });
+
+  it("protects a resumable move too, and nothing once it ended", async () => {
+    let h = host({ managedClone: false });
+    await moving(h, [entry("failed", { stoppedDefinition: "d".repeat(64) })], "resumable");
+    expect(await h.guard(h.npmCli, AGENT, "start")).toMatchObject({ kind: "refused" });
+    h = host({ managedClone: false });
+    await moving(h, [entry("new")], "terminal");
+    expect(await h.guard(h.npmCli, AGENT, "start")).toEqual({ kind: "not-applicable" });
+  });
+
+  it("refuses on an unreadable journal only while the managed clone's reservation exists", async () => {
+    const h = host({ managedClone: false });
+    await moving(h, [entry("new")]);
+    writeFileSync(join(updatePaths(h.f.home).directory, "apply-journal.json"), "{not json", { mode: 0o600 });
+    expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "not-applicable" });
+    mkdirSync(managedClonePaths(h.f.home).container, { recursive: true, mode: 0o700 });
+    expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+  });
+
+  it("re-reads the policy when the journal it reads ended after an npm policy read (a commit in between)", async () => {
+    const h = host();
+    const agent = h.addAgent("atlas", h.cloneCli);
+    await moving(h, [{ id: agent, kind: "agent", label: agent, state: "new", updatedAt: MOVE_AT }], "terminal");
+    const npmRead = await readUpdatePolicy(updatePaths(h.f.home));
+    expect(npmRead).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
+    // The commit binds the policy, then ends the journal: the guard's first policy read saw npm.
+    clonePolicy(h);
+    let reads = 0;
+    const readPolicy: typeof readUpdatePolicy = async (paths) => { reads += 1; return reads === 1 ? npmRead : await readUpdatePolicy(paths); };
+    const decision = await managedCloneLifecycleGuard({
+      homeDir: h.f.home, callerCli: h.npmCli, label: agent, command: "restart", uid: 501, git: h.f.env().git!,
+      ownership: { launchctl: h.launchctl, webRecordRead: async () => ({ kind: "absent" }) }, readPolicy,
+    });
+    // 5a's guard decides: the label points to the clone, so another CLI is refused.
+    expect(decision).toEqual({ kind: "refused", message: MANAGED_CLONE_LIFECYCLE_REFUSAL });
+    expect(reads).toBe(2);
+    // Without a commit in between (the policy is still npm), the ended move protects nothing.
+    reads = 0;
+    const steady: typeof readUpdatePolicy = async () => { reads += 1; return npmRead; };
+    expect(await managedCloneLifecycleGuard({
+      homeDir: h.f.home, callerCli: h.npmCli, label: agent, command: "restart", uid: 501, git: h.f.env().git!,
+      ownership: { launchctl: h.launchctl, webRecordRead: async () => ({ kind: "absent" }) }, readPolicy: steady,
+    })).toEqual({ kind: "not-applicable" });
+    expect(reads).toBe(2);
+  });
+
+  it("never reads the journal under an ordinary checkout policy", async () => {
+    const h = host({ managedClone: false });
+    await moving(h, [entry("new")]);
+    h.f.writePolicy({ schema: "mono-agent.update-policy.v2" });
+    expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "not-applicable" });
+  });
+});
+
+describe("a move's ownership re-proof of members it has not moved yet", () => {
+  it("still recognizes the frozen npm controller after the npm installation was removed mid-move", async () => {
+    const h = host({ managedClone: false });
+    const npm = realpathSync(h.npmCli);
+    const atlas = h.addAgent("atlas", npm);
+    const other = h.addAgent("beacon", join(h.f.root, "elsewhere", "dist", "cli.js"));
+    const input = { homeDir: h.f.home, uid: 501, launchctl: h.launchctl };
+    expect(await serviceOwnershipReproof(npm, input, { frozen: true })(atlas)).toBeUndefined();
+    rmSync(join(npm, "..", ".."), { recursive: true });
+    // Ordinary re-proof: the recorded controller no longer exists, so ownership is unprovable.
+    expect(await serviceOwnershipReproof(npm, input)(atlas)).toMatchObject({ kind: "unprovable" });
+    // The move's frozen incumbent: the definitions still name exactly it, so the member is still this install's.
+    expect(await serviceOwnershipReproof(npm, input, { frozen: true })(atlas)).toBeUndefined();
+    // Only that literal path: another missing controller is never adopted.
+    expect(await serviceOwnershipReproof(npm, input, { frozen: true })(other)).toMatchObject({ kind: "unprovable" });
   });
 });

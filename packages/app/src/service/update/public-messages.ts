@@ -23,6 +23,7 @@ const ERROR_MESSAGES: Readonly<Record<UpdateCheckErrorCode, string>> = {
   stable_tag_missing: "The upstream has no tag for the latest stable release.",
   stable_tag_not_on_main: "The latest stable release tag is not on the trusted main history.",
   stable_tag_mismatch: "The latest stable release tag does not carry the published release version.",
+  npm_baseline_unproved: "The installed npm release could not be verified on trusted main.",
   state_unavailable: "The update state directory is unavailable or not owner-private.",
   busy: "Another update check is still running; retry shortly.",
   recently_checked: "Checked moments ago; showing the latest result.",
@@ -62,7 +63,9 @@ export function availabilityMessage(reason: UpdateUnavailableReason, ref: string
     case "history_incomplete":
       return "The checkout's history is shallow or incomplete, so ancestry cannot be decided.";
     case "requires_source_checkout":
-      return "Nightly requires a source checkout (coming with managed clone support).";
+      return "Nightly requires a source checkout.";
+    case "handoff_candidate":
+      return `${target} is the candidate for moving this npm installation to the managed clone; its history is verified when the move runs.`;
   }
 }
 

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -8,22 +9,28 @@ import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
 import { readServiceRecord } from "../web/record.js";
 import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { readUpdateHold } from "./apply-hold.js";
+import { readApplyJournal } from "./apply-journal.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
-import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
+import { fixtureCheckoutRefusal, fixtureEndpointRefusal } from "./fixture-checkout.js";
+import { isProvenEnded, probeLaunchdLabelStrict, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
+import { endedMoveDisposition } from "./handoff-commit.js";
+import { handoffRevision } from "./handoff-plan.js";
+import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
 import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, isSourceCheckoutKind } from "./install.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
 import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
-import { MANAGED_CLONE_COMMAND, managedCloneBinding } from "./managed-clone.js";
+import { MANAGED_CLONE_COMMAND, managedCloneBinding, managedClonePaths } from "./managed-clone.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
 import {
   ensurePrivateUpdatesDirectory,
+  isErrno,
   mutateUpdatePolicy,
   readUpdatePolicy,
   UPDATE_POLICY_SCHEMA,
@@ -96,6 +103,8 @@ export interface HostUpdateEnvironment {
   readonly minCheckIntervalMs?: number;
   /** Cancels lock waits and result publication; the git runner and fetcher carry the same signal. */
   readonly signal?: AbortSignal;
+  /** Tests: whether the internal fixture account home is active (default: its process-start scope). */
+  readonly fixtureScope?: () => boolean;
 }
 
 export const MIN_CHECK_INTERVAL_MS = 60_000;
@@ -231,7 +240,10 @@ async function trustInputs(env: HostUpdateEnvironment, install: DetectedInstall,
   const upstream = isSourceCheckoutKind(install.kind) && env.git !== undefined
     ? await resolveApprovedUpstream(env.git, install.checkoutRoot!, trustedUpstreams)
     : undefined;
-  const endpoint = upstream === undefined ? "" : upstream.kind === "approved" ? upstream.endpoint.url : "refused";
+  // npm nightly asks exactly one endpoint (the first trusted entry) for its tips.
+  const npmNightly = install.kind === "npm-install" && enrollment.channel === "nightly"
+    ? handoffEndpoint(enrollment.policy?.trustedUpstreams)?.url ?? "refused" : "";
+  const endpoint = upstream === undefined ? npmNightly : upstream.kind === "approved" ? upstream.endpoint.url : "refused";
   return {
     key: digest([enrollment.channel, installKey(install), endpoint, registry, ...[...trustedUpstreams].sort()]),
     trustedUpstreams,
@@ -249,14 +261,35 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
   return age >= 0 && age <= APPLY_TARGET_MAX_AGE_MS;
 }
 
-function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date): UpdateApplyAvailability {
+/** Fixed console text: a first move cannot start while an earlier attempt's checkout location remains. */
+export const MOVE_LOCATION_OCCUPIED_MESSAGE = "The managed clone's checkout location on the host is occupied, so a move cannot start. "
+  + "Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
+
+function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined, moveBlocked = false): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
+  const npm = status.install.sourceKind === "npm-install";
+  // An interrupted move is resumed before anything else, from its journal's
+  // frozen target, by either participant (the npm install or the clone).
+  if (pendingMove !== undefined) {
+    if (pendingMove.state !== "resumable") return { ...unavailable("update_in_progress", "The move to the managed clone is still running."), mode: "resume" };
+    if (pendingMove.repair.length > 0) {
+      return { ...unavailable("move_repair_required", `The move cannot resume until ${pendingMove.repair.join(", ")} ${pendingMove.repair.length === 1 ? "is" : "are"} repaired on the host: `
+        + "a definition write was interrupted while the move had it stopped. Run mono-agent update status on the host for the steps."), mode: "resume" };
+    }
+    if (!pendingMove.allowConsoleApply) return { ...unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy."), mode: "resume" };
+    if (status.inventory !== "launchd") return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
+    return { available: true, reasons: [], mode: "resume", resumeTarget: pendingMove.target };
+  }
   if (status.enrollment === "invalid" || status.enrollment === "mismatch") {
     return unavailable("policy_unusable", "Repair or re-enroll the update policy on the host before applying.");
   }
   if (!status.allowConsoleApply) return unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
-  if (status.inventory !== "launchd" || !isSourceCheckoutKind(status.install.sourceKind)) {
-    return unavailable("apply_unsupported", "Applying from the console requires a managed macOS source checkout.");
+  if (npm && status.channel === "stable") {
+    return unavailable("npm_stable_check_only", "Use npm to install stable updates for this installation.");
+  }
+  if (npm && moveBlocked) return unavailable("move_location_occupied", MOVE_LOCATION_OCCUPIED_MESSAGE);
+  if (status.inventory !== "launchd" || (!isSourceCheckoutKind(status.install.sourceKind) && !npm)) {
+    return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
   }
   if (!status.services.some((service) => service.kind === "web-console" && service.ownership === "owned" && service.loaded === true)) {
     return unavailable("controller_unverified", "This console could not verify that it is managed by this install.");
@@ -264,10 +297,58 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date): 
   if (status.stale || !isFreshApplyCheck(status.lastCheckedAt, now) || status.target?.commit === undefined) {
     return unavailable("check_required", "Check now to confirm the current target before applying.");
   }
+  if (npm) {
+    // The candidate is verified (history, release floor, version) only when the move runs.
+    return status.availability?.state === "unknown" && status.availability.reason === "handoff_candidate"
+      ? { available: true, reasons: [], mode: "first-move" } : unavailable("no_target", "This install has no applicable target.");
+  }
   if (status.availability?.state !== "available" && status.availability?.state !== "up-to-date") {
     return unavailable("no_target", "This install has no applicable target.");
   }
-  return { available: true, reasons: [] };
+  return { available: true, reasons: [], mode: "update" };
+}
+
+interface PendingMove {
+  /** `resumable` also for an attempt launchd proves ended without recording it (a killed runner). */
+  readonly state: "submitting" | "running" | "resumable";
+  readonly target: { readonly operationId: string; readonly commit: string; readonly revision: string };
+  /** The move's policy (the npm enrollment) allows console-started updates. */
+  readonly allowConsoleApply: boolean;
+  /** Display names of members left `needs-repair`: the move cannot resume until the owner repairs them on the host. */
+  readonly repair: readonly string[];
+}
+
+/**
+ * The unfinished move to the managed clone, for either participant: the npm
+ * install that started it, or the clone it is creating (whose console may
+ * already be serving). Journal, policy and one read-only launchd probe.
+ */
+async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, install: DetectedInstall, policy: UpdatePolicyRead): Promise<PendingMove | undefined> {
+  const read = await readApplyJournal(paths);
+  if (read.kind !== "valid" || read.journal.handoff === undefined || read.journal.state === "terminal") return undefined;
+  const journal = read.journal;
+  const plan = journal.handoff!.plan;
+  if (install.packageRoot !== plan.npm.packageRoot && install.packageRoot !== plan.clone.packageRoot) return undefined;
+  let state = journal.state as PendingMove["state"];
+  if (state !== "resumable") {
+    // A killed runner leaves `running`: offer the resume once launchd proves
+    // the attempt ended and it may have stopped something (admission
+    // re-proves it under the locks); an ended attempt that stopped nothing
+    // is ended by the next admission instead.
+    const probe = await probeLaunchdLabelStrict(async (args) => await env.launchctl(args), UPDATER_LAUNCHD_LABEL, env.uid);
+    const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
+    if (ended) {
+      if (endedMoveDisposition(journal) === "abandon") return undefined;
+      state = "resumable";
+    }
+  }
+  return {
+    state,
+    target: { operationId: journal.operationId, commit: plan.pins.mainCommit, revision: handoffRevision(journal) },
+    allowConsoleApply: policy.kind === "valid" && policy.policy.allowConsoleApply,
+    repair: journal.services.filter((service) => service.state === "needs-repair")
+      .map((service) => (service.kind === "web" ? "the web console" : service.label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "").slice(0, 80) || "an agent")),
+  };
 }
 
 /** Local-only snapshot: policy, install, cached check and launchd roster. */
@@ -343,9 +424,14 @@ export async function readHostUpdateStatus(
     allowConsoleApply,
     autoCheck: autoCheckEnabled(enrollment),
   };
+  const pendingMove = await pendingMoveFor(env, paths, install, policyRead);
+  // An npm host on nightly with no unfinished move: a leftover `source/` (an earlier failed attempt) blocks every move.
+  const moveBlockedBy = pendingMove === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
+    ? await occupiedCloneLocation(env.homeDir, paths) : undefined;
   return {
-    status: { ...status, apply: applyAvailability(status, now) },
+    status: { ...status, apply: applyAvailability(status, now, pendingMove, moveBlockedBy !== undefined) },
     detail: {
+      ...(moveBlockedBy === undefined ? {} : { moveBlockedBy }),
       packageRoot: install.packageRoot,
       cliPath: install.cliPath,
       ...(install.checkoutRoot === undefined ? {} : { checkoutRoot: install.checkoutRoot }),
@@ -496,9 +582,9 @@ export async function runHostUpdateCheck(
   env: HostUpdateEnvironment,
   options: { readonly trigger?: HostUpdateCheckTrigger } = {},
 ): Promise<HostUpdateCheckOutcome> {
-  if (activeFixtureAccountScope() !== undefined) {
-    // A check fetches into the source checkout's shared object store.
-    throw new Error("Update checks are not available under the internal fixture account home.");
+  // Fast refusal before queueing; the check itself decides again under its lock.
+  if (underFixture(env) && !await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)))) {
+    throw new FixtureCheckRefused();
   }
   const paths = updatePaths(env.homeDir);
   const trigger = options.trigger ?? "manual";
@@ -525,6 +611,48 @@ export async function runHostUpdateCheck(
   }
 }
 
+/**
+ * A check fetches into the source checkout's shared object store. Only an
+ * npm install on nightly (ls-remote, no object store) of a fixture-local
+ * upstream may check under the fixture.
+ */
+class FixtureCheckRefused extends Error {
+  constructor() {
+    super("Update checks are not available under the internal fixture account home.");
+    this.name = "FixtureCheckRefused";
+  }
+}
+
+function underFixture(env: HostUpdateEnvironment): boolean {
+  return env.fixtureScope?.() ?? activeFixtureAccountScope() !== undefined;
+}
+
+/**
+ * Under the fixture account home, the console's host-update view exists only
+ * for the npm-handoff scenarios' two consoles: the npm install enrolled on
+ * nightly with a fixture-local upstream (it offers the move), and the
+ * managed clone's console at the fixed path that replaces it. That console
+ * starts before the commit binds the policy, so it is recognized by its
+ * proven layout, not the policy. Every other fixture console stays
+ * `not_managed`. Checks remain gated by `runHostUpdateCheck` (only the npm
+ * install may check under the fixture), so the clone's view is read-only.
+ * Neither console schedules a check under the fixture (see the console
+ * adapter's `fixture` option).
+ */
+export async function fixtureConsoleHostUpdateAllowed(env: HostUpdateEnvironment): Promise<boolean> {
+  if (await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)))) return true;
+  const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
+  return install.managedClone?.eligible === true;
+}
+
+async function fixtureLocalNpmNightly(env: HostUpdateEnvironment, read: UpdatePolicyRead): Promise<boolean> {
+  if (read.kind !== "valid" || read.policy.sourceKind !== "npm-install" || read.policy.channel !== "nightly") return false;
+  const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
+  const endpoint = handoffEndpoint(read.policy.trustedUpstreams)?.url;
+  return install.kind === "npm-install" && read.policy.packageRoot === install.packageRoot
+    && endpoint !== undefined && await fixtureEndpointRefusal(endpoint, env.git) === undefined;
+}
+
 function operationError(code: UpdateCheckErrorCode, detail: string, at: Date, message = publicErrorMessage(code)): OperationError {
   return { error: { code, message, at: at.toISOString() }, detail };
 }
@@ -539,7 +667,7 @@ const ATTEMPT_CLOCK_SKEW_MS = 5_000;
 /** True when this check will contact an upstream (git fetch, registry or release metadata). */
 function contactsUpstream(env: HostUpdateEnvironment, install: DetectedInstall, channel: UpdateChannel, trust: TrustInputs): boolean {
   if (isSourceCheckoutKind(install.kind)) return env.git !== undefined && trust.upstream?.kind === "approved";
-  if (install.kind === "npm-install") return channel === "stable";
+  if (install.kind === "npm-install") return channel === "stable" || env.git !== undefined;
   return false;
 }
 
@@ -554,6 +682,9 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
   try {
     return await withUpdateLock(paths.checkLockPath, "The update check", async () => {
       const read = await readUpdatePolicy(paths);
+      // Dispatch is gated on this locked snapshot: a policy switched while
+      // this check waited (to stable, say) never reaches its upstream.
+      if (underFixture(env) && !await fixtureLocalNpmNightly(env, read)) throw new FixtureCheckRefused();
       const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), read);
       const enrollment = enrollmentFor(read, install, paths.policyPath);
       const trust = await trustInputs(env, install, enrollment);
@@ -654,6 +785,7 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
       return failure;
     }, env.checkLockWaitMs ?? 180_000, env.signal);
   } catch (error) {
+    if (error instanceof FixtureCheckRefused) throw error;
     if (cancelled(env)) return operationError("cancelled", "The update check was cancelled.", env.now());
     return error instanceof UpdateLockBusyError
       ? operationError("busy", "Another update check is still running.", env.now())
@@ -710,7 +842,16 @@ export async function changeUpdatePolicy(
   }
   let previousChannel: UpdateChannel | null = null;
   let enrolled = false;
-  const policy = await mutateUpdatePolicy(paths, (current) => {
+  const policy = await mutateUpdatePolicy(paths, async (current) => {
+    // Read under the policy lock, which every move admission also holds: a
+    // move admitted after this read cannot interleave with this write.
+    const journal = await readApplyJournal(paths);
+    const pendingMove = journal.kind === "valid" && journal.journal.handoff !== undefined && journal.journal.state !== "terminal"
+      ? journal.journal.operationId : undefined;
+    // A move only ever starts from an npm enrollment and always creates the
+    // managed checkout location first: only then can an unreadable journal hide one.
+    const hiddenMove = journal.kind === "invalid" && current.kind === "valid" && current.policy.sourceKind === "npm-install"
+      && await managedCloneContainerExists(env.homeDir);
     if (options.onlyIfAbsent === true && current.kind !== "absent") throw new Error("An update policy already exists.");
     if (current.kind === "invalid") {
       throw new Error(`The update policy is invalid (${current.detail}); repair or remove it first.`);
@@ -741,7 +882,7 @@ export async function changeUpdatePolicy(
     }
     previousChannel = same?.channel ?? null;
     enrolled = same === undefined;
-    return {
+    const next: UpdatePolicy = {
       schema: UPDATE_POLICY_SCHEMA,
       sourceKind,
       packageRoot: install.packageRoot,
@@ -754,6 +895,43 @@ export async function changeUpdatePolicy(
       ...(prior?.registry === undefined ? {} : { registry: prior.registry }),
       updatedAt: env.now().toISOString(),
     };
+    // While a move to the managed clone is unresolved, its policy is not changed (an unchanged write is allowed).
+    const changes = JSON.stringify({ ...next, updatedAt: "" }) !== JSON.stringify(prior === undefined ? undefined : { ...prior, updatedAt: "" });
+    if (pendingMove !== undefined && changes) {
+      throw new Error(`The move ${pendingMove} to the managed clone has not finished; run \`mono-agent update\` to resume it before changing the update policy.`);
+    }
+    if (hiddenMove && changes) {
+      throw new Error("The update apply journal is unreadable, so a move to the managed clone may be unfinished; check `mono-agent update status` before changing the update policy.");
+    }
+    return next;
   });
   return { policy, previousChannel, enrolled };
+}
+
+/**
+ * An occupied `~/.mono-agent/updates/source`, and the failed move that left
+ * it only when the journal proves that (the latest move recorded creating
+ * exactly this directory, by identity). Otherwise nothing is claimed about
+ * where it came from.
+ */
+async function occupiedCloneLocation(homeDir: string, paths: UpdatePaths): Promise<{ readonly path: string; readonly earlierMove?: string } | undefined> {
+  if (!await managedCloneContainerExists(homeDir)) return undefined;
+  const path = managedClonePaths(await realpath(homeDir).catch(() => homeDir)).container;
+  const read = await readApplyJournal(paths).catch(() => undefined);
+  const move = read?.kind === "valid" && read.journal.handoff !== undefined && read.journal.state === "terminal" ? read.journal : undefined;
+  const recorded = move?.handoff?.progress.reservation?.source;
+  const actual = await lstat(path).then((stats) => `${String(stats.dev)}:${String(stats.ino)}`, () => undefined);
+  return recorded !== undefined && actual === recorded ? { path, earlierMove: move!.operationId } : { path };
+}
+
+/** Whether `~/.mono-agent/updates/source` exists (any entry, or unreadable): a move may have begun. */
+async function managedCloneContainerExists(homeDir: string): Promise<boolean> {
+  let container: string;
+  try { container = managedClonePaths(await realpath(homeDir)).container; } catch { return false; }
+  try {
+    await lstat(container);
+    return true;
+  } catch (error) {
+    return !(isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR"));
+  }
 }

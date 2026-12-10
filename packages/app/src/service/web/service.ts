@@ -135,10 +135,9 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     // standalone consoles answer `unsupported`. Construction does no I/O: the
     // listener binds first and `start()` below does the update work.
     hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
-      // A fixture console never runs host update checks (they fetch into the checkout).
-      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1"
-        && (deps.platform ?? process.platform) === "darwin"
-        && activeFixtureAccountScope() === undefined,
+      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
+      // Under the fixture the adapter decides once it knows the install (see console-adapter).
+      fixture: activeFixtureAccountScope() !== undefined,
       homeDir: deps.homeDir,
       build,
     });
@@ -225,6 +224,12 @@ export interface WebReplacementApplyPolicy {
    * planned, and the lifecycle returns without any change.
    */
   readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /**
+   * Called under the web lifecycle lock immediately before the first launchd
+   * change (the helper's, then the worker's stop), after staging and every
+   * other preparation. If it throws, nothing is stopped.
+   */
+  readonly beforeStop?: () => Promise<void>;
   /** Wait up to this long for the web lifecycle lock (the console's helper holds it during a pass) instead of refusing. */
   readonly lifecycleLockWaitMs?: number;
 }
@@ -581,6 +586,13 @@ export async function startWebBackground(
     }
     if (previous !== undefined && previous.helperInputs === undefined) {
       previous = { ...previous, helperInputs };
+    }
+    if (apply?.beforeStop !== undefined) {
+      try {
+        await apply.beforeStop();
+      } catch (error) {
+        return await fail("Could not record the stop; nothing was stopped", error);
+      }
     }
     const helperWasLoaded = helper.loaded;
     if (helper.loaded) {
@@ -1078,12 +1090,14 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
 
 function defaultCreateHostUpdate(input: {
   readonly managed: boolean;
+  readonly fixture?: boolean;
   readonly homeDir?: string | undefined;
   readonly build: BuildIdentity | undefined;
 }): ConsoleHostUpdate | undefined {
   if (!input.managed) return undefined;
   return createConsoleHostUpdate({
     ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
+    ...(input.fixture === true ? { fixture: true } : {}),
     consoleProcess: { pid: process.pid, build: input.build },
   });
 }

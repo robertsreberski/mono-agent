@@ -330,6 +330,77 @@ After those checks, guided init prints **Agent ready** plus the browser-first ha
 
 Exact background file bytes are committed with a per-config 256-bit HMAC key stored under owner-only `~/.mono-agent/background-snapshot-keys/`. The controller creates the key and managed workers load it. Process arguments and trace metadata contain neither the plaintext files nor an offline-testable unkeyed credential digest.
 
+## Moving an npm install to the managed clone
+
+`mono-agent update` on an npm installation whose update channel is nightly
+moves that host's owned running services to the *managed clone*, a private
+source checkout at `~/.mono-agent/updates/source/repo`. What changes in the
+trust model:
+
+- **Trust and pins.** The move uses exactly one endpoint: the built-in HTTPS
+  upstream, or the first `trustedUpstreams` entry of the owner-private
+  policy, never a fallback. Status and admission only `ls-remote` trusted
+  `main` and the installed release's tag, outside any repository and only
+  after proving no git configuration rewrites the URL; the updater fetches them into one
+  object store and must find exactly the pinned objects, proves the
+  installed release is that tag on trusted `main` and refuses a lower
+  target version. The browser never chooses a channel, path or upstream.
+- **Private reservation.** The updater, never a request, creates
+  `~/.mono-agent/updates/source` itself (owner only) and refuses to start
+  when anything already exists there. It then creates `source/repo` the
+  same way (an exclusive `mkdir`, which never replaces anything) and clones
+  into it in place. Each directory's inode is journaled. Cleanup never
+  deletes recursively: the recorded checkout, re-proved immediately before,
+  is renamed aside to `source/discarded-<operation>`, and only a recorded
+  `source` that is still empty is removed (a non-recursive `rmdir`). A
+  directory the updater created but could not record is left in place and
+  reported.
+- **Runner versus candidate.** The updater that performs the move is the
+  npm installation's own packaged runner, launched from a verified closure
+  exactly as an in-place update's runner is; the fetched checkout is only
+  the candidate. The candidate is installed with `pnpm install
+  --frozen-lockfile` and built with `pnpm run build` from trusted `main`, as
+  the owner: unlike the guided-setup path above, this runs the target's
+  install and build scripts. Its build is attested and must report exactly
+  the pinned commit before anything stops, and the closure staged for the
+  moved services must declare the managed clone's controls
+  (`managed-clone-guard-1`) in its authenticated entry. Every moved service
+  is then started on the updater's Node. Every resume relaunches the same
+  verified runner closure the first attempt used, so removing or upgrading
+  the npm installation mid-move changes neither.
+- **Scoped ownership.** Only services the npm installation owns and that
+  are running at admission move; ownership is re-proved under each
+  service's lifecycle lock, and either recorded controller (npm, or the
+  clone for a service an earlier attempt moved) is accepted only for those
+  services. Services another install controls are never touched. Until the
+  move ends, any CLI but the clone's (including npm's `mono-agent`) is
+  refused on a member the move already moved or is moving, under that
+  member's lifecycle lock, so it cannot be taken back before the commit.
+  The clone's own `stop` of such a member is refused too until the commit,
+  because nothing retains it for the clone before then. A guard that finds
+  no unfinished move reads the policy again, since the commit binds the
+  policy before the move's journal ends.
+- **Stop evidence.** Under each member's lifecycle lock, immediately
+  before its first launchd change (after staging), the move journals a
+  digest of the definitions it stops. It also journals the replacement
+  definitions it publishes, before writing them. For the console, the
+  definitions are the exact bytes of its service record and both plists.
+  A retry compares them under the member's lifecycle lock and starts a
+  member that was left stopped only from exactly one of those two. A
+  refused bootstrap keeps the replacement, so the retry starts it. Anything
+  else (an interrupted write) is left untouched and is named as
+  `needs-repair` in status, progress and the CLI. The move stays
+  interrupted and never commits around that member; there is no
+  automatic rollback.
+- **Recovery.** A failure before any stop sets the partial clone aside and
+  keeps the policy; the owner removes `~/.mono-agent/updates/source` before
+  the next move. After a stop, the move stays interrupted until the owner
+  resumes it (same target and services); nothing else may start, and the
+  policy cannot change, meanwhile. The policy is bound to the clone only
+  after every member moved, under the policy lock; an interrupted commit is
+  finished by the next reconciliation. The npm installation, `PATH` and npm's
+  global packages are never changed.
+
 ## Related references
 
 | Topic | Canonical page |

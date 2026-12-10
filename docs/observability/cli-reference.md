@@ -90,6 +90,46 @@ mono-agent update --agent personal --console  # build the target, restart only t
   the same command is saved first). The last operation and each service's state
   appear in `update status`; the updater's private log is
   `~/.mono-agent/updates/apply-runner.log`.
+- **Moving an npm installation to the managed clone.** On an npm
+  installation whose channel is nightly
+  (`mono-agent update status --channel nightly`), `mono-agent update` (no
+  `--agent` or `--console`: the first move is every owned running service)
+  moves this host to the managed clone. Prerequisites: macOS, your logged-in
+  session, git, the pnpm version the target pins (next to your Node or in
+  `/opt/homebrew/bin` or `/usr/local/bin`), about 4 GiB free under your home,
+  and no `~/.mono-agent/updates/source` yet (it is never adopted or
+  replaced; move it aside first). The command pins trusted `main`, the
+  installed release's tag `v<installed version>` and the endpoint (the
+  built-in HTTPS upstream, or the first `trustedUpstreams` entry), lists
+  every refusal and starts a background updater from the npm installation's
+  own packaged runner. The updater creates `source` (owner only), fetches
+  the full history of `main` and the release tag into one object store
+  (10-minute limit; the tips must still be the pinned ones), proves the
+  installed release is that tag on trusted `main`, refuses a lower target
+  version or a Node outside the target's `engines`, publishes the checkout
+  as `repo` without ever replacing anything there, installs and builds it
+  with the pinned pnpm on the updater's Node, attests it, and stages the new
+  runtime. Only then does it restart each running agent (busy ones are
+  interrupted), then the console, onto the clone, which becomes their
+  controller; services keep their folders and configuration and from now on
+  run on the updater's Node. Agents that are not running and services
+  another install controls are left alone. A failure before any restart
+  changes nothing and deletes nothing: the partial checkout is renamed to
+  `source/discarded-<operation>`; remove `~/.mono-agent/updates/source`
+  before the next move. Last, it binds the update policy
+  to the clone (keeping your trusted upstreams, registry, `autoCheck` and
+  `allowConsoleApply`). The npm installation, your `PATH` and npm's global
+  packages are not changed: `mono-agent` on your `PATH` stays the npm CLI,
+  and the clone's guard refuses it for the moved services; use
+  `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`.
+  A failure before any service was stopped removes the partial clone and
+  ends the move with the policy unchanged. A failure after a stop leaves the
+  move *interrupted*: services already moved keep running on the clone, and
+  until it is resumed nothing else can start and the update policy cannot
+  be changed. Run `mono-agent update` again (no other options) to resume it
+  with the same target and services; Settings → Console → Updates offers
+  **Resume move**. Stable on an npm installation stays check-only; install
+  stable releases with npm.
 - **Install.** Detected from the CLI's own package location: a source checkout
   (whose `.mono-agent-build.json` provenance marker names the built commit and
   clean/dirty state), the managed clone (below) or an npm installation. The
@@ -167,7 +207,9 @@ mono-agent update --agent personal --console  # build the target, restart only t
   the trusted main history and must declare that version, and its notes come
   from `CHANGELOG.md` at the tag. A downgrade is never offered. The managed
   clone follows the same rules on both channels. Nightly on an npm
-  installation reports that it requires a source checkout.
+  installation shows trusted `main` as the candidate for the move to the
+  managed clone (see above); its history is verified only when the move
+  runs.
 - **Trust.** The checkout's `origin` must structurally match the trusted
   upstream set, and the check fetches that approved endpoint (never the raw
   origin string) into private `refs/mono-agent-update/*` refs only. HEAD,
@@ -218,8 +260,9 @@ mono-agent update --agent personal --console  # build the target, restart only t
   on a checkout reads the npm registry and fetches the release tag from the git
   upstream; stable on an npm install reads the npm registry and requests the
   GitHub release notes only when an update is offered; nightly on an npm
-  install makes no upstream request. A failure only marks the last result
-  stale.
+  install asks the trusted upstream for exactly `main` and the installed
+  release's tag with one `git ls-remote` (30 seconds; nothing is cloned or
+  fetched). A failure only marks the last result stale.
 - **Pacing.** Before any upstream request, a check records an owner-private
   attempt record under the check lock; within 60 seconds of an outbound
   attempt for the same channel, trust and build inputs, another check (from

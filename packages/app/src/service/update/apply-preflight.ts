@@ -74,7 +74,16 @@ export type ApplyRefusalCode =
   | "stable-tag-version-mismatch"
   | "stable-downgrade"
   | "version-downgrade"
-  | "selection-invalid";
+  | "selection-invalid"
+  // The first move of an npm host to the managed clone (handoff-preflight.ts).
+  | "npm-stable-check-only"
+  | "managed-clone-path-unsafe"
+  | "upstream-unreachable"
+  | "npm-baseline-unproved"
+  | "npm-downgrade"
+  | "node-incompatible"
+  | "handoff-requires-all"
+  | "handoff-recovery-required";
 
 export interface ApplyRefusal {
   readonly code: ApplyRefusalCode;
@@ -166,7 +175,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const install = effectiveInstall(await detectInstall(env.packageRoot, git, { homeDir: env.homeDir }), policyRead);
   if (!isSourceCheckoutKind(install.kind) || install.checkoutRoot === undefined) {
     refusals.push(refusal("not-a-source-checkout", install.kind === "npm-install"
-      ? "This is an npm installation; applying updates in place requires a source checkout."
+      ? "This is an npm installation; it is updated by moving it to the managed clone (`mono-agent update` on nightly)."
       : `This install cannot be updated in place: ${install.unsupportedReason ?? "unsupported layout"}.`));
     return { kind: "refused", refusals };
   }
@@ -799,7 +808,7 @@ function gib(bytes: number): string {
 }
 
 /** Read-only: `launchctl managername` answers "Aqua" inside a logged-in GUI session. */
-async function defaultGuiDomain(): Promise<boolean> {
+export async function defaultGuiDomain(): Promise<boolean> {
   const { runBoundedProcess } = await import("./bounded-process.js");
   const printed = await runBoundedProcess("/bin/launchctl", ["managername"], {
     env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" }, timeoutMs: 5_000, maxOutputBytes: 256,

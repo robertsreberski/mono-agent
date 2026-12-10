@@ -10,7 +10,8 @@ import { ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import { parseHostUpdateOperation, parseHostUpdateView } from "../../host-update-validate";
 import {
-  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, neverChecked, notOffered, restartPending, stableNotes, upToDate, view,
+  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, moveInterrupted, moveSucceeded,
+  neverChecked, notOffered, npmStable, restartPending, resumeMove, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateView } from "../../types";
 import { HostUpdateIndicator } from "./HostUpdateIndicator";
@@ -353,6 +354,15 @@ describe("console Updates screen", () => {
     }
   });
 
+  it("accepts every generated contract fixture for the progress route as-is, including a move's revision", () => {
+    const routes = fixtures.fixtures.filter((fixture) => fixture.type === "ApiHostUpdateOperation");
+    expect(routes.some((fixture) => (fixture.value as { operation: { revision?: string } | null }).operation?.revision !== undefined)).toBe(true);
+    for (const fixture of routes) {
+      const value = fixture.value as { operation: Record<string, unknown> | null };
+      expect(parseHostUpdateOperation(value)).toEqual(value.operation);
+    }
+  });
+
   it("explains an older console server (404) and an unverified controller", async () => {
     apiMock.hostUpdate.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
     const { unmount } = render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
@@ -612,5 +622,123 @@ describe("apply from Console Updates", () => {
     expect(parseHostUpdateOperation({ operation: { ...applySucceeded, result: "new-result" } })?.result).toBe("unknown");
     expect(parseHostUpdateOperation({ operation: { ...applySucceeded, updatedAt: "yesterday" } })).toBeUndefined();
     expect(parseHostUpdateOperation({ operation: { ...applySucceeded, services: [{}] } })).toBeUndefined();
+  });
+});
+
+describe("console Updates screen — moving an npm host to the managed clone", () => {
+  it("offers the first move as Update all only, with the disk, time and interruption warning", async () => {
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: "op-0123456789abcdef" });
+    await renderWith(view(firstMove));
+    expect(await screen.findByRole("heading", { name: "Nightly available through the managed clone" })).toBeVisible();
+    // No per-service updates for a move.
+    expect(screen.queryByRole("button", { name: /^Update atlas$/u })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move to managed clone" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Move to managed clone" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Move to the managed clone?" });
+    expect(within(dialog).getByText(/about 4 GB of free disk space and can take 10–30 minutes; nothing stops before it is built/u)).toBeVisible();
+    expect(within(dialog).getByText(/busy agents are interrupted, and the web console restarts last/u)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm move" }));
+    await waitFor(() => expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1));
+    expect(apiMock.applyHostUpdate.mock.calls[0]![0]).toEqual({
+      confirmed: true, selection: { all: true }, expectedTarget: { channel: "nightly", commit: "b".repeat(40), checkedAt: firstMove.lastCheckedAt },
+    });
+  });
+
+  it("shows npm stable as check-only with the npm command", async () => {
+    await renderWith(view(npmStable));
+    expect(await screen.findByText("Use npm to install stable updates for this installation.")).toBeVisible();
+    expect(screen.getByText("npm install -g @mono-agent/app@latest")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
+  });
+
+  it("names a member that needs repair on the host and offers no resume", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...moveInterrupted, services: [{ ...moveInterrupted.services[0]!, state: "needs-repair" }, moveInterrupted.services[1]!] } });
+    const reason = { code: "move_repair_required", message: "The move cannot resume until atlas is repaired on the host: a definition write was interrupted while the move had it stopped. Run mono-agent update status on the host for the steps." };
+    await renderWith(view({ ...resumeMove, apply: { available: false, reasons: [reason], mode: "resume" } }));
+    expect(await screen.findByText("Needs repair on the host")).toBeVisible();
+    expect(await screen.findByText(/until atlas is repaired on the host/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resume move" })?.hasAttribute("disabled") ?? true).toBe(true);
+    // Neither the summary nor the progress panel asks for a resume that is not offered.
+    expect(screen.getByRole("heading", { name: "Move needs repair" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Move not finished" })).toBeNull();
+    expect(screen.getByText(/needs repair on the host\. Repair it there, then resume the move\./u)).toBeVisible();
+    expect(await screen.findByText(/Repair the service marked below on the host, then resume/u)).toBeVisible();
+    expect(screen.queryByText(/Resume it to finish/u)).toBeNull();
+  });
+
+  it("gives a move blocked by an occupied checkout location its own headline, with the candidate as context", async () => {
+    const occupied = "The managed clone's checkout location on the host is occupied, so a move cannot start. Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
+    await renderWith(view({ ...firstMove, apply: { available: false, reasons: [{ code: "move_location_occupied", message: occupied }] } }));
+    expect(await screen.findByRole("heading", { name: "Move blocked" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Cannot compare" })).toBeNull();
+    const summary = screen.getByRole("heading", { name: "Move blocked" }).closest("section")!;
+    expect(within(summary as HTMLElement).getByText(/origin\/main is the candidate for moving this npm installation/u)).toBeVisible();
+    expect(screen.getByText(occupied)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
+  });
+
+  it("offers the first move again after a move that ended before any stop (no recovery required)", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...moveInterrupted, stage: "creating-clone", recoveryRequired: false } });
+    await renderWith(view(firstMove));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move to managed clone" })).toBeEnabled());
+  });
+
+  it("resumes an interrupted move explicitly, bound to its frozen target and revision", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: "op-0123456789abcdef" });
+    await renderWith(view(resumeMove));
+    expect(await screen.findByRole("heading", { name: "Move not finished" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Move interrupted" })).toBeVisible();
+    expect(await screen.findByText(/Resume it to finish; services already moved keep running on the managed clone/u)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Resume move" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Resume the interrupted move?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm resume" }));
+    await waitFor(() => expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1));
+    expect(apiMock.applyHostUpdate.mock.calls[0]![0]).toEqual({
+      confirmed: true, selection: { all: true }, resume: resumeMove.apply.resumeTarget,
+    });
+  });
+
+  it("follows a resume of the same operation by its new revision, not as an update that did not start", async () => {
+    vi.useFakeTimers();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: moveInterrupted.operationId });
+    apiMock.hostUpdate.mockResolvedValue(view(resumeMove));
+    await act(async () => { render(<HostUpdatesScreen layout="split" onClose={() => undefined} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm resume" })); });
+    // The host records the resume: same operation (and, with a fixed clock, the same updatedAt), new revision, active again.
+    const { recoveryRequired: _recovery, ...rest } = moveInterrupted;
+    const resumed = { ...rest, result: "active" as const, revision: `${moveInterrupted.updatedAt}#15` };
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: resumed });
+    await act(async () => { await vi.advanceTimersByTimeAsync(160_000); });
+    expect(screen.queryByText(/did not start/u)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Looking for update progress…" })).not.toBeInTheDocument();
+  });
+
+  it("refreshes the status when a move is retried between two polls (interrupted again, new revision)", async () => {
+    vi.useFakeTimers();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
+    apiMock.hostUpdate.mockResolvedValue(view(resumeMove));
+    await act(async () => { render(<HostUpdatesScreen layout="split" onClose={() => undefined} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    const reads = apiMock.hostUpdate.mock.calls.length;
+    // Same result and recovery flag, but the host moved on: the confirmation revision in the status is stale.
+    const retried = { ...moveInterrupted, revision: `${moveInterrupted.updatedAt}#22` };
+    apiMock.hostUpdate.mockResolvedValue(view({ ...resumeMove, apply: { ...resumeMove.apply, resumeTarget: { ...resumeMove.apply.resumeTarget!, revision: retried.revision } } }));
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: retried });
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    expect(apiMock.hostUpdate.mock.calls.length).toBeGreaterThan(reads);
+    fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm resume" })); });
+    expect(apiMock.applyHostUpdate.mock.calls.at(-1)![0]).toMatchObject({ resume: { revision: retried.revision } });
+  });
+
+  it("names the managed clone's CLI after a successful move", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveSucceeded });
+    await renderWith(view({ ...upToDate, install: { ...upToDate.install, sourceKind: "updater-managed-clone" } }));
+    expect(await screen.findByText('node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"')).toBeVisible();
   });
 });

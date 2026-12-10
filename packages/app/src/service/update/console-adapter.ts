@@ -3,17 +3,26 @@ import { basename, dirname } from "node:path";
 import process from "node:process";
 
 import type { BuildIdentity } from "@mono-agent/contracts";
-import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateError, WebHostUpdateStatus } from "@mono-agent/web";
+import type {
+  WebHostUpdate,
+  WebHostUpdateAdapter,
+  WebHostUpdateApplyDecision,
+  WebHostUpdateError,
+  WebHostUpdateOperation,
+  WebHostUpdateStatus,
+} from "@mono-agent/web";
 
 import { APPLY_IN_PROGRESS, applyFromConsole, CONSOLE_APPLY_UNSUPPORTED, createCachedUpdaterProbe, readConsoleApplyOperation, UPDATE_NOT_READY } from "./console-apply.js";
 import {
   defaultHostUpdateEnvironment,
+  fixtureConsoleHostUpdateAllowed,
   hostUpdateAutoCheckEnabled,
   readHostUpdateStatus,
   readWebRecordBinding,
   runHostUpdateCheck,
 } from "./host-update.js";
 import type { HostUpdateCheckTrigger, HostUpdateEnvironment } from "./host-update.js";
+import { detectInstall } from "./install.js";
 import { servingConsoleMatchesRecord } from "./inventory.js";
 import type {
   HostUpdateStatus,
@@ -42,13 +51,21 @@ import type {
  * Reads: `status()` serves an adapter-owned in-memory snapshot, replaced
  * after each check and refreshed in the background at most once per TTL
  * (stale-while-revalidate, single-flight). A refresh that overlapped a check
- * never publishes. No git or launchctl process runs for status reads.
+ * never publishes. No git or launchctl process runs for status reads, except
+ * once after an operation ends: the first progress read that sees an
+ * operation this console serves ended (per journal write) marks every
+ * snapshot whose read started earlier as outdated, because the operation
+ * commits (a move binds the policy to the managed clone) before its journal
+ * ends. The next status read waits for a snapshot read after that point. A
+ * move's replacement console builds its first snapshot before the commit,
+ * and would otherwise keep reporting the pre-commit install.
  * Apply re-proves this console before admission; progress reads the updater's
  * durable journal, not the cached status snapshot. Concurrent progress reads
  * share one read and briefly reuse the updater probe for an unchanged journal.
  *
  * Background checks: once shortly after start, then about every 6 hours with
- * jitter, single-flight with manual checks. The engine re-reads `autoCheck`
+ * jitter, single-flight with manual checks (never under the fixture account
+ * home). The engine re-reads `autoCheck`
  * under the check lock. `stop()` closes the adapter first, then aborts every
  * lock wait, git child and metadata fetch; nothing is published afterwards.
  */
@@ -59,7 +76,13 @@ export interface ConsoleHostUpdate extends WebHostUpdateAdapter {
   stop(): void;
 }
 
-type UnsupportedReason = "controller_unrecorded" | "controller_unverified";
+/** Under the fixture account home, the console never starts an ordinary (in-place) update. */
+export const FIXTURE_APPLY_REFUSED: WebHostUpdateApplyDecision = {
+  result: "refused", code: "console_apply_unsupported",
+  message: "Under the internal fixture account home, the console only starts or resumes a move to the managed clone.",
+};
+
+type UnsupportedReason = "controller_unrecorded" | "controller_unverified" | "not_managed";
 
 export type ConsoleHostUpdateEnvironment =
   | { readonly kind: "ready"; readonly env: HostUpdateEnvironment }
@@ -70,6 +93,17 @@ export type ConsoleHostUpdateEnvironment =
 
 export interface ConsoleHostUpdateOptions {
   readonly homeDir?: string;
+  /**
+   * The internal fixture account home is active. The view then exists only
+   * for the npm-handoff consoles (`fixtureConsoleHostUpdateAllowed`); any
+   * other install is `not_managed` (decided once the install is known, at
+   * initialize). A fixture console never schedules a check: only an explicit
+   * one (the scenario's own) contacts the fixture upstream, so the paced
+   * check's minimum interval never hides a newer fixture candidate.
+   */
+  readonly fixture?: boolean;
+  /** Tests: the fixture decision (default: `fixtureConsoleHostUpdateAllowed`). */
+  readonly fixtureAllowed?: (env: HostUpdateEnvironment) => Promise<boolean>;
   readonly consoleProcess: { readonly pid: number; readonly build: BuildIdentity | undefined };
   /** Test seam: the resolved environment (given the adapter's abort signal), or an unsupported reason. */
   readonly environment?: (signal: AbortSignal) => Promise<ConsoleHostUpdateEnvironment>;
@@ -182,7 +216,11 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
 
   let env: HostUpdateEnvironment | undefined;
   let unsupported: WebHostUpdate | undefined;
-  let snapshot: { readonly at: number; readonly update: WebHostUpdate } | undefined;
+  /** `ended`: the value of `endedSeen` when the snapshot's read started. */
+  let snapshot: { readonly at: number; readonly update: WebHostUpdate; readonly ended: number } | undefined;
+  /** Bumped when progress first sees an ended operation (per journal write); `lastEnded` is its key. */
+  let endedSeen = 0;
+  let lastEnded: string | undefined;
   /** Bumped when a check starts or finishes: a refresh that overlapped one never publishes. */
   let checkEpoch = 0;
   /** Start order of checks, and the latest-started check that has published. */
@@ -206,10 +244,11 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (checkRuns.size > 0) return Promise.resolve(false);
     refreshing ??= (async () => {
       const epoch = checkEpoch;
+      const ended = endedSeen;
       try {
         const status = (await engine.read(ready)).status;
         if (closed || epoch !== checkEpoch) return false;
-        snapshot = { at: clock(), update: toUpdate(status) };
+        snapshot = { at: clock(), update: toUpdate(status), ended };
         return true;
       } catch {
         // Keep serving the last snapshot; the next expired read queues another refresh.
@@ -242,6 +281,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     const run = (async (): Promise<CheckReply> => {
       checkEpoch += 1;
       const started = ++checkStarts;
+      const ended = endedSeen;
       try {
         const outcome = await engine.check(ready, { trigger });
         if (closed) throw new Error("The console host-update adapter is closed.");
@@ -250,7 +290,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
         // snapshot of a check that started later; the caller still gets its own.
         if (started > publishedCheck) {
           publishedCheck = started;
-          snapshot = { at: clock(), update };
+          snapshot = { at: clock(), update, ended };
         }
         return { update, checkError: outcome.error === null ? null : toWebError(outcome.error) };
       } finally {
@@ -283,6 +323,29 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     }, delay);
   };
 
+  /** Progress saw this operation ended: snapshots read before now may predate its commit. */
+  const noteEnded = (read: WebHostUpdateOperation | "unreadable" | null): void => {
+    if (read === null || read === "unreadable" || read.result === "active") return;
+    const key = `${read.operationId}\n${read.updatedAt}`;
+    if (key === lastEnded) return;
+    lastEnded = key;
+    endedSeen += 1;
+    queueRefresh();
+  };
+
+  /**
+   * Wait for a snapshot read after the last observed end. Bounded: a running
+   * check, then a refresh that started before the end, then a fresh one. A
+   * failed read keeps the last snapshot; the next status read tries again.
+   */
+  const catchUpWithEnd = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 3 && !closed && snapshot !== undefined && snapshot.ended < endedSeen; attempt += 1) {
+      const running = [...checkRuns.values()];
+      if (running.length > 0) await Promise.allSettled(running);
+      else await refresh();
+    }
+  };
+
   /** Verification and the first snapshot; transient failures retry with capped backoff. */
   const initialize = async (attempt: number): Promise<void> => {
     if (closed) return;
@@ -296,11 +359,16 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       }
       if (resolved.kind === "retry") {
         retry = true;
+      } else if (options.fixture === true && !await (options.fixtureAllowed ?? fixtureConsoleHostUpdateAllowed)(resolved.env)) {
+        if (closed) return;
+        unsupported = { state: "unsupported", reason: "not_managed" };
+        return;
       } else {
         env = { ...resolved.env, signal: controller.signal };
         retry = !(await refresh());
         // The first check's jitter is small: the 30-minute interval jitter would often make it immediate.
-        if (!retry) schedule(options.initialDelayMs ?? INITIAL_DELAY_MS, options.initialJitterMs ?? INITIAL_JITTER_MS);
+        // Under the fixture only explicit checks run (see `fixture`).
+        if (!retry && options.fixture !== true) schedule(options.initialDelayMs ?? INITIAL_DELAY_MS, options.initialJitterMs ?? INITIAL_JITTER_MS);
       }
     } catch {
       retry = true;
@@ -315,6 +383,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     async status() {
       if (unsupported !== undefined) return unsupported;
       if (snapshot === undefined) throw new HostUpdateNotReady();
+      if (snapshot.ended < endedSeen) await catchUpWithEnd();
       if (clock() - snapshot.at >= ttl) queueRefresh();
       return snapshot.update;
     },
@@ -326,6 +395,13 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       if (applying) return APPLY_IN_PROGRESS;
       applying = true;
       try {
+        // Under the fixture only a move may be started or resumed here: the
+        // npm install's first move, or a resume. An ordinary update (the
+        // managed clone's console after the move) is refused before preflight.
+        if (options.fixture === true && !("resume" in input)
+          && (await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir })).kind !== "npm-install") {
+          return FIXTURE_APPLY_REFUSED;
+        }
         return await applyFromConsole(async () => {
           controller.signal.throwIfAborted();
           const verified = await resolve(controller.signal);
@@ -341,7 +417,9 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     async operation() {
       if (unsupported !== undefined) return null;
       if (closed || env === undefined) throw new HostUpdateNotReady();
-      operationRead ??= readConsoleApplyOperation(env, updaterEnded).finally(() => { operationRead = undefined; });
+      operationRead ??= readConsoleApplyOperation(env, updaterEnded)
+        .then((read) => { noteEnded(read); return read; })
+        .finally(() => { operationRead = undefined; });
       return await operationRead;
     },
     start() {
@@ -459,6 +537,13 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
     error: status.error === null ? null : toWebError(status.error),
     autoCheck: status.autoCheck,
     allowConsoleApply: status.allowConsoleApply,
-    apply: { available: status.apply.available, reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })) },
+    apply: {
+      available: status.apply.available,
+      reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })),
+      ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
+      ...(status.apply.resumeTarget === undefined ? {} : { resumeTarget: {
+        operationId: status.apply.resumeTarget.operationId, commit: status.apply.resumeTarget.commit, revision: status.apply.resumeTarget.revision,
+      } }),
+    },
   };
 }

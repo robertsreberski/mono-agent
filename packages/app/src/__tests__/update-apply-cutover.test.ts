@@ -13,7 +13,7 @@ import { runApplyCutover } from "../service/update/apply-cutover.js";
 import type { AgentRestartResult, ApplyCutoverDeps, CutoverAgentState } from "../service/update/apply-cutover.js";
 import { agentCutoverLifecycle, agentRunningState, CUTOVER_LIFECYCLE_LOCK_WAIT_MS, memoiseManagedRuntime, serviceOwnershipReproof } from "../service/update/apply-cutover-lifecycle.js";
 import type { OwnershipReproof } from "../service/update/apply-cutover-lifecycle.js";
-import { APPLY_JOURNAL_SCHEMA, applyRetryLabels, parseApplyJournal } from "../service/update/apply-journal.js";
+import { APPLY_JOURNAL_SCHEMA, applyRetryLabels, parseApplyJournal, withApplyService } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan, ApplySelection } from "../service/update/apply-plan.js";
 
@@ -158,6 +158,15 @@ describe("apply cutover — sequence", () => {
     expect(fleet.events).not.toContain(`prepare ${BRAVO}`);
     expect(fleet.events).not.toContain(`restart ${BRAVO}`);
     expect(stateOf(fleet.journal(), BRAVO)).toBe("not-running");
+  });
+
+  it("journals a not-loaded agent with the caller's text (a move leaves it on the npm installation)", async () => {
+    const fleet = fakeFleet(plan(), { states: { [BRAVO]: { state: "not-running" } } });
+    const detail = "not loaded; not moved — it stays on the npm installation until the managed clone's CLI starts it";
+    expect(await runApplyCutover({ ...fleet.deps, notRunningDetail: detail })).toMatchObject({ ok: true, notRunning: 2 });
+    for (const id of [BRAVO, "com.mono-agent.echo-0123abcd"]) {
+      expect(fleet.journal().services.find((service) => service.id === id)).toMatchObject({ state: "not-running", detail });
+    }
   });
 
   it("a cohort preflight failure stops nothing", async () => {
@@ -393,6 +402,8 @@ function traceSource(target: InstanceTarget, pid: number, startedAt: string, bui
   } as unknown as TraceSourceListItem;
 }
 
+const REPAIR = { repair: "its definitions match neither what this update stopped nor the replacement it wrote (a write was interrupted); it was left untouched" };
+
 function realLifecycleCutover(host: ReturnType<typeof fakeAgentHost>, p: ApplyPlan, extra: Partial<Parameters<typeof agentCutoverLifecycle>[0]> = {}) {
   let journal = runningJournal(p);
   const lifecycle = agentCutoverLifecycle({
@@ -406,6 +417,12 @@ function realLifecycleCutover(host: ReturnType<typeof fakeAgentHost>, p: ApplyPl
     resolvePackages: async () => [],
     sleep: async () => undefined,
     verifyOwned: async () => undefined,
+    // The stop and replacement evidence digests the plists this fake host keeps.
+    readPlist: async (path) => {
+      const contents = host.files.get(path);
+      if (contents === undefined) throw Object.assign(new Error("absent"), { code: "ENOENT" });
+      return { contents };
+    },
     ...extra,
   });
   const deps: ApplyCutoverDeps = {
@@ -541,6 +558,149 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(host.helper.loaded).toBe(true);
     expect(host.main.loaded).toBe(true);
     expect(host.approval.state).toBe("active");
+  });
+
+  it("records the stop evidence (the definitions' digest) under the lifecycle lock, before the first bootout", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    let bootoutsAtEvidence: number | undefined;
+    const mutate = cutover.deps.mutate;
+    const result = await runApplyCutover({ ...cutover.deps, mutate: async (change) => {
+      const next = await mutate(change);
+      if (bootoutsAtEvidence === undefined && next.services.some((service) => service.stoppedDefinition !== undefined)) {
+        bootoutsAtEvidence = host.calls.filter((call) => call[0] === "bootout").length;
+      }
+      return next;
+    } });
+    expect(result).toMatchObject({ ok: true, restarted: 1 });
+    expect(bootoutsAtEvidence).toBe(0);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", stoppedDefinition: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+  });
+
+  it("stops nothing when the stop evidence cannot be recorded", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    const mutate = cutover.deps.mutate;
+    const result = await runApplyCutover({ ...cutover.deps, mutate: async (change) => {
+      const next = change(cutover.journal());
+      if (next.services.some((service) => service.stoppedDefinition !== undefined)) throw new Error("No space left on device");
+      return await mutate(change);
+    } });
+    expect(result).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.calls.filter((call) => call[0] === "bootout")).toEqual([]);
+    expect(host.main.loaded).toBe(true);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition).toBeUndefined();
+  });
+
+  it("starts a member an earlier attempt stopped only from exactly the definitions it stopped or wrote", async () => {
+    const host = fakeAgentHost(ALPHA, { neverReady: true });
+    const first = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(first.deps)).toMatchObject({ ok: false, service: ALPHA });
+    const entry = first.journal().services.find((service) => service.id === ALPHA)!;
+    expect(entry.stoppedDefinition).toMatch(/^[0-9a-f]{64}$/u);
+    expect(host.main.loaded).toBe(false);
+    const lifecycle = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    // An unready replacement is stopped with its definitions kept: the replacement digest accepts them, and
+    // the check goes on to read the on-disk definition (the real reader; this fake host keeps plists in memory).
+    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, definitions: [entry.stoppedDefinition!, entry.replacementDefinition!] }))
+      .toMatch(/stopped definition could not be read/u);
+    // Different definitions on disk (an interrupted write): never started and never skipped; it needs repair.
+    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, definitions: ["0".repeat(64)] })).toEqual(REPAIR);
+  });
+
+  it("never finishes with a stopped member whose definitions match neither digest: it is named for repair and nothing restarts", async () => {
+    const fleet = fakeFleet(plan(undefined, { retry: [BRAVO] }), { states: { [BRAVO]: { state: "not-running" } } });
+    // An earlier attempt of this operation stopped it (stop evidence).
+    await fleet.deps.mutate((journal) => withApplyService(journal, { id: BRAVO, kind: "agent", label: BRAVO, state: "failed", updatedAt: AT, wasRunning: true, stoppedDefinition: "a".repeat(64) }));
+    const prepare = fleet.deps.prepareAgent;
+    const seen: unknown[] = [];
+    const result = await runApplyCutover({
+      ...fleet.deps,
+      repairHint: "Repair it with the example CLI.",
+      prepareAgent: async (label, options) => {
+        if (label !== BRAVO) return await prepare(label, options);
+        seen.push(options);
+        return REPAIR;
+      },
+    });
+    expect(seen).toEqual([{ stopped: true, definitions: ["a".repeat(64)] }]);
+    expect(result).toMatchObject({ ok: false, restarted: 0, detail: expect.stringContaining(`${BRAVO} needs manual repair`) });
+    expect(fleet.events.filter((event) => event.startsWith("restart") || event === "replace console")).toEqual([]);
+    expect(fleet.journal().services.find((service) => service.id === BRAVO)).toMatchObject({
+      state: "needs-repair", wasRunning: true, stoppedDefinition: "a".repeat(64), detail: expect.stringContaining("Repair it with the example CLI."),
+    });
+  });
+
+  it("accepts its own replacement a refused main bootstrap kept: the retry starts it instead of skipping it as changed", async () => {
+    const host = fakeAgentHost(ALPHA, { refuseMainBootstrap: true });
+    const first = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(first.deps)).toMatchObject({ ok: false, service: ALPHA });
+    const entry = first.journal().services.find((service) => service.id === ALPHA)!;
+    // The replacement pair stays on disk (helper loaded, main refused), and both digests are journaled.
+    expect(host.files.get(host.target.paths.plistPath)).not.toBe(host.OLD_MAIN);
+    expect(host.main.loaded).toBe(false);
+    expect(entry.stoppedDefinition).toMatch(/^[0-9a-f]{64}$/u);
+    expect(entry.replacementDefinition).toMatch(/^[0-9a-f]{64}$/u);
+    expect(entry.replacementDefinition).not.toBe(entry.stoppedDefinition);
+    const retry = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    // Only the stop digest: the kept replacement would read as needing repair.
+    expect(await retry.deps.prepareAgent(ALPHA, { stopped: true, definitions: [entry.stoppedDefinition!] })).toEqual(REPAIR);
+    // With the replacement digest it passes the evidence check (and reads its on-disk definition).
+    expect(await retry.deps.prepareAgent(ALPHA, { stopped: true, definitions: [entry.stoppedDefinition!, entry.replacementDefinition!] }))
+      .not.toEqual(REPAIR);
+  });
+
+  it("records the stop evidence at the stop itself: a failure in staging or preparation records nothing", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const failing = { ...host, deps: { ...host.deps, ensureManagedRuntime: async () => { throw new Error("runtime staging failed"); } } };
+    const cutover = realLifecycleCutover(failing, plan({ agents: [ALPHA], console: false }));
+    // The cohort staging happens before the restart; let it pass, so the lifecycle's own staging is what fails.
+    expect(await runApplyCutover({ ...cutover.deps, stageCandidate: async () => undefined })).toMatchObject({ ok: false, service: ALPHA });
+    expect(host.calls.filter((call) => call[0] === "bootout")).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition).toBeUndefined();
+  });
+
+  it("a move proves the clone's controls in the staged closure's declared capabilities, before any stop", async () => {
+    const declared = (capabilities: readonly string[]) => {
+      const host = fakeAgentHost(ALPHA);
+      const read: string[] = [];
+      const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+        requireCapability: "managed-clone-guard-1",
+        readCapabilities: async (runtime) => { read.push(runtime.launchProof); return capabilities; },
+      });
+      return { host, cutover, read };
+    };
+    const capable = declared(["source-guard-1", "managed-clone-guard-1"]);
+    expect(await runApplyCutover(capable.cutover.deps)).toMatchObject({ ok: true, restarted: 1 });
+    // Read from the closure that was actually staged (its launch proof), not from a file name.
+    expect(capable.read).toEqual(["target-proof"]);
+    const older = declared(["source-guard-1", "managed-settings-operation-1"]);
+    expect(await runApplyCutover(older.cutover.deps)).toMatchObject({ ok: false, restarted: 0, detail: expect.stringMatching(/does not declare managed-clone-guard-1/u) });
+    expect(older.host.calls.filter((call) => call[0] === "bootout")).toEqual([]);
+    expect(older.host.main.loaded).toBe(true);
+  });
+
+  it("a move with nothing to restart still stages the base closure and proves its capability", async () => {
+    const idle = (capabilities: readonly string[], alwaysStage: boolean) => {
+      const host = fakeAgentHost(ALPHA);
+      host.main.loaded = false;
+      const read: string[] = [];
+      const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+        requireCapability: "managed-clone-guard-1",
+        readCapabilities: async (runtime) => { read.push(runtime.launchProof); return capabilities; },
+      });
+      return { deps: { ...cutover.deps, alwaysStage }, read };
+    };
+    // An in-place update with every service stopped stages nothing.
+    const update = idle([], false);
+    expect(await runApplyCutover(update.deps)).toMatchObject({ ok: true, restarted: 0, notRunning: 1 });
+    expect(update.read).toEqual([]);
+    // A move does, and refuses a candidate that does not declare the clone's controls.
+    const capable = idle(["managed-clone-guard-1"], true);
+    expect(await runApplyCutover(capable.deps)).toMatchObject({ ok: true, restarted: 0, notRunning: 1 });
+    expect(capable.read).toEqual(["target-proof"]);
+    const older = idle(["source-guard-1"], true);
+    expect(await runApplyCutover(older.deps)).toMatchObject({ ok: false, detail: expect.stringMatching(/does not declare managed-clone-guard-1/u) });
   });
 
   it("parks the startup approval during a successful restart and discards it at commit", async () => {

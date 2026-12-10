@@ -366,14 +366,35 @@ checks the channel (at most once a minute); what that contacts depends on the
 install and channel: nightly on a source checkout fetches from the trusted git
 upstream, stable on a source checkout reads the npm registry and fetches the
 release tag, stable on an npm install reads the npm registry, and nightly on an
-npm install makes no upstream request. It reports the channel (by default `nightly` for a source checkout and
+npm install asks the trusted upstream for exactly `main` and the installed
+release's tag. It reports the channel (by default `nightly` for a source checkout and
 `stable` for an npm install), the installed build, the target, what changed, and which managed
 services need a restart; `--channel <stable|nightly>` selects the channel. On a
 macOS source checkout, `mono-agent update` then builds the target in place and
 restarts every owned running agent that is not already on it (busy ones are
 interrupted; stopped ones are not started) and the web console onto it (see the
-[`update` command](/observability/cli-reference/#update)). An npm install is
-upgraded with the installer or npm as above.
+[`update` command](/observability/cli-reference/#update)). On stable, an npm
+install is upgraded with the installer or npm as above.
+
+On macOS, an npm install can instead follow nightly by moving to the
+*managed clone*: `mono-agent update status --channel nightly`, then
+`mono-agent update`. You need git, the pnpm version the nightly target pins
+(installed next to your Node or in `/opt/homebrew/bin` or
+`/usr/local/bin`), about 4 GB free under your home and nothing at
+`~/.mono-agent/updates/source`. The update builds the clone first (typically
+10–30 minutes), then restarts every running agent on it (busy ones are
+interrupted) and the console last. Moved services keep their folders and
+configuration and from then on run on the Node that ran `mono-agent update`.
+Agents that were stopped are not moved: they keep their npm definitions; start
+them with the clone's CLI to move them too. Your npm install and `PATH` are not
+changed, so `mono-agent` on your `PATH` stays the npm CLI; for the moved
+services use
+`node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"` (later
+updates then run in the clone). If the move is interrupted after it began
+restarting services, run `mono-agent update` again to resume it. If it fails
+before restarting anything, nothing was moved; its partial clone is kept in
+`~/.mono-agent/updates/source` (nothing is deleted for you), so remove that
+folder before trying again.
 
 Source collaborators can review each version's notes in the repository
 `CHANGELOG.md` and match them to its immutable source tag. Public installers can

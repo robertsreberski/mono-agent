@@ -3,17 +3,42 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
 import { loadHostUpdate } from "../../host-update";
 import { parseApplyReply, parseHostUpdateOperation } from "../../host-update-validate";
-import type { DisplayUpdateOperation } from "../../host-update-validate";
+import type { DisplayUpdateOperation, DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateApplyRequest } from "../../types";
 
-type Watch = { readonly expectedId?: string; readonly previousId: string | undefined; readonly until: number };
+type Watch = {
+  readonly expectedId?: string;
+  readonly previousId: string | undefined;
+  readonly until: number;
+  /**
+   * A resume keeps its operation ID: it is observed when that same operation
+   * shows a revision other than the one the confirmation named.
+   */
+  readonly confirmedRevision?: string;
+};
+
+/** Whether `latest` is the outcome a watch waits for. */
+function watched(watch: Watch, latest: DisplayUpdateOperation | null): boolean {
+  if (latest === null) return false;
+  if (watch.confirmedRevision !== undefined) return latest.operationId === watch.expectedId && latest.revision !== watch.confirmedRevision;
+  return latest.operationId === watch.expectedId || latest.operationId !== watch.previousId;
+}
 type ProgressRead = "loading" | "ready" | "offline" | "unavailable" | "unreadable";
 // Longer than the host's two-minute submission grace. Only a fresh, readable
 // journal observation may end an unconfirmed wait with "did not start".
 const OBSERVATION_LIMIT_MS = 150_000;
 
+/** An interrupted update the host must reconcile; an interrupted move is resumed from here instead (status `apply.mode`). */
 export const needsUpdateRecovery = (operation: DisplayUpdateOperation | null): boolean =>
   operation?.result === "interrupted" && operation.recoveryRequired !== false;
+
+/**
+ * An interrupted move that cannot resume until a member it stopped is
+ * repaired on the host: the status's reason, or a member's progress state.
+ */
+export const moveNeedsRepair = (status: Pick<DisplayUpdateStatus, "apply"> | undefined, operation?: DisplayUpdateOperation | null): boolean =>
+  status?.apply.reasons.some((reason) => reason.code === "move_repair_required") === true
+  || (operation?.kind === "move" && operation.services.some((row) => row.state === "needs-repair"));
 
 export function useHostUpdateApply(enabled: boolean) {
   const [operation, setOperation] = useState<DisplayUpdateOperation | null>(null);
@@ -43,7 +68,7 @@ export function useHostUpdateApply(enabled: boolean) {
         misses = 0;
         setRead("ready");
         const previous = observed.current;
-        if (watch === undefined || (latest !== null && (latest.operationId === watch.expectedId || latest.operationId !== watch.previousId))) {
+        if (watch === undefined || watched(watch, latest)) {
           if (latest?.result === "active" || (watch !== undefined && latest !== null)) currentId.current = latest?.operationId;
           observed.current = latest;
           setOperation(latest);
@@ -53,7 +78,9 @@ export function useHostUpdateApply(enabled: boolean) {
           }
           if (latest !== null && latest.result !== "active" && latest.result !== "unknown"
             && (previous?.operationId !== latest.operationId || previous.result === "active" || previous.result === "unknown"
-              || previous.recoveryRequired !== latest.recoveryRequired)) {
+              || previous.recoveryRequired !== latest.recoveryRequired
+              // A move retried between two polls (interrupted → interrupted): the status's resume revision changed too.
+              || previous.revision !== latest.revision)) {
             void loadHostUpdate({ force: true });
           }
         } else if (Date.now() >= watch.until && !sending.current) {
@@ -94,7 +121,10 @@ export function useHostUpdateApply(enabled: boolean) {
     setFeedback(undefined);
     setRequiresCheck(undefined);
     const previousId = observed.current?.operationId;
-    const observing = { previousId, until: Date.now() + OBSERVATION_LIMIT_MS };
+    const observing: Watch = {
+      previousId, until: Date.now() + OBSERVATION_LIMIT_MS,
+      ...("resume" in input ? { expectedId: input.resume.operationId, confirmedRevision: input.resume.revision } : {}),
+    };
     setWatch(observing);
     const request = new AbortController();
     const timeout = setTimeout(() => request.abort(), 120_000);
@@ -111,7 +141,7 @@ export function useHostUpdateApply(enabled: boolean) {
     } catch (error) {
       if (error instanceof ApiError && (error.code === "update_not_started" || [400, 403, 409, 413, 415, 421].includes(error.status))) {
         setWatch(undefined);
-        if (error.code === "update_target_changed") setRequiresCheck(input.expectedTarget.checkedAt);
+        if (error.code === "update_target_changed" && "expectedTarget" in input) setRequiresCheck(input.expectedTarget.checkedAt);
         setFeedback({ tone: "warning", text: error.message });
         setPollVersion((value) => value + 1);
         void loadHostUpdate({ force: true });

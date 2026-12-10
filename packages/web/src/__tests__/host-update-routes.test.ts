@@ -254,6 +254,25 @@ it("requires the browser's exact Origin and strictly parses apply before invokin
   } finally { await server.stop(); }
 });
 
+it("accepts a confirmed resume of an interrupted move, all services only, and nothing else alongside it", async () => {
+  const apply = vi.fn(async () => ({ result: "accepted", operationId: "op-0000000000000001" }) as const);
+  const { server, origin, url } = await serve({ ...readOnlyAdapter, apply });
+  try {
+    const post = (body: unknown) => fetch(`${url}/apply`, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(body) });
+    const resume = { confirmed: true, selection: { all: true }, resume: { operationId: "op-0000000000000001", commit: "b".repeat(40), revision: `${at}#12` } } as const;
+    for (const response of await Promise.all([
+      post({ ...resume, selection: { agents: ["svc_0000000000000001"], console: false } }),
+      post({ ...resume, expectedTarget: input.expectedTarget }),
+      post({ ...resume, resume: { ...resume.resume, revision: "latest" } }),
+      post({ ...resume, resume: { ...resume.resume, path: "/srv/example" } }),
+      post({ ...resume, resume: { ...resume.resume, commit: "main" } }),
+    ])) expect(response.status).toBe(400);
+    expect(apply).not.toHaveBeenCalled();
+    expect((await post(resume)).status).toBe(202);
+    expect(apply).toHaveBeenCalledExactlyOnceWith(resume);
+  } finally { await server.stop(); }
+});
+
 it("returns no job for nothing-to-do and maps host refusals safely", async () => {
   const apply = vi.fn<NonNullable<WebHostUpdateAdapter["apply"]>>()
     .mockResolvedValueOnce({ result: "nothing-to-do" })

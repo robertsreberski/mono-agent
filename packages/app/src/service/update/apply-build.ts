@@ -99,7 +99,7 @@ export interface ApplyBuildDeps {
  * stable. No TMPDIR (system default), no inherited NODE_OPTIONS, npm_config_*
  * or tokens.
  */
-export function buildChildEnvironment(plan: ApplyPlan, homeDir: string): Readonly<Record<string, string>> {
+export function buildChildEnvironment(plan: Pick<ApplyPlan, "tools"> | { readonly tools: { readonly node: string } }, homeDir: string): Readonly<Record<string, string>> {
   return { HOME: homeDir, PATH: `${dirname(plan.tools.node)}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C" };
 }
 
@@ -417,7 +417,7 @@ async function checkoutAt(git: GitRunner, checkout: string, commit: string, ref?
 }
 
 /** After killing the root build: remove the lock it left, or name the stale lock in the failure. */
-async function abandonedBuildLockNote(checkout: string, startedMs: number, note: (message: string) => void): Promise<string> {
+export async function abandonedBuildLockNote(checkout: string, startedMs: number, note: (message: string) => void): Promise<string> {
   const reclaimed = await reclaimAbandonedBuildLock(checkout, { createdAtOrAfterMs: startedMs });
   note(`build lock after the killed build: ${reclaimed.state}${reclaimed.state === "kept" ? ` (${reclaimed.detail})` : ""}`);
   if (reclaimed.state === "reclaimed") return "; the build lock it left was removed";
@@ -435,7 +435,7 @@ function lastLine(stderr: string): string {
  * Structured step/exit record, then a short, scrubbed output tail for the
  * private runner log only (the log scrubs again, paths included).
  */
-function noteTail(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
+export function noteTail(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
   note(`step=${step} exit=${String(result.code)} timedOut=${String(result.timedOut)} truncated=${String(result.truncated)}`);
   const tail = `${result.stdout}\n${result.stderr}`.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).slice(-12);
   for (const line of tail) note(`${step}: ${scrubCredentials(line)}`);
@@ -465,7 +465,7 @@ export function invalidateBuildMarker(checkout: string): void {
  * building another commit by hand, which the helper guard accepts by design)
  * and the failure says so.
  */
-async function attestTarget(git: GitRunner, checkout: string, target: string): Promise<string | undefined> {
+export async function attestTarget(git: GitRunner, checkout: string, target: string): Promise<string | undefined> {
   const first = await readBuildAttestation(checkout);
   const attestation = first.attestation;
   const source = await checkoutAt(git, checkout, target, undefined, true);

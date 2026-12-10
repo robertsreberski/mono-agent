@@ -1611,7 +1611,27 @@ export interface WebHostUpdateStatus {
    */
   readonly allowConsoleApply: boolean;
   /** Whether this snapshot can be confirmed; the host checks again at admission. */
-  readonly apply: { readonly available: boolean; readonly reasons: readonly { readonly code: string; readonly message: string }[] };
+  readonly apply: {
+    readonly available: boolean;
+    readonly reasons: readonly { readonly code: string; readonly message: string }[];
+    /**
+     * `update`: build and restart in place (a source checkout). `first-move`:
+     * an npm host on nightly moves every owned running service to the
+     * host-chosen managed clone (Update all only). `resume`: finish an
+     * interrupted move. Absent: an older host (treat as `update`).
+     */
+    readonly mode?: "update" | "first-move" | "resume";
+    /** `resume` only: the interrupted move from the host's journal; a resume confirms exactly this. */
+    readonly resumeTarget?: WebHostUpdateResumeTarget;
+  };
+}
+/** An interrupted move, as the host journal records it (never cached `main`). */
+export interface WebHostUpdateResumeTarget {
+  readonly operationId: string;
+  /** Frozen target commit (full SHA). */
+  readonly commit: string;
+  /** Confirmation revision: changes on every host transition, so a stale or replayed confirmation is refused. */
+  readonly revision: string;
 }
 export type WebHostUpdate =
   /** `not_managed`: foreground/standalone console or a platform without the update view. */
@@ -1639,11 +1659,14 @@ export type WebHostUpdateSelection = { readonly all: true } | {
   readonly console: boolean;
 };
 
-export interface WebHostUpdateApplyRequest {
-  readonly confirmed: true;
-  readonly selection: WebHostUpdateSelection;
-  readonly expectedTarget: WebHostUpdateExpectedTarget;
-}
+/**
+ * Either a confirmed target (an update, or a first move with `{ all: true }`)
+ * or a confirmed resume of the host's interrupted move (`{ all: true }`).
+ * The browser never names a channel, path or upstream.
+ */
+export type WebHostUpdateApplyRequest =
+  | { readonly confirmed: true; readonly selection: WebHostUpdateSelection; readonly expectedTarget: WebHostUpdateExpectedTarget }
+  | { readonly confirmed: true; readonly selection: { readonly all: true }; readonly resume: WebHostUpdateResumeTarget };
 
 export type WebHostUpdateApplyResult = { readonly result: "accepted"; readonly operationId: string }
   | { readonly result: "nothing-to-do" };
@@ -1661,16 +1684,30 @@ export type WebHostUpdateServiceProgress = {
   readonly id: string;
   readonly kind: "agent" | "web-console";
   readonly displayName: string;
-  readonly state: "pending" | "restarting" | "new" | "failed" | "not-running" | "on-target" | "skipped-managed-elsewhere" | "skipped-changed";
+  /**
+   * `needs-repair`: the update stopped it and its definitions now match
+   * neither what was stopped nor the replacement (an interrupted write).
+   * It is left untouched, and the owner must repair it on the host.
+   */
+  readonly state: "pending" | "restarting" | "new" | "failed" | "not-running" | "on-target" | "skipped-managed-elsewhere" | "skipped-changed" | "needs-repair";
 };
 
 export interface WebHostUpdateOperation {
   readonly operationId: string;
+  /** `move`: the first move of an npm host's services to the managed clone. Absent: an update. */
+  readonly kind?: "update" | "move";
   readonly target: { readonly channel: WebHostUpdateChannel; readonly commit: string; readonly version?: string };
   readonly updatedAt: string;
-  readonly stage: "preparing" | "building" | "restarting-services" | "restarting-console";
+  /**
+   * A move only: its confirmation revision (as `apply.resumeTarget.revision`).
+   * It changes on every host transition, including one between two polls
+   * that leaves the result unchanged.
+   */
+  readonly revision?: string;
+  /** `creating-clone`: a move fetches and publishes the managed clone (before `building`). */
+  readonly stage: "preparing" | "creating-clone" | "building" | "restarting-services" | "restarting-console";
   readonly result: "active" | "succeeded" | "failed" | "interrupted";
-  /** Interrupted only: true until the host has reconciled the unfinished journal. */
+  /** Interrupted only: true until the host has reconciled the unfinished journal (a move: until it is resumed). */
   readonly recoveryRequired?: boolean;
   /** Owned service IDs to match against the roster for recovery from an earlier failed restart. */
   readonly retryServiceIds?: readonly string[];

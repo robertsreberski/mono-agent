@@ -3,6 +3,7 @@ import { join } from "node:path";
 import process from "node:process";
 
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
+import { readApplyJournal } from "./apply-journal.js";
 import { readServiceRecord } from "../web/record.js";
 import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -30,6 +31,17 @@ import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths, 
  *   at all and no retained entry, is left alone;
  * - the clone's own stop reserves a label only when the evidence identifies
  *   the clone, and refuses (reserving nothing) when it is ambiguous.
+ *
+ * While a move from the npm installation to the managed clone is unresolved
+ * (npm policy, unfinished move journal), every caller but the clone's CLI is
+ * refused on the move's transferred and in-flight members: a member it
+ * brought up on the clone, is restarting, or has stop evidence. The npm
+ * policy does not protect them yet, and the commit never revisits them. The
+ * clone's own stop of such a member is refused too until the commit (nothing
+ * could retain it). When no unresolved move protects the label, the policy is
+ * read again: a commit binds it before the journal ends. This costs an npm
+ * host one journal read (and one more policy read); other hosts read nothing
+ * more.
  *
  * Read-only commands and foreground runs never come here.
  */
@@ -60,6 +72,8 @@ export interface ManagedCloneGuardInput {
   readonly ownership?: Partial<Pick<UpdateInventoryDeps, "launchctl" | "readPlist">> & {
     readonly webRecordRead?: () => Promise<WebRecordRead>;
   };
+  /** Tests: read the update policy (default: the owner-private file). */
+  readonly readPolicy?: typeof readUpdatePolicy;
 }
 
 /** Evidence could not be read: never a take-over, never a permanent block. */
@@ -69,6 +83,19 @@ export const MANAGED_CLONE_UNVERIFIABLE_REFUSAL = "Could not verify whether the 
 /** The clone's own stop with ambiguous evidence: no reservation from a guess. */
 export const MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL = "Could not verify which install controls this service; nothing was changed and nothing was reserved."
   + " Retry; if this persists, restart it with the CLI that should control it, then stop it.";
+
+/**
+ * The clone's own stop of a member of an unresolved move: refused until the
+ * move commits. Before the commit nothing retains the label for the clone
+ * (the npm policy does not), so a stop would remove the only definitions
+ * that prove the clone controls it.
+ */
+export const MANAGED_CLONE_MOVE_STOP_REFUSAL = "This service is being moved to the managed clone and cannot be stopped until the move finishes; nothing was changed."
+  + ` Run \`mono-agent update\` to finish the move, then stop it with \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`;
+
+/** Another CLI on a member of an unresolved move to the managed clone. */
+export const MANAGED_CLONE_MOVE_REFUSAL = "This service is being moved to the managed clone; nothing was changed."
+  + ` Run \`mono-agent update\` to finish the move, or use \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`;
 
 /** The enrolled clone's location fails its proof: nobody is exempt and nothing it may hold is released. */
 export const MANAGED_CLONE_LAYOUT_REFUSAL = "The managed clone's location cannot be verified; nothing was changed."
@@ -89,11 +116,16 @@ export function managedCloneStoppedPath(homeDir: string): { readonly file: strin
  * `invalid` when the policy cannot be read although the fixed clone checkout
  * exists (one lstat, no git or launchd); otherwise undefined (no guard).
  */
-async function managedClonePolicy(homeDir: string): Promise<
-  { readonly kind: "bound"; readonly home: string; readonly cliPath: string } | { readonly kind: "invalid"; readonly message: string } | undefined
-> {
+type GuardPolicy =
+  | { readonly kind: "bound"; readonly home: string; readonly cliPath: string }
+  | { readonly kind: "invalid"; readonly message: string }
+  | { readonly kind: "npm" }
+  | undefined;
+
+async function managedClonePolicy(homeDir: string, readPolicy: typeof readUpdatePolicy = readUpdatePolicy): Promise<GuardPolicy> {
   const paths = updatePaths(homeDir);
-  const read = await readUpdatePolicy(paths);
+  const read = await readPolicy(paths);
+  if (read.kind === "valid" && read.policy.sourceKind === "npm-install") return { kind: "npm" };
   if (read.kind === "invalid") {
     let repo: string;
     try { repo = managedClonePaths(await realpath(homeDir)).repo; } catch { return undefined; }
@@ -147,7 +179,19 @@ async function defaultWebRecordRead(homeDir: string): Promise<WebRecordRead> {
 }
 
 export async function managedCloneLifecycleGuard(input: ManagedCloneGuardInput): Promise<ManagedCloneLifecycleDecision> {
-  const policy = await managedClonePolicy(input.homeDir);
+  const policy = await managedClonePolicy(input.homeDir, input.readPolicy);
+  if (policy?.kind !== "npm") return await decideUnder(input, policy);
+  const moving = await unresolvedMoveDecision(input);
+  if (moving.kind !== "not-applicable") return moving;
+  // No unresolved move protects the label. A move commits by binding the
+  // policy to the clone BEFORE its journal ends, so a journal read as ended
+  // after an npm policy read may belong to a commit in between: the policy
+  // is read again, and a changed one decides instead (5a's guard).
+  const again = await managedClonePolicy(input.homeDir, input.readPolicy);
+  return again?.kind === "npm" ? moving : await decideUnder(input, again);
+}
+
+async function decideUnder(input: ManagedCloneGuardInput, policy: Exclude<GuardPolicy, { readonly kind: "npm" }>): Promise<ManagedCloneLifecycleDecision> {
   if (policy === undefined) return { kind: "not-applicable" };
   if (policy.kind === "invalid") return { kind: "refused", message: policy.message };
   const git = input.git ?? await defaultGit(input.homeDir);
@@ -184,6 +228,34 @@ export async function managedCloneLifecycleGuard(input: ManagedCloneGuardInput):
   if (evidence.kind === "managed-elsewhere") return { kind: "allowed" };
   if (evidence.kind === "unverifiable") return { kind: "refused", message: verified ? MANAGED_CLONE_UNVERIFIABLE_REFUSAL : message };
   return await retainedRefusal(input.homeDir, input.label, message) ?? { kind: "allowed" };
+}
+
+/**
+ * Under an npm policy: refuse every caller but the clone's CLI on a member
+ * an unresolved move transferred or is transferring. An unreadable journal
+ * refuses only while the managed clone's reservation exists (a move may be
+ * running); otherwise there is nothing to protect.
+ */
+async function unresolvedMoveDecision(input: ManagedCloneGuardInput): Promise<ManagedCloneLifecycleDecision> {
+  const read = await readApplyJournal(updatePaths(input.homeDir));
+  if (read.kind === "absent") return { kind: "not-applicable" };
+  if (read.kind === "invalid") {
+    let container: string;
+    try { container = managedClonePaths(await realpath(input.homeDir)).container; } catch { return { kind: "not-applicable" }; }
+    try {
+      await lstat(container);
+    } catch (error) {
+      if (isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR")) return { kind: "not-applicable" };
+    }
+    return { kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL };
+  }
+  const journal = read.journal;
+  if (journal.handoff === undefined || journal.state === "terminal") return { kind: "not-applicable" };
+  const member = journal.services.find((service) => service.label === input.label);
+  const moving = member !== undefined && (member.state === "new" || member.state === "restarting" || member.stoppedDefinition !== undefined);
+  if (!moving) return { kind: "not-applicable" };
+  if (await canonicalOr(input.callerCli) !== journal.handoff.plan.clone.cliPath) return { kind: "refused", message: MANAGED_CLONE_MOVE_REFUSAL };
+  return input.command === "stop" ? { kind: "refused", message: MANAGED_CLONE_MOVE_STOP_REFUSAL } : { kind: "allowed" };
 }
 
 async function recordsClone(controllerCli: string, cloneCli: string, verified: boolean): Promise<boolean> {

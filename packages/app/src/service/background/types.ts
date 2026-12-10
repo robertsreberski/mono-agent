@@ -232,6 +232,19 @@ export interface BackgroundReadyInternalOptions {
    */
   readonly verifyUnchanged?: () => Promise<string | undefined>;
   /**
+   * Update apply only: called under the lifecycle lock immediately before the
+   * first launchd or definition change (the helper's bootout), after the
+   * snapshot re-check, runtime staging and launcher preparation. If it
+   * throws, nothing is stopped or written.
+   */
+  readonly beforeFirstStop?: () => Promise<void>;
+  /**
+   * Update apply only: called with the replacement main and helper plists
+   * immediately before they are written (the service is stopped). If it
+   * throws, nothing is written and the previous pair is restored.
+   */
+  readonly beforeDefinitionsWritten?: (mainXml: string, helperXml: string) => Promise<void>;
+  /**
    * Update apply only: wait up to this long for the lifecycle lock (a
    * recovery helper's pass holds it briefly) instead of refusing at once.
    */

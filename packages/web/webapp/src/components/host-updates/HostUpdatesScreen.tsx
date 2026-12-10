@@ -9,7 +9,7 @@ import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
 import { HostUpdateConfirm, HostUpdateProgress } from "./HostUpdateApply";
 import type { ApplyConfirmation } from "./HostUpdateApply";
-import { needsUpdateRecovery, useHostUpdateApply } from "./useHostUpdateApply";
+import { moveNeedsRepair, needsUpdateRecovery, useHostUpdateApply } from "./useHostUpdateApply";
 import "./host-updates.css";
 
 /**
@@ -80,16 +80,24 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
     };
   }, [serverChecking]);
   const target = update?.state === "ready" ? expectedApplyTarget(update.status) : undefined;
-  const applyEnabled = target !== undefined && target.checkedAt !== apply.requiresCheck && !checking
+  const mode = update?.state === "ready" ? update.status.apply.mode ?? "update" : "update";
+  const resume = update?.state === "ready" && mode === "resume" && update.status.apply.available ? update.status.apply.resumeTarget : undefined;
+  // An interrupted move is resumed from here; any other interrupted update is recovered on the host first.
+  const applyEnabled = (resume !== undefined || (target !== undefined && target.checkedAt !== apply.requiresCheck)) && !checking
     && apply.read === "ready" && !apply.submitting && apply.watch === undefined
-    && apply.operation?.result !== "active" && apply.operation?.result !== "unknown" && !needsUpdateRecovery(apply.operation);
+    && apply.operation?.result !== "active" && apply.operation?.result !== "unknown"
+    && (resume !== undefined || !needsUpdateRecovery(apply.operation));
   const retries = new Set(apply.operation?.retryServiceIds);
   const retriesStoppedServices = update?.state === "ready" && update.status.services.some((row) =>
     row.ownership === "owned" && row.loaded === false && retries.has(row.id));
   const openConfirm = (source: HTMLButtonElement, service?: HostUpdateService): void => {
-    if (target === undefined || !applyEnabled) return;
+    if (!applyEnabled) return;
     confirmSource.current = source;
-    setConfirmation({ target, retriesStoppedServices: service === undefined ? retriesStoppedServices : service.loaded === false && retries.has(service.id),
+    if (resume !== undefined) { setConfirmation({ mode: "resume", resume, retriesStoppedServices: false }); return; }
+    if (target === undefined) return;
+    // A first move is always every owned running service.
+    if (mode === "first-move") { setConfirmation({ mode: "first-move", target, retriesStoppedServices: false }); return; }
+    setConfirmation({ mode: "update", target, retriesStoppedServices: service === undefined ? retriesStoppedServices : service.loaded === false && retries.has(service.id),
       ...(service === undefined ? {} : { service }) });
   };
   const content = <>
@@ -108,14 +116,16 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
                 <button type="button" className="settings-button host-update-refresh" onClick={() => { void loadHostUpdate({ force: true }); }}>Refresh status</button>
               </p>}
               <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback}
-                applyEnabled={applyEnabled} canConfirm={target !== undefined} retries={retries} retriesStoppedServices={retriesStoppedServices} onConfirm={openConfirm}
+                applyEnabled={applyEnabled} canConfirm={target !== undefined || resume !== undefined} retries={retries} retriesStoppedServices={retriesStoppedServices} onConfirm={openConfirm}
                 progress={<HostUpdateProgress apply={apply} headingRef={progressHeading} status={update.status} />} />
             </>
             : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
         {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
         {update?.state !== "ready" && <HostUpdateProgress apply={apply} headingRef={progressHeading} />}
         <HostUpdateConfirm confirmation={confirmation} source={confirmSource} progressHeading={progressHeading}
-          disabled={!applyEnabled || confirmation?.target.checkedAt !== target?.checkedAt || confirmation?.target.commit !== target?.commit}
+          disabled={!applyEnabled || (confirmation?.mode === "resume"
+            ? confirmation.resume.revision !== resume?.revision
+            : confirmation?.target.checkedAt !== target?.checkedAt || confirmation?.target.commit !== target?.commit)}
           close={() => setConfirmation(undefined)} apply={(input) => { void apply.apply(input); }} />
         <p className="host-update-note">On the host, use <code>mono-agent update status</code> for details, or <code>mono-agent update</code> to apply. Choose the channel with <code>mono-agent update status --channel stable</code> (or nightly).</p>
   </>;
@@ -171,7 +181,9 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
   readonly retriesStoppedServices: boolean;
 }) {
   const headline = headlineFor(status, checking);
-  const everythingCurrent = status.rollout.targetBuilt === true && status.rollout.restart.state === "on_target" && !retriesStoppedServices;
+  const mode = status.apply.mode ?? "update";
+  const everythingCurrent = mode === "update" && status.rollout.targetBuilt === true && status.rollout.restart.state === "on_target" && !retriesStoppedServices;
+  const npmStable = status.install.sourceKind === "npm-install" && status.channel === "stable";
   return <>
     <section className={`host-update-summary is-${headline.tone}`} aria-labelledby="host-update-headline">
       <div className="host-update-summary-copy">
@@ -185,7 +197,7 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
       </div>
       <div className="host-update-actions">
         {canConfirm && !everythingCurrent && <button type="button" className="settings-button host-update-primary" disabled={!applyEnabled}
-          onClick={(event) => onConfirm(event.currentTarget)}>Update all</button>}
+          onClick={(event) => onConfirm(event.currentTarget)}>{mode === "first-move" ? "Move to managed clone" : mode === "resume" ? "Resume move" : "Update all"}</button>}
         <button type="button" className="settings-button host-update-check" disabled={checking} aria-busy={checking || undefined}
           onClick={() => { void checkHostUpdateNow(); }}>
           <Icon name="refresh" size={14} /><span>{checking ? "Checking…" : "Check now"}</span>
@@ -194,6 +206,10 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
     </section>
     {progress}
     {!canConfirm && status.apply.reasons[0] !== undefined && <p className="host-update-note">{status.apply.reasons[0].message}</p>}
+    {npmStable && <p className="host-update-note">Stable updates of an npm installation come from npm: run <code>npm install -g @mono-agent/app@latest</code> on the host.
+      To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> there first.</p>}
+    {mode === "first-move" && canConfirm && <p className="host-update-note">Nightly runs from a managed clone of the trusted source. Moving creates and builds it before anything stops
+      (about 4 GB, 10–30 minutes), then restarts every running agent on it, busy ones included, and the console last.</p>}
     {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
     <dl className="host-update-facts">
       <Fact label="Channel" value={status.channel === "unknown" ? "Unknown channel" : `${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
@@ -203,7 +219,7 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
       <Fact label="Last checked" value={status.lastCheckedAt === null ? "Never" : formatTime(status.lastCheckedAt)} />
       <Fact label="Background checks" value={status.autoCheck ? "On (about every 6 hours)" : "Off"} />
     </dl>
-    <Services services={status.services} inventory={status.inventory} retries={retries} canConfirm={canConfirm} applyEnabled={applyEnabled} onConfirm={onConfirm} />
+    <Services services={status.services} inventory={status.inventory} retries={retries} canConfirm={canConfirm && mode === "update"} applyEnabled={applyEnabled} onConfirm={onConfirm} />
     <Changes status={status} />
   </>;
 }
@@ -285,6 +301,18 @@ function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly
   if (checking) return { title: "Checking for updates…", tone: "neutral" };
   if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run mono-agent update status --channel stable (or nightly) on the host from this install to re-enroll it.", tone: "warning" };
   if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host.", tone: "warning" };
+  if (status.apply.mode === "resume") {
+    return moveNeedsRepair(status)
+      ? { title: "Move needs repair", detail: "The move to the managed clone stopped, and a service it had stopped needs repair on the host. Repair it there, then resume the move.", tone: "warning" }
+      : { title: "Move not finished", detail: "The move to the managed clone stopped after it began moving services. Resume it to finish.", tone: "warning" };
+  }
+  // A leftover at the managed clone's location blocks the move; the occupied note below says what to do.
+  if (status.apply.reasons.some((reason) => reason.code === "move_location_occupied")) {
+    return { title: "Move blocked", ...(status.availability?.state === "unknown" ? { detail: status.availability.message } : {}), tone: "warning" };
+  }
+  if (status.apply.mode === "first-move" && status.availability?.state === "unknown") {
+    return { title: "Nightly available through the managed clone", detail: status.availability.message, tone: "available" };
+  }
   const availability = status.availability;
   if (availability === null) {
     if (status.staleReason === "install_changed" || status.staleReason === "inputs_changed") {
