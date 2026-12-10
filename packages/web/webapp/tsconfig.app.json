@@ -37,6 +37,7 @@
         "../src/cost-wire.ts",
         "../src/thread-usage.ts",
         "../src/push-preview.ts",
+        "../src/notification-format.ts",
         "../src/project-context.ts",
         "../src/contracts.ts",
         "../src/managed-settings.ts",

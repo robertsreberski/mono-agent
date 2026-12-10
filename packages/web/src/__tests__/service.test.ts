@@ -3291,6 +3291,12 @@ describe("WebService", () => {
       message: "private framing",
       questions: [{
         id: "q1",
+        header: "Venue",
+        question: "Use the conference room?",
+        options: [{ id: "yes", label: "Yes" }],
+        multiSelect: false,
+      }, {
+        id: "q2",
         header: "Deploy",
         question: "Ship the release?",
         options: [
@@ -3299,8 +3305,8 @@ describe("WebService", () => {
         ],
         multiSelect: false,
       }],
-      answers: [],
-      activeQuestionIndex: 0,
+      answers: [{ questionId: "q1", selectedOptionIds: ["yes"] }],
+      activeQuestionIndex: 1,
       status: "pending",
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -3349,16 +3355,17 @@ describe("WebService", () => {
     const askEvent = service.store.webPushEventByLogicalKey("ask:ask-1");
     expect(askEvent).toMatchObject({
       kind: "input.required",
-      title: "Agent One needs input",
-      body: "Deploy: Ship the release?",
+      title: `❓ ${service.store.getThread(thread.id)?.title}`,
+      body: "Needs your answer: Ship the release? (2 of 2)",
     });
     expect(JSON.stringify(askEvent)).not.toContain("private framing");
+    expect(JSON.stringify(askEvent)).not.toContain("conference room");
     expect(JSON.stringify(askEvent)).not.toContain("Ship now");
     // A forged token is intentionally a no-op; the direct store call proves
     // the delivery remained suppressible.
     service.acknowledgeWebPushEvent(pendingEvents[0]!.eventId, subscription.id, "x".repeat(32));
     expect(service.store.acknowledgeWebPushEvent(pendingEvents[0]!.eventId, subscription.id)).toBe(true);
-    await service.submitAsk(thread.id, "ask-1", [{ questionId: "q1", selectedOptionIds: ["yes"] }]);
+    await service.submitAsk(thread.id, "ask-1", [{ questionId: "q2", selectedOptionIds: ["yes"] }]);
     await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
     await waitFor(() => pendingEvents.length >= 2);
     const terminal = pendingEvents.at(-1)!;

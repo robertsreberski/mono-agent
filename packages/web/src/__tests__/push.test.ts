@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import webPush from "web-push";
 
 import type { WebAgentSummary } from "../contracts.js";
+import { notificationThreadTag } from "../notification-format.js";
 import { webPushPreview } from "../push-preview.js";
 import {
   createWebPushPinnedLookup,
@@ -242,6 +243,43 @@ describe("Web Push safety and persistence", () => {
     store.close();
   });
 
+  it("stores questions as high-urgency responses and omits cancel pushes", async () => {
+    const now = () => new Date("2026-08-13T08:00:00.000Z");
+    const store = await storeAt(now);
+    const identity = store.ensureWebPushIdentity(generateWebPushIdentity);
+    const subscription = store.registerWebPushSubscription(subscriptionInput(identity.fingerprint));
+    const thread = store.createThread("agent-one");
+    const question = store.beginTurn({ threadId: thread.id, text: "new", attachmentIds: [] });
+    store.completeTurn(question.turnId, "The draft is ready.\n\nWho should review it?");
+    const event = store.webPushEventByLogicalKey(`turn:${question.turnId}:terminal`);
+    expect(event).toMatchObject({ kind: "response.ready", title: `❓ ${store.getThread(thread.id)?.title}`, body: "Asks: Who should review it?" });
+    expect(webPushUrgency(event!.kind, event!.title)).toBe("high");
+    const cancelled = store.beginTurn({ threadId: thread.id, text: "next", attachmentIds: [] });
+    store.failTurn(cancelled.turnId, { message: "Cancelled", cancelled: true });
+    expect(store.webPushEventByLogicalKey(`turn:${cancelled.turnId}:terminal`)).toBeUndefined();
+    const test = store.enqueueWebPushTest(subscription.id);
+    expect(test.tag).toBe(`mono-agent-${test.id}`);
+    const claimed = store.claimDueWebPushDeliveries(1)[0]!;
+    expect(JSON.parse(webPushPayload(claimed, claimed.event.title, claimed.event.body)).notification).not.toHaveProperty("renotify");
+    store.close();
+  });
+
+  it.each(["❓", "&amp;#10067;"])("does not raise a normal reply's urgency from its thread title (%s)", async (marker) => {
+    const now = () => new Date("2026-08-13T08:00:00.000Z");
+    const store = await storeAt(now);
+    try {
+      const identity = store.ensureWebPushIdentity(generateWebPushIdentity);
+      store.registerWebPushSubscription(subscriptionInput(identity.fingerprint));
+      const thread = store.createThread("agent-one");
+      store.patchThread(thread.id, { title: `${marker} Budget review` });
+      const turn = store.beginTurn({ threadId: thread.id, text: "Budget update", attachmentIds: [] });
+      store.completeTurn(turn.turnId, "The draft is ready.");
+      const event = store.webPushEventByLogicalKey(`turn:${turn.turnId}:terminal`)!;
+      expect(event.title).toBe("Budget review");
+      expect(webPushUrgency(event.kind, event.title)).toBe("normal");
+    } finally { store.close(); }
+  });
+
   it("validates public DNS endpoints and subscription key material", async () => {
     await expect(validateWebPushEndpoint("https://push.example.test/send", async () => [
       { address: "203.0.114.10", family: 4 },
@@ -299,6 +337,8 @@ describe("Web Push safety and persistence", () => {
       expiresAt: "2026-08-13T09:00:00.000Z",
     });
     expect(first?.topic).not.toBe(second?.topic);
+    expect(first?.tag).toBe(notificationThreadTag(thread.id));
+    expect(second?.tag).toBe(first?.tag);
     store.close();
   });
 
@@ -324,6 +364,8 @@ describe("Web Push safety and persistence", () => {
       notification: {
         title: "Agent replied",
         body: "Plain preview",
+        tag: notificationThreadTag(thread.id),
+        renotify: true,
         navigate: `https://console.example.test/?thread=${thread.id}`,
         data: { schema: "mono-agent.web-push.v1", eventId: event?.id, kind: "response.ready", threadId: thread.id },
       },

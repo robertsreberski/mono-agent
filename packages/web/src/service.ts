@@ -148,6 +148,7 @@ import {
   type WebPushDnsResolver,
   type WebPushSend,
 } from "./push.js";
+import { formatNotification } from "./notification-format.js";
 import { acquireWebStateLease, prepareWebStatePaths, type WebStateLease, type WebStatePathOptions } from "./state-paths.js";
 import {
   cronChannelReadOnlyError,
@@ -5005,14 +5006,21 @@ export class WebService {
     if (this.stopped || question === undefined || !isFuturePendingAsk(snapshot, this.currentDate())) return;
     const thread = this.store.getThread(threadId);
     if (thread === undefined) return;
-    const agent = this.store.getAgent(thread.sourceId);
+    const notification = formatNotification({
+      kind: "input.required",
+      ...this.store.notificationContext(thread),
+      question: question.question,
+      header: question.header,
+      questionIndex: snapshot.activeQuestionIndex,
+      questionCount: snapshot.questions.length,
+    });
+    if (notification === undefined) return;
     const event = this.store.enqueueWebPushEvent({
       logicalKey: `ask:${snapshot.interactionId}`,
       kind: "input.required",
       threadId,
       sourceId: thread.sourceId,
-      title: `${agent?.label ?? "mono-agent"} needs input`,
-      body: `${question.header}: ${question.question}`,
+      ...notification,
       // Push delivery remains bounded even when the underlying AskUser wait is
       // unbounded. Expiring this notification does not expire the interaction.
       expiresAt: snapshot.expiresAt

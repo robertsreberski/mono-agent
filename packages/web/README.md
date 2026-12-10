@@ -993,11 +993,25 @@ which carries only a one-line, redacted, 40-code-point preview.
 enable standards-based Web Push on this device. Permission and
 subscription creation happen only after that click; the server keeps one
 owner-private VAPID identity, subscription secrets, and a durable SQLite
-outbox. Completed responses, cron/webhook `web:new` results, blocking `AskUser`
-questions, and failed/cancelled/interrupted runs can therefore notify an
-installed PWA even after the console is closed. Payloads contain only a
-redacted, plain-text, 180-code-point preview and open the exact same-origin
-conversation. A focused browser suppresses an unattempted push only after an
+outbox. Replies, cron/webhook `web:new` results, blocking `AskUser` questions,
+and failed or interrupted runs can notify an installed PWA even after the
+console is closed. Notifications lead with the conversation title and open
+that exact same-origin conversation. Look for **❓** and “Needs your answer”
+for blocking questions, or “Asks” / “Quick replies” when a completed reply
+invites input. Errors and interruptions use **⚠️**. Cancelling a run does not
+send a notification. A reply preview is redacted and bounded to 180 code
+points; the agent name prefixes the body only on a multi-agent console.
+Beyond delivery metadata, a conversation push contains only the redacted,
+plain-text notification title and body (the conversation title, optional
+agent name, and preview) and the same-origin conversation link.
+
+New notifications replace the previous notification for the same conversation
+where the platform supports replacement. Opening a conversation in a focused
+console, or answering its `AskUser`, clears the relevant delivered notification
+when the browser exposes it to the app. Some declaratively displayed iOS
+notifications may be outside the service worker registration's dismissal API.
+
+A focused browser suppresses an unattempted push only after an
 SSE HMAC acknowledgement for the exact visible conversation and the
 subscription id stored by that origin. This is origin-scoped suppression, not
 device authentication; LAN/tailnet reachability remains the console access

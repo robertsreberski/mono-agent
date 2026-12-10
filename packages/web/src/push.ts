@@ -10,6 +10,7 @@ import webPush, {
 } from "web-push";
 
 import { WebConsoleError } from "./errors.js";
+import { INPUT_NEEDED_MARKER, notificationThreadTag } from "./notification-format.js";
 import {
   type ClaimedWebPushDelivery,
   type StoredWebPushEvent,
@@ -173,6 +174,9 @@ export function webPushPayload(
       navigate: navigate.href,
       silent: false,
       tag: delivery.event.tag,
+      ...(delivery.event.threadId !== undefined && delivery.event.tag === notificationThreadTag(delivery.event.threadId)
+        ? { renotify: true }
+        : {}),
       data: {
         schema: "mono-agent.web-push.v1",
         eventId: delivery.event.id,
@@ -183,8 +187,11 @@ export function webPushPayload(
   });
 }
 
-export function webPushUrgency(kind: StoredWebPushEvent["kind"]): Urgency {
-  if (kind === "input.required") return "high";
+export function webPushUrgency(kind: StoredWebPushEvent["kind"], title?: string): Urgency {
+  // The outbox has no urgency field, and its kind constraint distinguishes
+  // actual AskUser events for before-send staleness checks. Only the formatter
+  // can add the reserved marker to reply titles; user titles have it stripped.
+  if (kind === "input.required" || (kind === "response.ready" && title?.startsWith(INPUT_NEEDED_MARKER))) return "high";
   if (kind === "run.cancelled" || kind === "test") return "low";
   return "normal";
 }
@@ -501,7 +508,7 @@ function webPushRequestDetails(
     {
       TTL: ttl,
       contentEncoding: "aes128gcm",
-      urgency: webPushUrgency(delivery.event.kind),
+      urgency: webPushUrgency(delivery.event.kind, delivery.event.title),
       topic: delivery.event.topic,
       vapidDetails: {
         subject,
